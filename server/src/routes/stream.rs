@@ -298,12 +298,40 @@ fn available_space_for_path_uncached(path: &FsPath) -> Option<u64> {
     best_available
 }
 
+const DOWNLOAD_SAFETY_MARGIN: u64 = 512 * 1024 * 1024;
+
+fn required_download_space(
+    file_size: u64,
+    existing_len: u64,
+    requested_len: u64,
+    scope: DiskCheckScope,
+) -> u64 {
+    let remaining = file_size.saturating_sub(existing_len);
+    match scope {
+        DiskCheckScope::Partial => requested_len.min(DOWNLOAD_SAFETY_MARGIN),
+        DiskCheckScope::Full => remaining.saturating_add(DOWNLOAD_SAFETY_MARGIN),
+    }
+}
+
 fn ensure_download_disk_ready(
     root: &FsPath,
     file_name: &str,
     file_size: u64,
     requested_len: u64,
     scope: DiskCheckScope,
+) -> Result<(), String> {
+    ensure_download_disk_ready_with(root, file_name, file_size, requested_len, scope, || {
+        available_space_for_path(root)
+    })
+}
+
+fn ensure_download_disk_ready_with(
+    root: &FsPath,
+    file_name: &str,
+    file_size: u64,
+    requested_len: u64,
+    scope: DiskCheckScope,
+    available_space: impl FnOnce() -> Option<u64>,
 ) -> Result<(), String> {
     std::fs::create_dir_all(root).map_err(|e| {
         format!(
@@ -327,14 +355,9 @@ fn ensure_download_disk_ready(
         .join(file_name)
         .metadata()
         .map_or(0, |metadata| metadata.len().min(file_size));
-    let remaining = file_size.saturating_sub(existing_len);
-    let safety_margin = 512 * 1024 * 1024u64;
-    let required = match scope {
-        DiskCheckScope::Partial => requested_len.min(safety_margin),
-        DiskCheckScope::Full => remaining.saturating_add(safety_margin),
-    };
+    let required = required_download_space(file_size, existing_len, requested_len, scope);
 
-    let available = available_space_for_path(root).ok_or_else(|| {
+    let available = available_space().ok_or_else(|| {
         format!(
             "could not determine available disk space for download cache: {}",
             root.display()
@@ -916,12 +939,13 @@ mod tests {
     #[test]
     fn accepts_small_partial_download_when_cache_root_is_writable() {
         let temp = tempfile::tempdir().expect("temp dir");
-        ensure_download_disk_ready(
+        ensure_download_disk_ready_with(
             temp.path(),
             "movie.mkv",
             10 * 1024 * 1024,
             1,
             DiskCheckScope::Partial,
+            || Some(1),
         )
         .expect("writable temp dir should pass partial request safety check");
     }
@@ -1172,39 +1196,90 @@ mod tests {
         assert!(headers.get(header::CONTENT_DISPOSITION).is_some());
     }
 
+    // 512 MiB safety margin, as a literal: these tests pin the policy
+    // value instead of deriving expectations from the code under test.
+    // Available space is injected, so the outcome never depends on how
+    // much room the development or CI disk happens to have left.
+    const MARGIN: u64 = 512 * 1024 * 1024;
+
     #[test]
     fn full_download_disk_check_requires_remaining_plus_safety_margin() {
-        // Size the file from the machine's actual free space: a full
-        // download of exactly the available bytes still fails,
-        // because the safety margin must fit on top.
+        // A full download whose size exactly equals the available
+        // space still fails, because the margin must fit on top:
+        // required = 1000 + 536_870_912.
         let temp = tempfile::tempdir().expect("temp dir");
-        let available = available_space_for_path(temp.path()).expect("available space");
 
-        let err = ensure_download_disk_ready(
+        let err = ensure_download_disk_ready_with(
             temp.path(),
             "movie.mkv",
-            available,
-            available,
+            1000,
+            1000,
             DiskCheckScope::Full,
+            || Some(1000),
         )
         .expect_err("full download must reserve the safety margin");
-        assert!(err.contains("insufficient download cache space"), "{err}");
+        assert!(
+            err.contains("insufficient download cache space: available=1000 required=536871912"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn full_download_only_requires_the_remaining_bytes_plus_margin() {
+        // 400 of 1000 bytes already exist on disk, so exactly the
+        // remaining 600 bytes plus the margin must fit: available
+        // 536_871_512 is enough, but would not be if the full file
+        // size were required again.
+        let temp = tempfile::tempdir().expect("temp dir");
+        std::fs::write(temp.path().join("movie.mkv"), [0u8; 400]).expect("existing partial file");
+
+        ensure_download_disk_ready_with(
+            temp.path(),
+            "movie.mkv",
+            1000,
+            1000,
+            DiskCheckScope::Full,
+            || Some(600 + MARGIN),
+        )
+        .expect("remaining bytes plus margin exactly fitting must pass");
     }
 
     #[test]
     fn partial_download_disk_check_caps_requirement_at_the_margin() {
         // A partial request far larger than the 512 MiB margin only
-        // requires the margin, not the whole requested length.
+        // requires the margin, not the whole requested length. Exactly
+        // the margin available is sufficient.
         let temp = tempfile::tempdir().expect("temp dir");
-        let available = available_space_for_path(temp.path()).expect("available space");
 
-        ensure_download_disk_ready(
+        ensure_download_disk_ready_with(
             temp.path(),
             "movie.mkv",
-            available + 1024 * 1024 * 1024,
-            available + 1024 * 1024 * 1024,
+            10 * 1024 * 1024 * 1024,
+            10 * 1024 * 1024 * 1024,
             DiskCheckScope::Partial,
+            || Some(MARGIN),
         )
         .expect("partial check caps its requirement at the safety margin");
+    }
+
+    #[test]
+    fn partial_download_below_the_margin_available_fails() {
+        let temp = tempfile::tempdir().expect("temp dir");
+
+        let err = ensure_download_disk_ready_with(
+            temp.path(),
+            "movie.mkv",
+            10 * 1024 * 1024 * 1024,
+            10 * 1024 * 1024 * 1024,
+            DiskCheckScope::Partial,
+            || Some(MARGIN - 1),
+        )
+        .expect_err("one byte below the margin must fail");
+        assert!(
+            err.contains(
+                "insufficient download cache space: available=536870911 required=536870912"
+            ),
+            "{err}"
+        );
     }
 }

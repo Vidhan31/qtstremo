@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Waker;
 use std::task::{Context, Poll};
 use tempfile::NamedTempFile;
@@ -16,20 +17,27 @@ struct StateSnapshot {
     error: Option<String>,
 }
 
-/// Wakers of tasks currently blocked reading from a `ProgressiveCache`.
+/// Wakers of tasks currently blocked reading from a `ProgressiveCache`,
+/// keyed by a per-reader id.
 ///
 /// A fresh `Notify::notified()` future per poll does not work here:
 /// dropping the future at the end of `poll_read` deregisters its
 /// waiter, so a later `notify_waiters` wakes nobody and the reader
 /// sleeps forever. Writers drain this slot after updating the shared
 /// state, which makes the wakeup reliable.
-type ReaderWakers = Arc<Mutex<Vec<Waker>>>;
+///
+/// Each reader keeps exactly one entry: re-polling replaces its waker
+/// instead of appending another, and dropping a reader removes its
+/// entry, so a stalled extraction cannot grow this list with
+/// duplicate or dead wakers.
+type ReaderWakers = Arc<Mutex<Vec<(u64, Waker)>>>;
 
 fn wake_readers(slot: &ReaderWakers) {
     let wakers: Vec<Waker> = slot
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .drain(..)
+        .map(|(_, waker)| waker)
         .collect();
     for waker in wakers {
         waker.wake();
@@ -45,6 +53,7 @@ pub(crate) struct ProgressiveCache {
     _temp_file_handle: Arc<NamedTempFile>,
     total_size: Option<u64>,
     reader_wakers: ReaderWakers,
+    next_reader_id: Arc<AtomicU64>,
 }
 
 impl ProgressiveCache {
@@ -109,6 +118,7 @@ impl ProgressiveCache {
                 _temp_file_handle: handle,
                 total_size,
                 reader_wakers,
+                next_reader_id: Arc::new(AtomicU64::new(1)),
             },
             writer,
         ))
@@ -116,12 +126,14 @@ impl ProgressiveCache {
 
     pub(crate) async fn reader(&self) -> io::Result<ProgressiveReader> {
         let file = File::open(&self.temp_path).await?;
+        let reader_id = self.next_reader_id.fetch_add(1, Ordering::SeqCst);
         Ok(ProgressiveReader {
             state_rx: self.state_rx.clone(),
             file,
             pos: 0,
             total_size: self.total_size,
             reader_wakers: Arc::clone(&self.reader_wakers),
+            reader_id,
         })
     }
 }
@@ -237,6 +249,16 @@ pub(crate) struct ProgressiveReader {
     pos: u64,
     total_size: Option<u64>,
     reader_wakers: ReaderWakers,
+    reader_id: u64,
+}
+
+impl Drop for ProgressiveReader {
+    fn drop(&mut self) {
+        self.reader_wakers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(id, _)| *id != self.reader_id);
+    }
 }
 
 impl AsyncRead for ProgressiveReader {
@@ -303,10 +325,16 @@ impl AsyncRead for ProgressiveReader {
             // re-check; a writer that updates after registration
             // drains and wakes this slot. Either way the wakeup
             // cannot be lost.
-            self.reader_wakers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(cx.waker().clone());
+            {
+                let mut slot = self
+                    .reader_wakers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match slot.iter_mut().find(|(id, _)| *id == self.reader_id) {
+                    Some(entry) => entry.1.clone_from(cx.waker()),
+                    None => slot.push((self.reader_id, cx.waker().clone())),
+                }
+            }
             let rechecked = self.state_rx.borrow().clone();
             if rechecked.written_bytes != current_state.written_bytes
                 || rechecked.is_complete != current_state.is_complete
@@ -443,6 +471,70 @@ mod tests {
         assert_eq!(
             result.expect_err("short read at EOF must fail").kind(),
             io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_pending_polls_keep_one_waker_and_drop_removes_it() {
+        use std::{
+            pin::Pin,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            task::Wake,
+        };
+        use tokio::io::AsyncRead as _;
+
+        struct CountingWaker(Arc<AtomicUsize>);
+
+        impl Wake for CountingWaker {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let (cache, mut writer) = ProgressiveCache::new(Some(6)).await.expect("cache");
+        let mut reader = cache.reader().await.expect("reader");
+        let wake_total = Arc::new(AtomicUsize::new(0));
+        let waker = Waker::from(Arc::new(CountingWaker(Arc::clone(&wake_total))));
+        let mut cx = Context::from_waker(&waker);
+
+        // Poll the same pending reader repeatedly, as a stalled
+        // extraction with a retrying consumer would.
+        for _ in 0..5 {
+            let mut buf = [0u8; 4];
+            let mut read_buf = tokio::io::ReadBuf::new(&mut buf);
+            assert!(matches!(
+                Pin::new(&mut reader).poll_read(&mut cx, &mut read_buf),
+                Poll::Pending
+            ));
+        }
+
+        writer.write_all(b"hello").await.expect("write");
+        assert_eq!(
+            wake_total.load(Ordering::SeqCst),
+            1,
+            "one reader must be woken once per write, not once per poll"
+        );
+
+        // Drain the written bytes, poll pending again, then drop the
+        // reader: a later write must not wake the dropped reader.
+        let mut drained = [0u8; 5];
+        reader.read_exact(&mut drained).await.expect("drain");
+        let mut buf = [0u8; 4];
+        let mut read_buf = tokio::io::ReadBuf::new(&mut buf);
+        assert!(matches!(
+            Pin::new(&mut reader).poll_read(&mut cx, &mut read_buf),
+            Poll::Pending
+        ));
+        drop(reader);
+
+        writer.write_all(b"!").await.expect("write after drop");
+        assert_eq!(
+            wake_total.load(Ordering::SeqCst),
+            1,
+            "a dropped reader's waker must be removed, not woken"
         );
     }
 

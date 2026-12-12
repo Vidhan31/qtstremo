@@ -1,4 +1,4 @@
-use crate::local_addon::index::{IndexItem, LocalIndex};
+use crate::local_addon::index::{IndexItem, IndexPath, LocalIndex};
 use crate::local_addon::parser::parse_filename;
 use crate::local_addon::resolver::resolve_imdb;
 use reqwest::Client;
@@ -23,7 +23,9 @@ pub(crate) fn scan_background(root: String, index: LocalIndex, client: Client) -
         });
 
         while let Some(path) = rx.recv().await {
-            let path_str = path.to_string_lossy().to_string();
+            // Keep `path` as the native `PathBuf` all the way into the
+            // index: a lossy String would lose non-UTF-8 filename
+            // bytes and make the file unplayable.
 
             // Handle .torrent files
             if path.extension().is_some_and(|ext| ext == "torrent") {
@@ -47,7 +49,7 @@ pub(crate) fn scan_background(root: String, index: LocalIndex, client: Client) -
                                     id: format!("bt:{info_hash}"),
                                     imdb_id: meta.imdb_id.clone(),
                                     metadata: meta,
-                                    path: format!("torrent:{}", file.path),
+                                    path: IndexPath::Torrent(file.path.clone()),
                                     info_hash: Some(info_hash.clone()),
                                     file_idx: Some(idx),
                                 };
@@ -82,13 +84,14 @@ pub(crate) fn scan_background(root: String, index: LocalIndex, client: Client) -
                                 String::new()
                             };
 
-                            let archive_marker = format!("archive:{}|{}", path_str, entry.path);
-
                             let item = IndexItem {
                                 id,
                                 imdb_id: meta.imdb_id.clone(),
                                 metadata: meta,
-                                path: archive_marker,
+                                path: IndexPath::Archive {
+                                    archive_path: path.clone(),
+                                    internal_path: entry.path.clone(),
+                                },
                                 info_hash: None,
                                 file_idx: None,
                             };
@@ -114,7 +117,7 @@ pub(crate) fn scan_background(root: String, index: LocalIndex, client: Client) -
                     id,
                     imdb_id: meta.imdb_id.clone(),
                     metadata: meta,
-                    path: path_str,
+                    path: IndexPath::Local(path),
                     info_hash: None,
                     file_idx: None,
                 };
