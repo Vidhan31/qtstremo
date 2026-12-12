@@ -3185,7 +3185,10 @@ version = "0.1.8"
 dependencies = [
  "cxx",
  "cxx-build",
+ "hex",
  "pkg-config",
+ "sha1 0.11.0",
+ "tempfile",
  "vcpkg",
 ]
 

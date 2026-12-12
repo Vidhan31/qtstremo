@@ -44,7 +44,7 @@ struct memory_torrent_storage {
 class memory_disk_io final : public lt::disk_interface, public lt::buffer_allocator_interface {
 public:
     explicit memory_disk_io(lt::io_context& ioc, lt::counters& cnt);
-    ~memory_disk_io() override = default;
+    ~memory_disk_io() override;
 
     // ========== buffer_allocator_interface ==========
     void free_disk_buffer(char* buf) override;

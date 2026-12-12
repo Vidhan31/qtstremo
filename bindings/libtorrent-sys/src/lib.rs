@@ -967,6 +967,12 @@ impl LibtorrentHandle {
     pub fn read_piece(&mut self, piece: i32) -> Result<(), cxx::Exception> {
         ffi::handle_read_piece(self.inner.pin_mut(), piece)
     }
+
+    /// Connect this torrent to a peer at `ip`:`port` (e.g. a local seeder
+    /// session, bypassing trackers/DHT).
+    pub fn connect_peer(&mut self, ip: &str, port: u16) -> Result<(), cxx::Exception> {
+        ffi::handle_connect_peer(self.inner.pin_mut(), ip, port)
+    }
 }
 
 /// Get libtorrent version string
@@ -1066,5 +1072,130 @@ mod tests {
     fn parse_magnet_rejects_garbage() {
         assert!(parse_magnet("magnet:?dn=no-hash").is_err());
         assert!(parse_magnet("https://example.com/not-a-magnet").is_err());
+    }
+
+    fn free_loopback_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind probe listener")
+            .local_addr()
+            .expect("probe addr")
+            .port()
+    }
+
+    fn loopback_settings(listen_port: u16) -> SessionSettings {
+        SessionSettings {
+            listen_interfaces: format!("127.0.0.1:{listen_port}"),
+            enable_dht: false,
+            enable_pex: false,
+            enable_lsd: false,
+            enable_upnp: false,
+            enable_natpmp: false,
+            ..Default::default()
+        }
+    }
+
+    /// Single-file torrent bytes + info-hash for `content`.
+    fn torrent_for(name: &str, content: &[u8]) -> (Vec<u8>, String) {
+        use sha1::{Digest, Sha1};
+
+        let piece_hash = Sha1::digest(content);
+        let mut info = format!(
+            "d6:lengthi{}e4:name{}:{}12:piece lengthi16384e6:pieces20:",
+            content.len(),
+            name.len(),
+            name
+        )
+        .into_bytes();
+        info.extend_from_slice(&piece_hash);
+        info.push(b'e');
+        let hash = hex::encode(Sha1::digest(&info));
+        let mut bytes = b"d4:info".to_vec();
+        bytes.extend_from_slice(&info);
+        bytes.push(b'e');
+        (bytes, hash)
+    }
+
+    fn add_params(
+        torrent_data: Vec<u8>,
+        save_path: &std::path::Path,
+        name: &str,
+    ) -> AddTorrentParams {
+        AddTorrentParams {
+            torrent_data,
+            save_path: save_path.to_string_lossy().into_owned(),
+            name: name.to_owned(),
+            paused: false,
+            auto_managed: false,
+            ..Default::default()
+        }
+    }
+
+    /// Two memory-only sessions alive at once must not hijack each other's
+    /// piece storage. Regression shape: session B constructed after A used
+    /// to become the single global disk-I/O pointer, so direct reads for
+    /// A's torrent searched B's (empty) storage and returned nothing, and
+    /// label-by-guess could attribute pieces to the wrong info-hash.
+    #[test]
+    fn memory_sessions_do_not_hijack_each_others_pieces() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let content_one: &[u8] = b"hello-one";
+        let content_two: &[u8] = b"hello-two!!";
+        std::fs::write(dir.path().join("data1.bin"), content_one).expect("write file 1");
+        std::fs::write(dir.path().join("data2.bin"), content_two).expect("write file 2");
+        let (torrent_one, hash_one) = torrent_for("data1.bin", content_one);
+        let (torrent_two, hash_two) = torrent_for("data2.bin", content_two);
+
+        let seeder_port = free_loopback_port();
+        let mut seeder =
+            LibtorrentSession::new_disk_backed(loopback_settings(seeder_port)).expect("seeder");
+        seeder
+            .add_torrent(&add_params(torrent_one.clone(), dir.path(), "data1.bin"))
+            .expect("seeder add torrent 1");
+        seeder
+            .add_torrent(&add_params(torrent_two.clone(), dir.path(), "data2.bin"))
+            .expect("seeder add torrent 2");
+
+        // Client B is constructed AFTER client A on purpose: under the old
+        // single-global design, B's construction hijacked every direct
+        // read/label for A's storage.
+        let mut client_a =
+            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("client a");
+        let mut client_b =
+            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("client b");
+        let mut handle_a = client_a
+            .add_torrent(&add_params(torrent_one, dir.path(), "data1.bin"))
+            .expect("client a add torrent 1");
+        let mut handle_b = client_b
+            .add_torrent(&add_params(torrent_two, dir.path(), "data2.bin"))
+            .expect("client b add torrent 2");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let (mut read_one, mut read_two): (Vec<u8>, Vec<u8>);
+        loop {
+            let _ = handle_a.connect_peer("127.0.0.1", seeder_port);
+            let _ = handle_b.connect_peer("127.0.0.1", seeder_port);
+            client_a.wait_for_alert(50);
+            client_b.wait_for_alert(50);
+            let _ = client_a.pop_alerts();
+            let _ = client_b.pop_alerts();
+            let _ = seeder.pop_alerts();
+            read_one = ffi::memory_read_piece_direct(&hash_one, 0);
+            read_two = ffi::memory_read_piece_direct(&hash_two, 0);
+            if read_one == content_one && read_two == content_two {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for pieces: read_one={read_one:?} read_two={read_two:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        assert_eq!(read_one, content_one, "client A must read its own piece");
+        assert_eq!(read_two, content_two, "client B must read its own piece");
+        assert!(
+            ffi::memory_read_piece_direct(&"0".repeat(64), 0).is_empty(),
+            "unknown hash returns nothing rather than another torrent's bytes"
+        );
     }
 }

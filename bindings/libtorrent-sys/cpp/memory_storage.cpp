@@ -10,25 +10,52 @@
 
 #include <cstring>
 #include <algorithm>
+#include <unordered_set>
 
 #include "rust/cxx.h"
 #include "libtorrent-sys/src/lib.rs.h"
 
 namespace libtorrent_wrapper {
 
-// Global reference to the memory disk I/O instance for direct piece reads.
-// Protected by g_dio_mutex to prevent use-after-free on torrent removal.
-static memory_disk_io* g_memory_disk_io = nullptr;
+// Registry of every live memory_disk_io instance (one per memory-only
+// session). The previous design kept a single global pointer overwritten by
+// each new session: with two memory sessions alive, direct piece reads and
+// labels silently targeted only the most recently created session (and
+// dangled after it was destroyed). Instances self-register/unregister under
+// g_dio_mutex; free functions hold that mutex for their whole operation so
+// an instance cannot be destroyed mid-lookup.
+static std::unordered_set<memory_disk_io*> g_memory_disk_ios;
 static std::mutex g_dio_mutex;
 
+namespace {
+
+std::string sha1_hex(lt::sha1_hash const& hash) {
+  static constexpr char const* digits = "0123456789abcdef";
+  std::string out;
+  out.reserve(40);
+  for (std::size_t i = 0; i < hash.size(); ++i) {
+    auto const byte = static_cast<unsigned char>(hash[static_cast<int>(i)]);
+    out.push_back(digits[byte >> 4]);
+    out.push_back(digits[byte & 0xF]);
+  }
+  return out;
+}
+
+} // namespace
+
 // ============================================================================
-// Constructor
+// Constructor / destructor
 // ============================================================================
 
 memory_disk_io::memory_disk_io(lt::io_context &ioc, lt::counters &cnt)
     : m_ioc(ioc), m_counters(cnt) {
   std::lock_guard<std::mutex> lock(g_dio_mutex);
-  g_memory_disk_io = this;
+  g_memory_disk_ios.insert(this);
+}
+
+memory_disk_io::~memory_disk_io() {
+  std::lock_guard<std::mutex> lock(g_dio_mutex);
+  g_memory_disk_ios.erase(this);
 }
 
 // ============================================================================
@@ -63,6 +90,15 @@ memory_disk_io::new_torrent(lt::storage_params const &p,
   storage->files = p.files;
   storage->piece_length = p.files.piece_length();
   storage->num_pieces = p.files.num_pieces();
+  // Label from the authoritative params at creation time. The previous
+  // scheme left storages unlabeled and guessed later ("label the last
+  // unlabeled one"), which misattributes pieces when adds from two
+  // torrents/sessions interleave. v2-only torrents have a zero SHA-1
+  // info-hash here; they keep the legacy label-by-guess fallback below
+  // (which only fires when exactly one unlabeled storage exists).
+  if (p.v1) {
+    storage->info_hash = sha1_hex(p.info_hash);
+  }
 
   std::lock_guard<std::mutex> lock(m_mutex);
   lt::storage_index_t const idx = m_next_storage_index++;
@@ -280,15 +316,46 @@ void memory_disk_io::async_hash(
 }
 
 void memory_disk_io::async_hash2(
-    lt::storage_index_t /* storage */, lt::piece_index_t piece,
-    int /* offset */, lt::disk_job_flags_t /* flags */,
+    lt::storage_index_t storage, lt::piece_index_t piece,
+    int offset, lt::disk_job_flags_t /* flags */,
     std::function<void(lt::piece_index_t, lt::sha256_hash const &,
                        lt::storage_error const &)>
         handler) {
-  // V2 hash - not implemented for memory-only mode (we focus on v1 torrents)
-  // Return empty hash - libtorrent will handle this gracefully
-  boost::asio::post(m_ioc, [handler, piece]() {
-    handler(piece, lt::sha256_hash(), lt::storage_error());
+  // V2 (BEP 52) block hash: SHA-256 over the piece block starting at
+  // `offset`. Returning a zero hash as success (the previous stub) made
+  // every v2 piece fail verification forever in memory-only mode.
+  auto st = get_storage(storage);
+  lt::sha256_hash hash;
+  bool found = false;
+  if (st) {
+    std::lock_guard<std::mutex> lock(st->mutex);
+    auto it = st->pieces.find(piece);
+    if (it != st->pieces.end()) {
+      auto const& piece_data = it->second;
+      auto const begin =
+          static_cast<size_t>(offset > 0 ? offset : 0);
+      if (begin <= piece_data.size()) {
+        size_t const available = piece_data.size() - begin;
+        size_t const block_len =
+            std::min(available, static_cast<size_t>(st->piece_length));
+        unsigned char sha256_result[32];
+        SHA256(reinterpret_cast<const unsigned char*>(piece_data.data() + begin),
+               block_len, sha256_result);
+        std::memcpy(hash.data(), sha256_result, 32);
+        found = true;
+      }
+    }
+  }
+
+  boost::asio::post(m_ioc, [handler, piece, hash, found]() {
+    if (!found) {
+      handler(piece, lt::sha256_hash(),
+              lt::storage_error(lt::error_code(
+                  boost::system::errc::no_such_file_or_directory,
+                  boost::system::generic_category())));
+      return;
+    }
+    handler(piece, hash, lt::storage_error());
   });
 }
 
@@ -432,24 +499,23 @@ rust::Vec<uint8_t> memory_read_piece_direct(rust::Str info_hash, int32_t piece) 
   rust::Vec<uint8_t> result;
   std::string requested_hash(info_hash.data(), info_hash.size());
   std::lock_guard<std::mutex> lock(g_dio_mutex);
-  if (!g_memory_disk_io) return result;
-
-  auto storages = g_memory_disk_io->get_all_storages();
-  for (auto& st : storages) {
-    if (!st || st->info_hash != requested_hash) continue;
-    std::lock_guard<std::mutex> slock(st->mutex);
-    auto it = st->pieces.find(lt::piece_index_t(piece));
-    if (it != st->pieces.end()) {
-      auto const& data = it->second;
-      result.reserve(data.size());
-      // Bulk copy using heap buffer to avoid stack issues with 8MB+ pieces
-      auto* buf = new uint8_t[data.size()];
-      std::memcpy(buf, data.data(), data.size());
-      for (size_t i = 0; i < data.size(); i++) {
-        result.push_back(buf[i]);
+  for (auto* instance : g_memory_disk_ios) {
+    for (auto& st : instance->get_all_storages()) {
+      if (!st || st->info_hash != requested_hash) continue;
+      std::lock_guard<std::mutex> slock(st->mutex);
+      auto it = st->pieces.find(lt::piece_index_t(piece));
+      if (it != st->pieces.end()) {
+        auto const& data = it->second;
+        result.reserve(data.size());
+        // Bulk copy using heap buffer to avoid stack issues with 8MB+ pieces
+        auto* buf = new uint8_t[data.size()];
+        std::memcpy(buf, data.data(), data.size());
+        for (size_t i = 0; i < data.size(); i++) {
+          result.push_back(buf[i]);
+        }
+        delete[] buf;
+        return result;
       }
-      delete[] buf;
-      return result;
     }
   }
   return result;
@@ -458,16 +524,30 @@ rust::Vec<uint8_t> memory_read_piece_direct(rust::Str info_hash, int32_t piece) 
 void memory_label_last_unlabeled_storage(rust::Str info_hash) {
   std::string hash(info_hash.data(), info_hash.size());
   std::lock_guard<std::mutex> lock(g_dio_mutex);
-  if (g_memory_disk_io) {
-    g_memory_disk_io->label_last_unlabeled_storage(hash);
+  // Legacy fallback for v1-less (v2-only) torrents whose storage could not
+  // be labeled at creation. Only safe when exactly one unlabeled storage
+  // exists across all live instances; otherwise guessing would risk
+  // misattributing another torrent's pieces, so do nothing.
+  memory_disk_io* target = nullptr;
+  std::size_t unlabeled = 0;
+  for (auto* instance : g_memory_disk_ios) {
+    for (auto& st : instance->get_all_storages()) {
+      if (st && st->info_hash.empty()) {
+        target = instance;
+        ++unlabeled;
+      }
+    }
+  }
+  if (unlabeled == 1 && target != nullptr) {
+    target->label_last_unlabeled_storage(hash);
   }
 }
 
 void memory_clear_torrent(rust::Str info_hash) {
   std::string hash(info_hash.data(), info_hash.size());
   std::lock_guard<std::mutex> lock(g_dio_mutex);
-  if (g_memory_disk_io) {
-    g_memory_disk_io->clear_torrent(hash);
+  for (auto* instance : g_memory_disk_ios) {
+    instance->clear_torrent(hash);
   }
 }
 
@@ -478,28 +558,27 @@ MemoryStorageStats memory_storage_stats() {
   stats.total_read_bytes = 0;
   stats.total_write_bytes = 0;
   std::lock_guard<std::mutex> lock(g_dio_mutex);
-  if (!g_memory_disk_io) return stats;
 
-  stats.total_read_bytes = static_cast<uint64_t>(g_memory_disk_io->m_total_read.load());
-  stats.total_write_bytes = static_cast<uint64_t>(g_memory_disk_io->m_total_write.load());
-
-  auto storages = g_memory_disk_io->get_all_storages();
-  for (auto& st : storages) {
-    if (!st) continue;
-    MemoryStorageTorrentStats torrent_stats;
-    torrent_stats.info_hash = rust::String(st->info_hash);
-    {
-      std::lock_guard<std::mutex> slock(st->mutex);
-      torrent_stats.pieces = static_cast<uint64_t>(st->pieces.size());
-      uint64_t bytes = 0;
-      for (auto const& [piece, data] : st->pieces) {
-        bytes += static_cast<uint64_t>(data.size());
+  for (auto* instance : g_memory_disk_ios) {
+    stats.total_read_bytes += static_cast<uint64_t>(instance->m_total_read.load());
+    stats.total_write_bytes += static_cast<uint64_t>(instance->m_total_write.load());
+    for (auto& st : instance->get_all_storages()) {
+      if (!st) continue;
+      MemoryStorageTorrentStats torrent_stats;
+      torrent_stats.info_hash = rust::String(st->info_hash);
+      {
+        std::lock_guard<std::mutex> slock(st->mutex);
+        torrent_stats.pieces = static_cast<uint64_t>(st->pieces.size());
+        uint64_t bytes = 0;
+        for (auto const& [piece, data] : st->pieces) {
+          bytes += static_cast<uint64_t>(data.size());
+        }
+        torrent_stats.bytes = bytes;
       }
-      torrent_stats.bytes = bytes;
+      stats.total_bytes += torrent_stats.bytes;
+      stats.total_pieces += torrent_stats.pieces;
+      stats.torrents.push_back(std::move(torrent_stats));
     }
-    stats.total_bytes += torrent_stats.bytes;
-    stats.total_pieces += torrent_stats.pieces;
-    stats.torrents.push_back(std::move(torrent_stats));
   }
 
   return stats;
