@@ -734,19 +734,11 @@ async fn serve_prepared_stream(
     } else {
         LifecycleMode::Manual
     };
-    let lifecycle = notify_stream_start(
-        engine_fs,
-        info_hash,
-        idx,
-        stream_id,
-        start,
-        priority,
-        playback_intent,
-        flags,
-        lifecycle_mode,
-    )
-    .await;
 
+    // Open (and seek) the reader BEFORE notifying stream start: if the
+    // file cannot be opened, no lifecycle start/end pair should fire and
+    // no multifile activation/cleanup should be scheduled for a stream
+    // that never existed.
     let Some(mut file) = engine
         .get_file_with_intent(idx, start, priority, playback_intent)
         .await
@@ -755,7 +747,7 @@ async fn serve_prepared_stream(
             stream_id,
             info_hash = %info_hash,
             file_idx = idx,
-            "stream_video get_file returned none after stream start"
+            "stream_video get_file returned none"
         );
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -784,6 +776,19 @@ async fn serve_prepared_stream(
         tracing::warn!(stream_id, info_hash = %info_hash, file_idx = idx, error = %e, "stream_video seek error");
         return (StatusCode::INTERNAL_SERVER_ERROR, "Seek failed").into_response();
     }
+
+    let lifecycle = notify_stream_start(
+        engine_fs,
+        info_hash,
+        idx,
+        stream_id,
+        start,
+        priority,
+        playback_intent,
+        flags,
+        lifecycle_mode,
+    )
+    .await;
 
     let res_headers =
         build_stream_headers(&name, requested_content_length, start, end, size, flags);
@@ -1421,6 +1426,70 @@ mod tests {
                 "no engine may be created for malformed hash {malformed}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn failed_stream_open_does_not_fire_stream_start() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = crate::state::AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            crate::routes::system::ServerSettings::default(),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+        let (torrent_bytes, hash) = zero_length_torrent();
+        state
+            .engine
+            .add_torrent(enginefs::backend::TorrentSource::Bytes(torrent_bytes), None)
+            .await
+            .expect("add torrent");
+        let engine = state
+            .engine
+            .get_engine(&hash)
+            .await
+            .expect("engine present after add");
+
+        // File index 99 does not exist: opening the reader fails. Stream
+        // start must not fire for a stream that never opened.
+        let target = PreparedStreamTarget {
+            _metadata_resolution: MetadataResolutionGuard::acquire(&engine).await,
+            engine: Arc::clone(&engine),
+            idx: 99,
+            size: 4,
+            name: "payload.bin".to_owned(),
+            start: 0,
+            end: 3,
+            is_partial: false,
+            requested_content_length: 4,
+        };
+        let response = serve_prepared_stream(
+            &state.engine,
+            target,
+            &hash,
+            4242,
+            &HeaderMap::new(),
+            &PlaybackQuery::default(),
+            "memoryOnly",
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let snapshot = state.engine.diagnostics_snapshot().await;
+        assert_eq!(
+            snapshot.streams.engine_active_streams, 0,
+            "failed open must not register an active stream"
+        );
+        assert!(
+            snapshot
+                .streams
+                .active_file_streams
+                .iter()
+                .all(|stream| stream.count == 0),
+            "no file stream may be registered for the failed open: {:?}",
+            snapshot.streams.active_file_streams
+        );
     }
 
     #[test]
