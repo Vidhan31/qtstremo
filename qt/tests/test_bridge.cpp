@@ -1,9 +1,12 @@
+#include "AddonListModel.h"
 #include "AddonsController.h"
 #include "AuthController.h"
 #include "BoardController.h"
+#include "BoardSectionModel.h"
 #include "BridgeClient.h"
 #include "CalendarController.h"
 #include "ContentSettingsController.h"
+#include "ContentSettingsModel.h"
 #include "DetailsController.h"
 #include "DiscoverController.h"
 #include "LibraryController.h"
@@ -17,6 +20,7 @@
 #include "ThemeHelper.h"
 #include "qt_bridge_cxx/lib.h"
 
+#include <QAbstractItemModelTester>
 #include <QAccessibilityHints>
 #include <QBuffer>
 #include <QColor>
@@ -45,6 +49,7 @@
 #include <exception>
 #include <limits>
 #include <memory>
+#include <thread>
 
 Q_IMPORT_QML_PLUGIN(StremioPlugin)
 
@@ -1651,6 +1656,319 @@ private slots:
                  QStringLiteral("b"));
         QCOMPARE(model.data(model.index(1), stremio::qt::MediaCardListModel::TitleRole).toString(),
                  QStringLiteral("B"));
+    }
+
+    void mediaCardListModelSurvivesSnapshotSequencesUnderModelTester() {
+        stremio::qt::MediaCardListModel model;
+        QAbstractItemModelTester tester(&model);
+
+        const auto makeCard = [](const QString& mediaId, const QString& title) {
+            stremio::qt::MediaCardEntry card;
+            card.mediaId = mediaId;
+            card.title = title;
+            return card;
+        };
+        const auto a = makeCard(QStringLiteral("a"), QStringLiteral("A"));
+        const auto b = makeCard(QStringLiteral("b"), QStringLiteral("B"));
+        const auto c = makeCard(QStringLiteral("c"), QStringLiteral("C"));
+        const auto cUpdated = makeCard(QStringLiteral("c"), QStringLiteral("C updated"));
+        const auto d = makeCard(QStringLiteral("d"), QStringLiteral("D"));
+
+        model.setCards({a, b, c});
+        const QPersistentModelIndex bIndex(model.index(1));
+        QVERIFY(bIndex.isValid());
+
+        const QVector<QVector<stremio::qt::MediaCardEntry>> sequences = {
+            {b, c, a},           // rotate: moves, B lands at row 0
+            {c},                 // shrink
+            {cUpdated, c, d, a}, // duplicate id with changed fields + grow
+            {},                  // clear via snapshot
+            {makeCard(QStringLiteral("x"), QStringLiteral("X")), makeCard(QStringLiteral("y"), QStringLiteral("Y"))},
+            {makeCard(QStringLiteral("x"), QStringLiteral("X")),
+             makeCard(QStringLiteral("y"), QStringLiteral("Y"))}, // identical re-set
+            {makeCard(QStringLiteral("y"), QStringLiteral("Y")),
+             makeCard(QStringLiteral("x"), QStringLiteral("X"))}, // swap
+        };
+        for (const auto& snapshot : sequences) {
+            model.setCards(snapshot);
+            QCOMPARE(model.count(), snapshot.size());
+            for (int row = 0; row < snapshot.size(); ++row) {
+                QCOMPARE(model.data(model.index(row), stremio::qt::MediaCardListModel::MediaIdRole).toString(),
+                         snapshot.at(row).mediaId);
+                QCOMPARE(model.data(model.index(row), stremio::qt::MediaCardListModel::TitleRole).toString(),
+                         snapshot.at(row).title);
+            }
+            if (snapshot.size() == 3 && snapshot.first().mediaId == QStringLiteral("b")) {
+                QVERIFY(bIndex.isValid());
+                QCOMPARE(bIndex.row(), 0);
+            }
+        }
+    }
+
+    void contentSettingsModelHandlesDuplicateKeysAndSequencesUnderModelTester() {
+        stremio::qt::ContentSettingsModel model;
+        QAbstractItemModelTester tester(&model);
+
+        const auto makeItem = [](const QString& key, const QString& title) {
+            stremio::qt::ContentSettingsItemEntry item;
+            item.key = key;
+            item.group = QStringLiteral("Board");
+            item.effectiveTitle = title;
+            item.defaultTitle = title;
+            item.transportUrl = QStringLiteral("https://addon.example/manifest.json");
+            return item;
+        };
+        const auto alpha = makeItem(QStringLiteral("k-alpha"), QStringLiteral("Alpha"));
+        const auto alphaDuplicate = makeItem(QStringLiteral("k-alpha"), QStringLiteral("Alpha Duplicate"));
+        const auto beta = makeItem(QStringLiteral("k-beta"), QStringLiteral("Beta"));
+        const auto gamma = makeItem(QStringLiteral("k-gamma"), QStringLiteral("Gamma"));
+
+        model.setGroupItems({alpha, beta, gamma});
+        QCOMPARE(model.count(), 3);
+
+        model.setGroupItems({gamma, beta, alpha});
+        QCOMPARE(model.data(model.index(0), stremio::qt::ContentSettingsModel::KeyRole).toString(),
+                 QStringLiteral("k-gamma"));
+
+        // Regression: a repeated key used to walk the final comparison loop
+        // past the end of the visible vector. First occurrence wins.
+        model.setGroupItems({alpha, alphaDuplicate, beta});
+        QCOMPARE(model.count(), 2);
+        QCOMPARE(model.data(model.index(0), stremio::qt::ContentSettingsModel::KeyRole).toString(),
+                 QStringLiteral("k-alpha"));
+        QCOMPARE(model.data(model.index(0), stremio::qt::ContentSettingsModel::EffectiveTitleRole).toString(),
+                 QStringLiteral("Alpha"));
+
+        model.setGroupItems({});
+        QCOMPARE(model.count(), 0);
+
+        model.setGroupItems({alpha, beta, gamma});
+        model.setSearchQuery(QStringLiteral("alp"));
+        QCOMPARE(model.count(), 1);
+        model.setSearchQuery(QString());
+        QCOMPARE(model.count(), 3);
+    }
+
+    void addonListModelSurvivesSnapshotSequencesUnderModelTester() {
+        stremio::qt::AddonListModel model;
+        QAbstractItemModelTester tester(&model);
+
+        const auto makeAddon = [](const QString& id) {
+            stremio::qt::AddonItemEntry item;
+            item.id = id;
+            item.name = id;
+            item.transportUrl = QStringLiteral("https://%1.example/manifest.json").arg(id);
+            return item;
+        };
+        const auto a = makeAddon(QStringLiteral("a"));
+        const auto b = makeAddon(QStringLiteral("b"));
+        const auto c = makeAddon(QStringLiteral("c"));
+        const auto d = makeAddon(QStringLiteral("d"));
+
+        const QVector<QVector<stremio::qt::AddonItemEntry>> sequences = {
+            {a, b}, {b, a}, {a}, {a, c, d}, {}, {b},
+        };
+        for (const auto& snapshot : sequences) {
+            model.setItems(snapshot);
+            QCOMPARE(model.count(), snapshot.size());
+            for (int row = 0; row < snapshot.size(); ++row) {
+                QCOMPARE(model.data(model.index(row), stremio::qt::AddonListModel::AddonIdRole).toString(),
+                         snapshot.at(row).id);
+            }
+        }
+    }
+
+    void boardSectionModelSurvivesSnapshotSequencesUnderModelTester() {
+        stremio::qt::BoardSectionModel model;
+        QAbstractItemModelTester tester(&model);
+
+        const auto makeSection = [](const QString& title) {
+            stremio::qt::BoardSectionEntry section;
+            section.title = title;
+            section.rType = QStringLiteral("movie");
+            stremio::qt::MediaCardEntry card;
+            card.mediaId = title;
+            card.title = title;
+            section.items.append(card);
+            return section;
+        };
+        const auto s1 = makeSection(QStringLiteral("S1"));
+        const auto s2 = makeSection(QStringLiteral("S2"));
+        const auto s3 = makeSection(QStringLiteral("S3"));
+        const auto s4 = makeSection(QStringLiteral("S4"));
+        const auto s5 = makeSection(QStringLiteral("S5"));
+
+        const QVector<QVector<stremio::qt::BoardSectionEntry>> sequences = {
+            {s1, s2}, {s2, s1}, {s1}, {}, {s3, s4, s5}, {s5, s4, s3, s2, s1},
+        };
+        for (const auto& snapshot : sequences) {
+            model.setSections(snapshot);
+            QCOMPARE(model.count(), snapshot.size());
+            for (int row = 0; row < snapshot.size(); ++row) {
+                QCOMPARE(model.data(model.index(row), stremio::qt::BoardSectionModel::TitleRole).toString(),
+                         snapshot.at(row).title);
+            }
+        }
+    }
+
+    void bridgeCallbackConvertsBoardPayloadFieldByField() {
+        stremio::qt::BridgeClient bridge;
+        stremio::qt::BoardController board(&bridge);
+        const std::size_t token = bridge.callbackTokenForTest();
+        QVERIFY(token != 0);
+
+        // Sentinel-distinct values per field: any field swap in the
+        // Rust->C++ conversion (title<->description, r_type<->media_type,
+        // catalog_index<->new_videos, ...) fails a specific assertion.
+        stremio::bridge::MediaCardData continueCard;
+        continueCard.id = rust::String("tt01");
+        continueCard.media_type = rust::String("movie");
+        continueCard.video_id = rust::String("tt01:v1");
+        continueCard.title = rust::String("Continue Title");
+        continueCard.poster_url = rust::String("https://example.com/cont.jpg");
+        continueCard.description = rust::String("desc-cont");
+        continueCard.show_checkmark = true;
+        continueCard.show_progress = true;
+        continueCard.progress_value = 0.5F;
+        continueCard.new_videos = 3;
+        continueCard.can_play = true;
+
+        stremio::bridge::MediaCardData sectionCard;
+        sectionCard.id = rust::String("tt02");
+        sectionCard.media_type = rust::String("series");
+        sectionCard.video_id = rust::String("tt02:v2");
+        sectionCard.title = rust::String("Section Title");
+        sectionCard.poster_url = rust::String("https://example.com/sec.jpg");
+        sectionCard.description = rust::String("desc-sec");
+        sectionCard.show_checkmark = false;
+        sectionCard.show_progress = true;
+        sectionCard.progress_value = 0.25F;
+        sectionCard.new_videos = 0;
+        sectionCard.can_play = false;
+
+        stremio::bridge::BoardSectionData section;
+        section.title = rust::String("Popular");
+        section.r_type = rust::String("series");
+        section.catalog_id = rust::String("top");
+        section.addon_base = rust::String("https://addon.example");
+        section.catalog_index = 7;
+        section.loading = false;
+        section.error_message = rust::String("");
+        section.items.push_back(sectionCard);
+        section.is_continue_watching = false;
+        section.poster_shape = rust::String("poster");
+
+        stremio::bridge::BoardSyncData data;
+        data.first_sync_complete = true;
+        data.show_server_warning = true;
+        data.continue_watching.push_back(continueCard);
+        data.sections.push_back(section);
+
+        stremio::bridge::on_board_synced(token, data);
+        QCoreApplication::processEvents();
+
+        QVERIFY(board.showServerWarning());
+        auto* continueWatching = board.continueWatchingModel();
+        QCOMPARE(continueWatching->count(), 1);
+        const QModelIndex contIndex = continueWatching->index(0);
+        QCOMPARE(continueWatching->data(contIndex, stremio::qt::MediaCardListModel::MediaIdRole).toString(),
+                 QStringLiteral("tt01"));
+        QCOMPARE(continueWatching->data(contIndex, stremio::qt::MediaCardListModel::MediaTypeRole).toString(),
+                 QStringLiteral("movie"));
+        QCOMPARE(continueWatching->data(contIndex, stremio::qt::MediaCardListModel::VideoIdRole).toString(),
+                 QStringLiteral("tt01:v1"));
+        QCOMPARE(continueWatching->data(contIndex, stremio::qt::MediaCardListModel::TitleRole).toString(),
+                 QStringLiteral("Continue Title"));
+        QCOMPARE(continueWatching->data(contIndex, stremio::qt::MediaCardListModel::PosterUrlRole).toString(),
+                 QStringLiteral("https://example.com/cont.jpg"));
+        QCOMPARE(continueWatching->data(contIndex, stremio::qt::MediaCardListModel::DescriptionRole).toString(),
+                 QStringLiteral("desc-cont"));
+        QVERIFY(continueWatching->data(contIndex, stremio::qt::MediaCardListModel::ShowCheckmarkRole).toBool());
+        QVERIFY(continueWatching->data(contIndex, stremio::qt::MediaCardListModel::ShowProgressRole).toBool());
+        QCOMPARE(continueWatching->data(contIndex, stremio::qt::MediaCardListModel::ProgressValueRole).toDouble(), 0.5);
+        QCOMPARE(continueWatching->data(contIndex, stremio::qt::MediaCardListModel::NewVideosRole).toInt(), 3);
+        QVERIFY(continueWatching->data(contIndex, stremio::qt::MediaCardListModel::CanPlayRole).toBool());
+
+        auto* sections = board.sectionsModel();
+        QCOMPARE(sections->count(), 1);
+        const QModelIndex sectionIndex = sections->index(0);
+        QCOMPARE(sections->data(sectionIndex, stremio::qt::BoardSectionModel::TitleRole).toString(),
+                 QStringLiteral("Popular"));
+        QCOMPARE(sections->data(sectionIndex, stremio::qt::BoardSectionModel::MediaTypeRole).toString(),
+                 QStringLiteral("series"));
+        QCOMPARE(sections->data(sectionIndex, stremio::qt::BoardSectionModel::CatalogIdRole).toString(),
+                 QStringLiteral("top"));
+        QCOMPARE(sections->data(sectionIndex, stremio::qt::BoardSectionModel::CatalogIndexRole).toInt(), 7);
+        QVERIFY(!sections->data(sectionIndex, stremio::qt::BoardSectionModel::LoadingRole).toBool());
+
+        auto* sectionCards = qobject_cast<stremio::qt::MediaCardListModel*>(
+            sections->data(sectionIndex, stremio::qt::BoardSectionModel::CardsModelRole).value<QObject*>());
+        QVERIFY(sectionCards != nullptr);
+        QCOMPARE(sectionCards->count(), 1);
+        const QModelIndex cardIndex = sectionCards->index(0);
+        QCOMPARE(sectionCards->data(cardIndex, stremio::qt::MediaCardListModel::TitleRole).toString(),
+                 QStringLiteral("Section Title"));
+        QCOMPARE(sectionCards->data(cardIndex, stremio::qt::MediaCardListModel::MediaTypeRole).toString(),
+                 QStringLiteral("series"));
+        QCOMPARE(sectionCards->data(cardIndex, stremio::qt::MediaCardListModel::DescriptionRole).toString(),
+                 QStringLiteral("desc-sec"));
+        QCOMPARE(sectionCards->data(cardIndex, stremio::qt::MediaCardListModel::NewVideosRole).toInt(), 0);
+    }
+
+    void bridgeCallbackWithBogusTokenIsDroppedAndValidTokenDelivers() {
+        stremio::qt::BridgeClient bridge;
+        const std::size_t token = bridge.callbackTokenForTest();
+        QSignalSpy errorSpy(&bridge, &stremio::qt::BridgeClient::globalErrorChanged);
+
+        // The valid token drives loading to a known state first, so the
+        // bogus-token loading call below has an observable effect if the
+        // gate ever let it through.
+        stremio::bridge::on_ui_loading(token, false);
+        QCoreApplication::processEvents();
+        QVERIFY(!bridge.loading());
+
+        stremio::bridge::on_error_message(0, rust::String("zero-token"), true);
+        stremio::bridge::on_error_message(token + 1'000'000, rust::String("bogus"), true);
+        stremio::bridge::on_ui_loading(token + 1'000'000, true);
+        QCoreApplication::processEvents();
+        QVERIFY(bridge.globalError().isEmpty());
+        QVERIFY(!bridge.loading());
+        QCOMPARE(errorSpy.count(), 0);
+
+        stremio::bridge::on_error_message(token, rust::String("real error"), true);
+        QCoreApplication::processEvents();
+        QCOMPARE(bridge.globalError(), QStringLiteral("real error"));
+        QCOMPARE(errorSpy.count(), 1);
+    }
+
+    void bridgeCallbackFromWorkerThreadDeliversOnce() {
+        stremio::qt::BridgeClient bridge;
+        const std::size_t token = bridge.callbackTokenForTest();
+        QSignalSpy errorSpy(&bridge, &stremio::qt::BridgeClient::globalErrorChanged);
+
+        std::thread worker([token]() { stremio::bridge::on_error_message(token, rust::String("from worker"), false); });
+        worker.join();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(bridge.globalError(), QStringLiteral("from worker"));
+        QCOMPARE(errorSpy.count(), 1);
+    }
+
+    void bridgeCallbackAfterClientDestroyedIsDropped() {
+        std::size_t token = 0;
+        {
+            QScopedPointer<stremio::qt::BridgeClient> bridge(new stremio::qt::BridgeClient);
+            token = bridge->callbackTokenForTest();
+            QVERIFY(token != 0);
+            stremio::bridge::on_error_message(token, rust::String("queued then destroyed"), true);
+            bridge.reset();
+        }
+        // The queued invocation must be dropped with the dead receiver:
+        // reaching this line without a crash is the assertion.
+        QCoreApplication::processEvents();
+
+        stremio::qt::BridgeClient fresh;
+        QVERIFY(fresh.globalError().isEmpty());
     }
 
     void managesProfilesAndDataExportControllerState() {

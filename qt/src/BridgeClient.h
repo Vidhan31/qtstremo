@@ -9,6 +9,7 @@
 #include <QVector>
 #include <QtQml/qqmlregistration.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -82,6 +83,11 @@ public:
     // live Rust session, so dispatch-success paths can be exercised
     // deterministically in unit tests.
     void setForcedDispatchResultForTest(bool result);
+    // Test seam: the live callback receiver token, so tests can call the
+    // Rust->C++ `on_*` callbacks directly (with real, bogus, and dead
+    // tokens) instead of bypassing the conversion layer by emitting
+    // BridgeClient signals.
+    std::size_t callbackTokenForTest() const;
     bool copyTextToClipboard(const QString& text) const;
 
     void replayProfilesState() const;
