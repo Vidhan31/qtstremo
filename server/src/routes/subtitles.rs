@@ -241,6 +241,72 @@ pub(crate) async fn proxy_subtitles_ext(
     proxy_subtitles_response(&state.http_client, &ext, query).await
 }
 
+/// Whether a subtitle `from` URL points at a non-public host. Subtitle
+/// sources are internet URLs, so loopback/private/link-local targets are
+/// never legitimate here and would let a web page drive fetches (and read
+/// responses) against the viewer's own network. Literal IPs and the
+/// `localhost` name are checked; DNS names that merely *resolve* to
+/// private addresses are not (that needs resolve-and-pin at connect time).
+fn is_non_public_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+        }
+        Some(url::Host::Domain(domain)) => {
+            domain.eq_ignore_ascii_case("localhost")
+                || domain.to_ascii_lowercase().ends_with(".localhost")
+        }
+        None => true,
+    }
+}
+
+/// Validate extension and `from` URL before any network activity.
+/// Returns the normalized extension and parsed URL, or the error response.
+#[expect(
+    clippy::result_large_err,
+    reason = "Err carries the ready-to-send response; boxing would obscure the call sites"
+)]
+fn validate_subtitle_proxy_request(
+    ext: &str,
+    from: Option<String>,
+) -> Result<(String, url::Url), Response> {
+    let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+    if !matches!(ext.as_str(), "vtt" | "srt") {
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            format!("Unsupported subtitle extension: {ext}"),
+        )
+            .into_response());
+    }
+    let Some(from_url) = from else {
+        return Err((StatusCode::BAD_REQUEST, "Missing 'from' parameter").into_response());
+    };
+    let Ok(url) = url::Url::parse(&from_url) else {
+        return Err((StatusCode::BAD_REQUEST, "Invalid 'from' URL").into_response());
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err((StatusCode::BAD_REQUEST, "Invalid 'from' URL").into_response());
+    }
+    if is_non_public_host(&url) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Subtitle URL must point to a public host",
+        )
+            .into_response());
+    }
+    Ok((ext, url))
+}
+
 async fn proxy_subtitles_response(
     client: &reqwest::Client,
     ext: &str,
@@ -248,11 +314,17 @@ async fn proxy_subtitles_response(
 ) -> Response {
     const MAX_SUB_SIZE: usize = 5 * 1024 * 1024;
 
-    let Some(from_url) = query.from else {
-        return (StatusCode::BAD_REQUEST, "Missing 'from' parameter").into_response();
+    let (ext, url) = match validate_subtitle_proxy_request(ext, query.from) {
+        Ok(validated) => validated,
+        Err(response) => return response,
     };
 
-    let resp = match client.get(&from_url).send().await {
+    let resp = match client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
             return (
@@ -262,6 +334,13 @@ async fn proxy_subtitles_response(
                 .into_response();
         }
     };
+    if !resp.status().is_success() {
+        return (
+            StatusCode::BAD_GATEWAY,
+            format!("Upstream subtitles returned {}", resp.status()),
+        )
+            .into_response();
+    }
 
     let mut stream = resp.bytes_stream();
     let mut bytes = Vec::new();
@@ -288,7 +367,6 @@ async fn proxy_subtitles_response(
     let content = enginefs::subtitles::decode_subtitle_bytes(&bytes);
 
     let offset = query.offset.unwrap_or(0);
-    let ext = ext.trim_start_matches('.').to_ascii_lowercase();
     match ext.as_str() {
         "vtt" => {
             let vtt_content = enginefs::subtitles::convert_to_vtt(&content);
@@ -345,6 +423,7 @@ fn apply_subtitle_offset(content: &str, offset_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn test_parse_video_url_valid() {
@@ -359,5 +438,195 @@ mod tests {
     #[test]
     fn test_parse_video_url_invalid() {
         assert_eq!(parse_video_url("http://localhost:11470/not_a_hash/0"), None);
+    }
+
+    #[test]
+    fn subtitle_offset_shifts_clamps_and_preserves_separator() {
+        assert_eq!(
+            apply_subtitle_offset("00:00:01,000 --> 00:00:04,000\nText", -2000),
+            "00:00:00,000 --> 00:00:02,000\nText",
+            "negative shift clamps at zero and keeps the SRT comma"
+        );
+        assert_eq!(
+            apply_subtitle_offset("23:59:59.999 --> 23:59:59.999\nText", 2000),
+            "24:00:01.999 --> 24:00:01.999\nText",
+            "shift rolls over the hour and keeps the VTT dot separator"
+        );
+        assert_eq!(
+            apply_subtitle_offset("00:00:01,000 --> 00:00:04,000", 0),
+            "00:00:01,000 --> 00:00:04,000"
+        );
+    }
+
+    /// One-shot upstream serving `response` to the first request; returns
+    /// its port and a hit counter.
+    async fn serve_once(
+        response: String,
+    ) -> (
+        u16,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind upstream");
+        let port = listener.local_addr().expect("upstream addr").port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let server_hits = Arc::clone(&hits);
+        let handle = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0_u8; 4096];
+                let _ = stream.read(&mut request).await;
+                server_hits.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        (port, hits, handle)
+    }
+
+    fn http_ok(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// Client that resolves the public-looking test host to the loopback
+    /// upstream, so the non-public-host guard exercises the URL as written.
+    fn client_resolving_to(port: u16) -> reqwest::Client {
+        reqwest::Client::builder()
+            .resolve(
+                "example.com",
+                std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            )
+            .build()
+            .expect("client")
+    }
+
+    fn proxy_query(from: &str) -> ProxySubtitlesQuery {
+        ProxySubtitlesQuery {
+            from: Some(from.to_owned()),
+            offset: None,
+        }
+    }
+
+    async fn response_status_and_body(response: Response) -> (StatusCode, String) {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("response body");
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn unsupported_ext_is_rejected_before_any_fetch() {
+        let (port, hits, server) = serve_once(http_ok("should not be fetched")).await;
+        let client = client_resolving_to(port);
+        let url = format!("http://example.com:{port}/subs.srt");
+        let (status, _) = response_status_and_body(
+            proxy_subtitles_response(&client, "exe", proxy_query(&url)).await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "ext validation must happen before fetching"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn non_public_from_host_is_blocked_without_fetch() {
+        let (port, hits, server) = serve_once(http_ok("secret local body")).await;
+        let client = client_resolving_to(port);
+        for blocked in [
+            format!("http://127.0.0.1:{port}/local.vtt"),
+            format!("http://localhost:{port}/local.vtt"),
+            "http://169.254.169.254/latest/meta-data".to_owned(),
+            "http://[::1]/local.vtt".to_owned(),
+        ] {
+            let (status, _) = response_status_and_body(
+                proxy_subtitles_response(&client, "vtt", proxy_query(&blocked)).await,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{blocked} must be blocked");
+        }
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "blocked hosts must never be fetched"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn upstream_error_status_is_not_served_as_subtitles() {
+        let (port, hits, server) = serve_once(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 22\r\nConnection: close\r\n\r\n<html>not found</html>"
+                .to_owned(),
+        )
+        .await;
+        let client = client_resolving_to(port);
+        let (status, body) = response_status_and_body(
+            proxy_subtitles_response(
+                &client,
+                "vtt",
+                proxy_query(&format!("http://example.com:{port}/missing.srt")),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(
+            !body.contains("<html>"),
+            "upstream error body must not pass through as subtitles: {body}"
+        );
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        server.await.expect("upstream task");
+    }
+
+    #[tokio::test]
+    async fn public_subtitle_url_is_fetched_and_converted() {
+        let (port, _hits, server) =
+            serve_once(http_ok("1\n00:00:01,000 --> 00:00:04,000\nHello cue")).await;
+        let client = client_resolving_to(port);
+        let (status, body) = response_status_and_body(
+            proxy_subtitles_response(
+                &client,
+                "vtt",
+                proxy_query(&format!("http://example.com:{port}/subs.srt")),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.contains("00:00:01.000 --> 00:00:04.000"),
+            "vtt timestamps: {body}"
+        );
+        assert!(body.contains("Hello cue"), "cue text preserved: {body}");
+        server.await.expect("upstream task");
+    }
+
+    #[tokio::test]
+    async fn oversized_subtitle_body_is_rejected() {
+        let big = "a".repeat(5 * 1024 * 1024 + 1);
+        let (port, _hits, server) = serve_once(http_ok(&big)).await;
+        let client = client_resolving_to(port);
+        let (status, _) = response_status_and_body(
+            proxy_subtitles_response(
+                &client,
+                "vtt",
+                proxy_query(&format!("http://example.com:{port}/huge.srt")),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        server.await.expect("upstream task");
     }
 }

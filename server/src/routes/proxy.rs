@@ -2,8 +2,8 @@ use crate::state::AppState;
 use axum::{
     Router,
     body::Body,
-    extract::{Path, Query, State},
-    http::{HeaderMap, HeaderName, StatusCode, header},
+    extract::{Query, State},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::any,
 };
@@ -89,6 +89,9 @@ impl ProxyTarget {
         }
 
         let mut url = Url::parse(&target_url_str).map_err(|_| "Invalid target URL")?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err("Invalid target URL");
+        }
 
         if is_path_format && let Some(q) = raw_query {
             url.set_query(Some(q));
@@ -103,17 +106,85 @@ impl ProxyTarget {
 }
 
 pub(crate) fn router() -> Router<AppState> {
-    Router::new().route("/{*rest}", any(proxy_handler))
+    // Two shapes exist: path format `/proxy/d=…&h=…/segment/path` (what
+    // upstream's playlist rewriter emits) and query format
+    // `/proxy/?d=…` (what our own rewriter at `rewrite_url` emits). The
+    // wildcard alone does not match the bare `/proxy/` path, which used
+    // to 404 every rewritten playlist URL.
+    // Mounted via `merge` (not `nest`): under `nest` the inner "/" route
+    // matched `/proxy` but not `/proxy/`, and the empty route is rejected.
+    // Explicit absolute patterns cover both root spellings.
+    Router::new()
+        .route("/proxy", any(proxy_root_handler))
+        .route("/proxy/", any(proxy_root_handler))
+        .route("/proxy/{*rest}", any(proxy_handler))
+}
+
+/// Validate a user-supplied custom header before handing it to reqwest /
+/// axum builders, whose `header()` calls panic on invalid names/values
+/// (spaces, controls, CRLF) instead of returning an error.
+fn validated_header(name: &str, value: &str) -> Option<(HeaderName, HeaderValue)> {
+    Some((
+        HeaderName::from_bytes(name.as_bytes()).ok()?,
+        HeaderValue::from_bytes(value.as_bytes()).ok()?,
+    ))
+}
+
+/// Raw (still percent-encoded) remainder after the `/proxy` prefix. The
+/// path-format parser splits the query segment from the appended pathname
+/// at the first literal `/`, which only works while encoded slashes
+/// (`%2F` inside the target URL) stay encoded — axum's `Path<String>`
+/// capture decodes them and destroys that boundary.
+fn rest_from_path(path: &str) -> String {
+    path.strip_prefix("/proxy/")
+        .or_else(|| path.strip_prefix("/proxy"))
+        .unwrap_or(path)
+        .to_owned()
 }
 
 pub(crate) async fn proxy_handler(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
+    uri: axum::http::Uri,
     axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     method: Method,
-) -> impl IntoResponse {
+) -> Response {
+    let rest = rest_from_path(uri.path());
+    proxy_inner(state, rest, raw_query, params, headers, method).await
+}
+
+async fn proxy_root_handler(
+    State(state): State<AppState>,
+    uri: axum::http::Uri,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    method: Method,
+) -> Response {
+    let rest = rest_from_path(uri.path());
+    proxy_inner(state, rest, raw_query, params, headers, method).await
+}
+
+async fn proxy_inner(
+    state: AppState,
+    rest: String,
+    raw_query: Option<String>,
+    params: HashMap<String, String>,
+    headers: HeaderMap,
+    method: Method,
+) -> Response {
+    // The proxy is an opt-in fetch-anything surface (the web client needs
+    // it for addon streams, including loopback ones, when explicitly
+    // enabled). When disabled it must not fetch at all.
+    if !state.settings.read().await.proxy_streams_enabled {
+        return (
+            StatusCode::FORBIDDEN,
+            "stream proxying is disabled (proxyStreamsEnabled)",
+        )
+            .into_response();
+    }
+
     let target = match ProxyTarget::parse(&rest, raw_query.as_deref(), &params) {
         Ok(t) => t,
         Err(err) => return (StatusCode::BAD_REQUEST, err).into_response(),
@@ -130,7 +201,12 @@ pub(crate) async fn proxy_handler(
     }
 
     for (name, value) in &target.custom_headers {
-        req_builder = req_builder.header(name, value);
+        match validated_header(name, value) {
+            Some((header_name, header_value)) => {
+                req_builder = req_builder.header(header_name, header_value);
+            }
+            None => return (StatusCode::BAD_REQUEST, "Invalid custom header").into_response(),
+        }
     }
 
     let upstream_response = match req_builder.send().await {
@@ -173,7 +249,14 @@ async fn proxy_response(
     }
 
     for (name, value) in &target.custom_response_headers {
-        reply_builder = reply_builder.header(name, value);
+        match validated_header(name, value) {
+            Some((header_name, header_value)) => {
+                reply_builder = reply_builder.header(header_name, header_value);
+            }
+            None => {
+                return (StatusCode::BAD_REQUEST, "Invalid custom response header").into_response();
+            }
+        }
     }
 
     reply_builder = reply_builder

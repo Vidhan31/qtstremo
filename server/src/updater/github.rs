@@ -109,6 +109,11 @@ pub(crate) fn make_client() -> Result<reqwest::Client, UpdateError> {
             "stream-server-updater/{}",
             env!("CARGO_PKG_VERSION")
         ))
+        // Bounded connect and total request time: the operation mutex is
+        // held across check/download/install, so an indefinitely hung
+        // connection would wedge every updater action behind it.
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(600))
         .build()
         .map_err(UpdateError::from)
 }

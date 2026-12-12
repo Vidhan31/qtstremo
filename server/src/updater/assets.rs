@@ -140,15 +140,51 @@ pub(crate) async fn download_asset(
         .send()
         .await?
         .error_for_status()?;
-    let mut stream = response.bytes_stream();
-    let mut file = tokio::fs::File::create(dest).await?;
 
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        file.write_all(&chunk).await?;
+    // Enforce the declared release size (when the release provides one):
+    // a lying or compromised origin must not fill the disk before the
+    // checksum check ever runs.
+    if asset.size > 0
+        && let Some(content_length) = response.content_length()
+        && content_length > asset.size
+    {
+        return Err(UpdateError::new(
+            UpdateErrorKind::InvalidRelease,
+            format!(
+                "asset {} declares {} bytes but upstream sent {}",
+                asset.name, asset.size, content_length
+            ),
+        ));
     }
-    file.flush().await?;
-    Ok(())
+
+    let result = async {
+        let mut stream = response.bytes_stream();
+        let mut file = tokio::fs::File::create(dest).await?;
+        let mut written: u64 = 0;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            written = written.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+            if asset.size > 0 && written > asset.size {
+                return Err(UpdateError::new(
+                    UpdateErrorKind::InvalidRelease,
+                    format!(
+                        "asset {} exceeded its declared size of {} bytes",
+                        asset.name, asset.size
+                    ),
+                ));
+            }
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        Ok(())
+    }
+    .await;
+
+    if result.is_err() {
+        // Never leave a partial download behind at the destination.
+        let _ = tokio::fs::remove_file(dest).await;
+    }
+    result
 }
 
 pub(crate) async fn sha256_file(path: &Path) -> Result<String, UpdateError> {
