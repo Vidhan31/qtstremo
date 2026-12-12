@@ -231,15 +231,87 @@ pub struct AppServerConnector {
 }
 
 /// Combined settings and server version snapshot returned by `/settings`.
-#[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+///
+/// Two response shapes exist in the wild and both must parse:
+/// - the flat upstream shape (`{"serverVersion": …, "cacheRoot": …, …}`),
+/// - this server's nested shape (`{"baseUrl": …, "values": {…settings…}}`,
+///   mirroring the `SettingsResponse` format stremio-core expects).
+///
+/// A payload carrying neither shape — an error body, a future schema that
+/// renamed the fields, `{}` — is rejected instead of deserializing through
+/// per-field defaults into an all-zero `SettingsPayload` that a later
+/// `apply_settings` would write back over the server's real configuration.
+#[derive(Debug)]
 pub struct SettingsSnapshot {
     /// Server settings payload.
-    #[serde(flatten)]
     pub settings: SettingsPayload,
     /// Server version string.
-    #[serde(default)]
     pub server_version: String,
+}
+
+impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error as _;
+
+        /// Field names either server shape always carries; their total
+        /// absence means we did not actually receive a settings payload.
+        const SENTINEL_FIELDS: &[&str] = &[
+            "cacheRoot",
+            "cacheSize",
+            "serverVersion",
+            "btMaxConnections",
+            "btProxyPort",
+        ];
+
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| D::Error::custom("settings response is not an object"))?;
+        let settings_value = match object.get("values") {
+            Some(values @ serde_json::Value::Object(_)) => values.clone(),
+            _ => value.clone(),
+        };
+        let has_sentinel = settings_value.as_object().is_some_and(|fields| {
+            SENTINEL_FIELDS
+                .iter()
+                .any(|field| fields.contains_key(*field))
+        });
+        if !has_sentinel {
+            return Err(D::Error::custom(
+                "settings response contains no recognized settings fields; \
+                 refusing to substitute zero-valued defaults",
+            ));
+        }
+        let settings: SettingsPayload =
+            serde_json::from_value(settings_value.clone()).map_err(D::Error::custom)?;
+        let server_version = object
+            .get("serverVersion")
+            .or_else(|| settings_value.get("serverVersion"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        Ok(Self {
+            settings,
+            server_version,
+        })
+    }
+}
+
+/// Fail on non-2xx responses for both transports, keeping a bounded snippet
+/// of the error body. Without this, in-process dispatch (and settings
+/// writes) deserialized error bodies as if they were successful payloads.
+fn ensure_success_status(status: u16, body: &[u8]) -> Result<()> {
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    let snippet_end = body.len().min(512);
+    anyhow::bail!(
+        "HTTP {status}: {}",
+        String::from_utf8_lossy(&body[..snippet_end])
+    );
 }
 
 impl AppServerConnector {
@@ -310,10 +382,12 @@ impl AppServerConnector {
             .await
             .map_err(|e| anyhow::anyhow!("Router dispatch failed: {e}"))?;
 
+        let status = response.status().as_u16();
         let body_data = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to read response body: {e}"))?;
 
+        ensure_success_status(status, &body_data)?;
         let result: OUT = serde_json::from_slice(&body_data)?;
         Ok(result)
     }
@@ -339,11 +413,13 @@ impl AppServerConnector {
         let resp = builder
             .send()
             .await
-            .context("Failed to send HTTP request")?
-            .error_for_status()
-            .context("HTTP request failed with error status")?;
+            .context("Failed to send HTTP request")?;
 
-        let val: OUT = resp.json().await.context("Failed to parse JSON response")?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.context("Failed to read response body")?;
+        ensure_success_status(status, &bytes)?;
+
+        let val: OUT = serde_json::from_slice(&bytes).context("Failed to parse JSON response")?;
         Ok(val)
     }
 }
@@ -439,23 +515,147 @@ impl ServerConnector for AppServerConnector {
                 .await
                 .map_err(|e| anyhow::anyhow!("Router dispatch failed: {e}"))?;
 
+            let status = response.status().as_u16();
             let body_data = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .map_err(|e| anyhow::anyhow!("Failed to read response body: {e}"))?;
 
+            ensure_success_status(status, &body_data)?;
             Ok(body_data.to_vec())
         }
         #[cfg(not(feature = "in-process"))]
         {
             let url = format!("{}/diagnostics/export", self.server_url);
-            let resp = self
-                .http_client
-                .get(&url)
-                .send()
-                .await?
-                .error_for_status()?;
+            let resp = self.http_client.get(&url).send().await?;
+            let status = resp.status().as_u16();
             let bytes = resp.bytes().await?;
+            ensure_success_status(status, &bytes)?;
             Ok(bytes.to_vec())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn success_statuses_pass_and_error_statuses_keep_a_bounded_body_snippet() {
+        assert!(ensure_success_status(200, b"{}").is_ok());
+        assert!(ensure_success_status(204, b"").is_ok());
+        assert!(ensure_success_status(299, b"").is_ok());
+
+        let error = ensure_success_status(404, b"{\"error\":\"no such settings\"}")
+            .expect_err("404 must be an error");
+        let message = format!("{error}");
+        assert!(message.contains("404"), "status in message: {message}");
+        assert!(
+            message.contains("no such settings"),
+            "body snippet in message: {message}"
+        );
+
+        let huge_body = vec![b'x'; 4096];
+        let error = ensure_success_status(500, &huge_body).expect_err("500 must be an error");
+        assert!(
+            format!("{error}").len() < 600,
+            "error snippet must stay bounded"
+        );
+        assert!(
+            ensure_success_status(302, b"").is_err(),
+            "redirects are not success"
+        );
+    }
+
+    #[cfg(not(feature = "in-process"))]
+    fn serve_once(status_line: &str, body: &str) -> u16 {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let port = listener.local_addr().expect("local addr").port();
+        let response = format!(
+            "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                let mut buffer = [0_u8; 8192];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        port
+    }
+
+    #[cfg(not(feature = "in-process"))]
+    #[tokio::test]
+    async fn apply_settings_surfaces_http_500_instead_of_reporting_success() {
+        let port = serve_once("500 Internal Server Error", "{\"error\":\"disk on fire\"}");
+        let connector = AppServerConnector::new(format!("http://127.0.0.1:{port}"));
+        let settings: SettingsPayload = serde_json::from_str("{}").expect("empty settings payload");
+        let error = connector
+            .apply_settings(settings)
+            .await
+            .expect_err("500 on POST /settings must not report success");
+        let message = format!("{error:#}");
+        assert!(message.contains("500"), "status in message: {message}");
+        assert!(
+            message.contains("disk on fire"),
+            "server error body in message: {message}"
+        );
+    }
+
+    #[cfg(not(feature = "in-process"))]
+    #[tokio::test]
+    async fn apply_settings_succeeds_on_http_200() {
+        let port = serve_once("200 OK", "{\"success\":true}");
+        let connector = AppServerConnector::new(format!("http://127.0.0.1:{port}"));
+        let settings: SettingsPayload = serde_json::from_str("{}").expect("empty settings payload");
+        connector
+            .apply_settings(settings)
+            .await
+            .expect("200 on POST /settings applies");
+    }
+
+    #[test]
+    fn settings_snapshot_parses_flat_upstream_shape() {
+        let snapshot: SettingsSnapshot = serde_json::from_str(
+            r#"{"serverVersion":"1.0.0","cacheRoot":"/data/cache","cacheSize":1073741824,"btMaxConnections":42}"#,
+        )
+        .expect("flat settings parse");
+        assert_eq!(snapshot.server_version, "1.0.0");
+        assert_eq!(snapshot.settings.cache_root, "/data/cache");
+        assert_eq!(snapshot.settings.cache_size, 1_073_741_824.0);
+        assert_eq!(snapshot.settings.bt_max_connections, 42);
+    }
+
+    #[test]
+    fn settings_snapshot_parses_nested_server_shape() {
+        // The exact envelope this server's GET /settings produces.
+        let snapshot: SettingsSnapshot = serde_json::from_str(
+            r#"{"baseUrl":"http://127.0.0.1:11470","options":[],"values":{"serverVersion":"1.2.3","cacheRoot":"/library/cache","cacheSize":2147483648.0,"btMaxConnections":800}}"#,
+        )
+        .expect("nested settings parse");
+        assert_eq!(snapshot.server_version, "1.2.3");
+        assert_eq!(snapshot.settings.cache_root, "/library/cache");
+        assert_eq!(snapshot.settings.cache_size, 2_147_483_648.0);
+        assert_eq!(snapshot.settings.bt_max_connections, 800);
+    }
+
+    #[test]
+    fn settings_snapshot_rejects_payloads_without_recognized_fields() {
+        for payload in [
+            "{}",
+            r#"{"error":"boom"}"#,
+            r#"{"baseUrl":"http://127.0.0.1:11470","options":[],"values":{}}"#,
+            r#"{"success":false}"#,
+        ] {
+            let result: Result<SettingsSnapshot, _> = serde_json::from_str(payload);
+            assert!(
+                result.is_err(),
+                "payload without settings fields must not deserialize to zeroes: {payload}"
+            );
         }
     }
 }

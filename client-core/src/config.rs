@@ -181,6 +181,11 @@ pub struct RgbaColor {
 #[must_use]
 pub fn parse_rgba_hex(hex: &str) -> Option<RgbaColor> {
     let hex = hex.trim_start_matches('#');
+    // Slicing by byte offsets below panics on multibyte characters whose
+    // bytes straddle a channel boundary; hex digits are ASCII-only anyway.
+    if !hex.is_ascii() {
+        return None;
+    }
     if hex.len() == 6 {
         let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
         let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
@@ -200,6 +205,41 @@ pub fn parse_rgba_hex(hex: &str) -> Option<RgbaColor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_rgba_hex_accepts_six_and_eight_digit_forms() {
+        assert_eq!(
+            parse_rgba_hex("#FF8000"),
+            Some(RgbaColor {
+                r: 255,
+                g: 128,
+                b: 0,
+                a: 255
+            })
+        );
+        assert_eq!(
+            parse_rgba_hex("00ff8040"),
+            Some(RgbaColor {
+                r: 0,
+                g: 255,
+                b: 128,
+                a: 64
+            })
+        );
+        assert_eq!(parse_rgba_hex("#FFF"), None);
+        assert_eq!(parse_rgba_hex("#GGGGGG"), None);
+        assert_eq!(parse_rgba_hex(""), None);
+    }
+
+    #[test]
+    fn parse_rgba_hex_rejects_multibyte_input_without_panicking() {
+        // 6-byte strings whose characters straddle the 2-byte channel
+        // boundaries used for slicing (e.g. U+20AC is three bytes).
+        assert_eq!(parse_rgba_hex("€abc"), None);
+        assert_eq!(parse_rgba_hex("#€abc"), None);
+        assert_eq!(parse_rgba_hex("ééé"), None);
+        assert_eq!(parse_rgba_hex("ab€a"), None);
+    }
 
     #[test]
     fn legacy_config_with_removed_settings_deserializes_and_migrates() {

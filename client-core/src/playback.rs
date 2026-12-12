@@ -59,8 +59,12 @@ struct RegisteredSelection {
     stream_name: String,
 }
 
-fn stream_selection_id(resource_index: usize, stream_index: usize) -> String {
-    format!("stream:{resource_index}:{stream_index}")
+/// Selection IDs are scoped to the owning meta id: stable across rebuilds of
+/// the same title (so the event loop can skip unchanged stream models), but
+/// never resolvable after navigation to a different title reuses the same
+/// resource/stream indices.
+fn stream_selection_id(meta_scope: &str, resource_index: usize, stream_index: usize) -> String {
+    format!("stream:{meta_scope}:{resource_index}:{stream_index}")
 }
 
 /// Keeps full core stream selections out of the frontend presentation model.
@@ -107,6 +111,12 @@ impl PlaybackSelections {
                     .find(|resource| resource.request.path.eq_no_extra(&selected.meta_path))
             })
             .map(|resource| resource.request.clone());
+        // Scope for selection IDs: the selected meta id when known (the
+        // normal details flow), else empty and each resource falls back to
+        // its own request id below.
+        let meta_scope = meta_request
+            .as_ref()
+            .map_or_else(String::new, |request| request.path.id.clone());
         let mut next_entries = HashMap::new();
         let mut views = Vec::new();
         let mut rank_inputs = Vec::new();
@@ -167,7 +177,11 @@ impl PlaybackSelections {
                 meta.preview.trailer_streams.first().cloned()
             })
             .map(|stream| {
-                let id = "trailer".to_owned();
+                let id = if meta_scope.is_empty() {
+                    "trailer".to_owned()
+                } else {
+                    format!("trailer:{meta_scope}")
+                };
                 next_entries.insert(
                     id.clone(),
                     RegisteredSelection {
@@ -194,7 +208,12 @@ impl PlaybackSelections {
             for (stream_index, stream) in streams.iter().enumerate() {
                 // Stable IDs let the event loop skip replacing an unchanged
                 // stream model in the frontend when an unrelated core field updates.
-                let id = stream_selection_id(resource_index, stream_index);
+                let scope = if meta_scope.is_empty() {
+                    resource.request.path.id.clone()
+                } else {
+                    meta_scope.clone()
+                };
+                let id = stream_selection_id(&scope, resource_index, stream_index);
                 let name = stream.name.clone().unwrap_or_else(|| "Stream".to_owned());
                 let description = stream.description.clone().unwrap_or_default();
                 let subtitles_path = ResourcePath {
@@ -332,6 +351,12 @@ impl PlaybackSelections {
             }
         }
         views.sort_by_key(|view| ranking.get(&view.id).map_or(usize::MAX, |rank| rank.0));
+
+        // Only ranked streams (plus the trailer) may resolve. Filtered-out
+        // streams stay out of `views`, and must stay out of the resolve map
+        // too, or a stale/copied UI id could still play a hidden stream.
+        next_entries
+            .retain(|id, _| ranking.contains_key(id) || trailer_id.as_deref() == Some(id.as_str()));
 
         match self.entries.write() {
             Ok(mut entries) => *entries = next_entries,
@@ -589,9 +614,109 @@ mod tests {
     }
 
     #[test]
-    fn stream_selection_ids_are_stable_and_resource_scoped() {
-        assert_eq!(stream_selection_id(2, 7), "stream:2:7");
-        assert_ne!(stream_selection_id(1, 0), stream_selection_id(0, 1));
+    fn stream_selection_ids_are_stable_and_meta_scoped() {
+        assert_eq!(stream_selection_id("tt1", 2, 7), "stream:tt1:2:7");
+        assert_ne!(
+            stream_selection_id("tt1", 0, 0),
+            stream_selection_id("tt2", 0, 0),
+            "same indices under a different title must not collide"
+        );
+        assert_ne!(
+            stream_selection_id("tt1", 1, 0),
+            stream_selection_id("tt1", 0, 1)
+        );
+    }
+
+    fn stream_resource_with_id(
+        transport_url: &str,
+        content_id: &str,
+        stream_names: &[&str],
+    ) -> ResourceLoadable<Vec<Stream>> {
+        let streams = stream_names
+            .iter()
+            .map(|name| {
+                serde_json::from_value(serde_json::json!({
+                    "name": name,
+                    "url": "https://example.com/stream",
+                }))
+                .expect("stream fixture")
+            })
+            .collect();
+        ResourceLoadable {
+            request: ResourceRequest {
+                base: url::Url::parse(transport_url).expect("valid url"),
+                path: ResourcePath {
+                    resource: "stream".to_owned(),
+                    r#type: "movie".to_owned(),
+                    id: content_id.to_owned(),
+                    extra: vec![],
+                },
+            },
+            content: Some(Loadable::Ready(streams)),
+        }
+    }
+
+    #[test]
+    fn selection_from_previous_title_does_not_resolve_after_rebuild() {
+        let (mut details_a, addons) = two_addon_details();
+        let bucket = streams_bucket(
+            &[(false, 0, None), (false, 1, None)],
+            &[&addons[0], &addons[1]],
+        );
+        let selections = PlaybackSelections::default();
+        let views_a = selections.rebuild(&details_a, &addons, &bucket);
+        let stale_id = views_a
+            .iter()
+            .find(|view| view.name == "a-stream")
+            .expect("a-stream view")
+            .id
+            .clone();
+        assert!(
+            selections.resolve(&stale_id).is_some(),
+            "current title's selection resolves"
+        );
+
+        // Navigate to a different title: same addon layout and indices, new id.
+        details_a.streams = vec![stream_resource_with_id(
+            "https://addon-a.example/manifest.json",
+            "tt2",
+            &["other-title-stream"],
+        )];
+        let views_b = selections.rebuild(&details_a, &addons, &bucket);
+        assert_eq!(views_b.len(), 1);
+        assert!(
+            selections.resolve(&stale_id).is_none(),
+            "stale id from the previous title must not resolve to the new title's stream"
+        );
+        assert!(selections.resolve(&views_b[0].id).is_some());
+    }
+
+    #[test]
+    fn filtered_out_stream_does_not_resolve_when_filtered_streams_hidden() {
+        let (_unused, addons) = two_addon_details();
+        let details = MetaDetails {
+            streams: vec![stream_resource_with_id(
+                "https://addon-a.example/manifest.json",
+                "tt1",
+                &["Good Stream", "FREE BITCOIN - CLICK HERE"],
+            )],
+            ..Default::default()
+        };
+        let bucket = streams_bucket(&[(false, 0, None)], &[&addons[0]]);
+        let selections = PlaybackSelections::default();
+        selections.set_show_filtered(false);
+
+        let views = selections.rebuild(&details, &addons, &bucket);
+        assert_eq!(views.len(), 1, "suspicious stream hidden from views");
+        assert_eq!(views[0].name, "Good Stream");
+        assert!(
+            selections.resolve(&views[0].id).is_some(),
+            "visible stream still resolves"
+        );
+        assert!(
+            selections.resolve("stream:tt1:0:1").is_none(),
+            "filtered-out stream must not resolve through a stale UI id"
+        );
     }
 
     #[test]

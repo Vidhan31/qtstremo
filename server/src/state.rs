@@ -1,8 +1,9 @@
 use crate::routes::system::ServerSettings;
 use enginefs::EngineFS;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::RwLock;
 
 use crate::local_addon::LocalIndex;
@@ -54,6 +55,28 @@ impl std::fmt::Debug for AppState {
                 &self.download_engine_disk_backed,
             )
             .finish_non_exhaustive()
+    }
+}
+
+static SETTINGS_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Write `contents` to `path` atomically: fully write a unique sibling temp
+/// file, then rename it over the destination. Readers (including a racing
+/// second writer) only ever observe a complete previous or next file, never
+/// a truncated/interleaved one.
+async fn write_settings_atomic(path: &Path, contents: &str) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let sequence = SETTINGS_WRITE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp_path = path.with_extension(format!("json.tmp-{}-{sequence}", std::process::id()));
+    tokio::fs::write(&temp_path, contents).await?;
+    match tokio::fs::rename(&temp_path, path).await {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            Err(err.into())
+        }
     }
 }
 
@@ -199,13 +222,9 @@ impl AppState {
     pub async fn save_settings(&self) -> anyhow::Result<()> {
         let settings = self.settings.read().await;
         let json = serde_json::to_string_pretty(&*settings)?;
+        drop(settings);
 
-        // Ensure parent directory exists
-        if let Some(parent) = self.settings_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        tokio::fs::write(&self.settings_path, json).await?;
+        write_settings_atomic(&self.settings_path, &json).await?;
         tracing::info!("Settings saved to {:?}", self.settings_path);
         Ok(())
     }
@@ -331,19 +350,140 @@ impl enginefs::TrackerStorage for TrackerStorageBridge {
             };
             drop(guard);
 
-            // Ensure parent directory exists
-            if let Some(parent) = settings_path.parent()
-                && let Err(e) = tokio::fs::create_dir_all(parent).await
-            {
-                tracing::error!("Failed to create settings directory: {}", e);
-                return;
-            }
-
-            if let Err(e) = tokio::fs::write(&settings_path, json).await {
-                tracing::error!("Failed to save settings after tracker update: {}", e);
-            } else {
-                tracing::debug!("Saved cached trackers to settings");
+            // Same atomic write as `save_settings`: this callback races the
+            // settings route as a second writer of the same file, and a torn
+            // write would make the next load silently fall back to defaults.
+            match write_settings_atomic(&settings_path, &json).await {
+                Ok(()) => tracing::debug!("Saved cached trackers to settings"),
+                Err(e) => {
+                    tracing::error!("Failed to save settings after tracker update: {}", e);
+                }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+    #[tokio::test]
+    async fn atomic_write_produces_complete_file_without_temp_leftovers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("nested/settings.json");
+
+        write_settings_atomic(&path, "{\"version\":1}")
+            .await
+            .expect("atomic write");
+        assert_eq!(
+            tokio::fs::read_to_string(&path).await.expect("read back"),
+            "{\"version\":1}"
+        );
+
+        let mut entries = Vec::new();
+        let mut read_dir = tokio::fs::read_dir(dir.path().join("nested"))
+            .await
+            .expect("read dir");
+        while let Some(entry) = read_dir.next_entry().await.expect("dir entry") {
+            entries.push(entry.file_name().to_string_lossy().into_owned());
+        }
+        entries.sort();
+        assert_eq!(entries, ["settings.json"], "no temp files left behind");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_atomic_writers_never_tear_the_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let payload_a = format!("{{\"a\":\"{}\"}}", "a".repeat(200_000));
+        let payload_b = format!("{{\"b\":\"{}\"}}", "b".repeat(200_000));
+        write_settings_atomic(&path, &payload_a)
+            .await
+            .expect("seed write");
+
+        let done = Arc::new(AtomicBool::new(false));
+        let reader_path = path.clone();
+        let reader_done = Arc::clone(&done);
+        let first_payload = payload_a.clone();
+        let second_payload = payload_b.clone();
+        let reader = tokio::spawn(async move {
+            while !reader_done.load(AtomicOrdering::Relaxed) {
+                if let Ok(content) = tokio::fs::read_to_string(&reader_path).await {
+                    assert!(
+                        content == first_payload || content == second_payload,
+                        "reader observed a torn settings file ({} bytes)",
+                        content.len()
+                    );
+                }
+            }
+        });
+
+        let mut writers = Vec::new();
+        for payload in [payload_a.clone(), payload_b.clone()] {
+            let writer_path = path.clone();
+            writers.push(tokio::spawn(async move {
+                for _ in 0..25 {
+                    write_settings_atomic(&writer_path, &payload)
+                        .await
+                        .expect("concurrent write");
+                }
+            }));
+        }
+        for writer in writers {
+            writer.await.expect("writer task");
+        }
+        done.store(true, AtomicOrdering::Relaxed);
+        reader.await.expect("reader task");
+
+        let final_content = tokio::fs::read_to_string(&path).await.expect("final read");
+        assert!(
+            final_content == payload_a || final_content == payload_b,
+            "final file is one complete payload"
+        );
+    }
+
+    #[test]
+    fn load_settings_corrupt_file_falls_back_to_defaults() {
+        // Characterization: unparsable settings.json is ignored wholesale
+        // and the runtime defaults win. (A pin, not an endorsement: a torn
+        // write used to be able to trigger this silently — atomic writes
+        // above are what prevent reaching this path in practice.)
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("settings.json"), "{not json").expect("seed corrupt");
+
+        let defaults = ServerSettings {
+            cache_root: "/defaults/cache".to_owned(),
+            ..ServerSettings::default()
+        };
+        let loaded = AppState::load_settings(dir.path(), &defaults);
+        assert_eq!(loaded.cache_root, defaults.cache_root);
+        assert_eq!(loaded.bt_max_connections, defaults.bt_max_connections);
+    }
+
+    #[test]
+    fn load_settings_reads_valid_file_and_repairs_empty_cache_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stored = ServerSettings {
+            cache_root: String::new(),
+            bt_max_connections: 50,
+            ..ServerSettings::default()
+        };
+        std::fs::write(
+            dir.path().join("settings.json"),
+            serde_json::to_string_pretty(&stored).expect("serialize"),
+        )
+        .expect("seed valid");
+
+        let defaults = ServerSettings {
+            cache_root: "/defaults/cache".to_owned(),
+            ..ServerSettings::default()
+        };
+        let loaded = AppState::load_settings(dir.path(), &defaults);
+        assert_eq!(loaded.bt_max_connections, 50, "stored value wins");
+        assert_eq!(
+            loaded.cache_root, defaults.cache_root,
+            "empty cache root is repaired from defaults"
+        );
     }
 }

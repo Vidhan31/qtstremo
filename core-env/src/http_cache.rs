@@ -81,17 +81,30 @@ impl CacheRequest {
             headers: parts.headers.clone(),
         })
     }
+
+    /// Test-only constructor: `classify` rejects loopback URLs, so fetch
+    /// integration tests against a local scripted server build requests
+    /// directly.
+    #[cfg(test)]
+    pub(crate) fn for_test(cache_key: &str, resource_kind: ResourceKind, url: String) -> Self {
+        Self {
+            cache_key: cache_key.to_owned(),
+            resource_kind,
+            url,
+            headers: HeaderMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct HttpCacheEntry {
-    resource_kind: String,
-    status: i64,
-    body: Vec<u8>,
-    etag: Option<String>,
-    last_modified: Option<String>,
-    stored_at: i64,
-    validated_at: i64,
+    pub(crate) resource_kind: String,
+    pub(crate) status: i64,
+    pub(crate) body: Vec<u8>,
+    pub(crate) etag: Option<String>,
+    pub(crate) last_modified: Option<String>,
+    pub(crate) stored_at: i64,
+    pub(crate) validated_at: i64,
 }
 
 impl HttpCacheEntry {

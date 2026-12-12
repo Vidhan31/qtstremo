@@ -978,3 +978,93 @@ pub fn version() -> String {
 pub fn parse_magnet(uri: &str) -> Result<AddTorrentParams, cxx::Exception> {
     ffi::parse_magnet_uri(uri)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RFC 4648 base32 without padding (magnet `btmh`/`btih` form).
+    fn base32_encode(data: &[u8]) -> String {
+        const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        let mut encoded = String::new();
+        for chunk in data.chunks(5) {
+            let mut buffer = [0_u8; 5];
+            buffer[..chunk.len()].copy_from_slice(chunk);
+            let value = u64::from_be_bytes([
+                0, 0, 0, buffer[0], buffer[1], buffer[2], buffer[3], buffer[4],
+            ]);
+            let chars = match chunk.len() {
+                1 => 2,
+                2 => 4,
+                3 => 5,
+                4 => 7,
+                _ => 8,
+            };
+            for i in 0..chars {
+                let shift = 35 - 5 * i;
+                let index = usize::try_from((value >> shift) & 0x1F).unwrap_or_default();
+                encoded.push(char::from(ALPHABET[index]));
+            }
+        }
+        encoded
+    }
+
+    #[test]
+    fn parse_magnet_populates_v1_info_hash_name_and_trackers() {
+        let params = parse_magnet(
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\
+             &dn=Some%20Name&tr=udp%3A%2F%2Ftracker.example%3A1337%2Fannounce",
+        )
+        .expect("parse v1 magnet");
+        assert_eq!(params.info_hash, "0123456789abcdef0123456789abcdef01234567");
+        assert_eq!(params.info_hash_v2, "");
+        assert_eq!(params.name, "Some Name");
+        assert_eq!(params.trackers, ["udp://tracker.example:1337/announce"]);
+    }
+
+    #[test]
+    fn parse_magnet_populates_v1_info_hash_from_base32() {
+        // Bytes 0x00..=0x13 encoded as base32 magnet hash.
+        let raw: Vec<u8> = (0_u8..=0x13).collect();
+        let encoded = base32_encode(&raw);
+        assert_eq!(encoded.len(), 32);
+        let params = parse_magnet(&format!("magnet:?xt=urn:btih:{encoded}"))
+            .expect("parse base32 v1 magnet");
+        assert_eq!(params.info_hash, "000102030405060708090a0b0c0d0e0f10111213");
+    }
+
+    #[test]
+    fn parse_magnet_populates_v2_info_hash_from_btmh() {
+        // libtorrent's btmh form is hex: "1220" multihash prefix + 64 hex
+        // chars (same vector shape as libtorrent's own test_magnet.cpp).
+        let params = parse_magnet(
+            "magnet:?xt=urn:btmh:1220abababababababababababababababababababababababababababababababab",
+        )
+        .expect("parse v2 magnet");
+        assert_eq!(
+            params.info_hash_v2,
+            "abababababababababababababababababababababababababababababababab"
+        );
+        assert_eq!(params.info_hash, "");
+    }
+
+    #[test]
+    fn parse_magnet_populates_both_hashes_for_hybrid_magnet() {
+        let params = parse_magnet(
+            "magnet:?xt=urn:btmh:1220cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\
+             &xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        )
+        .expect("parse hybrid magnet");
+        assert_eq!(params.info_hash, "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd");
+        assert_eq!(
+            params.info_hash_v2,
+            "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        );
+    }
+
+    #[test]
+    fn parse_magnet_rejects_garbage() {
+        assert!(parse_magnet("magnet:?dn=no-hash").is_err());
+        assert!(parse_magnet("https://example.com/not-a-magnet").is_err());
+    }
+}

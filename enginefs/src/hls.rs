@@ -395,6 +395,10 @@ impl HlsEngine {
 
     /// Splits `duration` (in seconds) into `(start, segment_duration)` pairs.
     pub fn get_segments(duration: f64) -> Vec<(f64, f64)> {
+        // Absurd durations (corrupt probe metadata) must not turn into an
+        // unbounded allocation: cap the segment count at roughly eleven
+        // days of media, far beyond any real recording.
+        const MAX_SEGMENTS: u32 = 250_000;
         // Longer segments (4.0s) reduce overhead and improve stability
         // Matched HLS V2 implementation
         let segment_duration = 4.0;
@@ -406,7 +410,7 @@ impl HlsEngine {
                 reason = "Media duration segment count fits in u32"
             )]
             let n = (duration / segment_duration).ceil() as u32;
-            n
+            n.min(MAX_SEGMENTS)
         } else {
             0
         };
@@ -462,13 +466,21 @@ impl HlsEngine {
             .filter(|s| s.codec_type == "audio")
             .collect();
 
+        // Exactly one audio alternative may carry DEFAULT=YES: the first
+        // stream the probe flagged default, or the first stream when none
+        // is flagged.
+        let default_audio_index = audio_streams
+            .iter()
+            .position(|stream| stream.is_default)
+            .unwrap_or(0);
+
         for (i, audio) in audio_streams.iter().enumerate() {
             let lang = audio.lang.as_deref().unwrap_or("und");
             let name = audio
                 .lang
                 .clone()
                 .unwrap_or_else(|| format!("Audio {}", i + 1));
-            let is_default = i == 0 || audio.is_default;
+            let is_default = i == default_audio_index;
 
             // Use global stream index (audio.index) in URL for robustness
             alternatives.push(m3u8_rs::AlternativeMedia {
@@ -1051,6 +1063,99 @@ mod tests {
         assert_eq!(
             parsed.variants[0].uri,
             "http://127.0.0.1:11470/hlsv2/abc123/0/stream-0.m3u8?mediaURL=test"
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "Test fixture builder mirrors the VideoStream fields it sets"
+    )]
+    fn audio_stream(index: usize, lang: &str, is_default: bool) -> VideoStream {
+        VideoStream {
+            index,
+            codec_type: "audio".to_string(),
+            codec_name: "aac".to_string(),
+            width: None,
+            height: None,
+            channels: Some(2),
+            bitrate: Some(128_000),
+            fps: None,
+            lang: Some(lang.to_string()),
+            is_default,
+            profile: None,
+            pix_fmt: None,
+        }
+    }
+
+    #[test]
+    fn master_playlist_marks_exactly_one_audio_as_default() {
+        use m3u8_rs::AlternativeMediaType;
+
+        let audio_defaults = |probe: &ProbeResult| {
+            let m3u8 = HlsEngine::get_master_playlist(
+                probe,
+                "abc123",
+                0,
+                "http://127.0.0.1:11470",
+                "",
+                &[],
+            );
+            let parsed =
+                m3u8_rs::parse_master_playlist_res(m3u8.as_bytes()).expect("playlist parses");
+            parsed
+                .alternatives
+                .iter()
+                .filter(|alt| alt.media_type == AlternativeMediaType::Audio)
+                .map(|alt| (alt.name.clone(), alt.default))
+                .collect::<Vec<_>>()
+        };
+
+        // Second stream flagged default: it must be the only DEFAULT, not
+        // both (the old first-or-flagged rule emitted two).
+        let flagged_second = ProbeResult {
+            duration: 120.0,
+            container: "matroska".to_string(),
+            streams: vec![
+                video_stream(Some("High"), Some("yuv420p")),
+                audio_stream(1, "eng", false),
+                audio_stream(2, "fra", true),
+            ],
+        };
+        assert_eq!(
+            audio_defaults(&flagged_second),
+            [("eng".to_owned(), false), ("fra".to_owned(), true)]
+        );
+
+        // Nothing flagged: the first audio stream is the sole default.
+        let unflagged = ProbeResult {
+            duration: 120.0,
+            container: "matroska".to_string(),
+            streams: vec![
+                video_stream(Some("High"), Some("yuv420p")),
+                audio_stream(1, "eng", false),
+                audio_stream(2, "fra", false),
+            ],
+        };
+        assert_eq!(
+            audio_defaults(&unflagged),
+            [("eng".to_owned(), true), ("fra".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn get_segments_is_bounded_and_exact_for_normal_durations() {
+        assert_eq!(HlsEngine::get_segments(f64::NAN), Vec::<(f64, f64)>::new());
+        assert_eq!(
+            HlsEngine::get_segments(f64::INFINITY),
+            Vec::<(f64, f64)>::new()
+        );
+        assert_eq!(HlsEngine::get_segments(-30.0), Vec::<(f64, f64)>::new());
+        assert_eq!(HlsEngine::get_segments(8.0), [(0.0, 4.0), (4.0, 4.0)]);
+        assert_eq!(HlsEngine::get_segments(10.0).last(), Some(&(8.0, 2.0)));
+        assert_eq!(
+            HlsEngine::get_segments(1.0e12).len(),
+            250_000,
+            "absurd probe durations are capped instead of allocating unboundedly"
         );
     }
 

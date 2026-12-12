@@ -25,7 +25,13 @@ struct CreateResponse {
 
 #[derive(Deserialize)]
 struct StreamParams {
-    key: String,
+    /// Session key from a prior `/create` (or a `torrent:<hash>/<path>` key).
+    #[serde(default)]
+    key: Option<String>,
+    /// Direct local archive path (used by the local addon, which never goes
+    /// through `/create`). Resolved to a session on demand below.
+    #[serde(default)]
+    archive: Option<String>,
     file: Option<String>,
 }
 
@@ -341,21 +347,68 @@ async fn create_session_internal(
     Json(CreateResponse { key }).into_response()
 }
 
+/// Resolve a direct local archive path to a session key, reusing the session
+/// for that path when one exists (the local addon streams the same archive
+/// repeatedly). Mirrors the local-path branch of `resolve_path` used by
+/// `/create`; the path must exist as a file.
+///
+/// Policy note: serving archives by direct path intentionally mirrors
+/// `/create`'s existing local-path support, so anything that can reach this
+/// server can ask it to open archive files on disk. Whether direct-path
+/// streaming should be restricted (e.g. to the local addon's scanned roots,
+/// or to session-created archives only) is an open decision — pin it with a
+/// policy test here when decided, rather than tightening ad hoc.
+fn get_or_create_archive_session(state: &AppState, path: PathBuf) -> Result<String, StatusCode> {
+    if !path.is_file() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    // Collect the key first: `get_mut` while iterating would try to lock a
+    // shard the iterator already holds, deadlocking the handler.
+    let existing_key = {
+        state
+            .archive_cache
+            .iter()
+            .find(|entry| entry.value().path == path)
+            .map(|entry| entry.key().clone())
+    };
+    if let Some(key) = existing_key {
+        if let Some(mut session) = state.archive_cache.get_mut(&key) {
+            session.last_accessed = std::time::Instant::now();
+        }
+        return Ok(key);
+    }
+    let key = Uuid::new_v4().to_string();
+    let now = std::time::Instant::now();
+    state.archive_cache.insert(
+        key.clone(),
+        ArchiveSession {
+            path,
+            selected_file: None,
+            created: now,
+            last_accessed: now,
+            is_temp: false,
+        },
+    );
+    Ok(key)
+}
+
 async fn stream_content_query(
     State(state): State<AppState>,
     headers: header::HeaderMap,
     Query(params): Query<StreamParams>,
 ) -> Result<Response, StatusCode> {
+    let key = match (&params.key, &params.archive) {
+        (Some(key), _) => key.clone(),
+        (None, Some(archive)) => get_or_create_archive_session(&state, PathBuf::from(archive))?,
+        (None, None) => return Err(StatusCode::BAD_REQUEST),
+    };
     let file = if let Some(file) = params.file {
         file
     } else {
-        let session = state
-            .archive_cache
-            .get(&params.key)
-            .ok_or(StatusCode::NOT_FOUND)?;
+        let session = state.archive_cache.get(&key).ok_or(StatusCode::NOT_FOUND)?;
         session.selected_file.clone().ok_or(StatusCode::NOT_FOUND)?
     };
-    stream_file(&state, &params.key, &file, &headers).await
+    stream_file(&state, &key, &file, &headers).await
 }
 
 async fn stream_content_path(

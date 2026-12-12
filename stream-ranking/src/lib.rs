@@ -774,4 +774,223 @@ mod tests {
         assert!(formatted.contains("💾 1.24 GB"));
         assert_eq!(formatted.lines().count(), 2);
     }
+
+    /// Bare input with no explicit size/seeders/debrid and a neutral name:
+    /// isolates exactly one scoring factor per test below.
+    fn bare(index: usize, name: &str) -> RankInput {
+        RankInput {
+            id: index.to_string(),
+            name: name.to_owned(),
+            description: String::new(),
+            addon: "Fixture".to_owned(),
+            original_index: index,
+            size_bytes: None,
+            seeders: None,
+            debrid: None,
+        }
+    }
+
+    fn smart_score(input: RankInput) -> i32 {
+        rank_streams([input], RankingMode::Smart, true)[0].score
+    }
+
+    fn ranked_ids(inputs: Vec<RankInput>, mode: RankingMode) -> Vec<String> {
+        rank_streams(inputs, mode, false)
+            .iter()
+            .map(|stream| stream.input.id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn quality_mode_orders_by_height_descending_with_unknown_last() {
+        let ids = ranked_ids(
+            vec![
+                bare(2, "720p WEB-DL"),
+                bare(0, "2160p BluRay"),
+                bare(3, "Some Stream"),
+                bare(1, "1080p WEB-DL"),
+            ],
+            RankingMode::Quality,
+        );
+        assert_eq!(ids, ["0", "1", "2", "3"]);
+    }
+
+    #[test]
+    fn smallest_mode_uses_explicit_then_description_then_name_size() {
+        let mut explicit = bare(0, "💾 9 GB");
+        explicit.id = "explicit".to_owned();
+        explicit.size_bytes = Some(10);
+        let mut from_description = bare(1, "Release");
+        from_description.id = "description".to_owned();
+        from_description.description = "💾 2 GB".to_owned();
+        let mut from_name = bare(2, "💾 1 GB");
+        from_name.id = "name".to_owned();
+        let mut unknown = bare(3, "Mystery");
+        unknown.id = "unknown".to_owned();
+
+        let ids = ranked_ids(
+            vec![unknown, from_description, from_name, explicit],
+            RankingMode::Smallest,
+        );
+        assert_eq!(ids, ["explicit", "name", "description", "unknown"]);
+    }
+
+    #[test]
+    fn seeders_mode_unknown_ties_with_zero_by_original_index() {
+        // Characterization: Seeders mode treats unknown as 0 (Smart mode
+        // treats unknown as neutral and known-0 as -18; pinned separately
+        // in smart_seeder_tiers_are_exact).
+        let mut unknown = bare(2, "Mystery");
+        unknown.id = "unknown".to_owned();
+        let mut zero = bare(3, "Dead Stream");
+        zero.id = "zero".to_owned();
+        zero.seeders = Some(0);
+        let mut explicit = bare(1, "Popular");
+        explicit.id = "explicit".to_owned();
+        explicit.seeders = Some(5);
+        let mut from_text = bare(0, "Trusted");
+        from_text.id = "text".to_owned();
+        from_text.description = "👤 100".to_owned();
+
+        let ids = ranked_ids(
+            vec![zero, unknown, explicit, from_text],
+            RankingMode::Seeders,
+        );
+        assert_eq!(ids, ["text", "explicit", "unknown", "zero"]);
+    }
+
+    #[test]
+    fn smart_quality_tiers_are_exact() {
+        for (name, expected) in [
+            ("4320p", 50),
+            ("2160p", 50),
+            ("1440p", 42),
+            ("1080p", 34),
+            ("720p", 22),
+            ("576p", 10),
+            ("480p", 10),
+            ("360p", 2),
+        ] {
+            assert_eq!(smart_score(bare(0, name)), expected, "{name} tier");
+        }
+    }
+
+    #[test]
+    fn smart_seeder_tiers_are_exact() {
+        for (seeders, expected) in [
+            (500_u32, 18),
+            (499_u32, 14),
+            (100_u32, 14),
+            (99_u32, 9),
+            (25_u32, 9),
+            (24_u32, 4),
+            (5_u32, 4),
+            (4_u32, 0),
+            (1_u32, 0),
+            (0_u32, -18),
+        ] {
+            let mut stream = bare(0, "Plain Release");
+            stream.seeders = Some(seeders);
+            assert_eq!(smart_score(stream), expected, "{seeders} seeders tier");
+        }
+        assert_eq!(
+            smart_score(bare(0, "Plain Release")),
+            0,
+            "unknown seeders are neutral, unlike known zero"
+        );
+    }
+
+    #[test]
+    fn smart_size_boundaries_are_exact() {
+        // 0.15 GiB, 8 GiB and 80 GiB edges from the scoring table, probed
+        // with the exact byte counts straddling each edge.
+        for (size_bytes, expected) in [
+            (161_061_273_u64, -10),    // just under 0.15 GiB
+            (161_061_274_u64, 6),      // just over 0.15 GiB
+            (8_589_934_592_u64, 6),    // exactly 8 GiB
+            (8_589_934_593_u64, 0),    // just over 8 GiB
+            (85_899_345_919_u64, 0),   // just under 80 GiB
+            (85_899_345_920_u64, -12), // exactly 80 GiB
+        ] {
+            let mut stream = bare(0, "Plain Release");
+            stream.size_bytes = Some(size_bytes);
+            assert_eq!(smart_score(stream), expected, "{size_bytes} bytes");
+        }
+    }
+
+    #[test]
+    fn cached_720p_outranks_uncached_2160p_in_smart_mode() {
+        // Cached (+32) outweighs the 720p->2160p quality gap (+28).
+        let mut cached = bare(1, "720p");
+        cached.id = "cached".to_owned();
+        cached.debrid = Some(DebridAvailability::Cached);
+        let mut plain = bare(0, "2160p");
+        plain.id = "plain".to_owned();
+
+        let ids = ranked_ids(vec![plain, cached], RankingMode::Smart);
+        assert_eq!(ids, ["cached", "plain"]);
+    }
+
+    #[test]
+    fn uncached_debrid_scores_like_unknown() {
+        let mut uncached = bare(0, "1080p");
+        uncached.debrid = Some(DebridAvailability::Uncached);
+        let mut unknown = bare(0, "1080p");
+        unknown.debrid = Some(DebridAvailability::Unknown);
+        assert_eq!(smart_score(uncached), smart_score(unknown.clone()));
+        assert_eq!(
+            smart_score(unknown),
+            34,
+            "1080p points only, debrid neutral"
+        );
+    }
+
+    #[test]
+    fn explicit_seeders_override_text_in_scoring_and_seeders_mode() {
+        // The same precedence (explicit > description > name) must hold in
+        // the Smart score and in Seeders mode; a drift in either copy of
+        // the resolution chain flips one of these assertions.
+        let mut misleading = bare(0, "Release");
+        misleading.description = "👤 999".to_owned();
+        misleading.seeders = Some(0);
+        let mut honest = bare(1, "Release");
+        honest.seeders = Some(10);
+
+        let ranked = rank_streams(
+            [misleading.clone(), honest.clone()],
+            RankingMode::Smart,
+            false,
+        );
+        let misleading_ranked = ranked
+            .iter()
+            .find(|stream| stream.input.seeders == Some(0))
+            .expect("explicit-zero stream ranked");
+        assert!(
+            misleading_ranked
+                .reasons
+                .iter()
+                .any(|reason| reason.label == "0 seeders" && reason.points == -18),
+            "Smart score must use explicit 0 seeders, not the text 999: {:?}",
+            misleading_ranked.reasons
+        );
+
+        let ids = ranked_ids(vec![misleading, honest], RankingMode::Seeders);
+        // misleading keeps original_index 0, honest 1: seeders 10 beats 0.
+        assert_eq!(ids, ["1", "0"]);
+    }
+
+    #[test]
+    fn description_size_overrides_name_size_in_smallest_mode() {
+        let mut described = bare(0, "💾 9 GB");
+        described.description = "💾 1 GB".to_owned();
+        let mut explicit = bare(1, "Other");
+        explicit.size_bytes = Some(2 * 1_073_741_824);
+
+        let ids = ranked_ids(vec![explicit, described], RankingMode::Smallest);
+        assert_eq!(
+            ids,
+            ["0", "1"],
+            "description size (1 GB) must win over name size (9 GB)"
+        );
+    }
 }

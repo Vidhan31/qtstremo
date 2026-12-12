@@ -1342,6 +1342,208 @@ fn persist_profile_setting(key: &'static str, value: &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::UiSink;
+    use stremio_core::{
+        models::{
+            common::{Loadable, ResourceLoadable},
+            meta_details::MetaDetails,
+        },
+        types::{
+            addon::{ResourcePath, ResourceRequest},
+            content_settings::ContentSettingsBucket,
+            profile::Profile,
+            resource::Stream,
+        },
+    };
+
+    struct RecordingSink(Arc<Mutex<Vec<UiEvent>>>);
+
+    impl UiSink for RecordingSink {
+        fn send(&self, event: UiEvent) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(event);
+        }
+
+        fn quit(&self) {}
+    }
+
+    fn recorded(events: &Arc<Mutex<Vec<UiEvent>>>) -> Vec<UiEvent> {
+        events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn stream_details(content_id: &str) -> MetaDetails {
+        let stream: Stream = serde_json::from_value(serde_json::json!({
+            "name": "Some Stream",
+            "url": "https://example.com/stream",
+        }))
+        .expect("stream fixture");
+        MetaDetails {
+            streams: vec![ResourceLoadable {
+                request: ResourceRequest {
+                    base: url::Url::parse("https://addon.example/manifest.json")
+                        .expect("valid url"),
+                    path: ResourcePath {
+                        resource: "stream".to_owned(),
+                        r#type: "movie".to_owned(),
+                        id: content_id.to_owned(),
+                        extra: vec![],
+                    },
+                },
+                content: Some(Loadable::Ready(vec![stream])),
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn test_controller(
+        content_id: &str,
+    ) -> (
+        StreamActionController,
+        Arc<PlaybackSelections>,
+        Arc<Mutex<Vec<UiEvent>>>,
+    ) {
+        let bucket = ContentSettingsBucket::new(None);
+        let model = crate::app_model::test_model(Profile::default(), bucket.clone());
+        let (runtime, rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 16);
+        // Keep the receiver open for the test's lifetime (event_loop pattern).
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let navigation = NavigationController::new(Tab::Board.index());
+        let ui_state = Arc::new(AppUiState::new());
+        let discover = DiscoverController::new(
+            Arc::clone(&runtime),
+            navigation.clone(),
+            ui.clone(),
+            Arc::clone(&ui_state),
+        );
+        let selections = Arc::new(PlaybackSelections::default());
+        let addon = crate::models::fixture_addon(
+            "https://addon.example/manifest.json",
+            "Addon",
+            serde_json::json!([]),
+        );
+        let views = selections.rebuild(&stream_details(content_id), &[addon], &bucket);
+        assert_eq!(views.len(), 1, "fixture rebuild yields one stream view");
+
+        let controller = StreamActionController {
+            runtime,
+            playback_selections: Arc::clone(&selections),
+            navigation,
+            ui,
+            ui_state,
+            discover,
+            clipboard: Arc::new(Mutex::new(None)),
+            play_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            play_commit_lock: Arc::new(Mutex::new(())),
+        };
+        (controller, selections, events)
+    }
+
+    #[test]
+    fn stale_stream_id_from_previous_title_is_expired_for_play_and_copy() {
+        let (controller, selections, events) = test_controller("ttA");
+        let addon = crate::models::fixture_addon(
+            "https://addon.example/manifest.json",
+            "Addon",
+            serde_json::json!([]),
+        );
+        let bucket = ContentSettingsBucket::new(None);
+        let stale_id = "stream:ttA:0:0".to_owned();
+        assert!(
+            selections.resolve(&stale_id).is_some(),
+            "current title selection resolves before navigation"
+        );
+
+        // Navigate to another title: the same indices now belong to ttB.
+        let views_b = selections.rebuild(&stream_details("ttB"), &[addon], &bucket);
+        assert_eq!(views_b.len(), 1);
+
+        controller.play_stream(&stale_id);
+        let snapshot = recorded(&events);
+        assert_eq!(
+            snapshot.len(),
+            1,
+            "expired play emits only the notice: {snapshot:?}"
+        );
+        assert!(
+            matches!(&snapshot[0], UiEvent::ErrorMessage(message) if message == "That stream is no longer available. Choose it again."),
+            "stale id reports expiry instead of playing the new title's stream: {snapshot:?}"
+        );
+        assert!(!controller.copy_stream_link(&stale_id));
+        assert!(!controller.copy_magnet_link(&stale_id));
+        assert!(
+            selections.resolve(&views_b[0].id).is_some(),
+            "current title selection still resolves"
+        );
+    }
+
+    #[tokio::test]
+    async fn double_play_stream_only_latest_click_opens_the_player() {
+        let (controller, _selections, events) = test_controller("ttA");
+        let current_id = "stream:ttA:0:0";
+
+        // Pre-navigate to the player route so the first spawn's own
+        // OpenPlayer dispatch is a no-op: the navigation revision then
+        // cannot mask the generation guard this test isolates.
+        controller.navigation.dispatch(NavigationIntent::OpenPlayer);
+
+        controller.play_stream(current_id);
+        controller.play_stream(current_id);
+
+        // Let both queued spawns run: the generation guard must retire the
+        // first click, so exactly one PlayerOpening is ever emitted.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let openings = recorded(&events)
+                .iter()
+                .filter(|event| matches!(event, UiEvent::PlayerOpening(_)))
+                .count();
+            if openings >= 1 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "latest click never opened the player: {:?}",
+                recorded(&events)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let openings = recorded(&events)
+            .iter()
+            .filter(|event| matches!(event, UiEvent::PlayerOpening(_)))
+            .count();
+        assert_eq!(openings, 1, "stale first click must not open the player");
+    }
+
+    #[tokio::test]
+    async fn navigation_before_spawn_retires_pending_play() {
+        let (controller, _selections, events) = test_controller("ttA");
+
+        controller.play_stream("stream:ttA:0:0");
+        // Navigate away before the spawned transaction gets to run.
+        controller
+            .navigation
+            .dispatch(NavigationIntent::SelectTab(Tab::Discover));
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let openings = recorded(&events)
+            .iter()
+            .filter(|event| matches!(event, UiEvent::PlayerOpening(_)))
+            .count();
+        assert_eq!(
+            openings, 0,
+            "play transaction must be retired by the navigation revision check"
+        );
+    }
 
     #[test]
     fn recognizes_torrent_extension_case_insensitively() {

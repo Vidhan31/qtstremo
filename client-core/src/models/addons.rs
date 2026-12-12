@@ -186,9 +186,15 @@ impl AddonsController {
     /// `can_manage_addons` permission; the UI mirrors the same flags
     /// via `UiEvent::AddonPermissionsUpdated`.
     fn mutations_allowed(&self) -> bool {
-        self.runtime.model().map_or(true, |model| {
+        Self::mutations_allowed_for(self.runtime.model().ok().as_deref())
+    }
+
+    /// Fail closed: when the model cannot be read (runtime gone), mutations
+    /// are denied rather than permitted for a possibly locked profile.
+    fn mutations_allowed_for(model: Option<&AppModel>) -> bool {
+        model.is_some_and(|model| {
             crate::models::profiles_manager::can_mutate_addons(
-                &crate::models::profiles_manager::project_snapshot(&model),
+                &crate::models::profiles_manager::project_snapshot(model),
             )
         })
     }
@@ -280,7 +286,17 @@ impl AddonsController {
         let rt = Arc::clone(&self.runtime);
         let ui = self.ui.clone();
         tokio::spawn(async move {
-            let model = rt.model().expect("model read failed");
+            let model = match rt.model() {
+                Ok(model) => model,
+                Err(e) => {
+                    tracing::error!("Failed to read model for uninstall: {:?}", e);
+                    ui.emit(UiEvent::Loading(false));
+                    ui.emit(UiEvent::ErrorMessage(
+                        "Failed to uninstall add-on.".to_owned(),
+                    ));
+                    return;
+                }
+            };
             if let Ok(url) = Url::parse(&transport_url)
                 && let Some(descriptor) = model
                     .ctx
@@ -297,6 +313,7 @@ impl AddonsController {
                 });
             } else {
                 ui.emit(UiEvent::Loading(false));
+                ui.emit(UiEvent::ErrorMessage("Add-on not found.".to_owned()));
             }
         });
     }
@@ -535,4 +552,131 @@ pub fn build_sync(
     }
 
     Some((has_next_page, items_out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::UiSink;
+    use std::sync::Mutex;
+    use stremio_core::types::{content_settings::ContentSettingsBucket, profile::Profile};
+
+    struct RecordingSink(Arc<Mutex<Vec<UiEvent>>>);
+
+    impl UiSink for RecordingSink {
+        fn send(&self, event: UiEvent) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(event);
+        }
+
+        fn quit(&self) {}
+    }
+
+    fn locked_profile() -> Profile {
+        Profile {
+            addons_locked: true,
+            ..Profile::default()
+        }
+    }
+
+    fn controller_with_profile(profile: Profile) -> (AddonsController, Arc<Mutex<Vec<UiEvent>>>) {
+        let bucket = ContentSettingsBucket::new(profile.uid());
+        let model = crate::app_model::test_model(profile, bucket);
+        let (runtime, rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 16);
+        // Keep the receiver open: dispatched actions emit events and the
+        // runtime panics on a disconnected channel (event_loop test pattern).
+        std::mem::forget(rx);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let controller = AddonsController::new(
+            Arc::new(runtime),
+            NavigationController::new(0),
+            UiHandle::new(RecordingSink(Arc::clone(&events))),
+            Arc::new(AppUiState::new()),
+        );
+        (controller, events)
+    }
+
+    fn recorded(events: &Arc<Mutex<Vec<UiEvent>>>) -> Vec<UiEvent> {
+        events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    #[test]
+    fn mutations_fail_closed_without_a_model_and_when_locked() {
+        assert!(
+            !AddonsController::mutations_allowed_for(None),
+            "unreadable model must deny mutations (fail closed)"
+        );
+        let locked = crate::app_model::test_model(
+            locked_profile(),
+            ContentSettingsBucket::new(stremio_core::types::profile::Profile::default().uid()),
+        );
+        assert!(!AddonsController::mutations_allowed_for(Some(&locked)));
+        let open = crate::app_model::test_model(
+            Profile::default(),
+            ContentSettingsBucket::new(Profile::default().uid()),
+        );
+        assert!(AddonsController::mutations_allowed_for(Some(&open)));
+    }
+
+    #[test]
+    fn locked_profile_install_and_uninstall_emit_only_the_permission_error() {
+        let (controller, events) = controller_with_profile(locked_profile());
+
+        controller.install_addon("https://addon.example/manifest.json".to_owned());
+        let snapshot = recorded(&events);
+        assert_eq!(
+            snapshot.len(),
+            1,
+            "install on a locked profile dispatches nothing and never shows loading: {snapshot:?}"
+        );
+        assert!(
+            matches!(&snapshot[0], UiEvent::ErrorMessage(message) if message == "This profile cannot manage add-ons."),
+            "only the permission error is emitted: {snapshot:?}"
+        );
+
+        controller.uninstall_addon("https://addon.example/manifest.json".to_owned());
+        assert_eq!(
+            recorded(&events).len(),
+            2,
+            "uninstall on a locked profile also stops at the permission error"
+        );
+    }
+
+    #[tokio::test]
+    async fn uninstall_unknown_addon_reports_error_and_clears_loading() {
+        let (controller, events) = controller_with_profile(Profile::default());
+
+        controller.uninstall_addon("https://unknown.example/manifest.json".to_owned());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let snapshot = recorded(&events);
+            if snapshot.len() >= 3 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "uninstall of unknown add-on never settled: {snapshot:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let snapshot = recorded(&events);
+        assert!(
+            snapshot
+                .iter()
+                .any(|event| matches!(event, UiEvent::Loading(false))),
+            "spinner must clear: {snapshot:?}"
+        );
+        assert!(
+            snapshot
+                .iter()
+                .any(|event| matches!(event, UiEvent::ErrorMessage(_))),
+            "unknown add-on must surface an error, not fail silently: {snapshot:?}"
+        );
+    }
 }

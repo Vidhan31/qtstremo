@@ -1185,6 +1185,11 @@ AddTorrentParams parse_magnet_uri(rust::Str uri) {
   AddTorrentParams result;
   result.magnet_uri = rust::String(rust_str_to_std(uri));
   result.name = rust::String(p.name);
+  // Consumers key the metadata cache (and lookups) by info_hash; leaving it
+  // empty silently disables the instant-loading fast path.
+  auto ih = p.info_hashes;
+  result.info_hash = ih.has_v1() ? sha1_to_hex(ih.v1) : rust::String("");
+  result.info_hash_v2 = ih.has_v2() ? sha256_to_hex(ih.v2) : rust::String("");
   for (const auto &t : p.trackers)
     result.trackers.push_back(rust::String(t));
   return result;

@@ -124,6 +124,20 @@ impl UpdateManager {
             })?
         };
 
+        // Already staged for this exact version: downloading again would
+        // delete the good staged copy up front and re-fetch everything.
+        {
+            let inner = self.inner.read().await;
+            if inner.status.state == UpdateOperationState::Staged
+                && inner
+                    .staged
+                    .as_ref()
+                    .is_some_and(|staged| staged.version == candidate.version)
+            {
+                return Ok(inner.status.clone());
+            }
+        }
+
         self.set_state(UpdateOperationState::Downloading, None)
             .await;
 
@@ -132,6 +146,13 @@ impl UpdateManager {
             Ok(staged) => staged,
             Err(err) => {
                 self.fail(&err.to_string()).await;
+                // Staging deletes the target version directory up front, so a
+                // previously staged update (possibly for this same version)
+                // no longer exists on disk. Drop the stale pointer instead
+                // of letting a later install run against missing files.
+                let mut inner = self.inner.write().await;
+                inner.staged = None;
+                inner.status.staged_version = None;
                 return Err(err);
             }
         };
@@ -194,8 +215,32 @@ impl UpdateManager {
             staged
         };
 
-        let (helper, plan_path) = installer::prepare_apply_plan(&staged, force)?;
-        installer::spawn_helper(&helper, &plan_path)?;
+        self.apply_staged(&staged, force).await
+    }
+
+    /// Prepare and spawn the install helper for a staged update. Any failure
+    /// here must land in the terminal `Failed` state — propagating the error
+    /// alone leaves the status stuck at `Downloading`/`Staged` forever.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "Simple force-install toggle forwarded to the installer plan"
+    )]
+    async fn apply_staged(
+        &self,
+        staged: &staging::StagedUpdate,
+        force: bool,
+    ) -> Result<UpdateStatus, UpdateError> {
+        let (helper, plan_path) = match installer::prepare_apply_plan(staged, force) {
+            Ok(plan) => plan,
+            Err(err) => {
+                self.fail(&err.to_string()).await;
+                return Err(err);
+            }
+        };
+        if let Err(err) = installer::spawn_helper(&helper, &plan_path) {
+            self.fail(&err.to_string()).await;
+            return Err(err);
+        }
 
         let mut inner = self.inner.write().await;
         inner.status.state = UpdateOperationState::Installing;
@@ -288,4 +333,138 @@ fn unix_now() -> i64 {
             .as_secs(),
     )
     .unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::updater::{
+        assets::{ReleaseAssetInfo, RequiredAssets},
+        staging::{StagedAssetPaths, StagedUpdate},
+        state::UpdateCandidate,
+    };
+    use std::collections::HashMap;
+
+    fn test_manager(root: &std::path::Path) -> UpdateManager {
+        let mut manager = UpdateManager::new(root);
+        manager.staging_root = root.join("staging");
+        manager
+    }
+
+    fn dead_asset(name: &str) -> ReleaseAssetInfo {
+        ReleaseAssetInfo {
+            name: name.to_owned(),
+            // Port 1 on loopback refuses immediately: staging fails fast
+            // without any external network.
+            download_url: format!("http://127.0.0.1:1/{name}"),
+            size: 0,
+        }
+    }
+
+    fn candidate(version: &str) -> UpdateCandidate {
+        UpdateCandidate {
+            version: version.to_owned(),
+            tag: format!("v{version}"),
+            release_url: "https://example.invalid/release".to_owned(),
+            prerelease: false,
+            assets: RequiredAssets {
+                server: dead_asset("server"),
+                runtime: dead_asset("runtime"),
+                updater: dead_asset("updater"),
+                checksums: dead_asset("SHA256SUMS.txt"),
+                msi: None,
+            },
+        }
+    }
+
+    fn staged_update(version: &str, dir: std::path::PathBuf) -> StagedUpdate {
+        StagedUpdate {
+            version: version.to_owned(),
+            tag: format!("v{version}"),
+            release_url: "https://example.invalid/release".to_owned(),
+            assets: StagedAssetPaths {
+                server: dir.join("server"),
+                runtime: dir.join("runtime"),
+                updater: dir.join("updater"),
+                checksums: dir.join("SHA256SUMS.txt"),
+                msi: None,
+            },
+            dir,
+            hashes: HashMap::new(),
+        }
+    }
+
+    async fn seed_staged(manager: &UpdateManager, version: &str) {
+        let staged = staged_update(version, manager.staging_root.join(format!("v{version}")));
+        let mut inner = manager.inner.write().await;
+        inner.status.state = UpdateOperationState::Staged;
+        inner.status.staged_version = Some(version.to_owned());
+        inner.staged = Some(staged);
+    }
+
+    #[tokio::test]
+    async fn failed_redownload_clears_stale_staged_pointer() {
+        let root = tempfile::tempdir().expect("temp root");
+        let manager = test_manager(root.path());
+        seed_staged(&manager, "1.0.0").await;
+        manager.inner.write().await.candidate = Some(candidate("9.9.9"));
+
+        let result = manager.download_update().await;
+        assert!(result.is_err(), "dead upstream must fail the download");
+
+        let inner = manager.inner.read().await;
+        assert_eq!(inner.status.state, UpdateOperationState::Failed);
+        assert!(inner.status.error.is_some(), "failure records its error");
+        assert!(
+            inner.staged.is_none(),
+            "stale staged pointer must be dropped when staging destroys the old copy"
+        );
+        assert_eq!(inner.status.staged_version, None);
+    }
+
+    #[tokio::test]
+    async fn already_staged_version_download_is_a_noop() {
+        let root = tempfile::tempdir().expect("temp root");
+        let manager = test_manager(root.path());
+        seed_staged(&manager, "9.9.9").await;
+        manager.inner.write().await.candidate = Some(candidate("9.9.9"));
+
+        // Every asset URL is dead; success here proves no re-download ran.
+        let status = manager
+            .download_update()
+            .await
+            .expect("already-staged download short-circuits");
+        assert_eq!(status.state, UpdateOperationState::Staged);
+        assert_eq!(status.staged_version.as_deref(), Some("9.9.9"));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    async fn install_apply_failure_lands_in_failed_state_not_stuck_downloading() {
+        let root = tempfile::tempdir().expect("temp root");
+        let manager = test_manager(root.path());
+        let staged = staged_update("9.9.9", root.path().join("staging/v9.9.9"));
+        manager.inner.write().await.status.state = UpdateOperationState::Downloading;
+
+        let error = manager
+            .apply_staged(&staged, false)
+            .await
+            .expect_err("apply plan is unsupported off Windows");
+        assert_eq!(error.kind, UpdateErrorKind::Unsupported);
+
+        let status = manager.inner.read().await.status.clone();
+        assert_eq!(
+            status.state,
+            UpdateOperationState::Failed,
+            "failed install must reach a terminal state, not stay Downloading"
+        );
+        assert!(
+            status
+                .error
+                .as_deref()
+                .is_some_and(|message| message.contains("only supported on Windows")),
+            "failure reason recorded: {:?}",
+            status.error
+        );
+    }
 }

@@ -150,12 +150,29 @@ fn parse_srt(content: &str) -> Vec<SubtitleCue> {
     let mut cues = Vec::new();
     let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
 
-    for block in normalized.split("\n\n") {
-        let mut lines = block.lines();
-        let Some(_) = lines.next() else {
-            continue;
-        };
-        let Some(timestamp_line) = lines.next() else {
+    // Group lines into blocks separated by blank lines (a separator line
+    // containing only spaces still separates blocks in the wild).
+    let mut blocks: Vec<Vec<&str>> = vec![Vec::new()];
+    for line in normalized.lines() {
+        if line.trim().is_empty() {
+            blocks.push(Vec::new());
+        } else {
+            blocks
+                .last_mut()
+                .expect("block grouping always has a current block")
+                .push(line);
+        }
+    }
+
+    for block in &blocks {
+        // Blocks normally start with an index line, but some emitters omit
+        // it: accept the timestamp on the first line too.
+        let timestamp_offset = usize::from(
+            !block
+                .first()
+                .is_some_and(|line| SRT_TIMESTAMP_PATTERN.is_match(line)),
+        );
+        let Some(timestamp_line) = block.get(timestamp_offset) else {
             continue;
         };
         let Some(caps) = SRT_TIMESTAMP_PATTERN.captures(timestamp_line) else {
@@ -176,7 +193,7 @@ fn parse_srt(content: &str) -> Vec<SubtitleCue> {
             caps.get(8).map_or("0", |m| m.as_str()),
         );
 
-        let text = lines.collect::<Vec<_>>().join("\n");
+        let text = block[timestamp_offset + 1..].join("\n");
         let text = text.trim();
 
         // Parse inline SRT styling tags
@@ -581,5 +598,26 @@ mod tests {
         assert!(!had_errors);
         let decoded = decode_subtitle_bytes(&encoded);
         assert_eq!(decoded.as_ref(), cyrillic);
+    }
+
+    #[test]
+    fn srt_without_index_lines_still_parses_cues() {
+        let content =
+            "00:00:01,000 --> 00:00:04,000\nFirst cue\n\n00:00:05,000 --> 00:00:08,000\nSecond cue";
+        let cues = parse_srt(content);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].text, "First cue");
+        assert_eq!((cues[0].start_ms, cues[0].end_ms), (1000, 4000));
+        assert_eq!(cues[1].text, "Second cue");
+        assert_eq!((cues[1].start_ms, cues[1].end_ms), (5000, 8000));
+    }
+
+    #[test]
+    fn srt_blank_lines_with_spaces_still_separate_cues() {
+        let content = "1\n00:00:01,000 --> 00:00:04,000\nFirst cue\n   \n2\n00:00:05,000 --> 00:00:08,000\nSecond cue";
+        let cues = parse_srt(content);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].text, "First cue");
+        assert_eq!(cues[1].text, "Second cue");
     }
 }

@@ -163,7 +163,12 @@ impl PlaybackQuery {
                     parsed.hls = true;
                 }
                 "f" => {
-                    if let Some((_, value)) = url::form_urlencoded::parse(field.as_bytes()).next() {
+                    if let Some((_, value)) = url::form_urlencoded::parse(field.as_bytes()).next()
+                        && !value.is_empty()
+                    {
+                        // An empty `f=`/`f` filter would match every file
+                        // (contains("") is always true) and play the first
+                        // file instead of the intended largest match.
                         parsed.filters.push(value.into_owned());
                     }
                 }
@@ -919,6 +924,44 @@ mod tests {
             assert_eq!(active_readers.load(Ordering::SeqCst), 1);
         }
         assert_eq!(active_readers.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn empty_f_filter_is_ignored_so_largest_video_wins() {
+        for query in ["f=", "f", "hls=1&f="] {
+            assert!(
+                PlaybackQuery::parse(Some(query)).filters.is_empty(),
+                "empty f filter in {query:?} must be dropped"
+            );
+        }
+        assert_eq!(
+            PlaybackQuery::parse(Some("f=1080p")).filters,
+            ["1080p".to_owned()]
+        );
+
+        let files = vec![
+            compat::FileCandidate {
+                index: 0,
+                name: "small.mkv".to_owned(),
+                length: 10,
+            },
+            compat::FileCandidate {
+                index: 1,
+                name: "big.mkv".to_owned(),
+                length: 20,
+            },
+            compat::FileCandidate {
+                index: 2,
+                name: "notes.txt".to_owned(),
+                length: 99,
+            },
+        ];
+        let parsed = PlaybackQuery::parse(Some("f="));
+        assert_eq!(
+            compat::resolve_file_idx("-1", &files, &parsed.filters),
+            Ok(1),
+            "empty f must not match the first file; largest video wins"
+        );
     }
 
     #[test]

@@ -514,12 +514,24 @@ impl LibtorrentBackend {
                             metadata_path.join(format!("{}.torrent", info_hash.to_lowercase()));
                         if !cache_file.exists() {
                             let metadata = handle.get_metadata();
-                            if !metadata.is_empty() && std::fs::write(&cache_file, metadata).is_ok()
+                            // Write to a sibling temp file and rename, so a
+                            // crash mid-write can never leave a truncated
+                            // `.torrent` that poisons every future add.
+                            let temp_file = metadata_path.join(format!(
+                                "{}.tmp-{}",
+                                info_hash.to_lowercase(),
+                                std::process::id()
+                            ));
+                            if !metadata.is_empty()
+                                && std::fs::write(&temp_file, &metadata).is_ok()
+                                && std::fs::rename(&temp_file, &cache_file).is_ok()
                             {
                                 tracing::info!(
                                     "Instant Loading: Saved metadata for {} to cache.",
                                     info_hash
                                 );
+                            } else {
+                                let _ = std::fs::remove_file(&temp_file);
                             }
                         }
                     }
@@ -616,29 +628,44 @@ impl TorrentBackend for LibtorrentBackend {
                     let cache_file = self.metadata_path.join(format!("{}.torrent", info_hash));
 
                     if cache_file.exists() {
-                        if let Ok(cached_data) = std::fs::read(&cache_file) {
-                            tracing::info!(
-                                "Instant Loading: Found cached metadata for {}. Skipping magnet resolution.",
-                                info_hash
-                            );
-                            let mut p = params;
-                            p.torrent_data = cached_data;
-                            p.save_path = save_path;
-                            p.paused = true;
-                            p.auto_managed = false;
-                            // Inject known trackers immediately
-                            for &t in DEFAULT_TRACKERS {
-                                if !p.trackers.contains(&t.to_string()) {
-                                    p.trackers.push(t.to_string());
+                        match std::fs::read(&cache_file) {
+                            Ok(cached_data) => {
+                                tracing::info!(
+                                    "Instant Loading: Found cached metadata for {}. Skipping magnet resolution.",
+                                    info_hash
+                                );
+                                let mut p = params;
+                                p.torrent_data = cached_data;
+                                p.save_path = save_path.clone();
+                                p.paused = true;
+                                p.auto_managed = false;
+                                // Inject known trackers immediately
+                                for &t in DEFAULT_TRACKERS {
+                                    if !p.trackers.contains(&t.to_string()) {
+                                        p.trackers.push(t.to_string());
+                                    }
+                                }
+                                match session.add_torrent(&p) {
+                                    Ok(handle) => handle,
+                                    Err(e) => {
+                                        // A corrupt/truncated cache file must not
+                                        // brick this torrent forever: drop it and
+                                        // fall back to resolving the magnet again.
+                                        tracing::warn!(
+                                            "Instant Loading: cached metadata for {} rejected ({}); falling back to magnet",
+                                            info_hash,
+                                            e
+                                        );
+                                        let _ = std::fs::remove_file(&cache_file);
+                                        session
+                                            .add_magnet(&url, &save_path)
+                                            .map_err(|e| anyhow!("Failed to add magnet: {}", e))?
+                                    }
                                 }
                             }
-                            session
-                                .add_torrent(&p)
-                                .map_err(|e| anyhow!("Failed to add torrent from cache: {}", e))?
-                        } else {
-                            session
+                            Err(_) => session
                                 .add_magnet(&url, &save_path)
-                                .map_err(|e| anyhow!("Failed to add magnet: {}", e))?
+                                .map_err(|e| anyhow!("Failed to add magnet: {}", e))?,
                         }
                     } else {
                         session

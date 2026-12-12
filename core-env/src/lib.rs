@@ -302,10 +302,20 @@ impl DesktopEnv {
         // Call the router in-memory
         let Ok(response) = router.oneshot(axum_req).await;
 
+        let status = response.status();
         // Extract the body
         let body_data = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .map_err(|e| EnvError::Fetch(e.to_string()))?;
+
+        if !status.is_success() {
+            let snippet: String =
+                String::from_utf8_lossy(&body_data[..body_data.len().min(512)]).into_owned();
+            return Err(EnvError::Fetch(format!(
+                "HTTP {}: {snippet}",
+                status.as_u16()
+            )));
+        }
 
         let result: OUT =
             serde_json::from_slice(&body_data).map_err(|e| EnvError::Serde(e.to_string()))?;
@@ -323,12 +333,16 @@ impl DesktopEnv {
         if let Some(cache_request) = http_cache::CacheRequest::classify(&parts) {
             return http_cache::fetch(cache_request, client.clone()).await;
         }
-        let method = match parts.method {
-            http::Method::POST => reqwest::Method::POST,
-            http::Method::PUT => reqwest::Method::PUT,
-            http::Method::DELETE => reqwest::Method::DELETE,
-            http::Method::HEAD => reqwest::Method::HEAD,
-            _ => reqwest::Method::GET,
+        let (method, has_body) = match parts.method {
+            http::Method::POST => (reqwest::Method::POST, true),
+            http::Method::PUT => (reqwest::Method::PUT, true),
+            http::Method::PATCH => (reqwest::Method::PATCH, true),
+            http::Method::DELETE => (reqwest::Method::DELETE, true),
+            http::Method::HEAD => (reqwest::Method::HEAD, false),
+            http::Method::GET => (reqwest::Method::GET, false),
+            other => {
+                return Err(EnvError::Fetch(format!("unsupported HTTP method: {other}")));
+            }
         };
 
         let url_str = parts.uri.to_string();
@@ -341,7 +355,7 @@ impl DesktopEnv {
             req_builder = req_builder.header(key.as_str(), val.as_bytes());
         }
 
-        if parts.method != http::Method::GET {
+        if has_body {
             req_builder = req_builder.json(&body);
         }
 
@@ -367,6 +381,20 @@ impl DesktopEnv {
                 elapsed_ms = elapsed,
                 "Core API request completed"
             );
+        }
+
+        // Error statuses must not deserialize as successful payloads (for
+        // OUT = Value/serde_json::Value callers a 503 error body parses
+        // "successfully" today without this check).
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body_text = resp.text().await.unwrap_or_default();
+            let snippet: String = body_text.chars().take(512).collect();
+            tracing::error!(url = %log_url, %status, "Core API request failed with error status");
+            return Err(EnvError::Fetch(format!(
+                "HTTP {}: {snippet}",
+                status.as_u16()
+            )));
         }
 
         let val: OUT = resp
@@ -537,26 +565,46 @@ async fn set_profile_storage_json(
     key: &str,
     value_json: Option<serde_json::Value>,
 ) -> Result<(), EnvError> {
+    set_profile_storage_json_with(credential_store().as_ref(), key, value_json).await
+}
+
+async fn set_profile_storage_json_with(
+    store: &dyn credential_store::CredentialStore,
+    key: &str,
+    value_json: Option<serde_json::Value>,
+) -> Result<(), EnvError> {
     if key == PROFILE_STORAGE_KEY {
         // Serialize vault and database work for the profile credentials without holding the
         // database operation lock while the credential store is awaited.
         let _credential_guard = profile_credential_lock().lock().await;
         drop(get_db_conn().await?);
-        let store = credential_store().as_ref();
         if let Some(mut value) = value_json {
-            // Accepted partial-write window: secrets land in their
-            // live vault slots first, then the profile row that
-            // references them commits. SQLite and the OS keyring
-            // cannot commit atomically together, so a crash or
-            // keyring error mid-write can pair the old row with new
-            // secrets (or vice versa). The worst case is signing in
-            // once more; Stremio cloud-syncs the profile contents,
-            // so no permanent data loss is possible. The credential
-            // lock above still serializes writers, and no DB lock is
-            // held across vault awaits.
-            write_profile_secrets(store, &mut value).await?;
-            let conn = get_db_conn().await?;
-            write_profile_storage_row(&conn, key, Some(value)).await?;
+            // Secrets land in their live vault slots first, then the
+            // profile row that references them commits. SQLite and the OS
+            // keyring cannot commit atomically together, so snapshot both
+            // slots up front and restore them if any later step fails: on
+            // error the vault must still hold the previous generation as a
+            // pair, never auth from the new write with the master key from
+            // the old (or vice versa). A hard crash mid-write can still
+            // split the pair; the credential lock above serializes writers
+            // and no DB lock is held across vault awaits.
+            let previous_auth = snapshot_secret_slot(store, auth_vault_reference()).await?;
+            let previous_master = snapshot_secret_slot(store, master_key_vault_reference()).await?;
+            if let Err(error) = write_profile_secrets(store, &mut value).await {
+                restore_secret_slots(store, previous_auth, previous_master).await;
+                return Err(error);
+            }
+            let conn = match get_db_conn().await {
+                Ok(conn) => conn,
+                Err(error) => {
+                    restore_secret_slots(store, previous_auth, previous_master).await;
+                    return Err(error);
+                }
+            };
+            if let Err(error) = write_profile_storage_row(&conn, key, Some(value)).await {
+                restore_secret_slots(store, previous_auth, previous_master).await;
+                return Err(error);
+            }
             return Ok(());
         }
         // Deletion commits the row removal first: a vault failure
@@ -732,6 +780,52 @@ async fn write_secret_slot(
             Ok(()) | Err(credential_store::CredentialError::Missing) => Ok(()),
             Err(error) => Err(credential_error("delete profile credential", &error)),
         },
+    }
+}
+
+/// Reads one vault slot for rollback purposes: `Ok(None)` means the slot
+/// was absent, other errors abort the write before anything is mutated.
+async fn snapshot_secret_slot(
+    store: &dyn credential_store::CredentialStore,
+    reference: credential_store::CredentialRef,
+) -> Result<Option<credential_store::SecretValue>, EnvError> {
+    match store.get(&reference).await {
+        Ok(secret) => Ok(Some(secret)),
+        Err(credential_store::CredentialError::Missing) => Ok(None),
+        Err(error) => Err(credential_error("read profile credential", &error)),
+    }
+}
+
+/// Best-effort restoration of both vault slots after a failed profile
+/// write. Runs under the profile credential lock, so readers never observe
+/// the intermediate state.
+async fn restore_secret_slots(
+    store: &dyn credential_store::CredentialStore,
+    previous_auth: Option<credential_store::SecretValue>,
+    previous_master: Option<credential_store::SecretValue>,
+) {
+    for (reference, previous) in [
+        (auth_vault_reference(), previous_auth),
+        (master_key_vault_reference(), previous_master),
+    ] {
+        let result = match previous {
+            Some(secret) => {
+                store
+                    .put(
+                        &reference,
+                        credential_store::SecretKind::StremioAuth,
+                        secret,
+                    )
+                    .await
+            }
+            None => store.delete(&reference).await,
+        };
+        if let Err(error) = result {
+            tracing::warn!(
+                "Failed to restore profile credential slot after failed write: {:?}",
+                error
+            );
+        }
     }
 }
 
@@ -1647,6 +1741,436 @@ mod tests {
         super::shutdown_database().await;
     }
 
+    async fn install_http_cache_test_db() {
+        let db = turso::Builder::new_local(":memory:")
+            .build()
+            .await
+            .expect("build db");
+        let _ = super::install_database(db);
+        let conn = super::get_db_conn().await.expect("db guard");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS http_cache (
+                 cache_key TEXT PRIMARY KEY,
+                 resource_kind TEXT NOT NULL,
+                 status INTEGER NOT NULL,
+                 body BLOB NOT NULL,
+                 etag TEXT,
+                 last_modified TEXT,
+                 stored_at INTEGER NOT NULL,
+                 validated_at INTEGER NOT NULL,
+                 accessed_at INTEGER NOT NULL,
+                 size_bytes INTEGER NOT NULL
+             );",
+        )
+        .await
+        .expect("create http_cache");
+    }
+
+    fn http_response(status: &str, headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// Scripted HTTP server: serves each queued response to one request, in
+    /// order, and counts hits. Running out of scripted responses closes the
+    /// listener, so an unexpected extra request fails fast instead of hanging.
+    /// One-shot server that captures the raw request it receives, for
+    /// assertions about method/body as observed on the wire.
+    async fn serve_once_capture(
+        response: String,
+    ) -> (String, Arc<Mutex<String>>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind capture server");
+        let address = listener.local_addr().expect("capture server addr");
+        let captured = Arc::new(Mutex::new(String::new()));
+        let captured_writer = Arc::clone(&captured);
+        let handle = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = vec![0_u8; 8192];
+                if let Ok(read) = stream.read(&mut buffer).await {
+                    buffer.truncate(read);
+                    *captured_writer.lock().expect("captured lock") =
+                        String::from_utf8_lossy(&buffer).into_owned();
+                }
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        (format!("http://{address}"), captured, handle)
+    }
+
+    async fn serve_scripted(
+        responses: Vec<String>,
+    ) -> (
+        String,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind scripted server");
+        let address = listener.local_addr().expect("scripted server addr");
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let server_hits = Arc::clone(&hits);
+        let handle = tokio::spawn(async move {
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut request = [0_u8; 4096];
+                let _ = stream.read(&mut request).await;
+                server_hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        (
+            format!("http://{address}/catalog/movie/top.json"),
+            hits,
+            handle,
+        )
+    }
+
+    async fn seed_http_cache_entry(
+        cache_key: &str,
+        body: &[u8],
+        stored_at: i64,
+        validated_at: i64,
+    ) {
+        let conn = super::get_db_conn().await.expect("db guard");
+        conn.execute(
+            "INSERT OR REPLACE INTO http_cache (
+                 cache_key, resource_kind, status, body, etag, last_modified,
+                 stored_at, validated_at, accessed_at, size_bytes
+             ) VALUES (?, 'catalog', 200, ?, NULL, NULL, ?, ?, ?, ?)",
+            (
+                cache_key.to_owned(),
+                body.to_vec(),
+                stored_at,
+                validated_at,
+                validated_at,
+                i64::try_from(body.len()).expect("body len"),
+            ),
+        )
+        .await
+        .expect("seed cache entry");
+    }
+
+    async fn wait_for_cache_entry(cache_key: &str) -> Option<super::http_cache::HttpCacheEntry> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(entry) = super::http_cache::read_entry(cache_key).await
+                && entry.is_some()
+            {
+                return entry;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for cache entry {cache_key}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn cache_request(cache_key: &str, url: String) -> super::http_cache::CacheRequest {
+        super::http_cache::CacheRequest::for_test(
+            cache_key,
+            super::http_cache::ResourceKind::Catalog,
+            url,
+        )
+    }
+
+    #[tokio::test]
+    async fn fetch_miss_stores_response_then_serves_it_from_cache() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_http_cache_test_db().await;
+        let (url, hits, server) = serve_scripted(vec![http_response(
+            "200 OK",
+            "ETag: \"abc\"\r\n",
+            "{\"v\":1}",
+        )])
+        .await;
+        let request = cache_request("fetch-miss", url);
+
+        let first: serde_json::Value =
+            super::http_cache::fetch(request.clone(), reqwest::Client::new())
+                .await
+                .expect("first fetch from network");
+        assert_eq!(first["v"], 1);
+        let entry = wait_for_cache_entry("fetch-miss")
+            .await
+            .expect("entry stored");
+        assert_eq!(entry.body, b"{\"v\":1}");
+
+        let second: serde_json::Value = super::http_cache::fetch(request, reqwest::Client::new())
+            .await
+            .expect("second fetch from cache");
+        assert_eq!(second["v"], 1);
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "second fetch must be served from cache, not network"
+        );
+
+        server.await.expect("scripted server");
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn fetch_corrupt_cached_body_is_discarded_and_refetched() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_http_cache_test_db().await;
+        let now = chrono::Utc::now().timestamp();
+        seed_http_cache_entry("fetch-corrupt", b"not json", now, now).await;
+
+        let (url, hits, server) =
+            serve_scripted(vec![http_response("200 OK", "", "{\"v\":2}")]).await;
+        let value: serde_json::Value =
+            super::http_cache::fetch(cache_request("fetch-corrupt", url), reqwest::Client::new())
+                .await
+                .expect("corrupt entry falls through to network");
+        assert_eq!(value["v"], 2);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let entry = wait_for_cache_entry("fetch-corrupt")
+            .await
+            .expect("entry rewritten");
+        assert_eq!(
+            entry.body, b"{\"v\":2}",
+            "corrupt body replaced by fresh response"
+        );
+
+        server.await.expect("scripted server");
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn fetch_expired_cached_entry_is_refetched() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_http_cache_test_db().await;
+        let now = chrono::Utc::now().timestamp();
+        let expired_at = now - 31 * 24 * 60 * 60;
+        seed_http_cache_entry("fetch-expired", b"{\"v\":1}", expired_at, expired_at).await;
+
+        let (url, hits, server) =
+            serve_scripted(vec![http_response("200 OK", "", "{\"v\":3}")]).await;
+        let value: serde_json::Value =
+            super::http_cache::fetch(cache_request("fetch-expired", url), reqwest::Client::new())
+                .await
+                .expect("expired entry falls through to network");
+        assert_eq!(value["v"], 3, "expired cached body must not be served");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        server.await.expect("scripted server");
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn swr_revalidation_304_updates_validated_at_without_touching_stored_at() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_http_cache_test_db().await;
+        let now = chrono::Utc::now().timestamp();
+        let seed_stored = now - 100;
+        let seed_validated = now - 100;
+        seed_http_cache_entry("swr-304", b"{\"v\":1}", seed_stored, seed_validated).await;
+
+        let (url, hits, server) = serve_scripted(vec![http_response(
+            "304 Not Modified",
+            "ETag: \"abc\"\r\n",
+            "",
+        )])
+        .await;
+        let value: serde_json::Value =
+            super::http_cache::fetch(cache_request("swr-304", url), reqwest::Client::new())
+                .await
+                .expect("stale entry served while revalidating");
+        assert_eq!(value["v"], 1);
+
+        // Background revalidation must land: validated_at advances, but
+        // stored_at does NOT (otherwise every 304 would resurrect the
+        // entry toward a fresh 30-day expiry).
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let entry = super::http_cache::read_entry("swr-304")
+                .await
+                .expect("read entry")
+                .expect("entry survives 304");
+            if entry.validated_at > seed_validated {
+                assert_eq!(entry.stored_at, seed_stored, "304 must not reset stored_at");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "revalidation never updated validated_at"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        server.await.expect("scripted server");
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn swr_revalidation_no_store_evicts_the_entry() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_http_cache_test_db().await;
+        let now = chrono::Utc::now().timestamp();
+        seed_http_cache_entry("swr-no-store", b"{\"v\":1}", now - 100, now - 100).await;
+
+        let (url, _hits, server) = serve_scripted(vec![http_response(
+            "200 OK",
+            "Cache-Control: no-store\r\n",
+            "{\"v\":9}",
+        )])
+        .await;
+        let value: serde_json::Value =
+            super::http_cache::fetch(cache_request("swr-no-store", url), reqwest::Client::new())
+                .await
+                .expect("stale entry served while revalidating");
+        assert_eq!(
+            value["v"], 1,
+            "stale value served before revalidation lands"
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let entry = super::http_cache::read_entry("swr-no-store")
+                .await
+                .expect("read entry");
+            if entry.is_none() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no-store revalidation must evict the entry"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        server.await.expect("scripted server");
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn fetch_http_rejects_error_status_with_json_error_body() {
+        let (base, _captured, server) = serve_once_capture(http_response(
+            "503 Service Unavailable",
+            "",
+            "{\"error\":\"boom\"}",
+        ))
+        .await;
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!("{base}/api"))
+            .body(serde_json::json!({"x": 1}))
+            .expect("request");
+        let error = super::DesktopEnv::fetch_http::<serde_json::Value, serde_json::Value>(request)
+            .await
+            .expect_err("503 must not deserialize as a successful Value payload");
+        let message = format!("{error:?}");
+        assert!(message.contains("503"), "status in error: {message}");
+        server.await.expect("capture server");
+    }
+
+    #[tokio::test]
+    async fn fetch_http_sends_patch_as_patch_with_its_body() {
+        let (base, captured, server) = serve_once_capture(http_response("200 OK", "", "{}")).await;
+        let request = http::Request::builder()
+            .method("PATCH")
+            .uri(format!("{base}/api"))
+            .body(serde_json::json!({"x": 1}))
+            .expect("request");
+        let _: serde_json::Value =
+            super::DesktopEnv::fetch_http::<serde_json::Value, serde_json::Value>(request)
+                .await
+                .expect("200 returns payload");
+        server.await.expect("capture server");
+
+        let sent = captured.lock().expect("captured lock").clone();
+        assert!(
+            sent.starts_with("PATCH /api"),
+            "PATCH must reach the wire as PATCH, got: {sent}"
+        );
+        assert!(sent.contains("\"x\":1"), "PATCH body on the wire: {sent}");
+    }
+
+    #[tokio::test]
+    async fn maintain_evicts_expired_entries_and_oldest_over_cap() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_http_cache_test_db().await;
+        let now = chrono::Utc::now().timestamp();
+        let conn = super::get_db_conn().await.expect("db guard");
+        // (key, stored_at, validated_at, accessed_at, size_bytes column).
+        // Bodies stay tiny on purpose: maintain() trusts the size_bytes
+        // column, and this pins that contract (a lying column defeats the
+        // cap — recorded, not endorsed).
+        let hundred_mib: i64 = 100 * 1024 * 1024;
+        for (key, stored_at, validated_at, accessed_at, size_bytes) in [
+            (
+                "expired",
+                now - 31 * 24 * 60 * 60,
+                now - 31 * 24 * 60 * 60,
+                now,
+                10_i64,
+            ),
+            ("oldest", now, now, now - 300, hundred_mib),
+            ("middle", now, now, now - 200, hundred_mib),
+            ("newest", now, now, now - 100, hundred_mib),
+        ] {
+            conn.execute(
+                "INSERT OR REPLACE INTO http_cache (
+                     cache_key, resource_kind, status, body, etag, last_modified,
+                     stored_at, validated_at, accessed_at, size_bytes
+                 ) VALUES (?, 'catalog', 200, ?, NULL, NULL, ?, ?, ?, ?)",
+                (
+                    key.to_owned(),
+                    vec![0_u8; 16],
+                    stored_at,
+                    validated_at,
+                    accessed_at,
+                    size_bytes,
+                ),
+            )
+            .await
+            .expect("seed entry");
+        }
+        drop(conn);
+
+        super::http_cache::maintain().await.expect("maintain");
+
+        assert!(
+            super::http_cache::read_entry("expired")
+                .await
+                .expect("read expired")
+                .is_none(),
+            "age sweep deletes entries past MAX_AGE regardless of size"
+        );
+        assert!(
+            super::http_cache::read_entry("oldest")
+                .await
+                .expect("read oldest")
+                .is_none(),
+            "LRU eviction removes the least recently accessed until under the cap"
+        );
+        for survivor in ["middle", "newest"] {
+            assert!(
+                super::http_cache::read_entry(survivor)
+                    .await
+                    .expect("read survivor")
+                    .is_some(),
+                "{survivor} must survive (200 MiB remaining is under the 256 MiB cap)"
+            );
+        }
+
+        super::shutdown_database().await;
+    }
+
     #[tokio::test]
     async fn master_key_and_auth_key_round_trip_through_vault() {
         use credential_store::{CredentialStore as _, MemoryCredentialStore};
@@ -2026,5 +2550,407 @@ mod tests {
         );
 
         super::shutdown_database().await;
+    }
+
+    async fn seed_storage_rows(rows: &[(&str, String)]) {
+        let conn = super::get_db_conn().await.expect("db guard");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS core_storage (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             );",
+        )
+        .await
+        .expect("create core_storage");
+        for (key, value) in rows {
+            conn.execute(
+                "INSERT OR REPLACE INTO core_storage (key, value) VALUES (?, ?)",
+                (key.to_string(), value.clone()),
+            )
+            .await
+            .expect("seed row");
+        }
+    }
+
+    #[tokio::test]
+    async fn ensure_storage_schema_current_refuses_newer_schema_version() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        let db = turso::Builder::new_local(":memory:")
+            .build()
+            .await
+            .expect("build db");
+        let _ = super::install_database(db);
+
+        let newer = stremio_core::constants::SCHEMA_VERSION + 1;
+        seed_storage_rows(&[(
+            stremio_core::constants::SCHEMA_VERSION_STORAGE_KEY,
+            newer.to_string(),
+        )])
+        .await;
+
+        let error = super::ensure_storage_schema_current()
+            .await
+            .expect_err("newer schema version must be refused, not migrated or stamped over");
+        match error {
+            stremio_core::runtime::EnvError::StorageSchemaVersionDowngrade(found, current) => {
+                assert_eq!(found, newer);
+                assert_eq!(current, stremio_core::constants::SCHEMA_VERSION);
+            }
+            other => panic!("expected StorageSchemaVersionDowngrade, got {other:?}"),
+        }
+
+        let stored =
+            super::query_storage_value(stremio_core::constants::SCHEMA_VERSION_STORAGE_KEY)
+                .await
+                .expect("read stored version")
+                .expect("version row still present");
+        assert_eq!(
+            stored,
+            newer.to_string(),
+            "refusal must leave the newer stored version untouched"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn ensure_storage_schema_current_is_noop_at_current_version() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        let db = turso::Builder::new_local(":memory:")
+            .build()
+            .await
+            .expect("build db");
+        let _ = super::install_database(db);
+
+        seed_storage_rows(&[
+            (
+                stremio_core::constants::SCHEMA_VERSION_STORAGE_KEY,
+                stremio_core::constants::SCHEMA_VERSION.to_string(),
+            ),
+            (
+                stremio_core::constants::PROFILE_STORAGE_KEY,
+                serde_json::json!({"sentinel": "keep-me"}).to_string(),
+            ),
+        ])
+        .await;
+
+        super::ensure_storage_schema_current()
+            .await
+            .expect("current version is a no-op");
+
+        let profile = super::query_storage_value(stremio_core::constants::PROFILE_STORAGE_KEY)
+            .await
+            .expect("read profile row");
+        assert_eq!(
+            profile.as_deref(),
+            Some(r#"{"sentinel":"keep-me"}"#),
+            "current-version profile row must be untouched"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn ensure_storage_schema_current_runs_upstream_chain_for_old_stamp() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        let db = turso::Builder::new_local(":memory:")
+            .build()
+            .await
+            .expect("build db");
+        let _ = super::install_database(db);
+
+        // A genuinely old stamped version (not the historical unstamped
+        // case) runs the upstream chain. Its v1 step deletes the profile
+        // and library buckets; pin that destructive first step explicitly
+        // so it can never broaden unnoticed.
+        seed_storage_rows(&[
+            (
+                stremio_core::constants::SCHEMA_VERSION_STORAGE_KEY,
+                "1".to_owned(),
+            ),
+            (
+                stremio_core::constants::PROFILE_STORAGE_KEY,
+                serde_json::json!({"auth": null}).to_string(),
+            ),
+            (
+                stremio_core::constants::LIBRARY_STORAGE_KEY,
+                serde_json::json!({"items": {}}).to_string(),
+            ),
+        ])
+        .await;
+
+        super::ensure_storage_schema_current()
+            .await
+            .expect("old stamped version migrates through the upstream chain");
+
+        let version =
+            super::get_profile_storage::<u32>(stremio_core::constants::SCHEMA_VERSION_STORAGE_KEY)
+                .await
+                .expect("read schema version");
+        assert_eq!(
+            version,
+            Some(stremio_core::constants::SCHEMA_VERSION),
+            "chain must land exactly on SCHEMA_VERSION"
+        );
+        let profile = super::query_storage_value(stremio_core::constants::PROFILE_STORAGE_KEY)
+            .await
+            .expect("read profile row after chain");
+        assert!(
+            profile.is_none(),
+            "upstream v1 step deletes the profile bucket (pinned destructive behavior)"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    /// Credential store that delegates to a memory store but can be told to
+    /// fail writes to one chosen slot — the fault the rollback exists for.
+    struct FaultyStore {
+        inner: credential_store::MemoryCredentialStore,
+        fail_master_puts: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl credential_store::CredentialStore for FaultyStore {
+        async fn put(
+            &self,
+            reference: &credential_store::CredentialRef,
+            kind: credential_store::SecretKind,
+            value: credential_store::SecretValue,
+        ) -> Result<(), credential_store::CredentialError> {
+            if self.fail_master_puts
+                && reference.expose_id() == super::master_key_vault_reference().expose_id()
+            {
+                return Err(credential_store::CredentialError::OperationFailed);
+            }
+            self.inner.put(reference, kind, value).await
+        }
+
+        async fn get(
+            &self,
+            reference: &credential_store::CredentialRef,
+        ) -> Result<credential_store::SecretValue, credential_store::CredentialError> {
+            self.inner.get(reference).await
+        }
+
+        async fn delete(
+            &self,
+            reference: &credential_store::CredentialRef,
+        ) -> Result<(), credential_store::CredentialError> {
+            self.inner.delete(reference).await
+        }
+    }
+
+    async fn seed_vault_pair(store: &FaultyStore) {
+        use credential_store::CredentialStore as _;
+        // Seed through the inner store so fault injection cannot block setup.
+        store
+            .inner
+            .put(
+                &super::auth_vault_reference(),
+                credential_store::SecretKind::StremioAuth,
+                credential_store::SecretValue::new(serde_json::to_vec("OLD_AUTH").unwrap()),
+            )
+            .await
+            .expect("seed auth");
+        store
+            .inner
+            .put(
+                &super::master_key_vault_reference(),
+                credential_store::SecretKind::StremioAuth,
+                credential_store::SecretValue::new(serde_json::to_vec("OLD_MASTER").unwrap()),
+            )
+            .await
+            .expect("seed master");
+    }
+
+    async fn vault_pair(store: &FaultyStore) -> (Option<String>, Option<String>) {
+        use credential_store::CredentialStore as _;
+        let decode = |secret: credential_store::SecretValue| {
+            serde_json::from_slice::<String>(secret.expose()).ok()
+        };
+        (
+            store
+                .get(&super::auth_vault_reference())
+                .await
+                .ok()
+                .and_then(decode),
+            store
+                .get(&super::master_key_vault_reference())
+                .await
+                .ok()
+                .and_then(decode),
+        )
+    }
+
+    const NEW_PROFILE: &str = r#"{"auth":{"key":"NEW_AUTH"},"masterKey":"NEW_MASTER","name":"x"}"#;
+
+    #[tokio::test]
+    async fn failed_master_put_rolls_back_auth_slot_to_previous_generation() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        let db = turso::Builder::new_local(":memory:")
+            .build()
+            .await
+            .expect("build db");
+        let _ = super::install_database(db);
+        seed_storage_rows(&[]).await;
+
+        let store = FaultyStore {
+            inner: credential_store::MemoryCredentialStore::default(),
+            fail_master_puts: true,
+        };
+        seed_vault_pair(&store).await;
+
+        let value: serde_json::Value = serde_json::from_str(NEW_PROFILE).expect("profile json");
+        let result = super::set_profile_storage_json_with(
+            &store,
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            Some(value),
+        )
+        .await;
+        assert!(result.is_err(), "master put failure must fail the write");
+
+        assert_eq!(
+            vault_pair(&store).await,
+            (Some("OLD_AUTH".to_owned()), Some("OLD_MASTER".to_owned())),
+            "vault must still hold the previous credential generation as a pair"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn failed_profile_row_write_rolls_back_both_vault_slots() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        let db = turso::Builder::new_local(":memory:")
+            .build()
+            .await
+            .expect("build db");
+        let _ = super::install_database(db);
+        // Deliberately no core_storage table: the row write after both
+        // vault puts must fail and trigger rollback.
+
+        let store = FaultyStore {
+            inner: credential_store::MemoryCredentialStore::default(),
+            fail_master_puts: false,
+        };
+        seed_vault_pair(&store).await;
+
+        let value: serde_json::Value = serde_json::from_str(NEW_PROFILE).expect("profile json");
+        let result = super::set_profile_storage_json_with(
+            &store,
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            Some(value),
+        )
+        .await;
+        assert!(result.is_err(), "row write failure must fail the write");
+
+        assert_eq!(
+            vault_pair(&store).await,
+            (Some("OLD_AUTH".to_owned()), Some("OLD_MASTER".to_owned())),
+            "vault must roll back when the profile row write fails"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn successful_profile_write_stores_new_pair_and_sentinel_row() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        let db = turso::Builder::new_local(":memory:")
+            .build()
+            .await
+            .expect("build db");
+        let _ = super::install_database(db);
+        seed_storage_rows(&[]).await;
+
+        let store = FaultyStore {
+            inner: credential_store::MemoryCredentialStore::default(),
+            fail_master_puts: false,
+        };
+        seed_vault_pair(&store).await;
+
+        let value: serde_json::Value = serde_json::from_str(NEW_PROFILE).expect("profile json");
+        super::set_profile_storage_json_with(
+            &store,
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            Some(value),
+        )
+        .await
+        .expect("write succeeds");
+
+        assert_eq!(
+            vault_pair(&store).await,
+            (Some("NEW_AUTH".to_owned()), Some("NEW_MASTER".to_owned()))
+        );
+        let row = super::query_storage_value(stremio_core::constants::PROFILE_STORAGE_KEY)
+            .await
+            .expect("read row")
+            .expect("row present");
+        let row_json: serde_json::Value = serde_json::from_str(&row).expect("row json");
+        assert_eq!(row_json["auth"]["key"], super::AUTH_VAULT_SENTINEL);
+        assert_eq!(row_json["masterKey"], super::MASTER_KEY_VAULT_SENTINEL);
+        assert_eq!(row_json["name"], "x", "non-secret fields persist");
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn absent_secret_slots_delete_live_vault_entries_characterization() {
+        // Characterization pin: a profile value whose secret slots are
+        // absent (no `auth.key`, no `masterKey`, or explicit null) deletes
+        // the live vault entries on prepare. If a future upstream profile
+        // serialization renames or omits a field during a partial write,
+        // the credentials are lost — recorded here so that behavior is a
+        // visible decision, not an accident.
+        use credential_store::{CredentialStore as _, MemoryCredentialStore};
+
+        let store = MemoryCredentialStore::default();
+        let mut seeded =
+            serde_json::json!({"auth": {"key": "auth-secret"}, "masterKey": "master-secret"});
+        super::prepare_profile_for_storage(&store, &mut seeded)
+            .await
+            .expect("seed vault pair");
+        assert!(store.get(&super::auth_vault_reference()).await.is_ok());
+        assert!(
+            store
+                .get(&super::master_key_vault_reference())
+                .await
+                .is_ok()
+        );
+
+        let mut without_slots = serde_json::json!({"auth": {"user": {"id": "u1"}}});
+        super::prepare_profile_for_storage(&store, &mut without_slots)
+            .await
+            .expect("prepare slotless profile");
+        assert_eq!(
+            store.get(&super::auth_vault_reference()).await,
+            Err(credential_store::CredentialError::Missing),
+            "absent auth.key deletes the live auth entry"
+        );
+        assert_eq!(
+            store.get(&super::master_key_vault_reference()).await,
+            Err(credential_store::CredentialError::Missing),
+            "absent masterKey deletes the live master entry"
+        );
+
+        let mut with_null_master =
+            serde_json::json!({"auth": {"key": "auth-second"}, "masterKey": null});
+        super::prepare_profile_for_storage(&store, &mut with_null_master)
+            .await
+            .expect("prepare null-master profile");
+        assert_eq!(
+            store.get(&super::master_key_vault_reference()).await,
+            Err(credential_store::CredentialError::Missing),
+            "explicit null masterKey also deletes the master entry"
+        );
+        let auth = store
+            .get(&super::auth_vault_reference())
+            .await
+            .expect("auth stored");
+        assert_eq!(
+            serde_json::from_slice::<String>(auth.expose()).expect("decode auth"),
+            "auth-second"
+        );
     }
 }

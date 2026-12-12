@@ -54,12 +54,28 @@ impl PieceWaiterRegistry {
         }
     }
 
-    /// Clear all waiters for a torrent (called when torrent is removed)
+    /// Clear all waiters for a torrent (called when torrent is removed).
+    /// Removed wakers are woken so the owning streams re-poll immediately
+    /// (and observe the torrent is gone) instead of sleeping until their
+    /// next retry tick.
     pub fn clear_torrent(&self, info_hash: &str) {
         let info_hash_lower = info_hash.to_lowercase();
-        self.waiters
-            .write()
-            .retain(|(hash, _), _| hash != &info_hash_lower);
+        let drained: Vec<Waker> = {
+            let mut waiters = self.waiters.write();
+            let mut drained = Vec::new();
+            waiters.retain(|(hash, _), stream_waiters| {
+                if hash == &info_hash_lower {
+                    drained.extend(stream_waiters.drain().map(|(_, waker)| waker));
+                    false
+                } else {
+                    true
+                }
+            });
+            drained
+        };
+        for waker in drained {
+            waker.wake();
+        }
     }
 
     /// Remove all waiters registered by a stream.
@@ -210,9 +226,19 @@ mod tests {
         registry.clear_torrent("AAA");
         assert_eq!(registry.stats().keys, 1);
         assert_eq!(registry.stats().wakers, 1);
+        assert_eq!(
+            count_one.load(Ordering::SeqCst),
+            1,
+            "clear wakes the cleared torrent's waiters so streams re-poll now"
+        );
+        assert_eq!(
+            count_two.load(Ordering::SeqCst),
+            0,
+            "clear must not wake other torrents' waiters"
+        );
 
         registry.notify_piece_finished("aaa", 7);
-        assert_eq!(count_one.load(Ordering::SeqCst), 0);
+        assert_eq!(count_one.load(Ordering::SeqCst), 1, "no double wake");
         registry.notify_piece_finished("bbb", 7);
         assert_eq!(count_two.load(Ordering::SeqCst), 1);
     }

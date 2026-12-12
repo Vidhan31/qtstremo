@@ -5,9 +5,10 @@
 
 use moka::sync::Cache;
 use parking_lot::RwLock;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tracing::{debug, warn};
 
 /// In-memory cache for downloaded pieces
@@ -57,6 +58,13 @@ pub struct PieceCacheManager {
     disk_written: Arc<RwLock<HashSet<(String, i32)>>>,
     /// Track in-flight `read_piece` requests to avoid duplicates
     pending_requests: RwLock<HashSet<(String, i32)>>,
+    /// Per-torrent disk generation. Pieces live under `gen-<n>` so clearing a
+    /// torrent (which bumps the generation) can never delete pieces written
+    /// after the clear, and in-flight pre-clear writes land in the old,
+    /// soon-to-be-removed generation directory.
+    disk_generation: RwLock<HashMap<String, u64>>,
+    /// Sequence for unique temp-file names used by atomic disk writes.
+    write_sequence: AtomicU64,
 }
 
 impl PieceCacheManager {
@@ -101,7 +109,39 @@ impl PieceCacheManager {
             config,
             disk_written: Arc::new(RwLock::new(HashSet::new())),
             pending_requests: RwLock::new(HashSet::new()),
+            disk_generation: RwLock::new(HashMap::new()),
+            write_sequence: AtomicU64::new(0),
         }
+    }
+
+    /// An info-hash (already lowercased) is used as a single path component;
+    /// reject anything that could escape the cache root.
+    fn valid_disk_component(hash: &str) -> bool {
+        !hash.is_empty() && hash != "." && hash != ".." && !hash.contains(['/', '\\', '\0'])
+    }
+
+    fn current_generation(&self, hash_lower: &str) -> u64 {
+        self.disk_generation
+            .read()
+            .get(hash_lower)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Path of a piece on disk in the torrent's current generation, if disk
+    /// caching has a root and the hash is a safe path component. Ignores
+    /// `disk_cache_enabled` so tests can seed/inspect files directly.
+    fn disk_piece_path(&self, hash_lower: &str, piece_idx: i32) -> Option<PathBuf> {
+        if !Self::valid_disk_component(hash_lower) {
+            return None;
+        }
+        let root = self.config.disk_cache_path.as_ref()?;
+        let generation = self.current_generation(hash_lower);
+        Some(
+            root.join(hash_lower)
+                .join(format!("gen-{generation}"))
+                .join(format!("piece_{piece_idx:06}.bin")),
+        )
     }
 
     /// Store a piece in memory cache and optionally persist to disk in background.
@@ -124,37 +164,51 @@ impl PieceCacheManager {
         // 1. Disk cache is enabled
         // 2. max_memory_bytes > 0 (bounded cache, so we need disk backup)
         // 3. disk_cache_path is set
-        if self.config.disk_cache_enabled
-            && self.config.max_memory_bytes > 0
-            && let Some(ref disk_path) = self.config.disk_cache_path
-        {
-            let piece_path = disk_path
-                .join(&key.0)
-                .join(format!("piece_{piece_idx:06}.bin"));
+        if self.config.disk_cache_enabled && self.config.max_memory_bytes > 0 {
+            match self.disk_piece_path(&key.0, piece_idx) {
+                Some(piece_path) => {
+                    let sequence = self.write_sequence.fetch_add(1, Ordering::Relaxed);
+                    // Write to a unique sibling temp file, then rename, so a
+                    // concurrent reader only ever sees a complete piece or
+                    // the previous complete piece — never a partial write.
+                    let temp_path = piece_path
+                        .with_file_name(format!(".tmp-{}-{sequence}.bin", std::process::id()));
 
-            let disk_written = Arc::clone(&self.disk_written);
-            let data_clone = data;
-            let key_clone = key;
+                    let disk_written = Arc::clone(&self.disk_written);
+                    let data_clone = data;
+                    let key_clone = key;
 
-            tokio::spawn(async move {
-                if let Some(parent) = piece_path.parent()
-                    && let Err(e) = tokio::fs::create_dir_all(parent).await
-                {
-                    warn!("Failed to create piece cache dir: {}", e);
-                    return;
+                    tokio::spawn(async move {
+                        if let Some(parent) = piece_path.parent()
+                            && let Err(e) = tokio::fs::create_dir_all(parent).await
+                        {
+                            warn!("Failed to create piece cache dir: {}", e);
+                            return;
+                        }
+
+                        let write_result = async {
+                            tokio::fs::write(&temp_path, &*data_clone).await?;
+                            tokio::fs::rename(&temp_path, &piece_path).await
+                        }
+                        .await;
+
+                        match write_result {
+                            Ok(()) => {
+                                let mut written = disk_written.write();
+                                written.insert(key_clone);
+                                debug!("PieceCache: Background disk write: {:?}", piece_path);
+                            }
+                            Err(e) => {
+                                let _ = tokio::fs::remove_file(&temp_path).await;
+                                warn!("Failed to write piece to disk: {}", e);
+                            }
+                        }
+                    });
                 }
-
-                match tokio::fs::write(&piece_path, &*data_clone).await {
-                    Ok(()) => {
-                        let mut written = disk_written.write();
-                        written.insert(key_clone);
-                        debug!("PieceCache: Background disk write: {:?}", piece_path);
-                    }
-                    Err(e) => {
-                        warn!("Failed to write piece to disk: {}", e);
-                    }
+                None => {
+                    warn!("PieceCache: skipping disk write for unsafe info-hash component");
                 }
-            });
+            }
         }
     }
 
@@ -172,24 +226,19 @@ impl PieceCacheManager {
             return Some(data);
         }
 
-        // Fall back to disk cache
+        // Fall back to disk cache (current generation only)
         if self.config.disk_cache_enabled
-            && let Some(ref disk_path) = self.config.disk_cache_path
+            && let Some(piece_path) = self.disk_piece_path(&key.0, piece_idx)
+            && let Ok(data) = tokio::fs::read(&piece_path).await
         {
-            let piece_path = disk_path
-                .join(&key.0)
-                .join(format!("piece_{piece_idx:06}.bin"));
-
-            if let Ok(data) = tokio::fs::read(&piece_path).await {
-                let data = Arc::new(data);
-                // Re-populate memory cache
-                self.cache.insert(key, Arc::clone(&data));
-                debug!(
-                    "PieceCache: Loaded piece {} from disk for {}",
-                    piece_idx, info_hash
-                );
-                return Some(data);
-            }
+            let data = Arc::new(data);
+            // Re-populate memory cache
+            self.cache.insert(key, Arc::clone(&data));
+            debug!(
+                "PieceCache: Loaded piece {} from disk for {}",
+                piece_idx, info_hash
+            );
+            return Some(data);
         }
 
         None
@@ -254,13 +303,25 @@ impl PieceCacheManager {
         let mut pending = self.pending_requests.write();
         pending.retain(|(ih, _)| ih != &info_hash_lower);
 
-        // Optionally clean disk files in background
+        // Bump the disk generation and remove the old generation directory in
+        // the background. Pieces written after the clear land in the new
+        // generation, so the async removal can never delete them (the old
+        // whole-directory removal raced exactly that way).
         if self.config.disk_cache_enabled
+            && Self::valid_disk_component(&info_hash_lower)
             && let Some(ref disk_path) = self.config.disk_cache_path
         {
-            let torrent_cache_dir = disk_path.join(&info_hash_lower);
+            let mut generations = self.disk_generation.write();
+            let entry = generations.entry(info_hash_lower.clone()).or_insert(0);
+            let old_generation = *entry;
+            *entry += 1;
+            drop(generations);
+
+            let old_dir = disk_path
+                .join(&info_hash_lower)
+                .join(format!("gen-{old_generation}"));
             tokio::spawn(async move {
-                let _ = tokio::fs::remove_dir_all(torrent_cache_dir).await;
+                let _ = tokio::fs::remove_dir_all(old_dir).await;
             });
         }
     }
@@ -402,19 +463,19 @@ mod tests {
     #[tokio::test]
     async fn get_piece_loads_from_disk_and_repopulates_memory() {
         let root = disk_cache_root("load");
-        let hash_dir = root.join("abcdef");
-        tokio::fs::create_dir_all(&hash_dir)
-            .await
-            .expect("hash dir");
-        tokio::fs::write(hash_dir.join("piece_000005.bin"), [7, 8, 9])
-            .await
-            .expect("seed disk piece");
 
         let cache = PieceCacheManager::new(PieceCacheConfig {
             max_memory_bytes: 1024 * 1024,
             disk_cache_enabled: true,
             disk_cache_path: Some(root.clone()),
         });
+        let piece_path = cache.disk_piece_path("abcdef", 5).expect("disk piece path");
+        tokio::fs::create_dir_all(piece_path.parent().expect("piece parent"))
+            .await
+            .expect("hash dir");
+        tokio::fs::write(&piece_path, [7, 8, 9])
+            .await
+            .expect("seed disk piece");
 
         assert!(cache.get_cached_piece("ABCDEF", 5).is_none());
         let loaded = cache
@@ -433,19 +494,19 @@ mod tests {
     #[tokio::test]
     async fn get_piece_ignores_disk_when_disk_cache_is_disabled() {
         let root = disk_cache_root("disabled");
-        let hash_dir = root.join("abcdef");
-        tokio::fs::create_dir_all(&hash_dir)
-            .await
-            .expect("hash dir");
-        tokio::fs::write(hash_dir.join("piece_000005.bin"), [7, 8, 9])
-            .await
-            .expect("seed disk piece");
 
         let cache = PieceCacheManager::new(PieceCacheConfig {
             max_memory_bytes: 1024 * 1024,
             disk_cache_enabled: false,
             disk_cache_path: Some(root.clone()),
         });
+        let piece_path = cache.disk_piece_path("abcdef", 5).expect("disk piece path");
+        tokio::fs::create_dir_all(piece_path.parent().expect("piece parent"))
+            .await
+            .expect("hash dir");
+        tokio::fs::write(&piece_path, [7, 8, 9])
+            .await
+            .expect("seed disk piece");
 
         assert!(cache.get_piece("ABCDEF", 5).await.is_none());
 
@@ -459,5 +520,125 @@ mod tests {
 
         assert!(cache.has_piece("HASHa", 1));
         assert!(!cache.has_piece("hasha", 2));
+    }
+
+    fn disk_enabled_cache(root: PathBuf) -> PieceCacheManager {
+        PieceCacheManager::new(PieceCacheConfig {
+            // Bounded memory is what enables background disk writes.
+            max_memory_bytes: 1024 * 1024,
+            disk_cache_enabled: true,
+            disk_cache_path: Some(root),
+        })
+    }
+
+    async fn wait_for_disk_content(path: &std::path::Path, expected: &[u8]) -> Vec<u8> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Ok(data) = tokio::fs::read(path).await
+                && data == expected
+            {
+                return data;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for complete disk piece at {path:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_disk_reads_never_observe_a_partial_piece() {
+        const FILL_A: u8 = 0xA5;
+        const FILL_B: u8 = 0x5A;
+        const LEN: usize = 4 * 1024 * 1024;
+
+        let root = disk_cache_root("atomic");
+        let cache = disk_enabled_cache(root.clone());
+        let piece_path = cache.disk_piece_path("abcdef", 0).expect("piece path");
+        cache.put_piece_now("abcdef", 0, vec![FILL_A; LEN]);
+        wait_for_disk_content(&piece_path, &vec![FILL_A; LEN]).await;
+
+        // Rewrite the same piece repeatedly while reading the file directly:
+        // every successful read must be one complete payload or the other.
+        for _ in 0..24 {
+            cache.put_piece_now("abcdef", 0, vec![FILL_B; LEN]);
+            if let Ok(data) = tokio::fs::read(&piece_path).await {
+                assert_eq!(data.len(), LEN, "reader observed a partial piece");
+                assert!(
+                    data.iter().all(|byte| *byte == FILL_A)
+                        || data.iter().all(|byte| *byte == FILL_B),
+                    "reader observed a torn mix of two pieces"
+                );
+            }
+            cache.put_piece_now("abcdef", 0, vec![FILL_A; LEN]);
+        }
+        wait_for_disk_content(&piece_path, &vec![FILL_A; LEN]).await;
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn clear_then_reput_keeps_new_disk_piece_and_removes_old_generation() {
+        let root = disk_cache_root("clear-reput");
+        let cache = disk_enabled_cache(root.clone());
+        let old_path = cache.disk_piece_path("abcdef", 0).expect("old piece path");
+
+        cache.put_piece_now("abcdef", 0, vec![1_u8; 4096]);
+        wait_for_disk_content(&old_path, &vec![1_u8; 4096]).await;
+        let old_generation_dir = old_path.parent().expect("generation dir").to_path_buf();
+
+        cache.clear_torrent("abcdef");
+        let new_path = cache.disk_piece_path("abcdef", 0).expect("new piece path");
+        assert_ne!(old_path, new_path, "clear must move to a new generation");
+
+        cache.put_piece_now("abcdef", 0, vec![2_u8; 4096]);
+        wait_for_disk_content(&new_path, &vec![2_u8; 4096]).await;
+
+        // The background removal of the old generation must eventually land
+        // without having touched the new generation's piece.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while old_generation_dir.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "old generation dir was never removed"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            tokio::fs::read(&new_path)
+                .await
+                .expect("new piece survives"),
+            vec![2_u8; 4096]
+        );
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn traversal_info_hash_never_writes_or_deletes_outside_root() {
+        let root = disk_cache_root("traversal");
+        let sentinel_dir = root.parent().expect("temp parent").join("escape");
+        let sentinel = sentinel_dir.join("keep.txt");
+        tokio::fs::create_dir_all(&sentinel_dir)
+            .await
+            .expect("sentinel dir");
+        tokio::fs::write(&sentinel, b"keep")
+            .await
+            .expect("sentinel");
+
+        let cache = disk_enabled_cache(root.clone());
+        cache.put_piece_now("../escape", 0, vec![9_u8; 1024]);
+        cache.clear_torrent("../escape");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        assert!(sentinel.exists(), "traversal hash escaped the cache root");
+        assert_eq!(
+            tokio::fs::read(&sentinel).await.expect("sentinel readable"),
+            b"keep"
+        );
+
+        let _ = tokio::fs::remove_dir_all(&sentinel_dir).await;
+        let _ = tokio::fs::remove_dir_all(&root).await;
     }
 }
