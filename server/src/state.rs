@@ -214,6 +214,23 @@ impl AppState {
             .any(|entry| now.duration_since(entry.value().last_accessed) < active_window)
     }
 
+    /// Builds an `AppState` over a real (empty) memory-backed engine rooted
+    /// at `engine_root`, for handler-level tests that need a state without
+    /// booting the whole server.
+    #[cfg(test)]
+    pub(crate) async fn test_app_state(
+        engine_root: PathBuf,
+        settings: ServerSettings,
+        config_dir: PathBuf,
+    ) -> Self {
+        let engine = Arc::new(
+            EngineFS::new(engine_root, enginefs::backend::BackendConfig::default())
+                .await
+                .expect("test engine"),
+        );
+        Self::new(engine, settings, config_dir)
+    }
+
     /// Persists the current [`ServerSettings`] to `settings.json`.
     ///
     /// # Errors

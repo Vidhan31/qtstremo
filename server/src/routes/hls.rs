@@ -807,8 +807,10 @@ pub(crate) async fn get_tracks_by_url(
         }
     };
 
+    // Missing engine is a 404 here too, matching the path-form branch
+    // above (previously this branch silently returned an empty 200).
     let Some(engine) = state.stream_engine().get_engine(&info_hash).await else {
-        return Json(Vec::<enginefs::hls::VideoStream>::new()).into_response();
+        return (StatusCode::NOT_FOUND, "Engine not found").into_response();
     };
     let file_idx = match resolve_hls_file_idx(&engine, &requested_idx, &media_url).await {
         Ok(idx) => idx,
@@ -850,17 +852,24 @@ pub(crate) async fn hls_status() -> Response {
 }
 
 pub(crate) async fn hls_destroy(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    if let Some((info_hash, file_idx)) = compat::parse_hls_id(&id) {
-        state
-            .stream_engine()
-            .end_hls_playback(&info_hash, file_idx, "hls-destroy")
-            .await;
-    }
+    // An unparsable id is a client error, not a successful no-op:
+    // reporting success made "destroyed" indistinguishable from
+    // "never existed".
+    let Some((info_hash, file_idx)) = compat::parse_hls_id(&id) else {
+        return (StatusCode::BAD_REQUEST, "invalid hls id").into_response();
+    };
+    state
+        .stream_engine()
+        .end_hls_playback(&info_hash, file_idx, "hls-destroy")
+        .await;
     tracing::info!(id = %id, "hls converter destroy requested; no persistent converter is used");
     compat::empty_ok()
 }
 
 pub(crate) async fn hls_burn(Path(id): Path<String>) -> Response {
+    if compat::parse_hls_id(&id).is_none() {
+        return (StatusCode::BAD_REQUEST, "invalid hls id").into_response();
+    }
     tracing::warn!(id = %id, "hls subtitle burn-in is not implemented");
     StatusCode::NO_CONTENT.into_response()
 }
@@ -1220,5 +1229,63 @@ mod tests {
         assert_eq!(stremio_format_name("webm"), "matroska,webm");
         assert_eq!(stremio_format_name("mp4"), "mp4");
         assert_eq!(stremio_format_name("mov,mp4"), "mov,mp4");
+    }
+
+    #[tokio::test]
+    async fn hls_destroy_and_burn_reject_unparsable_ids() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            crate::routes::system::ServerSettings::default(),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+        let valid_id = format!("{}-0", "a".repeat(40));
+
+        for malformed in ["garbage", "abc-0", "nothex-x"] {
+            let destroy = hls_destroy(State(state.clone()), Path(malformed.to_owned())).await;
+            assert_eq!(
+                destroy.status(),
+                StatusCode::BAD_REQUEST,
+                "destroy with malformed id {malformed} must not report success"
+            );
+            let burn = hls_burn(Path(malformed.to_owned())).await;
+            assert_eq!(
+                burn.status(),
+                StatusCode::BAD_REQUEST,
+                "burn with malformed id {malformed} must not report success"
+            );
+        }
+
+        let destroy = hls_destroy(State(state.clone()), Path(valid_id.clone())).await;
+        assert_eq!(destroy.status(), StatusCode::OK);
+        let burn = hls_burn(Path(valid_id)).await;
+        assert_eq!(burn.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn tracks_missing_engine_is_404_in_both_url_forms() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            crate::routes::system::ServerSettings::default(),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+        let hash = "b".repeat(40);
+
+        let path_form = get_tracks_by_url(State(state.clone()), Path(format!("{hash}/0"))).await;
+        assert_eq!(path_form.status(), StatusCode::NOT_FOUND);
+
+        let raw_media_url = format!("http://example.com/{hash}/0");
+        let media_url = urlencoding::encode(&raw_media_url);
+        let media_form = get_tracks_by_url(State(state), Path(media_url.into_owned())).await;
+        assert_eq!(
+            media_form.status(),
+            StatusCode::NOT_FOUND,
+            "missing engine must 404 in the mediaURL form too (was silent empty 200)"
+        );
     }
 }

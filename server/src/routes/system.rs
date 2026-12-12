@@ -708,7 +708,9 @@ pub(crate) async fn update_settings(
 ) -> anyhow::Result<()> {
     tracing::debug!("update_settings: applying patch: {:?}", patch);
 
-    // Merge with existing settings
+    // Merge with existing settings (snapshot first for rollback if the
+    // persist step below fails).
+    let previous_settings = state.settings.read().await.clone();
     let mut settings = state.settings.write().await;
     patch.apply(&mut settings);
 
@@ -750,6 +752,16 @@ pub(crate) async fn update_settings(
     // Release the write lock before saving
     drop(settings);
 
+    // Persist BEFORE applying to engines or keeping the in-memory change:
+    // if the write fails, roll memory back to the previous settings so API
+    // state never diverges from disk (previously the error returned 500
+    // while memory/engines had already moved on, and a restart silently
+    // reverted).
+    if let Err(error) = state.save_settings().await {
+        *state.settings.write().await = previous_settings;
+        return Err(error);
+    }
+
     // Apply updated torrent session settings dynamically.
     state
         .engine
@@ -762,9 +774,6 @@ pub(crate) async fn update_settings(
 
     state.engine.set_seeding_enabled(seeding_enabled);
     state.download_engine.set_seeding_enabled(seeding_enabled);
-
-    // Save to disk
-    state.save_settings().await?;
 
     Ok(())
 }
@@ -1022,6 +1031,11 @@ pub(crate) async fn get_engine_stats(
     axum::extract::Path(info_hash): axum::extract::Path<String>,
 ) -> AppResult<Json<enginefs::backend::EngineStats>> {
     let info_hash = info_hash.to_lowercase();
+    if !compat::is_info_hash(&info_hash) {
+        return Err(AppError::bad_request(format!(
+            "invalid info hash: {info_hash}"
+        )));
+    }
 
     // Try to get existing engine, or auto-create from info hash
     let engine = if let Some(e) = state.download_engine.get_engine(&info_hash).await {
@@ -1049,6 +1063,11 @@ pub(crate) async fn get_file_stats(
     RawQuery(query_str): RawQuery,
 ) -> AppResult<Json<enginefs::backend::EngineStats>> {
     let info_hash = info_hash.to_lowercase();
+    if !compat::is_info_hash(&info_hash) {
+        return Err(AppError::bad_request(format!(
+            "invalid info hash: {info_hash}"
+        )));
+    }
 
     // Try to get existing engine, or auto-create from info hash
     let engine = if let Some(e) = state.download_engine.get_engine(&info_hash).await {
@@ -1108,5 +1127,103 @@ fn progress_ratio(downloaded: u64, length: u64) -> f64 {
         (downloaded as f64 / length as f64).min(1.0)
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::Path;
+
+    fn settings_with(cache_root: &str) -> ServerSettings {
+        ServerSettings {
+            cache_root: cache_root.to_owned(),
+            ..ServerSettings::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn update_settings_persists_before_applying() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            settings_with("/original-cache"),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        let patch = ServerSettingsPatch {
+            cache_root: Some("/new-cache".to_owned()),
+            ..Default::default()
+        };
+        update_settings(&state, patch)
+            .await
+            .expect("update succeeds");
+
+        assert_eq!(state.settings.read().await.cache_root, "/new-cache");
+        let on_disk: serde_json::Value = serde_json::from_str(
+            &tokio::fs::read_to_string(config_dir.path().join("settings.json"))
+                .await
+                .expect("settings file written"),
+        )
+        .expect("settings file parses");
+        assert_eq!(on_disk["cacheRoot"], "/new-cache");
+    }
+
+    #[tokio::test]
+    async fn update_settings_rolls_back_memory_when_save_fails() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        // Force the persist step to fail: settings.json is a directory, so
+        // the atomic rename onto it cannot succeed.
+        tokio::fs::create_dir(config_dir.path().join("settings.json"))
+            .await
+            .expect("settings.json directory");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            settings_with("/original-cache"),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        let patch = ServerSettingsPatch {
+            cache_root: Some("/new-cache".to_owned()),
+            ..Default::default()
+        };
+        let result = update_settings(&state, patch).await;
+        assert!(
+            result.is_err(),
+            "unwritable settings file must fail the update"
+        );
+        assert_eq!(
+            state.settings.read().await.cache_root,
+            "/original-cache",
+            "memory must roll back when persisting fails (no divergence from disk)"
+        );
+    }
+
+    #[tokio::test]
+    async fn engine_stats_rejects_malformed_info_hash_without_creating_engine() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            settings_with("/cache"),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        for malformed in ["nothex", "xyz-123", "0123"] {
+            let result = get_engine_stats(State(state.clone()), Path(malformed.to_owned())).await;
+            assert!(
+                result.is_err(),
+                "malformed info hash {malformed} must be rejected, not auto-created"
+            );
+            assert!(
+                state.download_engine.get_engine(malformed).await.is_none(),
+                "no engine may be created for malformed hash {malformed}"
+            );
+        }
     }
 }

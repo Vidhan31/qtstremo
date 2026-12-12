@@ -409,6 +409,11 @@ async fn prepare_stream_target(
     filters: &[String],
     range_header: Option<&str>,
 ) -> Result<PreparedStreamTarget, Box<Response>> {
+    if !compat::is_info_hash(info_hash) {
+        return Err(Box::new(
+            (StatusCode::BAD_REQUEST, "Invalid info hash").into_response(),
+        ));
+    }
     let engine = if let Some(e) = engine_fs.get_engine(info_hash).await {
         e
     } else {
@@ -766,7 +771,10 @@ async fn serve_prepared_stream(
         file.name.clone()
     };
 
-    if start >= size {
+    // A zero-length file with no Range is a valid empty 200 (HEAD already
+    // behaved this way); only a range starting at/past a non-empty EOF is
+    // unsatisfiable.
+    if size > 0 && start >= size {
         return (StatusCode::RANGE_NOT_SATISFIABLE, "Range Not Satisfiable").into_response();
     }
 
@@ -1303,6 +1311,116 @@ mod tests {
             || Some(MARGIN),
         )
         .expect("partial check caps its requirement at the safety margin");
+    }
+
+    fn zero_length_torrent() -> (Vec<u8>, String) {
+        // libtorrent rejects torrents whose total length is zero, so the
+        // zero-length file rides along in a two-file torrent whose single
+        // piece hashes the 4 payload bytes of the second file.
+        let piece_hash = crate::local_addon::torrent::sha1_digest(b"data");
+        let mut info = b"d5:filesl\
+            d6:lengthi0e4:pathl9:empty.mkvee\
+            d6:lengthi4e4:pathl11:payload.bineee\
+            4:name6:bundle12:piece lengthi16384e6:pieces20:"
+            .to_vec();
+        info.extend_from_slice(&piece_hash);
+        info.push(b'e');
+        let mut bytes = b"d4:info".to_vec();
+        bytes.extend_from_slice(&info);
+        bytes.push(b'e');
+        let hash = hex::encode(crate::local_addon::torrent::sha1_digest(&info));
+        (bytes, hash)
+    }
+
+    #[tokio::test]
+    async fn zero_length_file_get_head_and_range_semantics() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = crate::state::AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            crate::routes::system::ServerSettings::default(),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+        let (torrent_bytes, hash) = zero_length_torrent();
+        state
+            .engine
+            .add_torrent(enginefs::backend::TorrentSource::Bytes(torrent_bytes), None)
+            .await
+            .expect("add zero-length torrent");
+
+        // HEAD on the zero-length file: 200 with Content-Length 0.
+        let head = head_stream_video(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path((hash.clone(), "0".to_owned())),
+            RawQuery(None),
+        )
+        .await;
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(head.headers().get(header::CONTENT_LENGTH).unwrap(), "0");
+
+        // Plain GET (no Range) must agree: empty 200, not 416.
+        let get = stream_video(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path((hash.clone(), "0".to_owned())),
+            RawQuery(None),
+        )
+        .await;
+        assert_eq!(
+            get.status(),
+            StatusCode::OK,
+            "zero-length GET without Range must be an empty 200, not 416"
+        );
+        assert_eq!(get.headers().get(header::CONTENT_LENGTH).unwrap(), "0");
+        let body = axum::body::to_bytes(get.into_body(), usize::MAX)
+            .await
+            .expect("read body");
+        assert!(body.is_empty(), "zero-length file body must be empty");
+
+        // An explicit Range on an empty file is still unsatisfiable.
+        let mut range_headers = HeaderMap::new();
+        range_headers.insert(header::RANGE, "bytes=0-".parse().expect("range header"));
+        let ranged = stream_video(
+            State(state.clone()),
+            range_headers,
+            Path((hash.clone(), "0".to_owned())),
+            RawQuery(None),
+        )
+        .await;
+        assert_eq!(ranged.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_malformed_info_hash_without_creating_engine() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = crate::state::AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            crate::routes::system::ServerSettings::default(),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        for malformed in ["nothex", "0123", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"] {
+            let response = stream_video(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path((malformed.to_owned(), "0".to_owned())),
+                RawQuery(None),
+            )
+            .await;
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "malformed info hash {malformed} must be rejected"
+            );
+            assert!(
+                state.engine.get_engine(malformed).await.is_none(),
+                "no engine may be created for malformed hash {malformed}"
+            );
+        }
     }
 
     #[test]
