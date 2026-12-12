@@ -11,7 +11,7 @@ use std::sync::{Arc, RwLock};
 /// (e.g. Latin-1 downloads), and the resulting `file://` URL then
 /// names a file that does not exist. Lossy conversion is only for
 /// display, via [`IndexPath::display_path`].
-#[derive(Debug, Clone, Hash)]
+#[derive(Debug, Clone)]
 pub enum IndexPath {
     /// A plain file on disk.
     Local(PathBuf),
@@ -35,6 +35,24 @@ impl IndexPath {
                 internal_path,
             } => format!("archive:{}|{internal_path}", archive_path.to_string_lossy()),
             Self::Torrent(path) => format!("torrent:{path}"),
+        }
+    }
+
+    /// The `String` form this path had before `IndexPath` existed,
+    /// when every native component is valid UTF-8. Fallback IDs for
+    /// such paths hash this form so IDs already saved in libraries
+    /// keep resolving; `None` for non-UTF-8 paths, which were never
+    /// indexed (and so never received an ID) before native paths.
+    fn legacy_string_path(&self) -> Option<String> {
+        match self {
+            Self::Local(path) => path.to_str().map(str::to_string),
+            Self::Archive {
+                archive_path,
+                internal_path,
+            } => archive_path
+                .to_str()
+                .map(|path| format!("archive:{path}|{internal_path}")),
+            Self::Torrent(path) => Some(format!("torrent:{path}")),
         }
     }
 
@@ -100,8 +118,15 @@ impl LocalIndex {
             format!("local:{imdb}")
         } else {
             // Fallback for non-identified items: Hash the path to be deterministic!
+            // Hash the legacy String form when there is one, so IDs
+            // saved before `IndexPath` keep resolving; otherwise hash
+            // the lossless native bytes, which cannot collide for
+            // distinct non-UTF-8 paths sharing a lossy display form.
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            item.path.hash(&mut hasher);
+            match item.path.legacy_string_path() {
+                Some(legacy) => legacy.hash(&mut hasher),
+                None => item.path.cache_key().hash(&mut hasher),
+            }
             format!("local:{}", hasher.finish())
         };
 
@@ -121,7 +146,70 @@ use std::hash::Hasher;
 
 #[cfg(test)]
 mod tests {
-    use super::IndexPath;
+    use super::{IndexItem, IndexPath, LocalIndex};
+    use crate::local_addon::parser::VideoMetadata;
+    use std::hash::{Hash, Hasher};
+    use std::path::PathBuf;
+
+    fn unidentified_item(path: IndexPath) -> IndexItem {
+        IndexItem {
+            id: String::new(),
+            imdb_id: None,
+            metadata: VideoMetadata::default(),
+            path,
+            info_hash: None,
+            file_idx: None,
+        }
+    }
+
+    #[test]
+    fn fallback_id_for_utf8_path_matches_the_legacy_string_hash() {
+        // Before `IndexPath`, the fallback ID hashed the stored path
+        // String. Saved library items reference these `local:` IDs,
+        // so the ID for a UTF-8 path must not change with the
+        // internal representation.
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        String::from("movie.mkv").hash(&mut hasher);
+        let expected = format!("local:{}", hasher.finish());
+
+        let index = LocalIndex::new();
+        index.insert(unidentified_item(IndexPath::Local(PathBuf::from(
+            "movie.mkv",
+        ))));
+
+        let items = index.items.read().expect("items lock");
+        assert_eq!(
+            items.len(),
+            1,
+            "items: {:?}",
+            items.keys().collect::<Vec<_>>()
+        );
+        let (key, stored) = items.iter().next().expect("one item");
+        assert_eq!(key, &expected);
+        assert_eq!(stored[0].id, expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_ids_distinguish_paths_that_share_a_lossy_display_form() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf};
+
+        let index = LocalIndex::new();
+        index.insert(unidentified_item(IndexPath::Local(PathBuf::from(
+            OsString::from_vec(b"Caf\xE9.mkv".to_vec()),
+        ))));
+        index.insert(unidentified_item(IndexPath::Local(PathBuf::from(
+            OsString::from_vec(b"Caf\xEF.mkv".to_vec()),
+        ))));
+
+        let items = index.items.read().expect("items lock");
+        assert_eq!(
+            items.len(),
+            2,
+            "distinct non-UTF8 files must not merge under one fallback ID: {:?}",
+            items.keys().collect::<Vec<_>>()
+        );
+    }
 
     #[cfg(unix)]
     #[test]
