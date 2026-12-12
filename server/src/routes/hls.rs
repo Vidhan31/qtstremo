@@ -10,6 +10,7 @@ use axum::{
 };
 use enginefs::backend::TorrentHandle;
 use serde::Deserialize;
+use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 
 #[derive(Deserialize)]
@@ -593,7 +594,7 @@ async fn get_segment(
     );
     config.is_high_bit_depth = probe.has_high_bit_depth_video();
 
-    let child = match spawn_segment_transcode(
+    let (child, prefix) = match spawn_segment_transcode(
         &transcode_input_path,
         start,
         duration,
@@ -603,7 +604,7 @@ async fn get_segment(
     )
     .await
     {
-        Ok(c) => c,
+        Ok(pair) => pair,
         Err(msg) => return (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response(),
     };
 
@@ -611,7 +612,9 @@ async fn get_segment(
         return (StatusCode::INTERNAL_SERVER_ERROR, "No stdout").into_response();
     };
 
-    let stream = ReaderStream::new(stdout);
+    // Replay the peeked prefix ahead of the live stream so the response
+    // headers are only committed once ffmpeg has actually produced output.
+    let stream = ReaderStream::new(std::io::Cursor::new(prefix).chain(stdout));
     let body = Body::from_stream(stream);
 
     tracing::info!(
@@ -636,6 +639,30 @@ async fn get_segment(
         .into_response()
 }
 
+/// Read (and buffer) the first chunk of ffmpeg stdout, waiting at most
+/// five seconds. The segment response commits cacheable 200 headers, so an
+/// encoder that crashes or exits without output must be detected here,
+/// before the caller sees success.
+async fn peek_first_chunk(child: &mut enginefs::hls::TranscodeProcess) -> Result<Vec<u8>, String> {
+    let mut stdout = child
+        .inner
+        .stdout
+        .take()
+        .ok_or_else(|| "ffmpeg stdout missing".to_string())?;
+    let mut buf = vec![0_u8; 65536];
+    let read_result =
+        tokio::time::timeout(std::time::Duration::from_secs(5), stdout.read(&mut buf)).await;
+    child.inner.stdout = Some(stdout);
+    match read_result {
+        Ok(Ok(n)) => {
+            buf.truncate(n);
+            Ok(buf)
+        }
+        Ok(Err(error)) => Err(format!("failed reading ffmpeg output: {error}")),
+        Err(_) => Err("timed out waiting for ffmpeg output".to_string()),
+    }
+}
+
 async fn spawn_segment_transcode(
     transcode_input_path: &str,
     start: f64,
@@ -643,7 +670,7 @@ async fn spawn_segment_transcode(
     seg_index: usize,
     audio_track_idx: Option<usize>,
     config: &mut enginefs::hls::TranscodeConfig,
-) -> Result<enginefs::hls::TranscodeProcess, String> {
+) -> Result<(enginefs::hls::TranscodeProcess, Vec<u8>), String> {
     let mut child = if let Some(audio_idx) = audio_track_idx {
         tracing::debug!(
             "Transcoding audio segment: track={}, segment={}, start={:.2}s, input={}",
@@ -721,7 +748,30 @@ async fn spawn_segment_transcode(
         }
     }
 
-    Ok(child)
+    // The 50ms startup poll above misses encoders that crash later or exit
+    // successfully without output. Peek at the first bytes: an empty
+    // stream is an error (or one software retry for hardware), never a
+    // cacheable empty segment.
+    let mut prefix = peek_first_chunk(&mut child).await?;
+    if prefix.is_empty() {
+        if audio_track_idx.is_none() && config.uses_hardware_encoder() {
+            tracing::warn!("Hardware transcoding produced no output, retrying with software");
+            config.force_software_encoder("hardware produced no output");
+            child = enginefs::hls::HlsEngine::transcode_video_segment(
+                transcode_input_path,
+                start,
+                duration,
+                config,
+            )
+            .map_err(|e| e.to_string())?;
+            prefix = peek_first_chunk(&mut child).await?;
+        }
+        if prefix.is_empty() {
+            return Err("ffmpeg produced no output".to_string());
+        }
+    }
+
+    Ok((child, prefix))
 }
 
 pub(crate) async fn get_probe(
@@ -1108,6 +1158,15 @@ fn hls_v2_segment_alias(resource: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Serializes the fake-ffmpeg PATH-mutating tests: PATH is
+    /// process-global, so two of these running concurrently would spawn
+    /// each other's scripts.
+    static FAKE_FFMPEG_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn fake_ffmpeg_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        FAKE_FFMPEG_TEST_LOCK.lock().await
+    }
+
     #[test]
     fn uppercase_playlist_extension_preserves_audio_track() {
         assert_eq!(
@@ -1286,6 +1345,174 @@ mod tests {
             media_form.status(),
             StatusCode::NOT_FOUND,
             "missing engine must 404 in the mediaURL form too (was silent empty 200)"
+        );
+    }
+
+    /// Fake `ffmpeg` on PATH for spawn-fallback tests. `body` runs when the
+    /// argv does not contain the bogus hardware encoder (which always
+    /// exits 1, simulating a hardware encoder that crashes on startup).
+    struct FakeFfmpegGuard {
+        previous: Option<String>,
+    }
+
+    impl FakeFfmpegGuard {
+        fn install(dir: &std::path::Path, log: &std::path::Path, body: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+
+            let script = format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$*\" >> \"{}\"\n\
+                 case \"$*\" in *h264_bogus*) echo fake-hw-failure >&2; exit 1;; esac\n\
+                 {body}\n",
+                log.display()
+            );
+            let script_path = dir.join("ffmpeg");
+            std::fs::write(&script_path, script).expect("write fake ffmpeg");
+            std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake ffmpeg");
+
+            let previous = std::env::var("PATH").ok();
+            let new_path = match &previous {
+                Some(old) if !old.is_empty() => format!("{}:{old}", dir.display()),
+                _ => dir.display().to_string(),
+            };
+            // SAFETY: only this test spawns ffmpeg by bare name; PATH is
+            // restored on drop and no other test in this binary reads it
+            // concurrently (probe_hwaccel is not exercised in unit tests).
+            unsafe {
+                std::env::set_var("PATH", new_path);
+            }
+            Self { previous }
+        }
+    }
+
+    impl Drop for FakeFfmpegGuard {
+        fn drop(&mut self) {
+            let value = self.previous.clone().unwrap_or_default();
+            // SAFETY: see install().
+            unsafe {
+                std::env::set_var("PATH", value);
+            }
+        }
+    }
+
+    fn bogus_hw_config() -> enginefs::hls::TranscodeConfig {
+        enginefs::hls::TranscodeConfig {
+            hwaccel: Some(enginefs::hwaccel::HwAccelConfig {
+                encoder: "h264_bogus".to_owned(),
+                hwaccel: Some("vaapi".to_owned()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn argv_log(path: &std::path::Path) -> Vec<String> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn hw_startup_crash_falls_back_to_software_encoder() {
+        let _ffmpeg_lock = fake_ffmpeg_test_lock().await;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let fake_bin = dir.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).expect("fake bin");
+        let log = dir.path().join("argv.log");
+        let _guard = FakeFfmpegGuard::install(&fake_bin, &log, "head -c 4096 /dev/zero; exit 0");
+
+        let mut config = bogus_hw_config();
+        assert!(config.uses_hardware_encoder());
+        let (child, prefix) = spawn_segment_transcode("input.mkv", 0.0, 4.0, 0, None, &mut config)
+            .await
+            .expect("software fallback spawns successfully");
+        assert!(
+            !prefix.is_empty(),
+            "fallback stream produced output before headers commit"
+        );
+        assert!(
+            !config.uses_hardware_encoder(),
+            "config must be switched to the software encoder"
+        );
+        let invocations = argv_log(&log);
+        assert_eq!(
+            invocations.len(),
+            2,
+            "hw attempt + software retry: {invocations:?}"
+        );
+        assert!(
+            invocations[0].contains("h264_bogus"),
+            "first attempt is hardware: {}",
+            invocations[0]
+        );
+        assert!(
+            invocations[1].contains("libx264"),
+            "retry is software: {}",
+            invocations[1]
+        );
+        drop(child);
+    }
+
+    #[tokio::test]
+    async fn empty_ffmpeg_output_is_an_error_not_a_segment() {
+        let _ffmpeg_lock = fake_ffmpeg_test_lock().await;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let fake_bin = dir.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).expect("fake bin");
+        let log = dir.path().join("argv.log");
+        let _guard = FakeFfmpegGuard::install(&fake_bin, &log, "exit 0");
+
+        // Software encoder exits 0 without output: error, no segment.
+        let mut software = enginefs::hls::TranscodeConfig::browser();
+        let error = spawn_segment_transcode("input.mkv", 0.0, 4.0, 0, None, &mut software)
+            .await
+            .expect_err("empty output must be an error");
+        assert!(
+            error.contains("no output"),
+            "error names the cause: {error}"
+        );
+
+        // Hardware path: crash -> software retry -> also empty -> error,
+        // with the config left switched to software.
+        let mut hw = bogus_hw_config();
+        let error = spawn_segment_transcode("input.mkv", 0.0, 4.0, 0, None, &mut hw)
+            .await
+            .expect_err("empty fallback output must be an error");
+        assert!(
+            error.contains("no output"),
+            "error names the cause: {error}"
+        );
+        assert!(
+            !hw.uses_hardware_encoder(),
+            "fallback must have switched the config even though it failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_failure_falls_back_once_then_errors() {
+        let _ffmpeg_lock = fake_ffmpeg_test_lock().await;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let empty_bin = dir.path().join("empty-bin");
+        std::fs::create_dir_all(&empty_bin).expect("empty bin");
+        let previous = std::env::var("PATH").ok();
+        // SAFETY: see FakeFfmpegGuard::install.
+        unsafe {
+            std::env::set_var("PATH", empty_bin.to_string_lossy().into_owned());
+        }
+        let mut config = bogus_hw_config();
+        let result = spawn_segment_transcode("input.mkv", 0.0, 4.0, 0, None, &mut config).await;
+        let restore_value = previous.clone().unwrap_or_default();
+        // SAFETY: see FakeFfmpegGuard::install.
+        unsafe {
+            std::env::set_var("PATH", restore_value);
+        }
+        assert!(result.is_err(), "both spawns fail without ffmpeg on PATH");
+        assert!(
+            !config.uses_hardware_encoder(),
+            "spawn-failure fallback must switch config to software before retrying"
         );
     }
 }

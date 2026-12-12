@@ -1187,4 +1187,99 @@ mod tests {
         assert!(!parsed_empty.end_list);
         assert_eq!(parsed_empty.target_duration, 2);
     }
+
+    /// Installs a fake `ffmpeg` script at the front of PATH for the scope of
+    /// this test and restores PATH on drop. The script ignores SIGPIPE and
+    /// writes zeros forever, so only an explicit kill can stop it — dropping
+    /// the transcode handle must do exactly that.
+    struct FakeFfmpegPathGuard {
+        previous: Option<String>,
+    }
+
+    impl FakeFfmpegPathGuard {
+        fn install(script: &str) -> Self {
+            let previous = std::env::var("PATH").ok();
+            let dir = script.rsplit_once('/').expect("script path").0;
+            let new_path = match &previous {
+                Some(old) if !old.is_empty() => format!("{dir}:{old}"),
+                _ => dir.to_owned(),
+            };
+            // SAFETY: this test binary's other tests never spawn processes
+            // by bare name while this guard is alive (any PATH-sensitive
+            // test is this one), and the value is restored on drop.
+            unsafe {
+                std::env::set_var("PATH", new_path);
+            }
+            Self { previous }
+        }
+    }
+
+    impl Drop for FakeFfmpegPathGuard {
+        fn drop(&mut self) {
+            let value = self.previous.clone().unwrap_or_default();
+            // SAFETY: see install().
+            unsafe {
+                std::env::set_var("PATH", value);
+            }
+        }
+    }
+
+    fn write_fake_ffmpeg(dir: &std::path::Path, log: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$*\" >> \"{}\"\n\
+             trap '' PIPE\n\
+             while :; do head -c 65536 /dev/zero || true; done\n",
+            log.display()
+        );
+        let path = dir.join("ffmpeg");
+        std::fs::write(&path, script).expect("write fake ffmpeg");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake ffmpeg");
+        path
+    }
+
+    #[tokio::test]
+    async fn transcode_drop_kills_ffmpeg_and_slow_reader_blocks() {
+        use tokio::io::AsyncReadExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let fake_bin = dir.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).expect("fake bin dir");
+        let script_path = write_fake_ffmpeg(&fake_bin, &dir.path().join("argv.log"));
+        let _guard = FakeFfmpegPathGuard::install(script_path.to_str().expect("script path utf8"));
+
+        let config = TranscodeConfig::browser();
+        let process = HlsEngine::transcode_video_segment("input.mkv", 0.0, 4.0, &config)
+            .expect("spawn fake ffmpeg");
+        let pid = process.inner.id().expect("child pid");
+        let proc_path = std::path::PathBuf::from(format!("/proc/{pid}"));
+
+        let mut stream = TranscodeStream::new(process).expect("stdout");
+
+        // Slow reader: generate output faster than we consume it. The
+        // writer blocks on the full pipe but must stay alive (not spin,
+        // not exit) until the handle is dropped.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            proc_path.exists(),
+            "blocked ffmpeg writer must still be alive while the reader is slow"
+        );
+
+        let mut buf = [0_u8; 8192];
+        let read = stream.read(&mut buf).await.expect("read some output");
+        assert!(read > 0, "fake ffmpeg produced output");
+
+        drop(stream);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while proc_path.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "ffmpeg pid {pid} survived dropping the transcode handle"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
 }
