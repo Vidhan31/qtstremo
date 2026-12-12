@@ -1038,4 +1038,173 @@ mod tests {
         assert!(query.hls);
         assert_eq!(query.filters, ["Episode 02"]);
     }
+
+    #[test]
+    fn priority_overrides_beat_download_and_metadata() {
+        // Priority 255 is the internal probe channel (ffprobe /
+        // OpenSubtitles hash) and 0 is background keep-alive. Both
+        // must win over download and container-metadata handling or
+        // a probe read would trigger a full download.
+        let file_size = 100 * 1024 * 1024;
+        let tail = enginefs::backend::priorities::container_metadata_start(file_size);
+
+        assert_eq!(
+            playback_intent_for_request(flags(true, false), 255, 0, file_size, file_size),
+            PlaybackIntent::InternalProbe
+        );
+        assert_eq!(
+            playback_intent_for_request(flags(false, true), 255, tail, 1024, file_size),
+            PlaybackIntent::InternalProbe
+        );
+        assert_eq!(
+            playback_intent_for_request(flags(true, false), 0, 0, file_size, file_size),
+            PlaybackIntent::Background
+        );
+    }
+
+    #[test]
+    fn hls_requests_classify_to_hls_intents() {
+        let hls = |is_partial| StreamRequestFlags {
+            is_hls: true,
+            is_download: false,
+            is_partial,
+        };
+
+        assert_eq!(
+            playback_intent_for_request(hls(false), 1, 0, 10_000, 10_000),
+            PlaybackIntent::HlsInitial
+        );
+        assert_eq!(
+            playback_intent_for_request(hls(true), 1, 5_000, 1_000, 10_000),
+            PlaybackIntent::HlsSeek
+        );
+
+        // A tail probe on an HLS stream is still a container-metadata
+        // read, not a seek: that check runs before the HLS family.
+        let file_size = 100 * 1024 * 1024;
+        let tail = enginefs::backend::priorities::container_metadata_start(file_size);
+        assert_eq!(
+            playback_intent_for_request(hls(true), 1, tail, 1024, file_size),
+            PlaybackIntent::ContainerMetadata
+        );
+    }
+
+    #[test]
+    fn query_booleans_accept_1_true_and_yes_only() {
+        for (value, expected) in [
+            ("1", true),
+            ("true", true),
+            ("TRUE", true),
+            ("yes", true),
+            ("Yes", true),
+            ("0", false),
+            ("false", false),
+            ("no", false),
+            ("2", false),
+            ("", false),
+        ] {
+            assert_eq!(query_value_is_true(value), expected, "value={value:?}");
+        }
+
+        let intent = PlaybackQuery::parse(Some("enginefs-intent=HLS"));
+        assert!(intent.hls);
+        let other = PlaybackQuery::parse(Some("enginefs-intent=direct"));
+        assert!(!other.hls);
+    }
+
+    #[test]
+    fn content_type_matches_extension_case_insensitively() {
+        assert_eq!(content_type_for_name("Movie.MKV"), "video/x-matroska");
+        assert_eq!(content_type_for_name("movie.Mp4"), "video/mp4");
+        assert_eq!(
+            content_type_for_name("no-extension"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            content_type_for_name("archive.tar.gz"),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn partial_response_carries_content_range_full_response_does_not() {
+        let partial = StreamRequestFlags {
+            is_hls: false,
+            is_download: false,
+            is_partial: true,
+        };
+        let headers = build_stream_headers("movie.mkv", 100, 900, 999, 1000, partial);
+        assert_eq!(
+            headers
+                .get(header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok()),
+            Some("bytes 900-999/1000")
+        );
+        assert_eq!(
+            headers
+                .get(header::CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok()),
+            Some("100")
+        );
+        assert!(
+            headers.get(header::CONTENT_DISPOSITION).is_none(),
+            "plain playback must not force a download disposition"
+        );
+
+        let full = StreamRequestFlags {
+            is_partial: false,
+            ..partial
+        };
+        let headers = build_stream_headers("movie.mkv", 1000, 0, 999, 1000, full);
+        assert!(headers.get(header::CONTENT_RANGE).is_none());
+        assert_eq!(
+            headers
+                .get(header::CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok()),
+            Some("1000")
+        );
+
+        let download = StreamRequestFlags {
+            is_download: true,
+            ..partial
+        };
+        let headers = build_stream_headers("movie.mkv", 100, 900, 999, 1000, download);
+        assert!(headers.get(header::CONTENT_DISPOSITION).is_some());
+    }
+
+    #[test]
+    fn full_download_disk_check_requires_remaining_plus_safety_margin() {
+        // Size the file from the machine's actual free space: a full
+        // download of exactly the available bytes still fails,
+        // because the safety margin must fit on top.
+        let temp = tempfile::tempdir().expect("temp dir");
+        let available = available_space_for_path(temp.path()).expect("available space");
+
+        let err = ensure_download_disk_ready(
+            temp.path(),
+            "movie.mkv",
+            available,
+            available,
+            DiskCheckScope::Full,
+        )
+        .expect_err("full download must reserve the safety margin");
+        assert!(err.contains("insufficient download cache space"), "{err}");
+    }
+
+    #[test]
+    fn partial_download_disk_check_caps_requirement_at_the_margin() {
+        // A partial request far larger than the 512 MiB margin only
+        // requires the margin, not the whole requested length.
+        let temp = tempfile::tempdir().expect("temp dir");
+        let available = available_space_for_path(temp.path()).expect("available space");
+
+        ensure_download_disk_ready(
+            temp.path(),
+            "movie.mkv",
+            available + 1024 * 1024 * 1024,
+            available + 1024 * 1024 * 1024,
+            DiskCheckScope::Partial,
+        )
+        .expect("partial check caps its requirement at the safety margin");
+    }
 }

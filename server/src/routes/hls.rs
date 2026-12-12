@@ -1135,4 +1135,90 @@ mod tests {
         assert_eq!(strip_extension_ci("hls.M3U8", "m3u8"), Some("hls"));
         assert_eq!(strip_extension_ci("master.M3U8", "m3u8"), Some("master"));
     }
+
+    #[test]
+    fn tracks_path_parsing_is_strict() {
+        let hash = "a".repeat(40);
+        assert_eq!(
+            parse_tracks_path(&format!("{hash}/3")),
+            Some((hash.clone(), 3))
+        );
+        assert_eq!(
+            parse_tracks_path(&format!("/{hash}/3")),
+            Some((hash.clone(), 3))
+        );
+        // Info hashes are case-insensitive identifiers; engines are
+        // keyed by lowercase.
+        assert_eq!(
+            parse_tracks_path(&format!("{}/3", "A".repeat(40))),
+            Some((hash.clone(), 3))
+        );
+        assert_eq!(parse_tracks_path(&format!("{hash}/3/extra")), None);
+        assert_eq!(parse_tracks_path(&format!("{hash}/3/")), None);
+        assert_eq!(parse_tracks_path(&format!("{hash}/x")), None);
+        assert_eq!(parse_tracks_path(&hash), None);
+        assert_eq!(parse_tracks_path("not-a-hash/3"), None);
+    }
+
+    #[test]
+    fn legacy_pair_accepts_minus_one_and_lowercases_hash() {
+        let lower = "a".repeat(40);
+        assert_eq!(
+            legacy_pair(&"A".repeat(40), "-1"),
+            Some((lower.clone(), "-1".to_string()))
+        );
+        assert_eq!(
+            legacy_pair(&lower, "12"),
+            Some((lower.clone(), "12".to_string()))
+        );
+        assert_eq!(legacy_pair(&lower, "-2"), None);
+        assert_eq!(legacy_pair(&lower, "x"), None);
+        assert_eq!(legacy_pair("not-a-hash", "1"), None);
+    }
+
+    #[test]
+    fn strip_extension_uses_the_last_dot() {
+        assert_eq!(
+            strip_extension_ci("archive.tar.m3u8", "m3u8"),
+            Some("archive.tar")
+        );
+        assert!(!has_extension_ci("segment.tsx", "ts"));
+        assert!(has_extension_ci("segment.ts", "ts"));
+    }
+
+    #[test]
+    fn normalize_media_url_joins_relative_and_trims_trailing_question_mark() {
+        assert_eq!(
+            normalize_media_url("/stream/abc/1", "http://127.0.0.1:11470/"),
+            "http://127.0.0.1:11470/stream/abc/1"
+        );
+        assert_eq!(
+            normalize_media_url("http://cdn.example/movie.mp4?", "http://base.invalid"),
+            "http://cdn.example/movie.mp4"
+        );
+        assert_eq!(
+            normalize_media_url("http://cdn.example/movie.mp4", "http://base.invalid"),
+            "http://cdn.example/movie.mp4"
+        );
+    }
+
+    #[test]
+    fn segment_parse_rejects_missing_or_wrong_extension() {
+        assert!(HlsSegmentTarget::parse("17").is_err());
+        assert!(HlsSegmentTarget::parse("17.mp4").is_err());
+        assert!(HlsSegmentTarget::parse("audio-3.ts").is_err());
+        assert!(HlsSegmentTarget::parse("audio-x-1.ts").is_err());
+    }
+
+    #[test]
+    fn hls_stream_url_and_format_name_are_canonical() {
+        assert_eq!(
+            hls_stream_url("http://127.0.0.1:11470/", "abc", 2),
+            "http://127.0.0.1:11470/stream/abc/2?enginefs-intent=hls"
+        );
+        assert_eq!(stremio_format_name("matroska"), "matroska,webm");
+        assert_eq!(stremio_format_name("webm"), "matroska,webm");
+        assert_eq!(stremio_format_name("mp4"), "mp4");
+        assert_eq!(stremio_format_name("mov,mp4"), "mov,mp4");
+    }
 }

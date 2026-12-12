@@ -101,7 +101,29 @@ impl Default for PieceWaiterRegistry {
 #[cfg(test)]
 mod tests {
     use super::PieceWaiterRegistry;
-    use std::task::Waker;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        task::{Wake, Waker},
+    };
+
+    struct CountingWake(Arc<AtomicUsize>);
+
+    impl Wake for CountingWake {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn counting_waker() -> (Waker, Arc<AtomicUsize>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        (
+            Waker::from(Arc::new(CountingWake(Arc::clone(&count)))),
+            count,
+        )
+    }
 
     #[test]
     fn register_replaces_waker_for_same_stream() {
@@ -126,6 +148,94 @@ mod tests {
         registry.register("abc", 8, 1, waker);
 
         registry.unregister_stream(1);
+
+        let stats = registry.stats();
+        assert_eq!(stats.keys, 1);
+        assert_eq!(stats.wakers, 1);
+    }
+
+    #[test]
+    fn notify_count_onell_waiters_once_and_forgets_them() {
+        let registry = PieceWaiterRegistry::new();
+        let (waker_one, count_one) = counting_waker();
+        let (waker_two, count_two) = counting_waker();
+        registry.register("abc", 7, 1, waker_one);
+        registry.register("abc", 7, 2, waker_two);
+
+        registry.notify_piece_finished("ABC", 7);
+
+        assert_eq!(count_one.load(Ordering::SeqCst), 1);
+        assert_eq!(count_two.load(Ordering::SeqCst), 1);
+        assert_eq!(registry.stats().keys, 0);
+
+        registry.notify_piece_finished("abc", 7);
+        assert_eq!(count_one.load(Ordering::SeqCst), 1);
+        assert_eq!(count_two.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn notify_for_another_piece_does_not_wake() {
+        let registry = PieceWaiterRegistry::new();
+        let (task_waker, wake_count) = counting_waker();
+        registry.register("abc", 7, 1, task_waker);
+
+        registry.notify_piece_finished("abc", 8);
+
+        assert_eq!(wake_count.load(Ordering::SeqCst), 0);
+        assert_eq!(registry.stats().wakers, 1);
+    }
+
+    #[test]
+    fn reregistering_a_stream_replaces_its_waker() {
+        let registry = PieceWaiterRegistry::new();
+        let (first, wakes_first) = counting_waker();
+        let (second, wakes_second) = counting_waker();
+        registry.register("abc", 7, 1, first);
+        registry.register("abc", 7, 1, second);
+
+        registry.notify_piece_finished("abc", 7);
+
+        assert_eq!(wakes_first.load(Ordering::SeqCst), 0);
+        assert_eq!(wakes_second.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn clear_torrent_leaves_other_torrents_waiters_intact() {
+        let registry = PieceWaiterRegistry::new();
+        let (waker_one, count_one) = counting_waker();
+        let (waker_two, count_two) = counting_waker();
+        registry.register("aaa", 7, 1, waker_one);
+        registry.register("bbb", 7, 1, waker_two);
+
+        registry.clear_torrent("AAA");
+        assert_eq!(registry.stats().keys, 1);
+        assert_eq!(registry.stats().wakers, 1);
+
+        registry.notify_piece_finished("aaa", 7);
+        assert_eq!(count_one.load(Ordering::SeqCst), 0);
+        registry.notify_piece_finished("bbb", 7);
+        assert_eq!(count_two.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn stats_count_keys_and_wakers_independently() {
+        let registry = PieceWaiterRegistry::new();
+        let waker = Waker::noop().clone();
+        registry.register("aaa", 7, 1, waker.clone());
+        registry.register("aaa", 7, 2, waker.clone());
+        registry.register("aaa", 8, 1, waker);
+
+        let stats = registry.stats();
+        assert_eq!(stats.keys, 2);
+        assert_eq!(stats.wakers, 3);
+    }
+
+    #[test]
+    fn unregistering_an_unknown_stream_is_a_noop() {
+        let registry = PieceWaiterRegistry::new();
+        registry.register("abc", 7, 1, Waker::noop().clone());
+
+        registry.unregister_stream(99);
 
         let stats = registry.stats();
         assert_eq!(stats.keys, 1);

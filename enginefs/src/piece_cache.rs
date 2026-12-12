@@ -287,4 +287,177 @@ mod tests {
             Some([4, 5, 6].as_slice())
         );
     }
+
+    #[test]
+    fn engine_config_scales_memory_and_gates_disk() {
+        use crate::backend::priorities::EngineCacheConfig;
+
+        let path = PathBuf::from("/tmp/stremio-piece-cache-test");
+        let two_gib = PieceCacheConfig::from_engine_config(
+            &EngineCacheConfig {
+                size: 2 * 1024 * 1024 * 1024,
+                enabled: true,
+            },
+            path.clone(),
+        );
+        assert_eq!(two_gib.max_memory_bytes, 107_374_182);
+        assert!(two_gib.disk_cache_enabled);
+
+        let huge = PieceCacheConfig::from_engine_config(
+            &EngineCacheConfig {
+                size: 100 * 1024 * 1024 * 1024,
+                enabled: true,
+            },
+            path.clone(),
+        );
+        assert_eq!(huge.max_memory_bytes, 512 * 1024 * 1024);
+
+        let disabled = PieceCacheConfig::from_engine_config(
+            &EngineCacheConfig {
+                size: 2 * 1024 * 1024 * 1024,
+                enabled: false,
+            },
+            path.clone(),
+        );
+        assert_eq!(disabled.max_memory_bytes, 107_374_182);
+        assert!(!disabled.disk_cache_enabled);
+
+        let zero = PieceCacheConfig::from_engine_config(
+            &EngineCacheConfig {
+                size: 0,
+                enabled: true,
+            },
+            path,
+        );
+        assert_eq!(zero.max_memory_bytes, 0);
+        assert!(!zero.disk_cache_enabled);
+    }
+
+    #[test]
+    fn info_hash_keys_are_case_insensitive() {
+        let cache = PieceCacheManager::new(PieceCacheConfig::default());
+        cache.put_piece_now("ABCDEF", 3, vec![1, 2, 3]);
+
+        assert_eq!(
+            cache
+                .get_cached_piece("abcdef", 3)
+                .as_deref()
+                .map(Vec::as_slice),
+            Some([1, 2, 3].as_slice())
+        );
+        assert!(cache.has_piece("AbCdEf", 3));
+    }
+
+    #[test]
+    fn pending_marks_coalesce_and_clear_on_put() {
+        let cache = PieceCacheManager::new(PieceCacheConfig::default());
+
+        assert!(cache.mark_pending("ABCDEF", 3));
+        assert!(!cache.mark_pending("abcdef", 3));
+        assert!(cache.is_pending("abcdef", 3));
+
+        cache.put_piece_now("abcdef", 3, vec![1]);
+        assert!(!cache.is_pending("ABCDEF", 3));
+        assert!(cache.mark_pending("abcdef", 3));
+    }
+
+    #[test]
+    fn stats_report_entry_count_and_total_bytes() {
+        let cache = PieceCacheManager::new(PieceCacheConfig::default());
+        cache.put_piece_now("a", 0, vec![0; 6]);
+        cache.put_piece_now("b", 1, vec![0; 4]);
+        // Moka entry/weight counters settle during maintenance.
+        cache.cache.run_pending_tasks();
+
+        assert_eq!(cache.stats(), (2, 10));
+    }
+
+    #[test]
+    fn clear_torrent_clears_pending_for_that_hash_only() {
+        let cache = PieceCacheManager::new(PieceCacheConfig::default());
+        cache.put_piece_now("torrent-a", 0, vec![1]);
+        cache.put_piece_now("torrent-b", 0, vec![2]);
+        assert!(cache.mark_pending("torrent-a", 1));
+        assert!(cache.mark_pending("torrent-b", 1));
+
+        cache.clear_torrent("TORRENT-A");
+
+        assert!(cache.get_cached_piece("torrent-a", 0).is_none());
+        assert!(!cache.is_pending("torrent-a", 1));
+        assert!(cache.get_cached_piece("torrent-b", 0).is_some());
+        assert!(cache.is_pending("torrent-b", 1));
+    }
+
+    fn disk_cache_root(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "stremio-piece-cache-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time")
+                .as_nanos()
+        ))
+    }
+
+    #[tokio::test]
+    async fn get_piece_loads_from_disk_and_repopulates_memory() {
+        let root = disk_cache_root("load");
+        let hash_dir = root.join("abcdef");
+        tokio::fs::create_dir_all(&hash_dir)
+            .await
+            .expect("hash dir");
+        tokio::fs::write(hash_dir.join("piece_000005.bin"), [7, 8, 9])
+            .await
+            .expect("seed disk piece");
+
+        let cache = PieceCacheManager::new(PieceCacheConfig {
+            max_memory_bytes: 1024 * 1024,
+            disk_cache_enabled: true,
+            disk_cache_path: Some(root.clone()),
+        });
+
+        assert!(cache.get_cached_piece("ABCDEF", 5).is_none());
+        let loaded = cache
+            .get_piece("ABCDEF", 5)
+            .await
+            .expect("disk piece loads");
+        assert_eq!(loaded.as_slice(), [7, 8, 9]);
+        assert!(
+            cache.get_cached_piece("abcdef", 5).is_some(),
+            "disk hit must repopulate the memory cache"
+        );
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn get_piece_ignores_disk_when_disk_cache_is_disabled() {
+        let root = disk_cache_root("disabled");
+        let hash_dir = root.join("abcdef");
+        tokio::fs::create_dir_all(&hash_dir)
+            .await
+            .expect("hash dir");
+        tokio::fs::write(hash_dir.join("piece_000005.bin"), [7, 8, 9])
+            .await
+            .expect("seed disk piece");
+
+        let cache = PieceCacheManager::new(PieceCacheConfig {
+            max_memory_bytes: 1024 * 1024,
+            disk_cache_enabled: false,
+            disk_cache_path: Some(root.clone()),
+        });
+
+        assert!(cache.get_piece("ABCDEF", 5).await.is_none());
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[test]
+    fn has_piece_sees_disk_written_tracking_without_memory() {
+        let cache = PieceCacheManager::new(PieceCacheConfig::default());
+        cache.disk_written.write().insert(("hasha".to_string(), 1));
+
+        assert!(cache.has_piece("HASHa", 1));
+        assert!(!cache.has_piece("hasha", 2));
+    }
 }

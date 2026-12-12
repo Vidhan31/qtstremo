@@ -290,4 +290,182 @@ mod tests {
             1
         );
     }
+
+    fn candidate(index: usize, name: &str, length: u64) -> FileCandidate {
+        FileCandidate {
+            index,
+            name: name.to_string(),
+            length,
+        }
+    }
+
+    #[test]
+    fn tracker_sources_are_decoded_filtered_and_unwrapped() {
+        let normalized = normalize_tracker_sources(vec![
+            "udp%3A%2F%2Ftracker.example%3A1337".to_string(),
+            " dht://node.example ".to_string(),
+            "tracker:https://t2.example/announce".to_string(),
+            "tracker:".to_string(),
+            "  ".to_string(),
+            "https://t3.example/announce".to_string(),
+        ]);
+
+        assert_eq!(
+            normalized,
+            [
+                "udp://tracker.example:1337",
+                "https://t2.example/announce",
+                "https://t3.example/announce",
+            ]
+        );
+    }
+
+    #[test]
+    fn basename_skips_dot_segments_and_falls_back() {
+        assert_eq!(basename("a/b/movie.mkv"), "movie.mkv");
+        assert_eq!(basename("a/b/.."), "b");
+        assert_eq!(basename("a/b/."), "b");
+        assert_eq!(basename(".."), "download");
+        assert_eq!(basename("/"), "download");
+        assert_eq!(basename(r"C:\media\movie.mkv"), "movie.mkv");
+        assert_eq!(basename("movie.mkv/"), "movie.mkv");
+    }
+
+    #[test]
+    fn attachment_header_sanitizes_unicode_control_and_edge_dots() {
+        let value = content_disposition_attachment("Café-my.movie..mkv..")
+            .to_str()
+            .expect("valid header")
+            .to_string();
+        assert!(
+            value.contains(r#"filename="Caf_-my.movie..mkv""#),
+            "{value}"
+        );
+        assert!(!value.contains('é'), "{value}");
+        let encoded = value
+            .split(';')
+            .map(str::trim)
+            .find(|part| part.starts_with("filename*="))
+            .expect("utf8 filename segment");
+        assert!(encoded.contains("Caf%C3%A9"), "{encoded}");
+        assert!(encoded.ends_with("mkv"), "trailing dots trimmed: {encoded}");
+
+        let control = content_disposition_attachment("mov\u{1}ie.mkv")
+            .to_str()
+            .expect("valid header")
+            .to_string();
+        assert!(control.contains(r#"filename="movie.mkv""#), "{control}");
+        assert!(!control.contains('\u{1}'), "{control}");
+    }
+
+    #[test]
+    fn resolve_explicit_index_uses_the_index_field() {
+        let files = vec![candidate(5, "a.mkv", 10), candidate(7, "b.mkv", 20)];
+        assert_eq!(resolve_file_idx("5", &files, &[]).unwrap(), 5);
+        assert_eq!(resolve_file_idx("7", &files, &[]).unwrap(), 7);
+        assert!(
+            resolve_file_idx("0", &files, &[])
+                .unwrap_err()
+                .contains("out of bounds")
+        );
+        assert!(resolve_file_idx("abc", &files, &[]).is_err());
+        assert!(resolve_file_idx("-2", &files, &[]).is_err());
+    }
+
+    #[test]
+    fn resolve_minus_one_filter_fallback_chain() {
+        let files = vec![
+            candidate(0, "episode.one.mkv", 5_000),
+            candidate(1, "episode.two.mkv", 100),
+            candidate(2, "notes.txt", 9_999),
+        ];
+        // A matching filter beats the largest video file.
+        assert_eq!(
+            resolve_file_idx("-1", &files, &["two".to_string()]).unwrap(),
+            1
+        );
+        // No filter match falls back to the largest video file.
+        assert_eq!(
+            resolve_file_idx("-1", &files, &["zzz".to_string()]).unwrap(),
+            0
+        );
+
+        // No video files at all: the largest file overall wins.
+        let non_video = vec![
+            candidate(3, "notes.txt", 100),
+            candidate(4, "subs.srt", 200),
+        ];
+        assert_eq!(resolve_file_idx("-1", &non_video, &[]).unwrap(), 4);
+
+        assert!(
+            resolve_file_idx("-1", &[], &[])
+                .unwrap_err()
+                .contains("No files available")
+        );
+    }
+
+    #[test]
+    fn video_names_and_filters_match_case_insensitively() {
+        assert!(is_video_name("Movie.MKV"));
+        assert!(is_video_name("clip.WebM"));
+        assert!(!is_video_name("movie.mkv.backup"));
+        assert!(!is_video_name("movie"));
+
+        assert!(file_matches_filter("Episode.TWO.mkv", "two"));
+        assert!(file_matches_filter("Episode.TWO.mkv", "TWO"));
+        assert!(file_matches_filter("Episode.TWO.mkv", "/two/i"));
+        assert!(!file_matches_filter("Episode.TWO.mkv", "/two/"));
+        assert!(!file_matches_filter("a[b.mkv", "/[/i"));
+        // The closing slash is the LAST slash: pattern is "a/b".
+        assert!(!file_matches_filter("alpha.mkv", "/a/b/i"));
+        assert!(file_matches_filter("x/a/b.mkv", "/a/b/i"));
+    }
+
+    #[test]
+    fn media_url_parsing_extracts_hash_and_raw_index() {
+        let lower = "a".repeat(40);
+        let upper = "A".repeat(40);
+        assert_eq!(
+            parse_media_url(&format!("/stream/{upper}/2?token=x")).unwrap(),
+            (lower.clone(), "2".to_string())
+        );
+        assert_eq!(
+            parse_media_url(&format!("http://host.invalid/prefix/{upper}/03")).unwrap(),
+            (lower.clone(), "03".to_string())
+        );
+        assert!(parse_media_url("http://host.invalid/stream/movie/2").is_err());
+        assert!(parse_media_url(&format!("http://host.invalid/{lower}")).is_err());
+        assert!(parse_media_url(&format!("http://host.invalid/{}/2", "a".repeat(41))).is_err());
+    }
+
+    #[test]
+    fn hls_id_parsing_decodes_and_validates() {
+        let hash = "a".repeat(40);
+        assert_eq!(parse_hls_id(&format!("{hash}-3")), Some((hash.clone(), 3)));
+        assert_eq!(
+            parse_hls_id(&format!("{}-3", "A".repeat(40))),
+            Some((hash.clone(), 3))
+        );
+        assert_eq!(
+            parse_hls_id(&format!("{hash}%2D3")),
+            Some((hash.clone(), 3))
+        );
+        assert_eq!(parse_hls_id(&hash), None);
+        assert_eq!(parse_hls_id(&format!("{hash}-x")), None);
+        assert_eq!(parse_hls_id(&format!("{hash}--1")), None);
+        assert_eq!(parse_hls_id("abc-3"), None);
+    }
+
+    #[test]
+    fn query_values_match_the_name_exactly_and_decode() {
+        assert_eq!(
+            query_values(
+                Some("tr=udp%3A%2F%2Fone&trx=bad&tr=two+words&f=Episode+02"),
+                "tr"
+            ),
+            ["udp://one", "two words"]
+        );
+        assert_eq!(query_values(None, "tr"), Vec::<String>::new());
+        assert_eq!(query_values(Some("x=1"), "tr"), Vec::<String>::new());
+    }
 }

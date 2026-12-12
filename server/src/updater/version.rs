@@ -147,6 +147,27 @@ mod tests {
     }
 
     #[test]
+    fn non_version_tags_are_ignored() {
+        // Repositories accumulate tags that are not releases (`nightly`,
+        // `latest`, half-typed versions). The updater walks every
+        // release tag, so these must be skipped, never parsed or
+        // panicked on.
+        for tag in [
+            "",
+            "nightly",
+            "latest",
+            "release-2026-12",
+            "v1",
+            "v1.2.3.4.5",
+            "v1..3",
+            "v1.2.x",
+            "vX.Y.Z",
+        ] {
+            assert_eq!(parse_release_tag(tag), None, "tag {tag:?} must be ignored");
+        }
+    }
+
+    #[test]
     fn older_or_equal_versions_are_not_newer() {
         let current = Version::new(0, 1, 70000); // normalized 0.1.7
         assert!(!is_newer(&Version::new(0, 1, 70000), &current));

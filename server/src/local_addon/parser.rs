@@ -106,8 +106,8 @@ pub(crate) fn parse_filename(path: &Path) -> Option<VideoMetadata> {
         return None;
     }
 
-    let filename = path.file_name()?.to_str()?;
-    let parsed = parse_torrent_title::parse(filename);
+    let filename = path.file_name()?.to_string_lossy();
+    let parsed = parse_torrent_title::parse(&filename);
 
     let year = extract_year(&parsed);
     let season = extract_season(&parsed);
@@ -117,14 +117,13 @@ pub(crate) fn parse_filename(path: &Path) -> Option<VideoMetadata> {
 
     let title = parsed.title().trim();
     let name = if title.is_empty() {
-        path.file_stem()?
-            .to_str()
-            .map(|stem| stem.replace(['.', '_'], " "))
+        path.file_stem()
+            .map(|stem| stem.to_string_lossy().replace(['.', '_'], " "))
     } else {
         Some(title.to_string())
     };
 
-    let tags = extract_tags(&parsed, filename);
+    let tags = extract_tags(&parsed, &filename);
 
     Some(VideoMetadata {
         name,
@@ -188,6 +187,24 @@ mod tests {
         assert_eq!(meta.type_, "series");
         assert!(meta.tags.contains(&"4k".to_string()) || meta.tags.contains(&"2160p".to_string()));
         assert!(meta.tags.contains(&"hd".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_filename_is_indexed_with_a_lossy_name() {
+        // Downloads created by Windows tools can carry legacy-encoding
+        // (e.g. Latin-1) filename bytes that are not valid UTF-8. The
+        // file is real media; it must be indexed under a lossy name
+        // instead of being silently skipped by the scanner.
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+        let file_name = OsString::from_vec(b"Caf\xE9.2010.1080p.mkv".to_vec());
+        let path = Path::new(&file_name);
+        let meta = parse_filename(path).expect("non-UTF8 media filename must still index");
+
+        assert_eq!(meta.year, Some(2010));
+        assert_eq!(meta.type_, "movie");
+        assert!(meta.name.as_deref().is_some_and(|name| !name.is_empty()));
     }
 
     #[test]

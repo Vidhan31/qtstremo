@@ -92,6 +92,9 @@ fn parse_info_dict(mut info_dict: DictDecoder<'_, '_>) -> Result<Torrent, String
             })
             .collect(),
     };
+    if files.is_empty() {
+        return Err("Torrent info has no files".to_string());
+    }
 
     Ok(Torrent {
         info_hash,
@@ -181,6 +184,37 @@ mod tests {
         assert_eq!(torrent.files.len(), 1);
         assert_eq!(torrent.files[0].path, "movie.mkv");
         assert_eq!(torrent.files[0].length, 1234);
+    }
+
+    #[test]
+    fn malformed_torrent_bytes_are_rejected_without_panicking() {
+        // The scanner feeds whatever .torrent files happen to be in
+        // the user's download folder, including partial downloads and
+        // unrelated files renamed to .torrent.
+        for bytes in [
+            &b""[..],
+            b"not bencode",
+            b"i42e",
+            b"d4:infoi42ee",
+            b"d4:info",
+            b"d4:infodee",
+        ] {
+            assert!(
+                parse_torrent(bytes).is_err(),
+                "must reject malformed torrent {bytes:?}"
+            );
+        }
+
+        let info =
+            b"d6:lengthi1234e4:name9:movie.mkv12:piece lengthi16384e6:pieces20:01234567890123456789e";
+        let mut valid = b"d4:info".to_vec();
+        valid.extend_from_slice(info);
+        valid.push(b'e');
+        let truncated = &valid[..valid.len() / 2];
+        assert!(
+            parse_torrent(truncated).is_err(),
+            "must reject truncated torrent"
+        );
     }
 
     #[test]

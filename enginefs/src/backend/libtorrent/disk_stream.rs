@@ -850,7 +850,7 @@ impl Drop for LibtorrentDiskFileStream {
 
 #[cfg(test)]
 mod tests {
-    use super::{broker_slice_bounds, forward_window_end};
+    use super::{broker_slice_bounds, forward_window_end, piece_is_missing};
 
     #[test]
     fn broker_slices_a_file_that_starts_inside_a_shared_piece() {
@@ -869,5 +869,39 @@ mod tests {
         assert_eq!(forward_window_end(100, 999, 8), 107);
         assert_eq!(forward_window_end(997, 999, 8), 999);
         assert_eq!(forward_window_end(100, 999, 1), 100);
+    }
+
+    #[test]
+    fn broker_slice_uses_the_current_position_inside_the_piece() {
+        // File starts at piece 2 (global 32), reader has already
+        // consumed 5 bytes of it: the next slice starts at piece
+        // byte 5 and runs to the piece end.
+        assert_eq!(broker_slice_bounds(2, 16, 32, 5, 20, 16, 64), Some((5, 16)));
+    }
+
+    #[test]
+    fn broker_slice_empty_cases_return_none() {
+        // At EOF there is nothing left in the file.
+        assert_eq!(broker_slice_bounds(2, 16, 32, 20, 20, 16, 64), None);
+        // A zero-length request must not produce a zero-length slice
+        // (callers treat Some as progress and would spin).
+        assert_eq!(broker_slice_bounds(2, 16, 32, 0, 20, 16, 0), None);
+        // Position already past this broker piece (e.g. a seek landed
+        // in the next piece): no bytes belong to this slice.
+        assert_eq!(broker_slice_bounds(2, 16, 32, 16, 20, 16, 64), None);
+    }
+
+    #[test]
+    fn piece_presence_lookup_treats_out_of_range_as_missing() {
+        let presence = [1, 0, 1];
+        assert!(!piece_is_missing(&presence, 10, 10));
+        assert!(piece_is_missing(&presence, 10, 11));
+        assert!(!piece_is_missing(&presence, 10, 12));
+        // Before the tracked range and beyond the presence array both
+        // count as missing, so the piece gets (re)requested instead
+        // of being assumed present.
+        assert!(piece_is_missing(&presence, 10, 9));
+        assert!(piece_is_missing(&presence, 10, 13));
+        assert!(piece_is_missing(&[], 10, 10));
     }
 }

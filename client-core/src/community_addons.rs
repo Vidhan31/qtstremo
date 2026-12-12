@@ -415,6 +415,7 @@ pub fn validate_configuration_url(
     if configuration.scheme() != "https"
         || configuration.host_str().is_none()
         || manifest.host_str() != configuration.host_str()
+        || manifest.port_or_known_default() != configuration.port_or_known_default()
     {
         return Err(CommunityAddonError::UntrustedConfigurationUrl);
     }
@@ -815,6 +816,28 @@ mod tests {
     }
 
     #[test]
+    fn configuration_url_on_a_different_port_is_not_the_same_origin() {
+        // Same host, different port is a different origin: a shared or
+        // multi-tenant host must not be trusted just because the
+        // manifest lives there. The explicit default port stays equal
+        // to the implicit one.
+        assert_eq!(
+            validate_configuration_url(
+                "https://addon.example:8443/manifest.json",
+                "https://addon.example/configure"
+            ),
+            Err(CommunityAddonError::UntrustedConfigurationUrl)
+        );
+        assert!(
+            validate_configuration_url(
+                "https://addon.example/manifest.json",
+                "https://addon.example:443/configure"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn adult_addons_are_hidden_until_unlocked() {
         let addon = addon(AddonAudience::Adult);
         assert!(!visible_for_profile(&addon, false));
@@ -942,6 +965,43 @@ mod tests {
             Some("https://addon.example/configure")
         );
         assert!(!page.has_next_page);
+    }
+
+    #[test]
+    fn one_unusable_directory_entry_does_not_drop_the_whole_page() {
+        // The directory is remote, untrusted data: an entry with an
+        // insecure (plain-http) manifest URL is filtered out, but the
+        // usable entries on the same page must still be listed.
+        let bytes = br#"{
+            "addons": [
+                {
+                    "manifestUrl": "http://addon.example/manifest.json",
+                    "manifest": {
+                        "name": "Insecure",
+                        "description": "Plain-http manifest",
+                        "version": "1.0.0",
+                        "types": ["movie"]
+                    },
+                    "stars": 100
+                },
+                {
+                    "manifestUrl": "https://good.example/manifest.json",
+                    "manifest": {
+                        "name": "Good",
+                        "description": "Usable addon",
+                        "version": "1.0.0",
+                        "types": ["movie"]
+                    },
+                    "stars": 1
+                }
+            ]
+        }"#;
+
+        let page = parse_community_page(bytes, &CommunityAddonFilters::default())
+            .expect("page with one unusable entry still parses");
+
+        assert_eq!(page.addons.len(), 1);
+        assert_eq!(page.addons[0].name, "Good");
     }
 
     #[test]

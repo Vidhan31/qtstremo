@@ -400,7 +400,7 @@ fn directive_present(value: &str, directive: &str) -> bool {
         .split(',')
         .filter_map(|part| part.split(';').next())
         .filter_map(|part| part.trim().split('=').next())
-        .any(|part| part == directive)
+        .any(|part| part.eq_ignore_ascii_case(directive))
 }
 
 pub(crate) async fn read_entry(cache_key: &str) -> Result<Option<HttpCacheEntry>, String> {
@@ -692,8 +692,9 @@ impl Drop for RevalidationGuard {
 #[cfg(test)]
 mod tests {
     use super::{
-        CATALOG_MAX_RETRIES, CacheRequest, HttpCacheEntry, ResourceKind, cache_key,
-        catalog_retry_delay, http_status_message, is_transient_http_status,
+        CATALOG_MAX_RETRIES, CacheRequest, HttpCacheEntry, MAX_AGE_SECONDS, MAX_ENTRY_BYTES,
+        NetworkResponse, REVALIDATE_AFTER_SECONDS, ResourceKind, cache_key, catalog_retry_delay,
+        directive_present, http_status_message, is_transient_http_status, response_is_storable,
         send_request_with_retry,
     };
     use base64::Engine as _;
@@ -853,6 +854,144 @@ mod tests {
 
         assert!(entry.should_revalidate(10_001));
         assert!(!entry.is_expired(10_001));
+    }
+
+    #[test]
+    fn non_get_cookie_and_non_http_requests_bypass_cache() {
+        let (parts, ()) = Request::post("https://example.com/catalog/movie/top.json")
+            .body(())
+            .expect("valid request")
+            .into_parts();
+        assert!(CacheRequest::classify(&parts).is_none());
+
+        let (parts, ()) = Request::get("https://example.com/catalog/movie/top.json")
+            .header(http::header::COOKIE, "session=private")
+            .body(())
+            .expect("valid request")
+            .into_parts();
+        assert!(CacheRequest::classify(&parts).is_none());
+
+        assert_eq!(classify("ftp://example.com/catalog/movie/top.json"), None);
+    }
+
+    #[test]
+    fn loopback_hosts_bypass_cache_by_name_and_ipv6() {
+        assert_eq!(
+            classify("http://localhost:11470/catalog/movie/top.json"),
+            None
+        );
+        assert_eq!(classify("http://[::1]:11470/catalog/movie/top.json"), None);
+        // A public host that merely starts with "localhost" is remote.
+        assert_eq!(
+            classify("https://localhost.example.com/catalog/movie/top.json"),
+            Some(ResourceKind::Catalog)
+        );
+    }
+
+    #[test]
+    fn manifest_and_catalog_paths_match_by_whole_segment() {
+        assert_eq!(
+            classify("https://example.com/api/manifest.json"),
+            Some(ResourceKind::Manifest)
+        );
+        assert_eq!(
+            classify("https://example.com/catalogue/movie/top.json"),
+            None
+        );
+        assert_eq!(classify("https://example.com/metax/movie.json"), None);
+    }
+
+    #[test]
+    fn fragment_does_not_change_cache_identity() {
+        let key = |url: &str| {
+            let (parts, ()) = Request::get(url)
+                .body(())
+                .expect("valid request")
+                .into_parts();
+            CacheRequest::classify(&parts)
+                .expect("cacheable request")
+                .cache_key
+        };
+
+        assert_eq!(
+            key("https://example.com/meta/movie/tt1.json#section"),
+            key("https://example.com/meta/movie/tt1.json")
+        );
+    }
+
+    #[test]
+    fn accept_header_is_part_of_cache_identity() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::ACCEPT,
+            "application/json".parse().expect("header"),
+        );
+        let first = cache_key("https://example.com/meta/movie/tt1.json", &headers);
+        headers.insert(http::header::ACCEPT, "text/html".parse().expect("header"));
+        let second = cache_key("https://example.com/meta/movie/tt1.json", &headers);
+
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn response_storable_matrix() {
+        let response = |status, body_len, no_store, vary_star| NetworkResponse {
+            status,
+            body: vec![0; body_len],
+            etag: None,
+            last_modified: None,
+            no_store,
+            no_cache: false,
+            vary_star,
+        };
+
+        assert!(response_is_storable(&response(200, 10, false, false)));
+        assert!(response_is_storable(&response(299, 10, false, false)));
+        assert!(!response_is_storable(&response(300, 10, false, false)));
+        assert!(!response_is_storable(&response(404, 10, false, false)));
+        assert!(response_is_storable(&response(
+            200,
+            MAX_ENTRY_BYTES,
+            false,
+            false
+        )));
+        assert!(!response_is_storable(&response(
+            200,
+            MAX_ENTRY_BYTES + 1,
+            false,
+            false
+        )));
+        assert!(!response_is_storable(&response(200, 10, true, false)));
+        assert!(!response_is_storable(&response(200, 10, false, true)));
+    }
+
+    #[test]
+    fn entry_expiry_and_revalidate_boundaries_are_exact() {
+        let entry = HttpCacheEntry {
+            resource_kind: "meta".to_owned(),
+            status: 200,
+            body: Vec::new(),
+            etag: None,
+            last_modified: None,
+            stored_at: 10_000,
+            validated_at: 10_000,
+        };
+
+        assert!(!entry.is_expired(10_000 + MAX_AGE_SECONDS));
+        assert!(entry.is_expired(10_000 + MAX_AGE_SECONDS + 1));
+        assert!(!entry.should_revalidate(10_000 + REVALIDATE_AFTER_SECONDS - 1));
+        assert!(entry.should_revalidate(10_000 + REVALIDATE_AFTER_SECONDS));
+    }
+
+    #[test]
+    fn cache_control_directives_are_case_insensitive() {
+        // Directive names are case-insensitive (RFC 9111); a server
+        // sending "No-Store" must not have its response cached.
+        assert!(directive_present("No-Store", "no-store"));
+        assert!(directive_present("max-age=60, NO-CACHE", "no-cache"));
+        assert!(directive_present("no-store=1", "no-store"));
+        assert!(!directive_present("x-no-store", "no-store"));
+        assert!(!directive_present("max-age=60", "no-store"));
     }
 
     #[test]
