@@ -1115,6 +1115,147 @@ mod tests {
         (bytes, hash)
     }
 
+    fn benc_str(out: &mut Vec<u8>, bytes: &[u8]) {
+        out.extend_from_slice(bytes.len().to_string().as_bytes());
+        out.push(b':');
+        out.extend_from_slice(bytes);
+    }
+
+    fn benc_int(out: &mut Vec<u8>, value: i64) {
+        out.push(b'i');
+        out.extend_from_slice(value.to_string().as_bytes());
+        out.push(b'e');
+    }
+
+    /// Merkle root over 32-byte nodes, zero-hash padded to a power of two.
+    fn merkle_root(mut nodes: Vec<[u8; 32]>) -> [u8; 32] {
+        use sha2::Sha256;
+        while !nodes.len().is_power_of_two() {
+            nodes.push([0; 32]);
+        }
+        while nodes.len() > 1 {
+            let mut next: Vec<[u8; 32]> = Vec::new();
+            let mut i = 0;
+            while i < nodes.len() {
+                let mut pair = Vec::with_capacity(64);
+                pair.extend_from_slice(&nodes[i]);
+                pair.extend_from_slice(&nodes[i + 1]);
+                next.push(<Sha256 as sha2::Digest>::digest(&pair).into());
+                i += 2;
+            }
+            nodes = next;
+        }
+        nodes[0]
+    }
+
+    /// Hand-build a hybrid (v1+v2, BEP 52) single-file torrent.
+    ///
+    /// Layout: 64 KiB pieces (four 16 KiB v2 blocks each). The v2
+    /// `pieces root` is the merkle root over per-piece roots, each a
+    /// complete merkle tree over that piece's block SHA-256 leaves
+    /// (zero-hash padded past the data; a partial final block hashes
+    /// only its actual bytes). `piece layers` maps the file root to the
+    /// concatenated per-piece roots. The v1 `pieces` field carries the
+    /// per-piece SHA-1s as usual. Returns the torrent bytes, the v1
+    /// info-hash (SHA-1 of the info dict) and the v2 info-hash
+    /// (SHA-256 of the info dict), both hex.
+    fn hybrid_torrent_for(name: &str, content: &[u8]) -> (Vec<u8>, String, String) {
+        use sha1::{Digest, Sha1};
+        use sha2::Sha256;
+
+        const PIECE_LEN: usize = 65_536;
+        const BLOCK_LEN: usize = 16_384;
+        let blocks_per_piece = PIECE_LEN / BLOCK_LEN;
+        let num_pieces = content.len().div_ceil(PIECE_LEN);
+
+        let sha256 = |data: &[u8]| -> [u8; 32] { <Sha256 as sha2::Digest>::digest(data).into() };
+        let mut piece_roots: Vec<[u8; 32]> = Vec::new();
+        let mut v1_pieces: Vec<u8> = Vec::new();
+        for piece in 0..num_pieces {
+            let piece_start = piece * PIECE_LEN;
+            let piece_end = (piece_start + PIECE_LEN).min(content.len());
+            v1_pieces.extend_from_slice(&Sha1::digest(&content[piece_start..piece_end]));
+
+            let mut leaves: Vec<[u8; 32]> = Vec::new();
+            for block in 0..blocks_per_piece {
+                let block_start = piece_start + block * BLOCK_LEN;
+                if block_start >= piece_end {
+                    leaves.push([0; 32]);
+                } else {
+                    let block_end = (block_start + BLOCK_LEN).min(piece_end);
+                    leaves.push(sha256(&content[block_start..block_end]));
+                }
+            }
+            piece_roots.push(merkle_root(leaves));
+        }
+
+        let pieces_root = merkle_root(piece_roots.clone());
+
+        let mut leaf = Vec::new();
+        leaf.push(b'd');
+        benc_str(&mut leaf, b"length");
+        benc_int(
+            &mut leaf,
+            i64::try_from(content.len()).expect("content len fits i64"),
+        );
+        benc_str(&mut leaf, b"pieces root");
+        benc_str(&mut leaf, &pieces_root);
+        leaf.push(b'e');
+
+        let mut file_tree = Vec::new();
+        file_tree.push(b'd');
+        benc_str(&mut file_tree, name.as_bytes());
+        file_tree.push(b'd');
+        benc_str(&mut file_tree, b"");
+        file_tree.extend_from_slice(&leaf);
+        file_tree.push(b'e');
+        file_tree.push(b'e');
+
+        let mut info = Vec::new();
+        info.push(b'd');
+        benc_str(&mut info, b"file tree");
+        info.extend_from_slice(&file_tree);
+        benc_str(&mut info, b"length");
+        benc_int(
+            &mut info,
+            i64::try_from(content.len()).expect("content len fits i64"),
+        );
+        benc_str(&mut info, b"meta version");
+        benc_int(&mut info, 2);
+        benc_str(&mut info, b"name");
+        benc_str(&mut info, name.as_bytes());
+        benc_str(&mut info, b"piece length");
+        benc_int(
+            &mut info,
+            i64::try_from(PIECE_LEN).expect("piece len fits i64"),
+        );
+        benc_str(&mut info, b"pieces");
+        benc_str(&mut info, &v1_pieces);
+        info.push(b'e');
+
+        let v1_hash = hex::encode(Sha1::digest(&info));
+        let v2_hash = hex::encode(<Sha256 as sha2::Digest>::digest(&info));
+
+        let mut layers_value: Vec<u8> = Vec::new();
+        for root in &piece_roots {
+            layers_value.extend_from_slice(root);
+        }
+        let mut layers = Vec::new();
+        layers.push(b'd');
+        benc_str(&mut layers, &pieces_root);
+        benc_str(&mut layers, &layers_value);
+        layers.push(b'e');
+
+        let mut torrent = Vec::new();
+        torrent.push(b'd');
+        benc_str(&mut torrent, b"info");
+        torrent.extend_from_slice(&info);
+        benc_str(&mut torrent, b"piece layers");
+        torrent.extend_from_slice(&layers);
+        torrent.push(b'e');
+        (torrent, v1_hash, v2_hash)
+    }
+
     fn add_params(
         torrent_data: Vec<u8>,
         save_path: &std::path::Path,
@@ -1196,6 +1337,94 @@ mod tests {
         assert!(
             ffi::memory_read_piece_direct(&"0".repeat(64), 0).is_empty(),
             "unknown hash returns nothing rather than another torrent's bytes"
+        );
+    }
+
+    /// A hybrid v1+v2 torrent downloaded into a memory-only session must
+    /// verify against the memory disk I/O: libtorrent checks the piece
+    /// via `async_hash` (SHA-1 plus the v2 span of 16 KiB block hashes).
+    /// (Instrumented during development: this download flow does not
+    /// call `async_hash2` at all, and neither does `force_recheck` against
+    /// the memory `check_files` no-op; `async_hash2` is still fixed to the
+    /// 16 KiB block contract for the paths that do call it.)
+    /// Piece length (64 KiB) is deliberately larger than one v2 block and
+    /// the file ends mid-block in the second piece, so an `async_hash`
+    /// that leaves the v2 span zeroed (the previous behavior) makes
+    /// libtorrent reject the pieces and `have_piece` stays false —
+    /// mutation-verified by disabling the v2 fill.
+    #[test]
+    fn hybrid_torrent_pieces_verify_in_memory_session() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // Deterministic pattern, not produced by any production code.
+        let content: Vec<u8> = (0..85_536_u32)
+            .map(|i| u8::try_from((i * 31 + 7) % 251).unwrap_or_default())
+            .collect();
+        std::fs::write(dir.path().join("hybrid.bin"), &content).expect("write hybrid file");
+        let (torrent, _v1_hash, v2_hash) = hybrid_torrent_for("hybrid.bin", &content);
+
+        let seeder_port = free_loopback_port();
+        let mut seeder =
+            LibtorrentSession::new_disk_backed(loopback_settings(seeder_port)).expect("seeder");
+        seeder
+            .add_torrent(&add_params(torrent.clone(), dir.path(), "hybrid.bin"))
+            .expect("seeder add hybrid");
+
+        let mut client =
+            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("memory client");
+        let mut handle = client
+            .add_torrent(&add_params(torrent, dir.path(), "hybrid.bin"))
+            .expect("client add hybrid");
+
+        // NOTE: handle.info_hash() reports get_best() (the v2 hash,
+        // truncated), not the v1 hash, for hybrid torrents. The v2
+        // getter is the unambiguous check that libtorrent parsed this
+        // as a hybrid torrent.
+        assert_eq!(
+            ffi::handle_get_info_hash_v2(&handle.inner),
+            v2_hash,
+            "hybrid v2 info-hash"
+        );
+        assert_eq!(handle.num_pieces(), 2);
+        assert_eq!(handle.piece_length(), 65_536);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let _ = handle.connect_peer("127.0.0.1", seeder_port);
+            client.wait_for_alert(50);
+            let _ = client.pop_alerts();
+            let _ = seeder.pop_alerts();
+            if handle.have_piece(0) && handle.have_piece(1) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for verified pieces: have0={} have1={} presence={:?}",
+                handle.have_piece(0),
+                handle.have_piece(1),
+                handle.piece_presence(0, 1)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        assert!(handle.have_piece(0), "piece 0 verified (v1+v2 hashes)");
+        assert!(
+            handle.have_piece(1),
+            "piece 1 verified (partial last block)"
+        );
+        // The wrapper identifies torrents by info_hashes().get_best()
+        // truncated to a SHA-1-sized hex string (the same string alerts
+        // carry); for a hybrid torrent that is the first 20 bytes of
+        // the v2 hash, which is also how the storage gets labeled.
+        let best_truncated = &v2_hash[..40];
+        assert_eq!(
+            ffi::memory_read_piece_direct(best_truncated, 0),
+            content[..65_536],
+            "memory piece 0 bytes"
+        );
+        assert_eq!(
+            ffi::memory_read_piece_direct(best_truncated, 1),
+            content[65_536..],
+            "memory piece 1 bytes"
         );
     }
 }

@@ -269,7 +269,7 @@ void memory_disk_io::async_read(
 
 void memory_disk_io::async_hash(
     lt::storage_index_t storage, lt::piece_index_t piece,
-    lt::span<lt::sha256_hash> /* v2 */, lt::disk_job_flags_t flags,
+    lt::span<lt::sha256_hash> v2, lt::disk_job_flags_t flags,
     std::function<void(lt::piece_index_t, lt::sha1_hash const &,
                        lt::storage_error const &)>
         handler) {
@@ -308,6 +308,28 @@ void memory_disk_io::async_hash(
          piece_data.size(), sha1_result);
     // Copy to libtorrent's sha1_hash format
     std::memcpy(hash.data(), sha1_result, 20);
+
+    // Fill the v2 span with per-block (BEP 52: 16 KiB blocks) SHA-256 leaf
+    // hashes. The previous implementation ignored the span entirely, so a
+    // hybrid torrent's v2 verification always compared against zero hashes
+    // and every piece failed. Blocks past the stored data (tail padding of
+    // the last piece) are the merkle zero hash, matching how complete
+    // per-piece trees are padded; a partial final block hashes only its
+    // actual bytes.
+    for (int i = 0; i < v2.size(); ++i) {
+      auto const offset =
+          static_cast<std::size_t>(i) * static_cast<std::size_t>(lt::default_block_size);
+      lt::sha256_hash block_hash;
+      if (offset < piece_data.size()) {
+        auto const len = std::min(piece_data.size() - offset,
+                                  static_cast<std::size_t>(lt::default_block_size));
+        unsigned char sha256_result[32];
+        SHA256(reinterpret_cast<const unsigned char *>(piece_data.data() + offset),
+               len, sha256_result);
+        std::memcpy(block_hash.data(), sha256_result, 32);
+      }
+      v2[i] = block_hash;
+    }
   }
 
   boost::asio::post(m_ioc, [handler, piece, hash]() {
@@ -321,9 +343,11 @@ void memory_disk_io::async_hash2(
     std::function<void(lt::piece_index_t, lt::sha256_hash const &,
                        lt::storage_error const &)>
         handler) {
-  // V2 (BEP 52) block hash: SHA-256 over the piece block starting at
-  // `offset`. Returning a zero hash as success (the previous stub) made
-  // every v2 piece fail verification forever in memory-only mode.
+  // V2 (BEP 52) block hash: SHA-256 over the single 16 KiB block starting
+  // at `offset`. Returning a zero hash as success (the previous stub) made
+  // every v2 piece fail verification forever in memory-only mode; hashing
+  // the whole remainder of the piece also fails for any piece length
+  // above one block.
   auto st = get_storage(storage);
   lt::sha256_hash hash;
   bool found = false;
@@ -336,8 +360,8 @@ void memory_disk_io::async_hash2(
           static_cast<size_t>(offset > 0 ? offset : 0);
       if (begin <= piece_data.size()) {
         size_t const available = piece_data.size() - begin;
-        size_t const block_len =
-            std::min(available, static_cast<size_t>(st->piece_length));
+        size_t const block_len = std::min(
+            available, static_cast<size_t>(lt::default_block_size));
         unsigned char sha256_result[32];
         SHA256(reinterpret_cast<const unsigned char*>(piece_data.data() + begin),
                block_len, sha256_result);
