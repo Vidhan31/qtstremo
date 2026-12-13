@@ -1192,10 +1192,12 @@ mod tests {
     /// this test and restores PATH on drop. The script ignores SIGPIPE and
     /// writes zeros forever, so only an explicit kill can stop it — dropping
     /// the transcode handle must do exactly that.
+    #[cfg(unix)]
     struct FakeFfmpegPathGuard {
         previous: Option<String>,
     }
 
+    #[cfg(unix)]
     impl FakeFfmpegPathGuard {
         fn install(script: &str) -> Self {
             let previous = std::env::var("PATH").ok();
@@ -1214,6 +1216,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for FakeFfmpegPathGuard {
         fn drop(&mut self) {
             let value = self.previous.clone().unwrap_or_default();
@@ -1224,6 +1227,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn write_fake_ffmpeg(dir: &std::path::Path, log: &std::path::Path) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1241,6 +1245,26 @@ mod tests {
         path
     }
 
+    /// `/proc` only exists on Linux; other Unix systems answer liveness
+    /// with signal 0 instead.
+    #[cfg(all(unix, target_os = "linux"))]
+    fn pid_alive(pid: u32) -> bool {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    fn pid_alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn transcode_drop_kills_ffmpeg_and_slow_reader_blocks() {
         use tokio::io::AsyncReadExt;
@@ -1255,7 +1279,6 @@ mod tests {
         let process = HlsEngine::transcode_video_segment("input.mkv", 0.0, 4.0, &config)
             .expect("spawn fake ffmpeg");
         let pid = process.inner.id().expect("child pid");
-        let proc_path = std::path::PathBuf::from(format!("/proc/{pid}"));
 
         let mut stream = TranscodeStream::new(process).expect("stdout");
 
@@ -1264,7 +1287,7 @@ mod tests {
         // not exit) until the handle is dropped.
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(
-            proc_path.exists(),
+            pid_alive(pid),
             "blocked ffmpeg writer must still be alive while the reader is slow"
         );
 
@@ -1274,7 +1297,7 @@ mod tests {
 
         drop(stream);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while proc_path.exists() {
+        while pid_alive(pid) {
             assert!(
                 std::time::Instant::now() < deadline,
                 "ffmpeg pid {pid} survived dropping the transcode handle"

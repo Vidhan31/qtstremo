@@ -206,3 +206,70 @@ fn streams_archive_entry_by_direct_path() {
     handle.shutdown().expect("shutdown embedded server");
     handle.join().expect("join embedded server");
 }
+
+#[cfg(unix)]
+fn percent_encode_bytes(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut encoded = String::new();
+    for byte in bytes {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'_' | b'-' => {
+                encoded.push(char::from(*byte));
+            }
+            _ => {
+                write!(encoded, "%{byte:02X}").expect("write to String cannot fail");
+            }
+        }
+    }
+    encoded
+}
+
+/// A non-UTF-8 archive filename (byte `0xE9`, percent-encoded as `%E9`
+/// by the local addon) must stream: the handler decodes `archive=` to
+/// raw bytes instead of routing it through a `String`.
+#[cfg(unix)]
+#[test]
+fn streams_archive_entry_with_non_utf8_filename() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf};
+
+    let config_dir = tempfile::tempdir().expect("create config tempdir");
+    let cache_dir = tempfile::tempdir().expect("create cache tempdir");
+    let archive_dir = tempfile::tempdir().expect("create archive tempdir");
+
+    let mut path_bytes = archive_dir.path().as_os_str().as_encoded_bytes().to_vec();
+    path_bytes.push(b'/');
+    path_bytes.extend_from_slice(b"Caf\xE9.zip");
+    let archive_path = PathBuf::from(OsString::from_vec(path_bytes.clone()));
+    std::fs::write(&archive_path, stored_zip("hello.txt", b"hello archive"))
+        .expect("write non-UTF-8 archive fixture");
+
+    let handle = stream_server::start(stream_server::ServerConfig {
+        http_addr: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        config_dir: Some(config_dir.path().join("config")),
+        cache_dir: Some(cache_dir.path().join("cache")),
+        ..stream_server::ServerConfig::default()
+    })
+    .expect("start embedded server");
+    let base = format!("http://{}", handle.http_addr());
+
+    let encoded_archive = percent_encode_bytes(&path_bytes);
+    assert!(
+        encoded_archive.contains("%E9"),
+        "fixture path must percent-encode the 0xE9 byte: {encoded_archive}"
+    );
+    let response = reqwest::blocking::get(format!(
+        "{base}/zip/stream?archive={encoded_archive}&file=hello.txt"
+    ))
+    .expect("request archive entry with non-UTF-8 filename");
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::OK,
+        "non-UTF-8 archive path must resolve to the file on disk, got {}",
+        response.status()
+    );
+    assert_eq!(response.text().expect("read body"), "hello archive");
+
+    handle.shutdown().expect("shutdown embedded server");
+    handle.join().expect("join embedded server");
+}

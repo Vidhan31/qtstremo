@@ -79,7 +79,14 @@ impl ProxyTarget {
             }
 
             if target_url_str.is_empty() {
-                target_url_str = rest.to_string();
+                // Bare-URL fallback (`/proxy/https%3A%2F%2F…`): `rest` is
+                // still percent-encoded because the handler reads the raw
+                // path (encoded slashes must survive the query-segment
+                // split above). Decode before parsing, as axum's
+                // `Path<String>` capture used to.
+                target_url_str = urlencoding::decode(rest)
+                    .map_err(|_| "Invalid target URL")?
+                    .into_owned();
             } else if !path_seg.is_empty() {
                 if !target_url_str.ends_with('/') {
                     target_url_str.push('/');
@@ -651,6 +658,83 @@ mod tests {
         let target = ProxyTarget::parse("https://example.com/video.mp4", None, &params)
             .expect("bare URL path target");
         assert_eq!(target.url.as_str(), "https://example.com/video.mp4");
+    }
+
+    #[test]
+    fn proxy_target_bare_encoded_url_fallback_is_decoded() {
+        // `/proxy/https%3A%2F%2F…` reaches the handler with the raw path
+        // still encoded; the bare-URL fallback must percent-decode it
+        // before `Url::parse` (the encoded form has no scheme separator).
+        let params = HashMap::new();
+        let target = ProxyTarget::parse(
+            "https%3A%2F%2Fexample.com%2Fvideo.mp4%3Ftoken%3Dabc",
+            None,
+            &params,
+        )
+        .expect("encoded bare URL target");
+        assert_eq!(
+            target.url.as_str(),
+            "https://example.com/video.mp4?token=abc"
+        );
+    }
+
+    #[tokio::test]
+    async fn encoded_bare_proxy_url_reaches_upstream() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local upstream");
+        let address = listener.local_addr().expect("local upstream address");
+        let upstream = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept local request");
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+                )
+                .await
+                .expect("write local response");
+            stream.shutdown().await.expect("close local response");
+        });
+
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let settings = crate::routes::system::ServerSettings {
+            proxy_streams_enabled: true,
+            ..crate::routes::system::ServerSettings::default()
+        };
+        let state = crate::state::AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            settings,
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        let encoded_target = format!("http%3A%2F%2F{address}%2Fhello.txt");
+        let uri: axum::http::Uri = format!("/proxy/{encoded_target}")
+            .parse()
+            .expect("valid request URI");
+        let response = proxy_handler(
+            State(state),
+            uri,
+            axum::extract::RawQuery(None),
+            Query(HashMap::new()),
+            HeaderMap::new(),
+            Method::GET,
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "encoded bare URL must reach the upstream handler, not 400"
+        );
+        assert_eq!(
+            to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("read response body"),
+            "hello"
+        );
+        upstream.await.expect("upstream task");
     }
 
     #[test]

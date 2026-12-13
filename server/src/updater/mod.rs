@@ -12,7 +12,7 @@ use self::{
     error::{UpdateError, UpdateErrorKind},
     github::{fetch_releases, make_client, select_latest_candidate},
     staging::stage_update,
-    state::{UpdateInner, UpdateOperationState, UpdateStatus},
+    state::{UpdateCandidate, UpdateInner, UpdateOperationState, UpdateStatus},
     version::{UpdateChannel, normalize_current_version},
 };
 use crate::{routes::system::ServerSettings, state::AppState};
@@ -100,17 +100,7 @@ impl UpdateManager {
         inner.status.install_blocked_by.clear();
         inner.status.error = None;
 
-        if let Some(candidate) = selected {
-            inner.status.state = UpdateOperationState::Available;
-            inner.status.latest_version = Some(candidate.version.clone());
-            inner.status.release_url = Some(candidate.release_url.clone());
-            inner.candidate = Some(candidate);
-        } else {
-            inner.status.state = UpdateOperationState::UpToDate;
-            inner.status.latest_version = None;
-            inner.status.release_url = None;
-            inner.candidate = None;
-        }
+        apply_candidate_selection(&mut inner, selected);
 
         Ok(inner.status.clone())
     }
@@ -126,14 +116,18 @@ impl UpdateManager {
 
         // Already staged for this exact version: downloading again would
         // delete the good staged copy up front and re-fetch everything.
+        // Keyed on the staged version itself rather than the status
+        // state, so a re-check that downgraded `Staged` to `Available`
+        // (see `apply_candidate_selection`) cannot cause a re-download.
         {
-            let inner = self.inner.read().await;
-            if inner.status.state == UpdateOperationState::Staged
-                && inner
-                    .staged
-                    .as_ref()
-                    .is_some_and(|staged| staged.version == candidate.version)
+            let mut inner = self.inner.write().await;
+            if inner
+                .staged
+                .as_ref()
+                .is_some_and(|staged| staged.version == candidate.version)
             {
+                inner.status.state = UpdateOperationState::Staged;
+                inner.status.staged_version = Some(candidate.version.clone());
                 return Ok(inner.status.clone());
             }
         }
@@ -146,13 +140,13 @@ impl UpdateManager {
             Ok(staged) => staged,
             Err(err) => {
                 self.fail(&err.to_string()).await;
-                // Staging deletes the target version directory up front, so a
-                // previously staged update (possibly for this same version)
-                // no longer exists on disk. Drop the stale pointer instead
-                // of letting a later install run against missing files.
+                // Staging deletes only the candidate version's directory
+                // up front, so only a staged update for this same version
+                // was invalidated. A previously staged different version
+                // is still on disk and verified; keep its pointer so a
+                // later install can still use it.
                 let mut inner = self.inner.write().await;
-                inner.staged = None;
-                inner.status.staged_version = None;
+                forget_staged_if_invalidated(&mut inner, &candidate.version);
                 return Err(err);
             }
         };
@@ -306,6 +300,51 @@ impl UpdateManager {
     }
 }
 
+/// Apply a freshly selected candidate to the shared state. When the
+/// candidate is the version already staged on disk, keep the `Staged`
+/// state instead of downgrading to `Available`: otherwise the next
+/// `download_update` would miss its reuse guard, delete the good staged
+/// directory, and lose a usable update if the re-download failed.
+fn apply_candidate_selection(inner: &mut UpdateInner, selected: Option<UpdateCandidate>) {
+    if let Some(candidate) = selected {
+        let already_staged = inner
+            .staged
+            .as_ref()
+            .is_some_and(|staged| staged.version == candidate.version)
+            || inner.status.staged_version.as_deref() == Some(candidate.version.as_str());
+        if already_staged {
+            inner.status.state = UpdateOperationState::Staged;
+            inner.status.staged_version = Some(candidate.version.clone());
+        } else {
+            inner.status.state = UpdateOperationState::Available;
+        }
+        inner.status.latest_version = Some(candidate.version.clone());
+        inner.status.release_url = Some(candidate.release_url.clone());
+        inner.candidate = Some(candidate);
+    } else {
+        inner.status.state = UpdateOperationState::UpToDate;
+        inner.status.latest_version = None;
+        inner.status.release_url = None;
+        inner.candidate = None;
+    }
+}
+
+/// Drop the staged pointers only when a failed staging attempt
+/// invalidated that staged directory. `stage_update` deletes only the
+/// candidate version's directory up front, so a staged update for a
+/// different version survives a failed download untouched.
+fn forget_staged_if_invalidated(inner: &mut UpdateInner, candidate_version: &str) {
+    let invalidated = inner.status.staged_version.as_deref() == Some(candidate_version)
+        || inner
+            .staged
+            .as_ref()
+            .is_some_and(|staged| staged.version == candidate_version);
+    if invalidated {
+        inner.staged = None;
+        inner.status.staged_version = None;
+    }
+}
+
 pub(crate) fn http_status_for_error(kind: UpdateErrorKind) -> axum::http::StatusCode {
     match kind {
         UpdateErrorKind::NotFound => axum::http::StatusCode::NOT_FOUND,
@@ -403,7 +442,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_redownload_clears_stale_staged_pointer() {
+    async fn failed_download_of_other_version_preserves_staged_update() {
         let root = tempfile::tempdir().expect("temp root");
         let manager = test_manager(root.path());
         seed_staged(&manager, "1.0.0").await;
@@ -415,11 +454,72 @@ mod tests {
         let inner = manager.inner.read().await;
         assert_eq!(inner.status.state, UpdateOperationState::Failed);
         assert!(inner.status.error.is_some(), "failure records its error");
+        // Staging deletes only the candidate (9.9.9) directory, so the
+        // verified 1.0.0 staged update on disk must stay reachable.
+        assert_eq!(
+            inner.staged.as_ref().map(|staged| staged.version.as_str()),
+            Some("1.0.0"),
+            "staged pointer for another version must survive a failed download"
+        );
+        assert_eq!(inner.status.staged_version.as_deref(), Some("1.0.0"));
+    }
+
+    #[tokio::test]
+    async fn failed_download_of_same_version_forgets_staged_pointer() {
+        let root = tempfile::tempdir().expect("temp root");
+        let manager = test_manager(root.path());
+        seed_staged(&manager, "9.9.9").await;
+
+        // The same-version failure path is unreachable through
+        // `download_update` (it short-circuits on reuse), so exercise
+        // the invalidated-pointer helper directly.
+        let mut inner = manager.inner.write().await;
+        forget_staged_if_invalidated(&mut inner, "1.0.0");
+        assert!(
+            inner.staged.is_some(),
+            "a different version's failed attempt must not drop the pointer"
+        );
+        forget_staged_if_invalidated(&mut inner, "9.9.9");
         assert!(
             inner.staged.is_none(),
-            "stale staged pointer must be dropped when staging destroys the old copy"
+            "staging deletes this version's directory up front, so its \
+             pointer is stale and must be dropped"
         );
         assert_eq!(inner.status.staged_version, None);
+    }
+
+    #[tokio::test]
+    async fn check_result_for_staged_version_keeps_staged_state_and_download_noops() {
+        let root = tempfile::tempdir().expect("temp root");
+        let manager = test_manager(root.path());
+        seed_staged(&manager, "9.9.9").await;
+
+        // Simulate a re-check finding the same version already staged:
+        // the state must not downgrade `Staged` to `Available`.
+        {
+            let mut inner = manager.inner.write().await;
+            apply_candidate_selection(&mut inner, Some(candidate("9.9.9")));
+            assert_eq!(inner.status.state, UpdateOperationState::Staged);
+            assert_eq!(inner.status.staged_version.as_deref(), Some("9.9.9"));
+            assert_eq!(
+                inner.candidate.as_ref().map(|c| c.version.as_str()),
+                Some("9.9.9")
+            );
+        }
+
+        // Every asset URL is dead; success here proves the staged copy
+        // was reused instead of deleted and re-downloaded.
+        let status = manager
+            .download_update()
+            .await
+            .expect("already-staged download short-circuits after re-check");
+        assert_eq!(status.state, UpdateOperationState::Staged);
+        assert_eq!(status.staged_version.as_deref(), Some("9.9.9"));
+
+        // A different candidate still lands in `Available`.
+        let mut inner = manager.inner.write().await;
+        apply_candidate_selection(&mut inner, Some(candidate("10.0.0")));
+        assert_eq!(inner.status.state, UpdateOperationState::Available);
     }
 
     #[tokio::test]

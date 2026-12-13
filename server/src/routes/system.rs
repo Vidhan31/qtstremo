@@ -708,6 +708,15 @@ pub(crate) async fn update_settings(
 ) -> anyhow::Result<()> {
     tracing::debug!("update_settings: applying patch: {:?}", patch);
 
+    // Serialize the whole update (snapshot → patch → save →
+    // apply/rollback) under the update lock: without it, a second update
+    // snapshots the first update's patched settings, and if the first
+    // update then fails to persist, its rollback can be overwritten by
+    // (or overwrite) the second's — leaving a rejected patch active. The
+    // lock is held to the end of this function on every path, and is
+    // always acquired before the save lock inside `save_settings`.
+    let _update_guard = state.settings_update_lock.lock().await;
+
     // Merge with existing settings (snapshot first for rollback if the
     // persist step below fails).
     let previous_settings = state.settings.read().await.clone();
@@ -1134,6 +1143,7 @@ fn progress_ratio(downloaded: u64, length: u64) -> f64 {
 mod tests {
     use super::*;
     use axum::extract::Path;
+    use std::sync::Arc;
 
     fn settings_with(cache_root: &str) -> ServerSettings {
         ServerSettings {
@@ -1203,6 +1213,104 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_failed_updates_all_roll_back_to_the_original() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        // Every save fails: settings.json is a directory.
+        tokio::fs::create_dir(config_dir.path().join("settings.json"))
+            .await
+            .expect("settings.json directory");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            settings_with("/original-cache"),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        // Overlapping failed updates: each one's rollback snapshot must be
+        // the pre-update settings, never another update's rejected patch.
+        // Without the update lock, a later rollback can restore a snapshot
+        // that already contains an earlier rejected patch.
+        for round in 0..10 {
+            let barrier = Arc::new(tokio::sync::Barrier::new(4));
+            let mut tasks = Vec::new();
+            for idx in 0..4_usize {
+                let task_state = state.clone();
+                let task_barrier = Arc::clone(&barrier);
+                tasks.push(tokio::spawn(async move {
+                    task_barrier.wait().await;
+                    let patch = ServerSettingsPatch {
+                        cache_root: Some(format!("/rejected-{idx}")),
+                        ..Default::default()
+                    };
+                    update_settings(&task_state, patch).await
+                }));
+            }
+            for task in tasks {
+                let result = task.await.expect("update task");
+                assert!(result.is_err(), "round {round}: save must fail");
+            }
+            assert_eq!(
+                state.settings.read().await.cache_root,
+                "/original-cache",
+                "round {round}: no rejected patch may survive concurrent rollbacks"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_successful_updates_keep_memory_and_disk_in_agreement() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            settings_with("/original-cache"),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        for round in 0..10 {
+            let barrier = Arc::new(tokio::sync::Barrier::new(4));
+            let mut tasks = Vec::new();
+            for idx in 0..4_usize {
+                let task_state = state.clone();
+                let task_barrier = Arc::clone(&barrier);
+                tasks.push(tokio::spawn(async move {
+                    task_barrier.wait().await;
+                    let patch = ServerSettingsPatch {
+                        cache_root: Some(format!("/accepted-{round}-{idx}")),
+                        ..Default::default()
+                    };
+                    update_settings(&task_state, patch)
+                        .await
+                        .expect("update succeeds");
+                }));
+            }
+            for task in tasks {
+                task.await.expect("update task");
+            }
+
+            // Whichever update lands last, disk must agree with memory: an
+            // older snapshot must never overwrite a newer one after the fact.
+            let memory = state.settings.read().await.cache_root.clone();
+            let on_disk: serde_json::Value = serde_json::from_str(
+                &tokio::fs::read_to_string(config_dir.path().join("settings.json"))
+                    .await
+                    .expect("settings file written"),
+            )
+            .expect("settings file parses");
+            assert_eq!(
+                on_disk["cacheRoot"], memory,
+                "round {round}: final on-disk settings must match final in-memory settings"
+            );
+            assert!(
+                memory.starts_with(&format!("/accepted-{round}-")),
+                "round {round}: one of the accepted patches won: {memory}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn engine_stats_rejects_malformed_info_hash_without_creating_engine() {
         let config_dir = tempfile::tempdir().expect("config dir");
@@ -1216,9 +1324,14 @@ mod tests {
 
         for malformed in ["nothex", "xyz-123", "0123"] {
             let result = get_engine_stats(State(state.clone()), Path(malformed.to_owned())).await;
+            // Assert the specific rejection: without the `is_info_hash`
+            // guard, the magnet parse below fails with an internal
+            // error and no engine — also an `Err` with nothing created —
+            // so a bare `is_err` would not catch removal of the guard.
             assert!(
-                result.is_err(),
-                "malformed info hash {malformed} must be rejected, not auto-created"
+                matches!(&result, Err(AppError::BadRequest(message)) if message.contains("invalid info hash")),
+                "malformed info hash {malformed} must be a BadRequest from the \
+                 info-hash guard, got {result:?}"
             );
             assert!(
                 state.download_engine.get_engine(malformed).await.is_none(),

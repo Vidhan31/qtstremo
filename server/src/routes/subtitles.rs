@@ -226,19 +226,33 @@ pub(crate) struct ProxySubtitlesQuery {
     pub offset: Option<i64>,
 }
 
+/// Client for subtitle fetches that never follows redirects on its own:
+/// `proxy_subtitles_response` follows them manually so every hop's host
+/// is validated with [`is_non_public_host`] (a shared redirect-following
+/// client would silently fetch private targets after a public first hop).
+/// Mirrors the shared client's timeouts in `state.rs`.
+static NO_REDIRECT_SUBTITLE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .pool_idle_timeout(Some(std::time::Duration::from_secs(90)))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .expect("failed to build no-redirect subtitle client")
+});
+
 pub(crate) async fn proxy_subtitles_vtt(
-    State(state): State<AppState>,
+    State(_state): State<AppState>,
     Query(query): Query<ProxySubtitlesQuery>,
 ) -> Response {
-    proxy_subtitles_response(&state.http_client, "vtt", query).await
+    proxy_subtitles_response(&NO_REDIRECT_SUBTITLE_CLIENT, "vtt", query).await
 }
 
 pub(crate) async fn proxy_subtitles_ext(
-    State(state): State<AppState>,
+    State(_state): State<AppState>,
     Path(ext): Path<String>,
     Query(query): Query<ProxySubtitlesQuery>,
 ) -> Response {
-    proxy_subtitles_response(&state.http_client, &ext, query).await
+    proxy_subtitles_response(&NO_REDIRECT_SUBTITLE_CLIENT, &ext, query).await
 }
 
 /// Whether a subtitle `from` URL points at a non-public host. Subtitle
@@ -257,7 +271,18 @@ fn is_non_public_host(url: &url::Url) -> bool {
                 || ip.is_broadcast()
         }
         Some(url::Host::Ipv6(ip)) => {
-            ip.is_loopback()
+            // An IPv4-mapped address (`::ffff:127.0.0.1`) is not covered by
+            // the IPv6 checks below, so apply the IPv4 rules to the mapped
+            // address as well.
+            let mapped_is_non_public = ip.to_ipv4_mapped().is_some_and(|v4| {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+            });
+            mapped_is_non_public
+                || ip.is_loopback()
                 || ip.is_unspecified()
                 || (ip.segments()[0] & 0xfe00) == 0xfc00
                 || (ip.segments()[0] & 0xffc0) == 0xfe80
@@ -268,6 +293,40 @@ fn is_non_public_host(url: &url::Url) -> bool {
         }
         None => true,
     }
+}
+
+/// Resolve one redirect `Location` (absolute or relative) against the
+/// current URL and validate the target host exactly like an initial
+/// `from` URL: http(s) scheme and a public host only. This is what stops
+/// a public subtitle URL from bouncing the fetch into loopback/private
+/// space, which a blindly redirect-following client would allow.
+#[expect(
+    clippy::result_large_err,
+    reason = "Err carries the ready-to-send response; boxing would obscure the call sites"
+)]
+fn redirect_target_checked(current: &url::Url, location: &str) -> Result<url::Url, Response> {
+    let next = current.join(location).map_err(|_| {
+        (
+            StatusCode::BAD_GATEWAY,
+            "Invalid redirect location in subtitle response",
+        )
+            .into_response()
+    })?;
+    if !matches!(next.scheme(), "http" | "https") {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            "Subtitle redirect must point to a public host",
+        )
+            .into_response());
+    }
+    if is_non_public_host(&next) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Subtitle URL must point to a public host",
+        )
+            .into_response());
+    }
+    Ok(next)
 }
 
 /// Validate extension and `from` URL before any network activity.
@@ -307,6 +366,65 @@ fn validate_subtitle_proxy_request(
     Ok((ext, url))
 }
 
+const MAX_SUBTITLE_REDIRECTS: usize = 5;
+
+/// Fetch a subtitle URL, following redirects manually (bounded) so each
+/// hop is host-validated; the production client never follows redirects
+/// by itself.
+#[expect(
+    clippy::result_large_err,
+    reason = "Err carries the ready-to-send response; boxing would obscure the call sites"
+)]
+async fn fetch_subtitle_url_validating_redirects(
+    client: &reqwest::Client,
+    url: url::Url,
+) -> Result<reqwest::Response, Response> {
+    let mut current_url = url;
+    let mut redirects_followed = 0_usize;
+    loop {
+        let resp = match client
+            .get(current_url.clone())
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    format!("Failed to fetch subtitles: {e}"),
+                )
+                    .into_response());
+            }
+        };
+        if !resp.status().is_redirection() {
+            return Ok(resp);
+        }
+        let Some(location) = resp
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+        else {
+            return Ok(resp);
+        };
+        if redirects_followed >= MAX_SUBTITLE_REDIRECTS {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                "Too many redirects fetching subtitles",
+            )
+                .into_response());
+        }
+        match redirect_target_checked(&current_url, &location) {
+            Ok(next) => {
+                current_url = next;
+                redirects_followed += 1;
+            }
+            Err(response) => return Err(response),
+        }
+    }
+}
+
 async fn proxy_subtitles_response(
     client: &reqwest::Client,
     ext: &str,
@@ -319,20 +437,9 @@ async fn proxy_subtitles_response(
         Err(response) => return response,
     };
 
-    let resp = match client
-        .get(url)
-        .timeout(std::time::Duration::from_secs(15))
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("Failed to fetch subtitles: {e}"),
-            )
-                .into_response();
-        }
+    let resp = match fetch_subtitle_url_validating_redirects(client, url).await {
+        Ok(resp) => resp,
+        Err(response) => return response,
     };
     if !resp.status().is_success() {
         return (
@@ -609,6 +716,163 @@ mod tests {
             "vtt timestamps: {body}"
         );
         assert!(body.contains("Hello cue"), "cue text preserved: {body}");
+        server.await.expect("upstream task");
+    }
+
+    #[test]
+    fn ipv4_mapped_hosts_get_the_ipv4_checks() {
+        for blocked in [
+            "http://[::ffff:127.0.0.1]/subs.vtt",
+            "http://[::ffff:10.0.0.5]/subs.vtt",
+            "http://[::ffff:172.16.0.9]/subs.vtt",
+            "http://[::ffff:192.168.1.1]/subs.vtt",
+            "http://[::ffff:169.254.169.254]/latest/meta-data",
+            "http://[::ffff:0.0.0.0]/subs.vtt",
+        ] {
+            let url = url::Url::parse(blocked).expect("test URL");
+            assert!(
+                is_non_public_host(&url),
+                "{blocked} must be blocked as a non-public host"
+            );
+        }
+        for allowed in [
+            "http://[::ffff:8.8.8.8]/subs.vtt",
+            "http://[::ffff:1.1.1.1]/subs.vtt",
+            "http://[2606:4700:4700::1111]/subs.vtt",
+        ] {
+            let url = url::Url::parse(allowed).expect("test URL");
+            assert!(
+                !is_non_public_host(&url),
+                "{allowed} must be allowed as a public host"
+            );
+        }
+    }
+
+    #[test]
+    fn redirect_targets_are_validated_like_initial_urls() {
+        let current = url::Url::parse("http://example.com/subs/movie.srt").expect("current URL");
+
+        // Relative redirects resolve against the current (public) URL.
+        let next = redirect_target_checked(&current, "/real/movie.srt")
+            .expect("relative redirect to a public path");
+        assert_eq!(next.as_str(), "http://example.com/real/movie.srt");
+
+        // Redirects into non-public space are rejected.
+        for blocked in [
+            "http://127.0.0.1:11470/secret.vtt",
+            "http://[::ffff:10.0.0.5]/secret.vtt",
+            "http://169.254.169.254/latest/meta-data",
+            "file:///etc/passwd",
+        ] {
+            let result = redirect_target_checked(&current, blocked);
+            assert!(result.is_err(), "redirect to {blocked} must be rejected");
+        }
+    }
+
+    /// Upstream serving each response in order, one per connection.
+    async fn serve_sequence(
+        responses: Vec<String>,
+    ) -> (
+        u16,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind upstream");
+        let port = listener.local_addr().expect("upstream addr").port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let server_hits = Arc::clone(&hits);
+        let handle = tokio::spawn(async move {
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut request = [0_u8; 4096];
+                let _ = stream.read(&mut request).await;
+                server_hits.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        (port, hits, handle)
+    }
+
+    fn no_redirect_client_resolving_to(port: u16) -> reqwest::Client {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve(
+                "example.com",
+                std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            )
+            .build()
+            .expect("client")
+    }
+
+    #[tokio::test]
+    async fn redirect_to_private_host_is_blocked_without_fetching_it() {
+        // The public-looking first hop redirects into loopback space; the
+        // private target must never be fetched.
+        let (private_port, private_hits, private_server) =
+            serve_once(http_ok("secret local subtitles")).await;
+        let redirect = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{private_port}/secret.srt\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let (port, _hits, server) = serve_once(redirect).await;
+        let client = no_redirect_client_resolving_to(port);
+        let (status, _) = response_status_and_body(
+            proxy_subtitles_response(
+                &client,
+                "vtt",
+                proxy_query(&format!("http://example.com:{port}/subs.srt")),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "redirect into loopback space must be blocked"
+        );
+        assert_eq!(
+            private_hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "private redirect target must never be fetched"
+        );
+        server.await.expect("upstream task");
+        private_server.abort();
+    }
+
+    #[tokio::test]
+    async fn relative_redirect_is_followed_and_validated() {
+        let (port, hits, server) = serve_sequence(vec![
+            "HTTP/1.1 302 Found\r\nLocation: /real/subs.srt\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_owned(),
+            http_ok("1\n00:00:01,000 --> 00:00:04,000\nRedirected cue"),
+        ])
+        .await;
+        let client = no_redirect_client_resolving_to(port);
+        let (status, body) = response_status_and_body(
+            proxy_subtitles_response(
+                &client,
+                "vtt",
+                proxy_query(&format!("http://example.com:{port}/subs.srt")),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.contains("Redirected cue"),
+            "relative redirect target body served: {body}"
+        );
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "initial request plus one redirect hop"
+        );
         server.await.expect("upstream task");
     }
 

@@ -695,6 +695,10 @@ pub(crate) async fn stream_video(
     clippy::too_many_arguments,
     reason = "Internal stream helper passing request context"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "stream serving keeps refresh/open/seek/lifecycle ordering in one place"
+)]
 async fn serve_prepared_stream(
     engine_fs: &Arc<enginefs::EngineFS>,
     target: PreparedStreamTarget,
@@ -734,6 +738,19 @@ async fn serve_prepared_stream(
     } else {
         LifecycleMode::Manual
     };
+
+    // Refresh the HLS lease BEFORE opening the reader: refreshing can
+    // re-select the playback priority generation (cancelling the previous
+    // generation's permit token), so doing it after `get_file_with_intent`
+    // could cancel the permit this very request just acquired and make the
+    // first read fail with `Interrupted`. The lease is not stream
+    // registration — counters/lifecycle (`on_stream_start`) still only fire
+    // after a successful open below.
+    if flags.is_hls {
+        engine_fs
+            .refresh_hls_playback(info_hash, idx, "hls-loopback")
+            .await;
+    }
 
     // Open (and seek) the reader BEFORE notifying stream start: if the
     // file cannot be opened, no lifecycle start/end pair should fire and
@@ -847,12 +864,10 @@ async fn notify_stream_start(
             "playback request without Range; treating as direct initial, not full download"
         );
     }
+    // NOTE: the HLS lease refresh deliberately does NOT happen here. It
+    // runs in `serve_prepared_stream` before the reader is opened (see
+    // there); calling it after opening could cancel this reader's permit.
     engine_fs.on_stream_start(info_hash, idx).await;
-    if flags.is_hls {
-        engine_fs
-            .refresh_hls_playback(info_hash, idx, "hls-loopback")
-            .await;
-    }
     if lifecycle_mode == LifecycleMode::Manual {
         engine_fs
             .activate_multifile_file_for_playback(
@@ -1489,6 +1504,77 @@ mod tests {
                 .all(|stream| stream.count == 0),
             "no file stream may be registered for the failed open: {:?}",
             snapshot.streams.active_file_streams
+        );
+    }
+
+    #[tokio::test]
+    async fn hls_refresh_before_open_keeps_download_intent_reader_alive() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = crate::state::AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            crate::routes::system::ServerSettings::default(),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+        let (torrent_bytes, hash) = zero_length_torrent();
+        state
+            .engine
+            .add_torrent(enginefs::backend::TorrentSource::Bytes(torrent_bytes), None)
+            .await
+            .expect("add torrent");
+        let engine = state
+            .engine
+            .get_engine(&hash)
+            .await
+            .expect("engine present after add");
+
+        // `download` + `hls` together select the DownloadFull playback
+        // intent (native priority 7), while an HLS lease refresh selects
+        // priority 1 and cancels the previous generation's permit token.
+        // Refreshing after the reader opens (the old order) therefore made
+        // the first read fail with `Interrupted`; refreshing first leaves
+        // the reader merely waiting for pieces that never arrive here, so
+        // the body stays pending instead of erroring.
+        let target = PreparedStreamTarget {
+            _metadata_resolution: MetadataResolutionGuard::acquire(&engine).await,
+            engine: Arc::clone(&engine),
+            idx: 1,
+            size: 4,
+            name: "payload.bin".to_owned(),
+            start: 0,
+            end: 3,
+            is_partial: false,
+            requested_content_length: 4,
+        };
+        let query = PlaybackQuery {
+            download: true,
+            hls: true,
+            filters: Vec::new(),
+        };
+        let response = serve_prepared_stream(
+            &state.engine,
+            target,
+            &hash,
+            4243,
+            &HeaderMap::new(),
+            &query,
+            "memoryOnly",
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let read = tokio::time::timeout(
+            Duration::from_secs(1),
+            axum::body::to_bytes(response.into_body(), usize::MAX),
+        )
+        .await;
+        // `Err` here can only be the timeout's `Elapsed`: the body read
+        // itself never completed (neither with bytes nor an error).
+        assert!(
+            read.is_err(),
+            "first read must wait for pieces, not fail after headers commit: {read:?}"
         );
     }
 

@@ -41,6 +41,32 @@ std::string sha1_hex(lt::sha1_hash const& hash) {
   return out;
 }
 
+// Expected stored size of a complete piece: the full piece length for
+// every piece except the last, whose size is the remaining total size.
+// Returns 0 for an out-of-range piece or a storage without piece
+// metadata, which callers treat as "no complete copy possible here".
+std::size_t expected_piece_size(memory_torrent_storage const& st, int32_t piece) {
+  if (piece < 0 || st.num_pieces <= 0 || piece >= st.num_pieces ||
+      st.piece_length <= 0) {
+    return 0;
+  }
+  auto const piece_length = static_cast<std::size_t>(st.piece_length);
+  if (piece != st.num_pieces - 1) {
+    return piece_length;
+  }
+  auto const total = st.files.total_size();
+  if (total <= 0) {
+    return piece_length;
+  }
+  auto const last_start =
+      piece_length * static_cast<std::size_t>(st.num_pieces - 1);
+  auto const total_size = static_cast<std::size_t>(total);
+  if (total_size <= last_start) {
+    return piece_length;
+  }
+  return total_size - last_start;
+}
+
 } // namespace
 
 // ============================================================================
@@ -526,9 +552,21 @@ rust::Vec<uint8_t> memory_read_piece_direct(rust::Str info_hash, int32_t piece) 
   for (auto* instance : g_memory_disk_ios) {
     for (auto& st : instance->get_all_storages()) {
       if (!st || st->info_hash != requested_hash) continue;
+      // The FFI carries only the info-hash, so a read cannot be scoped to
+      // the requesting session. Returning the first piece found in ANY
+      // session would let a partial/unfinished copy in session B satisfy
+      // a read driven by session A's verified-piece alert. Only a
+      // complete piece (stored size equals the expected piece size) is
+      // returned; incomplete copies are skipped in favour of a complete
+      // copy in another session, and none complete yields empty. This
+      // bounds the cross-session confusion but cannot eliminate it: two
+      // sessions holding complete copies of the same piece are
+      // assumed to hold identical bytes for the same torrent.
+      auto const expected = expected_piece_size(*st, piece);
+      if (expected == 0) continue;
       std::lock_guard<std::mutex> slock(st->mutex);
       auto it = st->pieces.find(lt::piece_index_t(piece));
-      if (it != st->pieces.end()) {
+      if (it != st->pieces.end() && it->second.size() == expected) {
         auto const& data = it->second;
         result.reserve(data.size());
         // Bulk copy using heap buffer to avoid stack issues with 8MB+ pieces
@@ -549,20 +587,25 @@ void memory_label_last_unlabeled_storage(rust::Str info_hash) {
   std::string hash(info_hash.data(), info_hash.size());
   std::lock_guard<std::mutex> lock(g_dio_mutex);
   // Legacy fallback for v1-less (v2-only) torrents whose storage could not
-  // be labeled at creation. Only safe when exactly one unlabeled storage
-  // exists across all live instances; otherwise guessing would risk
-  // misattributing another torrent's pieces, so do nothing.
+  // be labeled at creation. Only provably safe in the single-storage
+  // case: exactly one storage exists across all live instances and it is
+  // unlabeled. With any other storage present, the sole unlabeled one
+  // could belong to an older session's torrent rather than the caller's,
+  // so do nothing instead of guessing.
   memory_disk_io* target = nullptr;
   std::size_t unlabeled = 0;
+  std::size_t total = 0;
   for (auto* instance : g_memory_disk_ios) {
     for (auto& st : instance->get_all_storages()) {
-      if (st && st->info_hash.empty()) {
+      if (!st) continue;
+      ++total;
+      if (st->info_hash.empty()) {
         target = instance;
         ++unlabeled;
       }
     }
   }
-  if (unlabeled == 1 && target != nullptr) {
+  if (unlabeled == 1 && total == 1 && target != nullptr) {
     target->label_last_unlabeled_storage(hash);
   }
 }
@@ -570,6 +613,24 @@ void memory_label_last_unlabeled_storage(rust::Str info_hash) {
 void memory_clear_torrent(rust::Str info_hash) {
   std::string hash(info_hash.data(), info_hash.size());
   std::lock_guard<std::mutex> lock(g_dio_mutex);
+  // The FFI carries no session token, so clear cannot be scoped to the
+  // requesting session. Erasing on every live instance would destroy a
+  // second session's storage for the same torrent. Only erase when
+  // exactly one matching storage exists across all live instances (the
+  // common single-session case, which still frees memory); with
+  // duplicates, leave the storage alone — it leaks until its session
+  // ends, but stays correct rather than breaking the other session.
+  std::size_t matching = 0;
+  for (auto* instance : g_memory_disk_ios) {
+    for (auto& st : instance->get_all_storages()) {
+      if (st && st->info_hash == hash) {
+        ++matching;
+      }
+    }
+  }
+  if (matching != 1) {
+    return;
+  }
   for (auto* instance : g_memory_disk_ios) {
     instance->clear_torrent(hash);
   }

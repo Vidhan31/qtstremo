@@ -39,6 +39,14 @@ pub struct AppState {
     pub archive_cache: Arc<dashmap::DashMap<String, crate::archives::ArchiveSession>>,
     /// Discovered SSDP/DLNA casting devices.
     pub devices: Arc<RwLock<Vec<crate::ssdp::Device>>>,
+    /// Serializes whole settings updates (snapshot → patch → save →
+    /// apply/rollback) so overlapping failed updates cannot roll a
+    /// rejected patch back over a newer one. Lock order: update → save.
+    pub settings_update_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes `save_settings` snapshot + file write so an older
+    /// snapshot can never overwrite a newer one on disk. Always acquired
+    /// after `settings_update_lock` when both are held.
+    pub settings_save_lock: Arc<tokio::sync::Mutex<()>>,
     /// Shared outbound HTTP client.
     pub http_client: reqwest::Client,
     /// HTTP client configured to accept invalid TLS certs for proxy routes.
@@ -60,17 +68,51 @@ impl std::fmt::Debug for AppState {
 
 static SETTINGS_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// Mode for a new settings temp file (Unix): never looser than `0600`
+/// (the file can contain `bt_proxy_password`), and stricter existing
+/// destination permissions (e.g. `0400`) are preserved.
+#[cfg(unix)]
+async fn settings_temp_mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+
+    match tokio::fs::metadata(path).await {
+        Ok(metadata) => metadata.permissions().mode() & 0o600,
+        Err(_) => 0o600,
+    }
+}
+
 /// Write `contents` to `path` atomically: fully write a unique sibling temp
-/// file, then rename it over the destination. Readers (including a racing
-/// second writer) only ever observe a complete previous or next file, never
-/// a truncated/interleaved one.
+/// file (created `0600` on Unix — see [`settings_temp_mode`] — so the
+/// rename never loosens a restrictive destination), then rename it over
+/// the destination. Readers (including a racing second writer) only ever
+/// observe a complete previous or next file, never a truncated/interleaved one.
 async fn write_settings_atomic(path: &Path, contents: &str) -> anyhow::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
     let sequence = SETTINGS_WRITE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let temp_path = path.with_extension(format!("json.tmp-{}-{sequence}", std::process::id()));
-    tokio::fs::write(&temp_path, contents).await?;
+
+    let write_result = async {
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            options.mode(settings_temp_mode(path).await);
+        }
+        let mut file = options.open(&temp_path).await?;
+        file.write_all(contents.as_bytes()).await?;
+        file.flush().await?;
+        Ok::<(), std::io::Error>(())
+    }
+    .await;
+    if let Err(err) = write_result {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(err.into());
+    }
+
     match tokio::fs::rename(&temp_path, path).await {
         Ok(()) => Ok(()),
         Err(err) => {
@@ -173,6 +215,8 @@ impl AppState {
             local_index: LocalIndex::new(),
             archive_cache: Arc::new(dashmap::DashMap::new()),
             devices: Arc::new(RwLock::new(Vec::new())),
+            settings_update_lock: Arc::new(tokio::sync::Mutex::new(())),
+            settings_save_lock: Arc::new(tokio::sync::Mutex::new(())),
             http_client,
             proxy_http_client,
         }
@@ -237,9 +281,14 @@ impl AppState {
     ///
     /// Returns an error if serialization or file I/O fails.
     pub async fn save_settings(&self) -> anyhow::Result<()> {
+        // Serialize snapshot + write under the save lock (acquired after
+        // the update lock everywhere) and hold the read guard across the
+        // file write: a patch needs the write guard, so no newer settings
+        // can be snapshotted and then overwritten on disk by this older
+        // snapshot landing afterwards.
+        let _save_guard = self.settings_save_lock.lock().await;
         let settings = self.settings.read().await;
         let json = serde_json::to_string_pretty(&*settings)?;
-        drop(settings);
 
         write_settings_atomic(&self.settings_path, &json).await?;
         tracing::info!("Settings saved to {:?}", self.settings_path);
@@ -365,11 +414,13 @@ impl enginefs::TrackerStorage for TrackerStorageBridge {
                     return;
                 }
             };
-            drop(guard);
 
             // Same atomic write as `save_settings`: this callback races the
             // settings route as a second writer of the same file, and a torn
             // write would make the next load silently fall back to defaults.
+            // The write guard stays held across the write (mirroring
+            // `save_settings` holding its read guard) so this snapshot
+            // cannot land on disk after a newer settings snapshot.
             match write_settings_atomic(&settings_path, &json).await {
                 Ok(()) => tracing::debug!("Saved cached trackers to settings"),
                 Err(e) => {
@@ -457,6 +508,58 @@ mod tests {
         assert!(
             final_content == payload_a || final_content == payload_b,
             "final file is one complete payload"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn atomic_write_preserves_restrictive_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+
+        // A brand-new settings file is created owner-only.
+        write_settings_atomic(&path, "{\"v\":1}")
+            .await
+            .expect("first write");
+        let mode = tokio::fs::metadata(&path)
+            .await
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "new settings file must be 0600");
+
+        // Replacing an existing 0600 file keeps 0600 (the rename must not
+        // loosen it to the temp file's umask default), and a stricter
+        // destination stays stricter.
+        std::fs::write(&path, "seed").expect("seed");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod 0600");
+        write_settings_atomic(&path, "{\"v\":2}")
+            .await
+            .expect("second write");
+        let mode = tokio::fs::metadata(&path)
+            .await
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "existing 0600 must survive the rename");
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400))
+            .expect("chmod 0400");
+        write_settings_atomic(&path, "{\"v\":3}")
+            .await
+            .expect("third write");
+        let mode = tokio::fs::metadata(&path)
+            .await
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o777,
+            0o400,
+            "stricter existing permissions must be preserved"
         );
     }
 

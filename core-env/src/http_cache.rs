@@ -178,6 +178,24 @@ where
     }
 
     let response = send_request_with_retry(&client, &request, None).await?;
+
+    // Mirror the uncached status rule in `fetch_http`: an error status
+    // must not deserialize as a successful payload (an error body shaped
+    // like OUT would otherwise succeed), and it must never be cached.
+    if !(200..300).contains(&response.status) {
+        let status = response.status;
+        let snippet: String = String::from_utf8_lossy(&response.body)
+            .chars()
+            .take(512)
+            .collect();
+        tracing::error!(
+            url = %sanitized_url_for_log(&request.url),
+            status,
+            "HTTP cache request failed with error status"
+        );
+        return Err(EnvError::Fetch(format!("HTTP {status}: {snippet}")));
+    }
+
     let value = serde_json::from_slice::<OUT>(&response.body)
         .map_err(|error| EnvError::Fetch(error.to_string()))?;
 

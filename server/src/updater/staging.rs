@@ -197,7 +197,10 @@ mod tests {
         let updater_body = b"updater-bytes".to_vec();
         let msi_body = b"msi-bytes".to_vec();
         let served_runtime = if tamper_runtime {
-            b"tampered-runtime".to_vec()
+            // Same length as `runtime_body` (13 bytes) with different
+            // content, so the declared-size check passes and only the
+            // checksum verification can reject it.
+            b"runtime-byteZ".to_vec()
         } else {
             runtime_body.clone()
         };
@@ -347,6 +350,12 @@ mod tests {
         .await
         .expect_err("tampered runtime bytes must fail verification");
         assert_eq!(error.kind, UpdateErrorKind::InvalidRelease);
+        assert!(
+            error.message.contains("checksum mismatch"),
+            "same-length tampered bytes must fail checksum verification \
+             specifically (not the size cap): {}",
+            error.message
+        );
         assert!(
             !staging_root.join("v9.9.9").join(RUNTIME_NAME).exists(),
             "unverified download must not be left at the destination"

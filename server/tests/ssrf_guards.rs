@@ -106,13 +106,26 @@ fn stream_proxy_is_disabled_by_default_and_honors_the_setting() {
     );
 
     // Malformed custom header (space in name) is a 400, not a handler panic.
-    let segment = percent_encode_all(&format!("d={target}&h=Bad Name:val"));
+    // Leave the `d=`/`&h=` separators literal and encode each value
+    // separately, so the parser really finds both fields and reaches
+    // header validation (encoding the separators too would 400 earlier
+    // on the unparsable target and pass even with header checks removed).
+    let segment = format!(
+        "d={}&h={}",
+        percent_encode_all(&target),
+        percent_encode_all("Bad Name:val")
+    );
     let bad_header = reqwest::blocking::get(format!("{base}/proxy/{segment}"))
         .expect("proxy request with bad custom header");
     assert_eq!(
         bad_header.status(),
         reqwest::StatusCode::BAD_REQUEST,
         "invalid custom header must be rejected, not panic the handler"
+    );
+    let bad_header_body = bad_header.text().expect("read bad-header body");
+    assert!(
+        bad_header_body.contains("Invalid custom header"),
+        "rejection must come from custom-header validation specifically, got: {bad_header_body}"
     );
     assert_eq!(
         hits.load(Ordering::SeqCst),

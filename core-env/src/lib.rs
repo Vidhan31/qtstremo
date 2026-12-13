@@ -602,6 +602,11 @@ async fn set_profile_storage_json_with(
                 }
             };
             if let Err(error) = write_profile_storage_row(&conn, key, Some(value)).await {
+                // Release the DB connection guard before awaiting the
+                // vault rollback, so unrelated DB reads are not blocked
+                // behind the credential store (same rule as the deletion
+                // branch below).
+                drop(conn);
                 restore_secret_slots(store, previous_auth, previous_master).await;
                 return Err(error);
             }
@@ -1791,12 +1796,39 @@ mod tests {
         let captured_writer = Arc::clone(&captured);
         let handle = tokio::spawn(async move {
             if let Ok((mut stream, _)) = listener.accept().await {
-                let mut buffer = vec![0_u8; 8192];
-                if let Ok(read) = stream.read(&mut buffer).await {
-                    buffer.truncate(read);
-                    *captured_writer.lock().expect("captured lock") =
-                        String::from_utf8_lossy(&buffer).into_owned();
+                // TCP may split headers/body across reads, so a single
+                // read can truncate the body (the PATCH assertion then
+                // flakes). Read until the header terminator arrives,
+                // parse Content-Length, then read exactly that many
+                // body bytes, counting anything already buffered.
+                let mut captured_bytes: Vec<u8> = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                loop {
+                    let complete = captured_bytes
+                        .windows(4)
+                        .position(|window| window == b"\r\n\r\n")
+                        .is_some_and(|header_end| {
+                            let headers = String::from_utf8_lossy(&captured_bytes[..header_end]);
+                            let content_length = headers
+                                .lines()
+                                .find_map(|line| {
+                                    line.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .and_then(|value| value.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            captured_bytes.len() >= header_end + 4 + content_length
+                        });
+                    if complete {
+                        break;
+                    }
+                    match stream.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => captured_bytes.extend_from_slice(&chunk[..read]),
+                    }
                 }
+                *captured_writer.lock().expect("captured lock") =
+                    String::from_utf8_lossy(&captured_bytes).into_owned();
                 let _ = stream.write_all(response.as_bytes()).await;
             }
         });
@@ -2054,6 +2086,63 @@ mod tests {
         }
 
         server.await.expect("scripted server");
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn cached_fetch_rejects_error_status_bodies_and_never_caches_them() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_http_cache_test_db().await;
+
+        // A JSON body shaped like a successful OUT payload must not turn
+        // a 404 into Ok on the cache-eligible network path.
+        let (url, hits, server) =
+            serve_scripted(vec![http_response("404 Not Found", "", "{\"v\":1}")]).await;
+        let error = super::http_cache::fetch::<serde_json::Value>(
+            cache_request("fetch-404", url),
+            reqwest::Client::new(),
+        )
+        .await
+        .expect_err("404 must not deserialize as a successful cached-fetch payload");
+        let message = format!("{error:?}");
+        assert!(message.contains("404"), "status in error: {message}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(
+            super::http_cache::read_entry("fetch-404")
+                .await
+                .expect("cache read")
+                .is_none(),
+            "error status must not be cached as a successful entry"
+        );
+        server.await.expect("scripted server");
+
+        // 500s on non-catalog resources are not retried, so one hit.
+        let (url, hits, server) = serve_scripted(vec![http_response(
+            "500 Internal Server Error",
+            "",
+            "{\"v\":2}",
+        )])
+        .await;
+        let request = super::http_cache::CacheRequest::for_test(
+            "fetch-500",
+            super::http_cache::ResourceKind::Meta,
+            url,
+        );
+        let error = super::http_cache::fetch::<serde_json::Value>(request, reqwest::Client::new())
+            .await
+            .expect_err("500 must not deserialize as a successful cached-fetch payload");
+        let message = format!("{error:?}");
+        assert!(message.contains("500"), "status in error: {message}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(
+            super::http_cache::read_entry("fetch-500")
+                .await
+                .expect("cache read")
+                .is_none(),
+            "error status must not be cached as a successful entry"
+        );
+        server.await.expect("scripted server");
+
         super::shutdown_database().await;
     }
 
@@ -2741,6 +2830,49 @@ mod tests {
         }
     }
 
+    /// Credential store that blocks inside one chosen `put` (1-based), so
+    /// a test can observe the world while that vault write is in flight.
+    struct BlockingPutStore {
+        inner: credential_store::MemoryCredentialStore,
+        puts_seen: std::sync::atomic::AtomicUsize,
+        block_on_put: usize,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl credential_store::CredentialStore for BlockingPutStore {
+        async fn put(
+            &self,
+            reference: &credential_store::CredentialRef,
+            kind: credential_store::SecretKind,
+            value: credential_store::SecretValue,
+        ) -> Result<(), credential_store::CredentialError> {
+            let seen = self
+                .puts_seen
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if seen + 1 == self.block_on_put {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            self.inner.put(reference, kind, value).await
+        }
+
+        async fn get(
+            &self,
+            reference: &credential_store::CredentialRef,
+        ) -> Result<credential_store::SecretValue, credential_store::CredentialError> {
+            self.inner.get(reference).await
+        }
+
+        async fn delete(
+            &self,
+            reference: &credential_store::CredentialRef,
+        ) -> Result<(), credential_store::CredentialError> {
+            self.inner.delete(reference).await
+        }
+    }
+
     async fn seed_vault_pair(store: &FaultyStore) {
         use credential_store::CredentialStore as _;
         // Seed through the inner store so fault injection cannot block setup.
@@ -2848,6 +2980,101 @@ mod tests {
         assert_eq!(
             vault_pair(&store).await,
             (Some("OLD_AUTH".to_owned()), Some("OLD_MASTER".to_owned())),
+            "vault must roll back when the profile row write fails"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn profile_row_write_rollback_releases_db_guard_before_vault_restore() {
+        use credential_store::CredentialStore as _;
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        let db = turso::Builder::new_local(":memory:")
+            .build()
+            .await
+            .expect("build db");
+        let _ = super::install_database(db);
+        // Deliberately no core_storage table: the row write after both
+        // vault puts must fail and trigger rollback. Put sequence seen by
+        // the store: 1-2 write the new pair, 3 is the first rollback put.
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let store = Arc::new(BlockingPutStore {
+            inner: credential_store::MemoryCredentialStore::default(),
+            puts_seen: std::sync::atomic::AtomicUsize::new(0),
+            block_on_put: 3,
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+        for (reference, secret) in [
+            (super::auth_vault_reference(), "OLD_AUTH"),
+            (super::master_key_vault_reference(), "OLD_MASTER"),
+        ] {
+            store
+                .inner
+                .put(
+                    &reference,
+                    credential_store::SecretKind::StremioAuth,
+                    credential_store::SecretValue::new(
+                        serde_json::to_vec(secret).expect("serialize secret"),
+                    ),
+                )
+                .await
+                .expect("seed secret");
+        }
+
+        let write_store = Arc::clone(&store);
+        let mut write_task = tokio::spawn(async move {
+            super::set_profile_storage_json_with(
+                write_store.as_ref(),
+                stremio_core::constants::PROFILE_STORAGE_KEY,
+                Some(serde_json::from_str(NEW_PROFILE).expect("profile json")),
+            )
+            .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("rollback vault put should be entered");
+
+        // The rollback is blocked inside the vault; unrelated DB work
+        // must still be able to take the connection guard.
+        let conn = tokio::time::timeout(Duration::from_secs(5), super::get_db_conn())
+            .await
+            .expect("DB guard must not block behind the vault rollback")
+            .expect("db guard");
+        drop(conn);
+
+        release.notify_one();
+        let result = tokio::time::timeout(Duration::from_secs(5), &mut write_task)
+            .await
+            .expect("profile write should finish after vault release")
+            .expect("profile write task");
+        assert!(result.is_err(), "row write failure must fail the write");
+
+        let decode = |secret: credential_store::SecretValue| {
+            serde_json::from_slice::<String>(secret.expose()).ok()
+        };
+        assert_eq!(
+            store
+                .inner
+                .get(&super::auth_vault_reference())
+                .await
+                .ok()
+                .and_then(decode),
+            Some("OLD_AUTH".to_owned()),
+            "vault must roll back when the profile row write fails"
+        );
+        assert_eq!(
+            store
+                .inner
+                .get(&super::master_key_vault_reference())
+                .await
+                .ok()
+                .and_then(decode),
+            Some("OLD_MASTER".to_owned()),
             "vault must roll back when the profile row write fails"
         );
 

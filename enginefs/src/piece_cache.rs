@@ -121,11 +121,75 @@ impl PieceCacheManager {
     }
 
     fn current_generation(&self, hash_lower: &str) -> u64 {
-        self.disk_generation
-            .read()
-            .get(hash_lower)
-            .copied()
-            .unwrap_or(0)
+        if let Some(generation) = self.disk_generation.read().get(hash_lower).copied() {
+            return generation;
+        }
+
+        // First lookup in this process: generations are not persisted
+        // anywhere, so resume at the newest `gen-<n>` directory already on
+        // disk instead of silently restarting at 0, which would hide
+        // pieces persisted by an earlier process after a clear bumped the
+        // generation. Older generations are obsolete once a newer one
+        // exists, so schedule their removal.
+        let (recovered, obsolete) = self.recovered_generation(hash_lower);
+        if !obsolete.is_empty()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                for dir in obsolete {
+                    let _ = tokio::fs::remove_dir_all(dir).await;
+                }
+            });
+        }
+
+        let mut generations = self.disk_generation.write();
+        *generations
+            .entry(hash_lower.to_owned())
+            .or_insert(recovered)
+    }
+
+    /// Scans one torrent's cache directory for `gen-<n>` subdirectories and
+    /// returns the highest generation plus the older (obsolete) ones.
+    fn recovered_generation(&self, hash_lower: &str) -> (u64, Vec<PathBuf>) {
+        if !Self::valid_disk_component(hash_lower) {
+            return (0, Vec::new());
+        }
+        let Some(root) = self.config.disk_cache_path.as_ref() else {
+            return (0, Vec::new());
+        };
+        let Ok(entries) = std::fs::read_dir(root.join(hash_lower)) else {
+            return (0, Vec::new());
+        };
+
+        let mut generation_dirs: Vec<(u64, PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(generation) = name
+                .strip_prefix("gen-")
+                .and_then(|suffix| suffix.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            generation_dirs.push((generation, path));
+        }
+
+        let recovered = generation_dirs
+            .iter()
+            .map(|(generation, _)| *generation)
+            .max()
+            .unwrap_or(0);
+        let obsolete = generation_dirs
+            .into_iter()
+            .filter(|(generation, _)| *generation < recovered)
+            .map(|(_, path)| path)
+            .collect();
+        (recovered, obsolete)
     }
 
     /// Path of a piece on disk in the torrent's current generation, if disk
@@ -311,8 +375,14 @@ impl PieceCacheManager {
             && Self::valid_disk_component(&info_hash_lower)
             && let Some(ref disk_path) = self.config.disk_cache_path
         {
+            // Recover any on-disk generation first (see
+            // `current_generation`) so the bump advances past the
+            // persisted generation instead of restarting at 0.
+            let recovered_generation = self.current_generation(&info_hash_lower);
             let mut generations = self.disk_generation.write();
-            let entry = generations.entry(info_hash_lower.clone()).or_insert(0);
+            let entry = generations
+                .entry(info_hash_lower.clone())
+                .or_insert(recovered_generation);
             let old_generation = *entry;
             *entry += 1;
             drop(generations);
@@ -611,6 +681,43 @@ mod tests {
                 .expect("new piece survives"),
             vec![2_u8; 4096]
         );
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn restarted_manager_reads_pieces_persisted_in_bumped_generation() {
+        let root = disk_cache_root("restart");
+        {
+            let cache = disk_enabled_cache(root.clone());
+            let gen0_path = cache
+                .disk_piece_path("abcdef", 0)
+                .expect("gen-0 piece path");
+            cache.put_piece_now("abcdef", 0, vec![1_u8; 4096]);
+            wait_for_disk_content(&gen0_path, &vec![1_u8; 4096]).await;
+
+            // The clear bumps the disk generation; the reput lands in
+            // gen-1, which a fresh process must resume at instead of
+            // looking only in gen-0.
+            cache.clear_torrent("abcdef");
+            let gen1_path = cache
+                .disk_piece_path("abcdef", 0)
+                .expect("gen-1 piece path");
+            assert_ne!(gen0_path, gen1_path, "clear must move to a new generation");
+            cache.put_piece_now("abcdef", 0, vec![2_u8; 4096]);
+            wait_for_disk_content(&gen1_path, &vec![2_u8; 4096]).await;
+        }
+
+        let restarted = disk_enabled_cache(root.clone());
+        assert!(
+            restarted.get_cached_piece("abcdef", 0).is_none(),
+            "restarted manager starts with an empty memory cache"
+        );
+        let loaded = restarted
+            .get_piece("abcdef", 0)
+            .await
+            .expect("piece persisted in gen-1 must survive a restart");
+        assert_eq!(loaded.as_slice(), vec![2_u8; 4096].as_slice());
 
         let _ = tokio::fs::remove_dir_all(&root).await;
     }

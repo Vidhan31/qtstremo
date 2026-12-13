@@ -1304,7 +1304,7 @@ mod tests {
         let mut client_b =
             LibtorrentSession::new_memory_only(loopback_settings(0)).expect("client b");
         let mut handle_a = client_a
-            .add_torrent(&add_params(torrent_one, dir.path(), "data1.bin"))
+            .add_torrent(&add_params(torrent_one.clone(), dir.path(), "data1.bin"))
             .expect("client a add torrent 1");
         let mut handle_b = client_b
             .add_torrent(&add_params(torrent_two, dir.path(), "data2.bin"))
@@ -1337,6 +1337,39 @@ mod tests {
         assert!(
             ffi::memory_read_piece_direct(&"0".repeat(64), 0).is_empty(),
             "unknown hash returns nothing rather than another torrent's bytes"
+        );
+
+        // Duplicate complete copy: a third memory session downloads the
+        // same torrent as client A. Direct reads (which cannot be scoped
+        // per session) must still return the complete piece, now with
+        // two complete copies live. A partial copy in a third session
+        // cannot be simulated through the public API — writes only land
+        // via libtorrent's verified-piece flow — so this pins the
+        // complete-copy path of the completeness check only.
+        let mut client_c =
+            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("client c");
+        let mut handle_c = client_c
+            .add_torrent(&add_params(torrent_one, dir.path(), "data1.bin"))
+            .expect("client c add torrent 1");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let _ = handle_c.connect_peer("127.0.0.1", seeder_port);
+            client_c.wait_for_alert(50);
+            let _ = client_c.pop_alerts();
+            let _ = seeder.pop_alerts();
+            if handle_c.have_piece(0) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for duplicate session piece"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            ffi::memory_read_piece_direct(&hash_one, 0),
+            content_one,
+            "duplicate complete copies must still read correctly"
         );
     }
 

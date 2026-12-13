@@ -639,10 +639,26 @@ async fn get_segment(
         .into_response()
 }
 
-/// Read (and buffer) the first chunk of ffmpeg stdout, waiting at most
-/// five seconds. The segment response commits cacheable 200 headers, so an
-/// encoder that crashes or exits without output must be detected here,
-/// before the caller sees success.
+/// Poll interval for the first-chunk wait below.
+const PEEK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Overall cap for waiting on the first ffmpeg chunk. This only guards
+/// against a wedged encoder: while the child is alive its first output may
+/// legitimately be gated on slow torrent pieces arriving through the
+/// loopback stream, which routinely takes longer than a few seconds, so
+/// silence alone is not a failure. Five minutes is far beyond any sane
+/// first-chunk wait while still bounding a truly stuck process.
+const PEEK_OVERALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Read (and buffer) the first chunk of ffmpeg stdout. The segment
+/// response commits cacheable 200 headers, so an encoder that crashes or
+/// exits without output must be detected here, before the caller sees
+/// success. While the child is still running we keep waiting (up to
+/// [`PEEK_OVERALL_TIMEOUT`]): a slow torrent can take well over five
+/// seconds to deliver the pieces ffmpeg needs for its first output, and
+/// treating that silence as failure would 500 the segment and kill a
+/// healthy ffmpeg. A child that has exited without output yields an
+/// empty chunk (EOF), which the caller treats as an error/retry signal.
 async fn peek_first_chunk(child: &mut enginefs::hls::TranscodeProcess) -> Result<Vec<u8>, String> {
     let mut stdout = child
         .inner
@@ -650,17 +666,42 @@ async fn peek_first_chunk(child: &mut enginefs::hls::TranscodeProcess) -> Result
         .take()
         .ok_or_else(|| "ffmpeg stdout missing".to_string())?;
     let mut buf = vec![0_u8; 65536];
-    let read_result =
-        tokio::time::timeout(std::time::Duration::from_secs(5), stdout.read(&mut buf)).await;
-    child.inner.stdout = Some(stdout);
-    match read_result {
-        Ok(Ok(n)) => {
-            buf.truncate(n);
-            Ok(buf)
+    let deadline = std::time::Instant::now() + PEEK_OVERALL_TIMEOUT;
+    let result = loop {
+        match tokio::time::timeout(PEEK_POLL_INTERVAL, stdout.read(&mut buf)).await {
+            Ok(Ok(n)) => {
+                buf.truncate(n);
+                break Ok(buf);
+            }
+            Ok(Err(error)) => break Err(format!("failed reading ffmpeg output: {error}")),
+            Err(_) => match child.inner.try_wait() {
+                Ok(Some(_status)) => {
+                    // The child exited: drain whatever is still buffered
+                    // in the pipe (or observe EOF) with one final read.
+                    match tokio::time::timeout(PEEK_POLL_INTERVAL, stdout.read(&mut buf)).await {
+                        Ok(Ok(n)) => {
+                            buf.truncate(n);
+                            break Ok(buf);
+                        }
+                        Ok(Err(error)) => {
+                            break Err(format!("failed reading ffmpeg output: {error}"));
+                        }
+                        Err(_) => break Ok(Vec::new()),
+                    }
+                }
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        break Err("timed out waiting for ffmpeg output".to_string());
+                    }
+                }
+                Err(error) => {
+                    break Err(format!("failed checking ffmpeg status: {error}"));
+                }
+            },
         }
-        Ok(Err(error)) => Err(format!("failed reading ffmpeg output: {error}")),
-        Err(_) => Err("timed out waiting for ffmpeg output".to_string()),
-    }
+    };
+    child.inner.stdout = Some(stdout);
+    result
 }
 
 async fn spawn_segment_transcode(
@@ -1489,6 +1530,36 @@ mod tests {
             !hw.uses_hardware_encoder(),
             "fallback must have switched the config even though it failed"
         );
+    }
+
+    #[tokio::test]
+    async fn slow_first_output_beyond_five_seconds_is_not_a_failure() {
+        let _ffmpeg_lock = fake_ffmpeg_test_lock().await;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let fake_bin = dir.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).expect("fake bin");
+        let log = dir.path().join("argv.log");
+        // First output only after 6s: a slow torrent feeding ffmpeg via
+        // the loopback stream produces exactly this shape. The old plain
+        // 5s peek timeout failed the segment (and killed ffmpeg); the
+        // wait must now keep going while the child is alive.
+        let _guard =
+            FakeFfmpegGuard::install(&fake_bin, &log, "sleep 6; head -c 4096 /dev/zero; exit 0");
+
+        let mut config = enginefs::hls::TranscodeConfig::browser();
+        let started = std::time::Instant::now();
+        let (child, prefix) = spawn_segment_transcode("input.mkv", 0.0, 4.0, 0, None, &mut config)
+            .await
+            .expect("slow-but-alive encoder must produce a segment");
+        assert!(
+            started.elapsed() > std::time::Duration::from_secs(5),
+            "peek must actually have waited past the old 5s timeout"
+        );
+        assert!(
+            !prefix.is_empty(),
+            "slow encoder produced output before headers commit"
+        );
+        drop(child);
     }
 
     #[tokio::test]
