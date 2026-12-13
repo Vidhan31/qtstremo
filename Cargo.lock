@@ -348,6 +348,7 @@ dependencies = [
  "cc",
  "cxx",
  "glob",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
 ]

@@ -33,6 +33,10 @@ class RustExtractCallback : public IArchiveExtractCallback, public ICryptoGetTex
 public:
     void* rust_callback_ptr;
     UInt32 targetIndex;
+    // Last per-item operation result reported by the SDK (NOperationResult).
+    // ExtractEntry surfaces non-zero values as errors instead of the
+    // previous behavior of reporting success while writing nothing.
+    Int32 lastOperationResult = 0;
 
     Z7_COM_UNKNOWN_IMP_2(IArchiveExtractCallback, ICryptoGetTextPassword)
 

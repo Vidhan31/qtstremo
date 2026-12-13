@@ -162,6 +162,10 @@ fn configure_windows_clang_env() -> Vec<String> {
     extra_includes
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Mostly the curated SDK translation-unit file lists"
+)]
 fn compile_sevenz_cpp(root: &Path, target_os: &str) -> Vec<PathBuf> {
     let is_windows = target_os == "windows";
     // Include paths
@@ -176,6 +180,7 @@ fn compile_sevenz_cpp(root: &Path, target_os: &str) -> Vec<PathBuf> {
     // Core C++ files needed for 7z Format
     let mut files = vec![
         // Common
+        root.join("Common/CRC.cpp"), // statically initializes the CRC32 table (CrcGenerateTable); without it every header CRC check fails and no archive opens
         root.join("Common/IntToString.cpp"),
         root.join("Common/MyString.cpp"),
         root.join("Common/StringConvert.cpp"),
@@ -223,7 +228,47 @@ fn compile_sevenz_cpp(root: &Path, target_os: &str) -> Vec<PathBuf> {
         root.join("7zip/Common/VirtThread.cpp"),
         // Archive Common
         root.join("7zip/Archive/Common/HandlerOut.cpp"), // Needed for SetCommonProperty
+        root.join("7zip/Archive/ArchiveExports.cpp"), // RegisterArc registry used by 7zRegister.cpp
         root.join("7zip/Archive/Common/CoderMixer2.cpp"),
+        // Codecs (decoders + their static registration TUs). Without these,
+        // CreateCoder finds no registered codecs and every extraction fails
+        // E_NOTIMPL, which the SDK then flushes as a silent no-op.
+        root.join("7zip/Compress/CopyCoder.cpp"),
+        root.join("7zip/Compress/CopyRegister.cpp"),
+        root.join("7zip/Compress/LzmaDecoder.cpp"),
+        root.join("7zip/Compress/LzmaRegister.cpp"),
+        root.join("7zip/Compress/Lzma2Decoder.cpp"),
+        root.join("7zip/Compress/Lzma2Register.cpp"),
+        root.join("7zip/Compress/DeltaFilter.cpp"),
+        root.join("7zip/Compress/BranchMisc.cpp"),
+        root.join("7zip/Compress/BcjCoder.cpp"),
+        root.join("7zip/Compress/BcjRegister.cpp"),
+        root.join("7zip/Compress/BranchRegister.cpp"),
+        root.join("7zip/Compress/Bcj2Coder.cpp"),
+        root.join("7zip/Compress/Bcj2Register.cpp"),
+        root.join("7zip/Compress/PpmdDecoder.cpp"),
+        root.join("7zip/Compress/PpmdRegister.cpp"),
+        root.join("7zip/Crypto/7zAes.cpp"),
+        root.join("7zip/Crypto/7zAesRegister.cpp"),
+        root.join("7zip/Crypto/MyAes.cpp"),
+        root.join("7zip/Crypto/MyAesReg.cpp"),
+        root.join("7zip/Crypto/RandGen.cpp"),
+        // 7zip C codec cores
+        root.parent().unwrap().join("C/LzmaDec.c"),
+        root.parent().unwrap().join("C/Lzma2Dec.c"),
+        root.parent().unwrap().join("C/Delta.c"),
+        root.parent().unwrap().join("C/Bra.c"),
+        root.parent().unwrap().join("C/Bra86.c"),
+        root.parent().unwrap().join("C/BraIA64.c"),
+        root.parent().unwrap().join("C/Ppmd7.c"),
+        root.parent().unwrap().join("C/Ppmd7Dec.c"),
+        root.parent().unwrap().join("C/Aes.c"),
+        root.parent().unwrap().join("C/AesOpt.c"),
+        root.parent().unwrap().join("C/Sha256.c"),
+        root.parent().unwrap().join("C/Sha256Opt.c"),
+        root.parent().unwrap().join("C/Bcj2.c"),
+        root.parent().unwrap().join("C/Lzma2DecMt.c"),
+        root.join("7zip/Common/CWrappers.cpp"),
         // 7z Archive Support (Extraction only)
         root.join("7zip/Archive/7z/7zDecode.cpp"),
         root.join("7zip/Archive/7z/7zExtract.cpp"),
@@ -246,6 +291,7 @@ fn compile_sevenz_cpp(root: &Path, target_os: &str) -> Vec<PathBuf> {
         .includes(&includes)
         .files(files)
         .define("_7ZIP_ST", None) // Single Threaded strictly
+        .define("Z7_ST", None) // SDK's own single-thread macro (CPP TUs check it before 7zTypes.h is included)
         .define("Z7_EXTRACT_ONLY", None) // Exclude encoding functionality
         .define("_REENTRANT", None);
 

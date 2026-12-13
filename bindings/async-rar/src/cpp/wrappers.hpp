@@ -24,9 +24,12 @@ inline void RARSetCallback_Wrapper(void* hArcData, void* Callback, long long Use
 
 struct RARHeaderDataEx_Wrapper {
   char         ArcName[1024];
-  uint16_t     ArcNameW[1024];
+  // wchar_t, not uint16_t: on Linux wchar_t is 4 bytes, and the memcpy in
+  // RARReadHeaderEx_Wrapper copies sizeof(data.ArcNameW) bytes. Typing
+  // these as uint16_t overflowed the following fields (Flags, sizes...).
+  wchar_t      ArcNameW[1024];
   char         FileName[1024];
-  uint16_t     FileNameW[1024];
+  wchar_t      FileNameW[1024];
   unsigned int Flags;
   unsigned int PackSize;
   unsigned int PackSizeHigh;

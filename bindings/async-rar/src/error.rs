@@ -83,6 +83,15 @@ pub enum RarError {
     /// Archive or destination path was not valid UTF-8 or contained interior NULs.
     #[error("Invalid path encoding")]
     InvalidPath,
+
+    /// An archive entry name would escape the extraction destination
+    /// (absolute path, drive prefix, or `..` component).
+    #[error("Unsafe entry path in archive: {0}")]
+    UnsafeEntryPath(String),
+
+    /// Total unpacked size exceeds the extraction limit.
+    #[error("Archive unpacked size exceeds extraction limit: {0} bytes")]
+    ArchiveTooLarge(u64),
 }
 
 impl RarError {

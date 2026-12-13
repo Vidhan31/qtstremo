@@ -87,8 +87,15 @@ impl AsyncRarArchive {
 
         let (archive, entries) = task::spawn_blocking(move || {
             let entries = archive.list_entries();
-            // Re-open for further operations since listing consumes the iterator
-            (archive, entries)
+            // Listing consumes the native handle to EOF; re-open so later
+            // operations (stream/extract) on this handle still work. On
+            // re-open failure keep the listed (exhausted) handle rather
+            // than losing the archive entirely.
+            let restored = match (&entries, archive.reopen()) {
+                (Ok(_), Ok(fresh)) => fresh,
+                _ => archive,
+            };
+            (restored, entries)
         })
         .await?;
 
@@ -125,38 +132,37 @@ impl AsyncRarArchive {
         self.inner.take().ok_or(RarError::ArchiveClosed)
     }
 
-    /// Stream an entry's data.
+    /// Stream an entry's data as a sequence of chunks. A mid-stream
+    /// failure (corrupt data, wrong password, unsupported compression) is
+    /// delivered as an `Err` item before the channel closes — never as a
+    /// clean EOF that looks like complete data.
     ///
     /// # Errors
     ///
     /// Returns [`RarError::ArchiveClosed`] if the inner archive handle was already consumed.
+    /// Per-item errors arrive on the receiver stream itself.
     #[expect(
         clippy::unused_async,
         clippy::unused_async_trait_impl,
         reason = "Async signature kept for API consistency with other AsyncRarArchive methods"
     )]
-    pub async fn stream_entry(&mut self, entry_name: String) -> Result<mpsc::Receiver<Vec<u8>>> {
+    pub async fn stream_entry(
+        &mut self,
+        entry_name: String,
+    ) -> Result<mpsc::Receiver<std::result::Result<Vec<u8>, RarError>>> {
         let mut archive = self.take_inner()?;
         let (tx, rx) = mpsc::channel(32);
 
-        // Spawn blocking task that drives the extraction
-        // The sender needs to be able to block, but we are using tokio::sync::mpsc::Sender which is async.
-        // But the callback is synchronous.
-        // We need bridging.
-        // Since we are inside spawn_blocking, we can use blocking_send if using tokio's channel,
-        // OR better yet, pass a callback that does blocking send on the channel.
-
+        // The UnRAR callback is synchronous; bridge it with blocking_send
+        // from the spawn_blocking task. The archive handle is consumed by
+        // this one-off streaming operation and closed when the task ends.
         task::spawn_blocking(move || {
-            let _result =
-                archive.stream_entry(&entry_name, |data| tx.blocking_send(data.to_vec()).is_ok());
-            // Loop finishes when done or error
-            // We can drop the archive or re-use it?
-            // The original API design consumes 'inner' for each async op to ensure safety.
-            // We can't return the archive back easily unless we change the return type.
-            // For now, this consumes the archive handle for this operation.
-            // (Or we could return it via channel if needed, but simple stream is goal)
-            // Actually, ignoring the archive return means it is dropped and closed.
-            // This is fine for one-off streaming.
+            let result = archive.stream_entry(&entry_name, |data| {
+                tx.blocking_send(Ok(data.to_vec())).is_ok()
+            });
+            if let Err(error) = result {
+                let _ = tx.blocking_send(Err(error));
+            }
         });
 
         Ok(rx)
