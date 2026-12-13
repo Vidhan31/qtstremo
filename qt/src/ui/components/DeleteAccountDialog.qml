@@ -44,8 +44,10 @@ T.Popup {
         deleteAccountDialogRoot.close();
     }
 
+    // Record the opener before the popup takes focus into its content.
+    onAboutToShow: deleteAccountDialogRoot.capturePreviousFocus()
+
     onOpened: {
-        deleteAccountDialogRoot.capturePreviousFocus();
         deleteAccountDialogRoot.validationError = "";
         passwordInput.text = "";
         passwordInput.forceInputFocus();

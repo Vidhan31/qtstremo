@@ -461,6 +461,9 @@ pub fn start_event_loop(
                         || ((fields.contains(&AppModelField::Ctx)
                             || fields.contains(&AppModelField::StreamingServer))
                             && active_tab == 4);
+                    // Trakt installation follows profile (Ctx) updates on
+                    // any tab, not only while Settings is being projected.
+                    let trakt_state_needed = first_render || fields.contains(&AppModelField::Ctx);
                     let board_catalogs_sync_needed = (first_render
                         || fields.contains(&AppModelField::BoardCatalogs)
                         || fields.contains(&AppModelField::Ctx))
@@ -549,6 +552,18 @@ pub fn start_event_loop(
                                 .remote_url
                                 .as_ref()
                                 .map(ToString::to_string),
+                        )
+                    });
+                    let trakt_state_cloned = trakt_state_needed.then(|| {
+                        (
+                            model
+                                .ctx
+                                .profile
+                                .auth
+                                .as_ref()
+                                .map(|auth| auth.user.id.0.clone())
+                                .unwrap_or_default(),
+                            model.ctx.profile.has_trakt::<DesktopEnv>(),
                         )
                     });
                     let board_catalogs_cloned = board_catalogs_sync_needed.then(|| {
@@ -654,6 +669,22 @@ pub fn start_event_loop(
 
                     drop(clone_span);
                     drop(model);
+
+                    if let Some((user_id, trakt_authenticated)) = &trakt_state_cloned
+                        && should_install_trakt_addon(
+                            last_trakt_state.as_ref(),
+                            user_id,
+                            *trakt_authenticated,
+                        )
+                    {
+                        runtime.dispatch(RuntimeAction {
+                            field: Some(AppModelField::Ctx),
+                            action: Action::Ctx(ActionCtx::InstallTraktAddon),
+                        });
+                    }
+                    if let Some((user_id, trakt_authenticated)) = &trakt_state_cloned {
+                        last_trakt_state = Some((user_id.clone(), *trakt_authenticated));
+                    }
 
                     let calendar_refresh_started = calendar_context_refresh_needed
                         && models::calendar::ensure_loaded(&runtime);
@@ -964,18 +995,6 @@ pub fn start_event_loop(
                             streaming_remote_url,
                         )) = &settings_cloned
                     {
-                        if should_install_trakt_addon(
-                            last_trakt_state.as_ref(),
-                            user_id,
-                            *trakt_authenticated,
-                        ) {
-                            runtime.dispatch(RuntimeAction {
-                                field: Some(AppModelField::Ctx),
-                                action: Action::Ctx(ActionCtx::InstallTraktAddon),
-                            });
-                        }
-                        last_trakt_state = Some((user_id.clone(), *trakt_authenticated));
-
                         models::settings::sync(
                             &ui,
                             settings,

@@ -12,7 +12,15 @@ Item {
     property int currentIndex: 0
     property bool paused: false
 
+    readonly property bool autoAdvanceAllowed: spotlightHeroRoot.activeOnScreen && !spotlightHeroRoot.paused &&
+                                               !Theme.reducedMotion && spotlightHeroRoot.slideCount > 1
     readonly property int slideCount: BoardController.spotlightModel.count
+
+    function restartAutoAdvanceIfAllowed(): void {
+        if (spotlightHeroRoot.autoAdvanceAllowed) {
+            rotateTimer.restart();
+        }
+    }
     readonly property bool isLoading: BoardController.spotlightEnabled && BoardController.spotlightLoading
                                       && slideCount === 0
 
@@ -31,7 +39,7 @@ Item {
             return;
         }
         currentIndex = (currentIndex + 1) % slideCount;
-        rotateTimer.restart();
+        spotlightHeroRoot.restartAutoAdvanceIfAllowed();
     }
 
     function previousSlide(): void {
@@ -39,7 +47,7 @@ Item {
             return;
         }
         currentIndex = (currentIndex - 1 + slideCount) % slideCount;
-        rotateTimer.restart();
+        spotlightHeroRoot.restartAutoAdvanceIfAllowed();
     }
 
     function goToSlide(idx: int): void {
@@ -47,7 +55,7 @@ Item {
             return;
         }
         currentIndex = idx;
-        rotateTimer.restart();
+        spotlightHeroRoot.restartAutoAdvanceIfAllowed();
     }
 
     onSlideCountChanged: clampIndex()
@@ -57,8 +65,7 @@ Item {
 
         interval: 8000
         repeat: true
-        running: spotlightHeroRoot.activeOnScreen && !spotlightHeroRoot.paused && !Theme.reducedMotion
-                 && spotlightHeroRoot.slideCount > 1
+        running: spotlightHeroRoot.autoAdvanceAllowed
         onTriggered: {
             if (spotlightHeroRoot.slideCount > 1) {
                 spotlightHeroRoot.currentIndex = (spotlightHeroRoot.currentIndex + 1) % spotlightHeroRoot.slideCount;

@@ -1,6 +1,5 @@
 //! Client connector for communicating with the Stremio streaming server.
 
-#[cfg(not(feature = "in-process"))]
 use anyhow::Context;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -233,9 +232,7 @@ fn in_process_router() -> Result<axum::Router> {
 /// Default [`ServerConnector`] implementation supporting both in-process Axum dispatch and HTTP.
 #[derive(Debug)]
 pub struct AppServerConnector {
-    #[cfg(not(feature = "in-process"))]
     server_url: String,
-    #[cfg(not(feature = "in-process"))]
     http_client: reqwest::Client,
 }
 
@@ -323,21 +320,47 @@ fn ensure_success_status(status: u16, body: &[u8]) -> Result<()> {
     );
 }
 
+/// Whether `server_url` names the embedded server bound at `embedded`:
+/// plain HTTP on a loopback host at the embedded server's port. A remote
+/// selection (other host, other port, or HTTPS) returns `false`.
+#[cfg_attr(not(feature = "in-process"), allow(dead_code))]
+fn is_embedded_url(server_url: &str, embedded: Option<std::net::SocketAddr>) -> bool {
+    let Some(embedded) = embedded else {
+        return false;
+    };
+    let Ok(url) = reqwest::Url::parse(server_url) else {
+        return false;
+    };
+    url.scheme() == "http"
+        && matches!(
+            url.host_str(),
+            Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+        )
+        && url.port() == Some(embedded.port())
+        // Only the root endpoint is the embedded server; a path-prefixed
+        // selection (e.g. /remote/) is a different deployment.
+        && matches!(url.path(), "" | "/")
+}
+
 impl AppServerConnector {
     /// Creates a new connector targeting `server_url`.
     pub fn new(server_url: impl AsRef<str>) -> Self {
-        #[cfg(not(feature = "in-process"))]
-        {
-            Self {
-                server_url: server_url.as_ref().trim_end_matches('/').to_string(),
-                http_client: reqwest::Client::new(),
-            }
+        Self {
+            server_url: server_url.as_ref().trim_end_matches('/').to_string(),
+            http_client: reqwest::Client::new(),
         }
-        #[cfg(feature = "in-process")]
-        {
-            let _ = server_url;
-            Self {}
-        }
+    }
+
+    /// Whether this connector's endpoint is the embedded server itself.
+    /// Only then may dispatch stay in-process; a selected remote server
+    /// must be reached over HTTP even in in-process builds.
+    #[cfg(feature = "in-process")]
+    fn is_embedded_endpoint(&self) -> bool {
+        let embedded = stream_server::GLOBAL_STATE
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|state| state.http_addr));
+        is_embedded_url(&self.server_url, embedded)
     }
 
     #[cfg(feature = "in-process")]
@@ -383,7 +406,6 @@ impl AppServerConnector {
         Ok(result)
     }
 
-    #[cfg(not(feature = "in-process"))]
     async fn dispatch_http<IN, OUT>(
         &self,
         method: reqwest::Method,
@@ -419,15 +441,13 @@ impl AppServerConnector {
 impl ServerConnector for AppServerConnector {
     async fn get_settings_snapshot(&self) -> Result<SettingsSnapshot> {
         #[cfg(feature = "in-process")]
-        {
-            self.dispatch_in_process(http::Method::GET, "/settings", None::<()>)
-                .await
+        if self.is_embedded_endpoint() {
+            return self
+                .dispatch_in_process(http::Method::GET, "/settings", None::<()>)
+                .await;
         }
-        #[cfg(not(feature = "in-process"))]
-        {
-            self.dispatch_http(reqwest::Method::GET, "/settings", None::<()>)
-                .await
-        }
+        self.dispatch_http(reqwest::Method::GET, "/settings", None::<()>)
+            .await
     }
 
     async fn get_settings(&self) -> Result<SettingsPayload> {
@@ -438,72 +458,63 @@ impl ServerConnector for AppServerConnector {
 
     async fn apply_settings(&self, settings: SettingsPayload) -> Result<()> {
         #[cfg(feature = "in-process")]
-        {
+        if self.is_embedded_endpoint() {
             let _: serde_json::Value = self
                 .dispatch_in_process(http::Method::POST, "/settings", Some(settings))
                 .await?;
-            Ok(())
+            return Ok(());
         }
-        #[cfg(not(feature = "in-process"))]
-        {
-            let _: serde_json::Value = self
-                .dispatch_http(reqwest::Method::POST, "/settings", Some(settings))
-                .await?;
-            Ok(())
-        }
+        let _: serde_json::Value = self
+            .dispatch_http(reqwest::Method::POST, "/settings", Some(settings))
+            .await?;
+        Ok(())
     }
 
     async fn get_logs(&self) -> Result<LogsSnapshot> {
         #[cfg(feature = "in-process")]
-        {
-            self.dispatch_in_process(http::Method::GET, "/diagnostics/logs", None::<()>)
-                .await
+        if self.is_embedded_endpoint() {
+            return self
+                .dispatch_in_process(http::Method::GET, "/diagnostics/logs", None::<()>)
+                .await;
         }
-        #[cfg(not(feature = "in-process"))]
-        {
-            self.dispatch_http(reqwest::Method::GET, "/diagnostics/logs", None::<()>)
-                .await
-        }
+        self.dispatch_http(reqwest::Method::GET, "/diagnostics/logs", None::<()>)
+            .await
     }
 
     async fn get_current_log(&self) -> Result<CurrentLogTail> {
         #[cfg(feature = "in-process")]
-        {
-            self.dispatch_in_process(
-                http::Method::GET,
-                "/diagnostics/logs/current?format=json&lines=500",
-                None::<()>,
-            )
-            .await
+        if self.is_embedded_endpoint() {
+            return self
+                .dispatch_in_process(
+                    http::Method::GET,
+                    "/diagnostics/logs/current?format=json&lines=500",
+                    None::<()>,
+                )
+                .await;
         }
-        #[cfg(not(feature = "in-process"))]
-        {
-            self.dispatch_http(
-                reqwest::Method::GET,
-                "/diagnostics/logs/current?format=json&lines=500",
-                None::<()>,
-            )
-            .await
-        }
+        self.dispatch_http(
+            reqwest::Method::GET,
+            "/diagnostics/logs/current?format=json&lines=500",
+            None::<()>,
+        )
+        .await
     }
 
     async fn get_changelog(&self, force: bool) -> Result<ChangelogPayload> {
         let path = format!("/update/changelog?force={force}");
         #[cfg(feature = "in-process")]
-        {
-            self.dispatch_in_process(http::Method::GET, &path, None::<()>)
-                .await
+        if self.is_embedded_endpoint() {
+            return self
+                .dispatch_in_process(http::Method::GET, &path, None::<()>)
+                .await;
         }
-        #[cfg(not(feature = "in-process"))]
-        {
-            self.dispatch_http(reqwest::Method::GET, &path, None::<()>)
-                .await
-        }
+        self.dispatch_http(reqwest::Method::GET, &path, None::<()>)
+            .await
     }
 
     async fn export_diagnostics(&self) -> Result<Vec<u8>> {
         #[cfg(feature = "in-process")]
-        {
+        if self.is_embedded_endpoint() {
             use http::Request;
             use tower::ServiceExt;
 
@@ -525,23 +536,34 @@ impl ServerConnector for AppServerConnector {
                 .map_err(|e| anyhow::anyhow!("Failed to read response body: {e}"))?;
 
             ensure_success_status(status, &body_data)?;
-            Ok(body_data.to_vec())
+            return Ok(body_data.to_vec());
         }
-        #[cfg(not(feature = "in-process"))]
-        {
-            let url = format!("{}/diagnostics/export", self.server_url);
-            let resp = self.http_client.get(&url).send().await?;
-            let status = resp.status().as_u16();
-            let bytes = resp.bytes().await?;
-            ensure_success_status(status, &bytes)?;
-            Ok(bytes.to_vec())
-        }
+        let url = format!("{}/diagnostics/export", self.server_url);
+        let resp = self.http_client.get(&url).send().await?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await?;
+        ensure_success_status(status, &bytes)?;
+        Ok(bytes.to_vec())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_url_matches_only_the_bound_loopback_port() {
+        let embedded = Some(std::net::SocketAddr::from(([127, 0, 0, 1], 11470)));
+        assert!(is_embedded_url("http://127.0.0.1:11470", embedded));
+        assert!(is_embedded_url("http://localhost:11470/", embedded));
+        assert!(is_embedded_url("http://[::1]:11470", embedded));
+        assert!(!is_embedded_url("https://127.0.0.1:11470", embedded));
+        assert!(!is_embedded_url("http://127.0.0.1:11470/remote/", embedded));
+        assert!(!is_embedded_url("http://127.0.0.1:11471", embedded));
+        assert!(!is_embedded_url("http://server.example:11470", embedded));
+        assert!(!is_embedded_url("http://127.0.0.1:11470", None));
+        assert!(!is_embedded_url("not a url", embedded));
+    }
 
     #[test]
     fn success_statuses_pass_and_error_statuses_keep_a_bounded_body_snippet() {
@@ -570,7 +592,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "in-process"))]
     fn serve_once(status_line: &str, body: &str) -> u16 {
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -592,7 +613,6 @@ mod tests {
         port
     }
 
-    #[cfg(not(feature = "in-process"))]
     #[tokio::test]
     async fn apply_settings_surfaces_http_500_instead_of_reporting_success() {
         let port = serve_once("500 Internal Server Error", "{\"error\":\"disk on fire\"}");
@@ -610,7 +630,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "in-process"))]
     #[tokio::test]
     async fn apply_settings_succeeds_on_http_200() {
         let port = serve_once("200 OK", "{\"success\":true}");

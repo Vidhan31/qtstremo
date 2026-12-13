@@ -619,6 +619,7 @@ Item {
                                 SettingsRow {
                                     title: qsTr("Escape key exits full screen")
                                     description: qsTr("Pressing Escape while in full screen returns to windowed mode.")
+                                    showDivider: false
 
                                     AppSwitch {
                                         objectName: "settingsSwitchEscExitFullscreen"
@@ -628,18 +629,10 @@ Item {
                                     }
                                 }
 
-                                SettingsRow {
-                                    title: qsTr("Quit on close")
-                                    description: qsTr("Exit the application completely when closing the window.")
-                                    showDivider: false
-
-                                    AppSwitch {
-                                        objectName: "settingsSwitchQuitOnClose"
-                                        checked: SettingsController.quitOnClose
-                                        Accessible.name: qsTr("Quit on close")
-                                        onToggled: SettingsController.setQuitOnClose(checked)
-                                    }
-                                }
+                                // No "Quit on close" switch yet: closing the
+                                // window always quits (there is no tray to
+                                // recover a hidden window from), so offering
+                                // the preference would be misleading.
                             }
 
                             SettingsCard {
@@ -1022,6 +1015,12 @@ Item {
                                                 spacing: Theme.spaceMd
 
                                                 T.RadioButton {
+                                                    // No text content: derive the control size
+                                                    // from the indicator plus padding so the
+                                                    // layout gives it a real hit target.
+                                                    implicitWidth: indicator.implicitWidth + leftPadding + rightPadding
+                                                    implicitHeight: indicator.implicitHeight + topPadding
+                                                                    + bottomPadding
                                                     checked: serverUrlRow.isSelected
                                                     enabled: !serverUrlRow.isSelected
                                                     focusPolicy: Qt.StrongFocus
@@ -1232,7 +1231,7 @@ Item {
                                     description: qsTr("Maximum disk space reserved for torrent caching.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: 200
+                                        Layout.preferredWidth: 170
                                         model: SettingsController.cacheSizeOptions
                                         currentIndex: Math.max(0, SettingsController.cacheSizeOptions.indexOf(
                                                                    SettingsController.cacheSize))
@@ -1244,6 +1243,24 @@ Item {
                                                             SettingsController.cacheSizeOptions[idx]);
                                             }
                                         }
+                                    }
+
+                                    AppTextField {
+                                        id: customCacheSizeField
+
+                                        Layout.preferredWidth: 100
+                                        objectName: "settingsCacheSizeCustomField"
+                                        Accessible.name: qsTr("Custom cache size in gigabytes")
+                                        placeholderText: qsTr("Custom GB")
+                                        onSubmitted: SettingsController.applyCacheSettingsText(text)
+                                    }
+
+                                    AppButton {
+                                        variant: "secondary"
+                                        text: qsTr("Apply")
+                                        objectName: "settingsCacheSizeCustomApplyButton"
+                                        enabled: customCacheSizeField.text.length > 0
+                                        onClicked: SettingsController.applyCacheSettingsText(customCacheSizeField.text)
                                     }
                                 }
 
@@ -1536,8 +1553,12 @@ Item {
                                             variant: "secondary"
                                             text: qsTr("Save")
                                             onClicked: {
-                                                SettingsController.changeBtProxyHost(btProxyHostField.text);
-                                                SettingsController.changeBtProxyPortText(btProxyPortField.text);
+                                                // Capture both values before saving:
+                                                // saving the host refreshes the port
+                                                // field's binding from saved state.
+                                                const host = btProxyHostField.text;
+                                                const portText = btProxyPortField.text;
+                                                SettingsController.changeBtProxyHostPort(host, portText);
                                             }
                                         }
                                     }
@@ -1577,8 +1598,9 @@ Item {
                                             variant: "secondary"
                                             text: qsTr("Save")
                                             onClicked: {
-                                                SettingsController.changeBtProxyUsername(btProxyUsernameField.text);
-                                                SettingsController.changeBtProxyPassword(btProxyPasswordField.text);
+                                                const username = btProxyUsernameField.text;
+                                                const password = btProxyPasswordField.text;
+                                                SettingsController.changeBtProxyCredentials(username, password);
                                             }
                                         }
                                     }

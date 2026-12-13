@@ -637,6 +637,9 @@ void BridgeClient::startSession() {
     }
 
     m_impl->lastNav.reset();
+    // Session-scoped: a replay must never hand the previous session's
+    // board-catalog snapshot to a controller of the new session.
+    m_impl->lastBoardCatalogs.reset();
     m_loading = true;
     m_loadingUiThreadVerified = false;
     m_sessionReady = false;

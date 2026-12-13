@@ -676,6 +676,8 @@ Rectangle {
                                 onClicked: profilePickerViewRoot.createAvatarIndex = index
 
                                 background: Rectangle {
+                                    id: createAvatarBackground
+
                                     radius: createAvatarSwatch.height / 2
                                     clip: true
                                     color: Theme.surface
@@ -689,6 +691,9 @@ Rectangle {
                                     Image {
                                         objectName: "createAvatarPresetImage"
                                         anchors.fill: parent
+                                        // Inset by the border so the opaque
+                                        // image cannot cover the focus ring.
+                                        anchors.margins: createAvatarBackground.border.width
                                         // Only load while the create form is shown: the
                                         // hidden form exists from startup, before the
                                         // session image provider is ready.
@@ -826,6 +831,8 @@ Rectangle {
                                 onClicked: profilePickerViewRoot.editAvatarIndex = index
 
                                 background: Rectangle {
+                                    id: editAvatarBackground
+
                                     radius: editAvatarSwatch.height / 2
                                     clip: true
                                     color: Theme.surface
@@ -839,6 +846,7 @@ Rectangle {
                                     Image {
                                         objectName: "editAvatarPresetImage"
                                         anchors.fill: parent
+                                        anchors.margins: editAvatarBackground.border.width
                                         // Only load while the edit form is shown (see create).
                                         source: profilePickerViewRoot.mode === "edit" ? ThemeHelper.profileAvatarSource(
                                                                                             "", editAvatarSwatch.index) :

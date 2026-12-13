@@ -247,6 +247,8 @@ public:
     Q_INVOKABLE void changeBtProxyPortText(const QString& portText);
     Q_INVOKABLE void changeBtProxyUsername(const QString& username);
     Q_INVOKABLE void changeBtProxyPassword(const QString& password);
+    Q_INVOKABLE void changeBtProxyHostPort(const QString& host, const QString& portText);
+    Q_INVOKABLE void changeBtProxyCredentials(const QString& username, const QString& password);
     Q_INVOKABLE void setBtProxyHostnames(bool enabled);
     Q_INVOKABLE void setBtProxyPeerConnections(bool enabled);
     Q_INVOKABLE void setBtProxyTrackerConnections(bool enabled);

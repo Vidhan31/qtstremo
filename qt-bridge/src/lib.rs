@@ -814,6 +814,12 @@ mod bridge_impl {
             fn settings_change_bt_proxy_port(&self, port: u16) -> Result<()>;
             fn settings_change_bt_proxy_username(&self, username: &str) -> Result<()>;
             fn settings_change_bt_proxy_password(&self, password: &str) -> Result<()>;
+            fn settings_change_bt_proxy_host_port(&self, host: &str, port: u16) -> Result<()>;
+            fn settings_change_bt_proxy_credentials(
+                &self,
+                username: &str,
+                password: &str,
+            ) -> Result<()>;
             fn settings_change_bt_proxy_hostnames(&self, enabled: bool) -> Result<()>;
             fn settings_change_bt_proxy_peer_connections(&self, enabled: bool) -> Result<()>;
             fn settings_change_bt_proxy_tracker_connections(&self, enabled: bool) -> Result<()>;
@@ -1524,6 +1530,18 @@ mod bridge_impl {
 
         fn settings_change_bt_proxy_password(&self, password: &str) -> Result<(), String> {
             self.with_controllers(|c| c.settings.change_bt_proxy_password(password))
+        }
+
+        fn settings_change_bt_proxy_host_port(&self, host: &str, port: u16) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_proxy_host_port(host, port))
+        }
+
+        fn settings_change_bt_proxy_credentials(
+            &self,
+            username: &str,
+            password: &str,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_proxy_credentials(username, password))
         }
 
         fn settings_change_bt_proxy_hostnames(&self, enabled: bool) -> Result<(), String> {

@@ -1860,6 +1860,22 @@ private slots:
         QCOMPARE(settings.btProxyPassword(), QStringLiteral("s3cr et"));
         QCOMPARE(streamingSpy.count(), 19);
 
+        // Combined saves update both fields with a single emission, so
+        // bound fields never re-render from a half-saved pair.
+        streamingSpy.clear();
+        settings.changeBtProxyHostPort(QStringLiteral("  other.example "), QStringLiteral(" 9090 "));
+        QCOMPARE(settings.btProxyHost(), QStringLiteral("other.example"));
+        QCOMPARE(settings.btProxyPort(), 9090);
+        QCOMPARE(streamingSpy.count(), 1);
+        settings.changeBtProxyCredentials(QStringLiteral(" bob "), QStringLiteral("pw2"));
+        QCOMPARE(settings.btProxyUsername(), QStringLiteral("bob"));
+        QCOMPARE(settings.btProxyPassword(), QStringLiteral("pw2"));
+        QCOMPARE(streamingSpy.count(), 2);
+        settings.changeBtProxyHostPort(QStringLiteral("bad.example"), QStringLiteral("abc"));
+        QCOMPARE(settings.btProxyHost(), QStringLiteral("other.example"));
+        QCOMPARE(settings.btProxyPort(), 9090);
+        QCOMPARE(streamingSpy.count(), 2);
+
         // TIDB visibility toggles flip independently.
         settings.setTidbShowIntro(false);
         QVERIFY(!settings.tidbShowIntro());
@@ -2867,7 +2883,6 @@ private slots:
             {"settingsSwitchBoardSpotlightEnabled", &stremio::qt::SettingsController::boardSpotlightEnabled, 0},
             {"settingsSwitchBoardSpotlightShowCatalogRows",
              &stremio::qt::SettingsController::boardSpotlightShowCatalogRows, 0},
-            {"settingsSwitchQuitOnClose", &stremio::qt::SettingsController::quitOnClose, 0},
             {"settingsSwitchHardwareAcceleration", &stremio::qt::SettingsController::hardwareAcceleration, 1},
             {"settingsSwitchBingeWatching", &stremio::qt::SettingsController::bingeWatching, 1},
             {"settingsSwitchDiscordRpcEnabled", &stremio::qt::SettingsController::discordRpcEnabled, 1},
@@ -3082,12 +3097,13 @@ private slots:
             QCOMPARE(button->property("enabled").toBool(), !isDefault);
         }
 
-        // The radio's bounding rect is 0x0 until a layout pass in the
-        // offscreen harness assigns it a size, so a coordinate click
-        // can miss its hit area; click() drives the same AbstractButton
-        // activation (checked toggle + clicked signal) the pointer
-        // path ends in.
-        QVERIFY(QMetaObject::invokeMethod(exampleRadio, "click"));
+        // Click the laid-out control like a user would: this only lands
+        // when the radio has a real hit target (non-zero size from its
+        // indicator and padding), unlike a programmatic click().
+        QTRY_VERIFY_WITH_TIMEOUT(exampleRadio->width() > 0 && exampleRadio->height() > 0, 5000);
+        const QPointF radioCenter =
+            exampleRadio->mapToItem(window.contentItem(), exampleRadio->boundingRect().center());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, radioCenter.toPoint());
         bool selected = settings->streamingServerUrl() == QStringLiteral("https://server.example:11470/") &&
                         settings->streamingServerStatus() == QStringLiteral("Loading");
         for (int attempt = 0; attempt < 500 && !selected; ++attempt) {

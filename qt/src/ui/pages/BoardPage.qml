@@ -52,8 +52,20 @@ Item {
             }
             firstRow = 0;
         }
-        const lastRow = lastHit >= 0 ? Math.min(lastHit, BoardController.sectionsModel.count - 1) :
-                                       BoardController.sectionsModel.count - 1;
+        let lastRow = lastHit >= 0 ? Math.min(lastHit, BoardController.sectionsModel.count - 1) : firstRow;
+        if (lastHit < 0) {
+            // The bottom sample missed every delegate (e.g. it landed
+            // below the content). Scan upward from the viewport bottom
+            // for the lowest delegate actually intersecting it instead
+            // of falling back to the final model row.
+            for (let y = boardList.contentY + boardList.height - 10; y >= boardList.contentY; y -= 50) {
+                const hit = boardList.indexAt(10, y);
+                if (hit >= 0) {
+                    lastRow = Math.min(hit, BoardController.sectionsModel.count - 1);
+                    break;
+                }
+            }
+        }
         for (let row = firstRow; row <= lastRow; ++row) {
             const catalogIndex = BoardController.sectionsModel.data(BoardController.sectionsModel.index(row, 0),
                                                                     BoardSectionModel.CatalogIndexRole);
@@ -198,7 +210,18 @@ Item {
                             cardsModel: BoardController.continueWatchingModel
                             showSeeAll: true
                             onSeeAllTriggered: BoardController.seeAllContinueWatching()
-                            onItemFocused: boardList.positionViewAtBeginning()
+                            onItemFocused: {
+                                // Scroll only far enough to expose the
+                                // focused shelf; leave the list put when
+                                // it is already visible.
+                                const shelfTop = cwShelf.mapToItem(boardList.contentItem, Qt.point(0, 0)).y;
+                                const shelfBottom = shelfTop + cwShelf.height;
+                                if (shelfTop < boardList.contentY) {
+                                    boardList.contentY = shelfTop;
+                                } else if (shelfBottom > boardList.contentY + boardList.height) {
+                                    boardList.contentY = shelfBottom - boardList.height;
+                                }
+                            }
                             onItemSelected: (mediaId, mediaType, videoId) => BoardController.selectItem(mediaId,
                                                                                                         mediaType,
                                                                                                         videoId)

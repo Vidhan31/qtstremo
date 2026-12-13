@@ -466,13 +466,59 @@ pub(crate) async fn get_settings(State(state): State<AppState>) -> Json<ServerSe
     })
 }
 
-#[derive(serde::Deserialize, Default, Debug)]
+/// `cacheSize` patch presence: serde's `Option` handling collapses a
+/// missing field and an explicit JSON null into the same `None`, so this
+/// wrapper keeps them apart — omitted leaves the limit unchanged, while
+/// an explicit null (or a number, including zero) replaces it.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum CacheSizePatch {
+    #[default]
+    Omitted,
+    Explicit(Option<f64>),
+}
+
+impl<'de> serde::Deserialize<'de> for CacheSizePatch {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct CacheSizeVisitor;
+
+        impl<'a> serde::de::Visitor<'a> for CacheSizeVisitor {
+            type Value = CacheSizePatch;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a number of bytes or null")
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(CacheSizePatch::Explicit(None))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(CacheSizePatch::Explicit(None))
+            }
+
+            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: serde::Deserializer<'a>,
+            {
+                use serde::Deserialize as _;
+                Option::<f64>::deserialize(deserializer).map(CacheSizePatch::Explicit)
+            }
+        }
+
+        deserializer.deserialize_option(CacheSizeVisitor)
+    }
+}
+
+#[derive(serde::Deserialize, Default, Debug, Clone)]
 #[serde(default)]
 pub(crate) struct ServerSettingsPatch {
     #[serde(rename = "cacheRoot")]
     pub cache_root: Option<String>,
     #[serde(rename = "cacheSize")]
-    pub cache_size: Option<serde_json::Value>,
+    pub cache_size: CacheSizePatch,
     #[serde(rename = "proxyStreamsEnabled")]
     pub proxy_streams_enabled: Option<bool>,
     #[serde(rename = "transcodeProfile")]
@@ -558,12 +604,8 @@ impl ServerSettingsPatch {
                 settings.transcode_profile = Some(s.to_string());
             }
         }
-        if let Some(v) = self.cache_size.take() {
-            if v.is_null() {
-                settings.cache_size = None;
-            } else if let Some(n) = v.as_f64() {
-                settings.cache_size = Some(n);
-            }
+        if let CacheSizePatch::Explicit(v) = &self.cache_size {
+            settings.cache_size = *v;
         }
         if let Some(s) = self.cache_root.take() {
             settings.cache_root = s;
@@ -706,21 +748,22 @@ pub(crate) async fn update_settings(
     state: &AppState,
     patch: ServerSettingsPatch,
 ) -> anyhow::Result<()> {
-    tracing::debug!("update_settings: applying patch: {:?}", patch);
+    // Never log the proxy password, even at debug level.
+    let mut logged_patch = patch.clone();
+    logged_patch.bt_proxy_password = None;
+    tracing::debug!("update_settings: applying patch: {:?}", logged_patch);
 
-    // Serialize the whole update (snapshot → patch → save →
-    // apply/rollback) under the update lock: without it, a second update
-    // snapshots the first update's patched settings, and if the first
-    // update then fails to persist, its rollback can be overwritten by
-    // (or overwrite) the second's — leaving a rejected patch active. The
-    // lock is held to the end of this function on every path, and is
-    // always acquired before the save lock inside `save_settings`.
+    // Serialize the whole update (snapshot → patch → save → publish)
+    // under the update lock: without it, a second update could snapshot
+    // the first update's not-yet-persisted candidate and interleave the
+    // two writes. The lock is held to the end of this function on every
+    // path, and is always acquired before the save lock inside
+    // `save_settings`.
     let _update_guard = state.settings_update_lock.lock().await;
 
-    // Merge with existing settings (snapshot first for rollback if the
-    // persist step below fails).
-    let previous_settings = state.settings.read().await.clone();
-    let mut settings = state.settings.write().await;
+    // Build the candidate locally; live settings (and therefore GETs)
+    // keep showing the previous values until the candidate persists.
+    let mut settings = state.settings.read().await.clone();
     patch.apply(&mut settings);
 
     let seeding_enabled = settings.seeding_enabled;
@@ -758,18 +801,13 @@ pub(crate) async fn update_settings(
         bt_ssrf_mitigation: settings.bt_ssrf_mitigation,
     };
 
-    // Release the write lock before saving
-    drop(settings);
-
-    // Persist BEFORE applying to engines or keeping the in-memory change:
-    // if the write fails, roll memory back to the previous settings so API
-    // state never diverges from disk (previously the error returned 500
-    // while memory/engines had already moved on, and a restart silently
-    // reverted).
-    if let Err(error) = state.save_settings().await {
-        *state.settings.write().await = previous_settings;
-        return Err(error);
-    }
+    // Persist BEFORE publishing in memory or applying to engines: if
+    // the write fails, live settings stay at the previous values, so
+    // API state never diverges from disk and a rejected patch is never
+    // observable (previously the error returned 500 while memory/
+    // engines had already moved on, and a restart silently reverted).
+    state.save_settings(&settings).await?;
+    *state.settings.write().await = settings;
 
     // Apply updated torrent session settings dynamically.
     state
@@ -1179,6 +1217,60 @@ mod tests {
         )
         .expect("settings file parses");
         assert_eq!(on_disk["cacheRoot"], "/new-cache");
+    }
+
+    #[tokio::test]
+    async fn cache_size_patch_distinguishes_omitted_zero_and_explicit_null() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            settings_with("/original-cache"),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+        let finite = state.settings.read().await.cache_size;
+        assert!(
+            finite.is_some_and(|n| n > 0.0),
+            "seeded finite limit: {finite:?}"
+        );
+
+        // Omitted field leaves the limit unchanged.
+        let patch: ServerSettingsPatch = serde_json::from_str("{}").expect("empty patch parses");
+        update_settings(&state, patch)
+            .await
+            .expect("update succeeds");
+        assert_eq!(state.settings.read().await.cache_size, finite);
+
+        // Zero is a finite limit, not unlimited.
+        let patch: ServerSettingsPatch =
+            serde_json::from_str(r#"{"cacheSize":0}"#).expect("zero patch parses");
+        update_settings(&state, patch)
+            .await
+            .expect("update succeeds");
+        assert_eq!(state.settings.read().await.cache_size, Some(0.0));
+
+        // Explicit null clears the limit (Infinite) and persists as null.
+        let patch: ServerSettingsPatch =
+            serde_json::from_str(r#"{"cacheSize":null}"#).expect("null patch parses");
+        update_settings(&state, patch)
+            .await
+            .expect("update succeeds");
+        assert_eq!(state.settings.read().await.cache_size, None);
+        let on_disk: serde_json::Value = serde_json::from_str(
+            &tokio::fs::read_to_string(config_dir.path().join("settings.json"))
+                .await
+                .expect("settings file written"),
+        )
+        .expect("settings file parses");
+        assert!(
+            on_disk
+                .get("cacheSize")
+                .is_some_and(serde_json::Value::is_null),
+            "persisted settings must carry an explicit null cacheSize: {on_disk}"
+        );
+        let reloaded: ServerSettings = serde_json::from_value(on_disk).expect("settings reload");
+        assert_eq!(reloaded.cache_size, None, "reloaded limit stays unlimited");
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@ use stremio_core::{
         msg::{Action, ActionCtx, ActionLoad},
     },
     types::{
-        addon::{Descriptor, ResourcePath, ResourceRequest},
+        addon::Descriptor,
         content_settings::{ContentSettingsBucket, ContentSettingsGroup},
         profile::Profile,
         resource::MetaItemPreview,
@@ -258,26 +258,21 @@ impl BoardController {
 
     pub fn play_spotlight_trailer(&self, id: &str) {
         let trailer_info = self.runtime.model().ok().and_then(|model| {
-            let (request, meta_item) = spotlight_items(model.board.spotlight.iter())
+            let (_, meta_item) = spotlight_items(model.board.spotlight.iter())
                 .into_iter()
                 .find(|(_, item)| item.id == id)?;
             let stream = meta_item.trailer_streams.first().cloned()?;
-            let meta_request = ResourceRequest {
-                base: request.base.clone(),
-                path: ResourcePath {
-                    resource: "meta".to_owned(),
-                    r#type: meta_item.r#type.clone(),
-                    id: meta_item.id.clone(),
-                    extra: vec![],
-                },
-            };
             Some((
                 meta_item.name.clone(),
                 meta_item.r#type == "series",
+                // Trailers play without the title's meta_request: the
+                // core player ties that request to library-item state,
+                // including dismissing its new-episode notification,
+                // which must only happen for normal playback.
                 stremio_core::models::player::Selected {
                     stream,
                     stream_request: None,
-                    meta_request: Some(meta_request),
+                    meta_request: None,
                     subtitles_path: None,
                 },
             ))

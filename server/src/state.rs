@@ -296,20 +296,19 @@ impl AppState {
         Self::new(engine, settings, config_dir)
     }
 
-    /// Persists the current [`ServerSettings`] to `settings.json`.
+    /// Persists the given candidate [`ServerSettings`] to `settings.json`
+    /// without touching the live settings, so a failed write leaves the
+    /// in-memory state (and anything GETs can observe) unchanged.
     ///
     /// # Errors
     ///
     /// Returns an error if serialization or file I/O fails.
-    pub async fn save_settings(&self) -> anyhow::Result<()> {
-        // Serialize snapshot + write under the save lock (acquired after
-        // the update lock everywhere) and hold the read guard across the
-        // file write: a patch needs the write guard, so no newer settings
-        // can be snapshotted and then overwritten on disk by this older
-        // snapshot landing afterwards.
+    pub async fn save_settings(&self, settings: &ServerSettings) -> anyhow::Result<()> {
+        // Serialize + write under the save lock (acquired after the
+        // update lock everywhere) so a newer candidate cannot be
+        // overwritten on disk by an older snapshot landing afterwards.
         let _save_guard = self.settings_save_lock.lock().await;
-        let settings = self.settings.read().await;
-        let json = serde_json::to_string_pretty(&*settings)?;
+        let json = serde_json::to_string_pretty(settings)?;
 
         write_settings_atomic(&self.settings_path, &json).await?;
         tracing::info!("Settings saved to {:?}", self.settings_path);

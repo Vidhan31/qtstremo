@@ -55,8 +55,11 @@ fn server_without_ephemeral_fallback_fails_when_requested_port_is_in_use() {
         "error must name the requested address: {message}"
     );
     assert!(
-        message.contains("Address already in use"),
-        "error must include the OS cause: {message}"
+        error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::AddrInUse),
+        "error chain must preserve the AddrInUse bind cause: {message}"
     );
 }
 

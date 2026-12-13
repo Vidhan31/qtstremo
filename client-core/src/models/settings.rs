@@ -600,12 +600,12 @@ fn derive_torrent_profile(settings: &server_connector::SettingsPayload) -> &'sta
 fn update_streaming_server_settings(
     runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
     update: impl FnOnce(&mut StreamingServerSettings),
-) {
+) -> bool {
     let Ok(model) = runtime.model() else {
-        return;
+        return false;
     };
     let Loadable::Ready(mut settings) = model.streaming_server.settings.clone() else {
-        return;
+        return false;
     };
     drop(model);
     update(&mut settings);
@@ -613,6 +613,7 @@ fn update_streaming_server_settings(
         field: Some(AppModelField::StreamingServer),
         action: Action::StreamingServer(ActionStreamingServer::UpdateSettings(settings)),
     });
+    true
 }
 
 /// Controller managing user profile settings, streaming server settings, and spatial audio configuration.
@@ -622,6 +623,10 @@ pub struct SettingsController {
     ui: UiHandle,
     config: AppConfig,
     connector: Arc<std::sync::RwLock<Arc<dyn ServerConnector>>>,
+    /// Serializes connector read-modify-write cycles so overlapping
+    /// field edits cannot both read the old settings and then let the
+    /// last full-payload write undo the earlier change.
+    connector_write_lock: Arc<tokio::sync::Mutex<()>>,
     playback: Option<Arc<dyn PlaybackSettingsPort>>,
 }
 
@@ -673,6 +678,7 @@ impl SettingsController {
             ui,
             config,
             connector,
+            connector_write_lock: Arc::new(tokio::sync::Mutex::new(())),
             playback,
         };
         controller
@@ -684,20 +690,11 @@ impl SettingsController {
     }
 
     fn current_connector(&self) -> Arc<dyn ServerConnector> {
-        Arc::clone(
-            &self
-                .connector
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
+        current_connector_from(&self.connector)
     }
 
     fn set_connector_url(&self, url: String) {
-        let mut guard = self
-            .connector
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = Arc::new(AppServerConnector::new(url));
+        set_connector_url_on(&self.connector, url);
     }
 
     fn spawn_initial_sync(&self, initial_spatial_audio_mode: SpatialAudioMode) {
@@ -735,9 +732,7 @@ impl SettingsController {
         }
 
         {
-            let conn = self.current_connector();
-            let ui = self.ui.clone();
-            spawn_streaming_server_config_sync(conn, ui);
+            spawn_streaming_server_config_sync_guarded(&self.connector, self.ui.clone());
         }
 
         {
@@ -760,16 +755,83 @@ impl SettingsController {
         } else {
             Some(f64::from(val_gb) * 1024.0 * 1024.0 * 1024.0)
         };
-        update_streaming_server_settings(&self.runtime, move |settings| {
+        let accepted = update_streaming_server_settings(&self.runtime, move |settings| {
             settings.cache_size = bytes;
         });
+        if !accepted {
+            // Nothing was dispatched (server settings not Ready): keep
+            // the last confirmed size on screen and say why.
+            self.ui.emit(UiEvent::CoreError(
+                "Streaming server is not ready; cache size unchanged. \
+                 Try again when the server is online."
+                    .to_owned(),
+            ));
+            return;
+        }
         let cache_size_str = format_cache_size(bytes);
-        self.ui
-            .emit(UiEvent::TorrentCacheSize(cache_size_str.clone()));
+        let conn = self.current_connector();
+        let connector = Arc::clone(&self.connector);
+        let ui = self.ui.clone();
+        let runtime = Arc::clone(&self.runtime);
         tokio::spawn(async move {
-            let _ =
-                crate::db::insert_log("INFO", &format!("Cache size adjusted to: {cache_size_str}"))
+            // Publish (and log) only once the server confirms the new
+            // limit. A failed core POST flips settings to Err; poll the
+            // authoritative connector state until it matches, resyncing
+            // the confirmed size on failure.
+            // Generous: the label is only published on confirmation, and
+            // a busy machine must not turn a slow confirm into a failure.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let mut seen_target = false;
+            loop {
+                let core_failed = runtime
+                    .model()
+                    .is_ok_and(|model| matches!(model.streaming_server.settings, Loadable::Err(_)));
+                // A newer cache-size change owns confirmation now; this
+                // attempt was superseded before the server confirmed it.
+                // Only once the optimistic target has been observed: the
+                // dispatch may not have been applied to the model yet.
+                let superseded =
+                    runtime
+                        .model()
+                        .is_ok_and(|model| match &model.streaming_server.settings {
+                            Loadable::Ready(s) if s.cache_size == bytes => {
+                                seen_target = true;
+                                false
+                            }
+                            Loadable::Ready(_) => seen_target,
+                            _ => false,
+                        });
+                if superseded {
+                    return;
+                }
+                // A server switch replaced the connector: this attempt's
+                // confirmation no longer describes the selected server.
+                if !Arc::ptr_eq(&conn, &current_connector_from(&connector)) {
+                    return;
+                }
+                if !core_failed
+                    && let Ok(settings) = conn.get_settings().await
+                    && settings.cache_size == bytes
+                {
+                    ui.emit(UiEvent::TorrentCacheSize(cache_size_str.clone()));
+                    let _ = crate::db::insert_log(
+                        "INFO",
+                        &format!("Cache size adjusted to: {cache_size_str}"),
+                    )
                     .await;
+                    return;
+                }
+                if core_failed || std::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            ui.emit(UiEvent::CoreError(
+                "Cache size could not be saved; showing the last saved size. \
+                 Try again when the server is ready."
+                    .to_owned(),
+            ));
+            spawn_streaming_server_config_sync_guarded(&connector, ui);
         });
     }
 
@@ -1178,7 +1240,7 @@ impl SettingsController {
             settings.streaming_server_url = url;
         });
         self.set_connector_url(url_str);
-        spawn_streaming_server_config_sync(self.current_connector(), self.ui.clone());
+        spawn_streaming_server_config_sync_guarded(&self.connector, self.ui.clone());
     }
 
     pub fn reload_streaming_server(&self) {
@@ -1191,14 +1253,39 @@ impl SettingsController {
             field: Some(AppModelField::StreamingServer),
             action: Action::StreamingServer(ActionStreamingServer::Reload),
         });
-        spawn_streaming_server_config_sync(self.current_connector(), self.ui.clone());
+        spawn_streaming_server_config_sync_guarded(&self.connector, self.ui.clone());
     }
 
     pub fn delete_streaming_server_url(&self, value: &str) {
         if let Ok(url) = url::Url::parse(value.trim()) {
+            let deleted = url.to_string();
             self.runtime.dispatch(RuntimeAction {
                 field: Some(AppModelField::Ctx),
                 action: Action::Ctx(ActionCtx::DeleteServerUrl(url)),
+            });
+            // Deleting the selected URL restores the default selection
+            // asynchronously; rebind the connector once the live
+            // selection no longer points at the deleted server, so
+            // later writes cannot keep targeting it.
+            let runtime = Arc::clone(&self.runtime);
+            let connector = Arc::clone(&self.connector);
+            let ui = self.ui.clone();
+            tokio::spawn(async move {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                loop {
+                    if let Ok(model) = runtime.model() {
+                        let selected = model.ctx.profile.settings.streaming_server_url.to_string();
+                        if selected != deleted {
+                            set_connector_url_on(&connector, selected);
+                            spawn_streaming_server_config_sync_guarded(&connector, ui);
+                            return;
+                        }
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
             });
         }
     }
@@ -1220,15 +1307,46 @@ impl SettingsController {
                 cache_root: trimmed.clone(),
             }),
         });
-        let conn = self.current_connector();
+        let connector = Arc::clone(&self.connector);
         let ui = self.ui.clone();
+        let runtime = Arc::clone(&self.runtime);
         tokio::spawn(async move {
-            let _ = crate::db::insert_log(
-                "INFO",
-                &format!("Streaming cache directory changed to: {trimmed}"),
-            )
-            .await;
-            spawn_streaming_server_config_sync(conn, ui);
+            // Wait for the core cache-root POST to settle before
+            // refreshing: an immediate GET can return the old root and
+            // briefly (or permanently) overwrite the confirmed value.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let outcome = runtime
+                    .model()
+                    .ok()
+                    .map(|model| model.streaming_server.cache_root_update.clone());
+                match outcome {
+                    Some(Some(Loadable::Ready(root))) if root == trimmed => {
+                        let _ = crate::db::insert_log(
+                            "INFO",
+                            &format!("Streaming cache directory changed to: {trimmed}"),
+                        )
+                        .await;
+                        spawn_streaming_server_config_sync_guarded(&connector, ui);
+                        return;
+                    }
+                    // A newer cache-root change superseded this one; its
+                    // own completion flow will refresh the display.
+                    Some(Some(Loadable::Ready(_))) => return,
+                    Some(Some(Loadable::Err(_))) => break,
+                    _ if std::time::Instant::now() >= deadline => break,
+                    _ => {}
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            tracing::warn!(cache_root = %trimmed, "streaming cache directory change did not confirm");
+            ui.emit(UiEvent::CoreError(
+                "Streaming cache directory could not be changed; \
+                 showing the last saved directory."
+                    .to_owned(),
+            ));
+            // Resync so the display returns to the confirmed root.
+            spawn_streaming_server_config_sync_guarded(&connector, ui);
         });
     }
 
@@ -1324,6 +1442,13 @@ impl SettingsController {
         drop(model);
 
         if let Some(pos) = next_catalogs.iter().position(|req| *req == target_request) {
+            // The final selected catalog cannot be toggled off: an empty
+            // picks list means "use defaults", so removing it here would
+            // silently restore the defaults instead. Reset to default is
+            // the explicit way back.
+            if next_catalogs.len() <= 1 {
+                return;
+            }
             next_catalogs.remove(pos);
         } else {
             let active_count = next_catalogs
@@ -1422,16 +1547,13 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_seeding_enabled(&self, enabled: bool) {
-        let conn = self.current_connector();
-        tokio::spawn(async move {
-            let _ =
-                crate::db::insert_log("INFO", &format!("Torrent seeding changed to: {enabled}"))
-                    .await;
-            if let Ok(mut settings) = conn.get_settings().await {
-                settings.seeding_enabled = enabled;
-                let _ = conn.apply_settings(settings).await;
-            }
-        });
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("Torrent seeding changed to: {enabled}"),
+            move |settings| settings.seeding_enabled = enabled,
+        );
     }
 
     #[expect(
@@ -1439,15 +1561,13 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_dht_enabled(&self, enabled: bool) {
-        let conn = self.current_connector();
-        tokio::spawn(async move {
-            let _ =
-                crate::db::insert_log("INFO", &format!("DHT network changed to: {enabled}")).await;
-            if let Ok(mut settings) = conn.get_settings().await {
-                settings.bt_enable_dht = enabled;
-                let _ = conn.apply_settings(settings).await;
-            }
-        });
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("DHT network changed to: {enabled}"),
+            move |settings| settings.bt_enable_dht = enabled,
+        );
     }
 
     #[expect(
@@ -1455,15 +1575,13 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_pex_enabled(&self, enabled: bool) {
-        let conn = self.current_connector();
-        tokio::spawn(async move {
-            let _ =
-                crate::db::insert_log("INFO", &format!("PEX network changed to: {enabled}")).await;
-            if let Ok(mut settings) = conn.get_settings().await {
-                settings.bt_enable_pex = enabled;
-                let _ = conn.apply_settings(settings).await;
-            }
-        });
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("PEX network changed to: {enabled}"),
+            move |settings| settings.bt_enable_pex = enabled,
+        );
     }
 
     #[expect(
@@ -1471,15 +1589,13 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_lsd_enabled(&self, enabled: bool) {
-        let conn = self.current_connector();
-        tokio::spawn(async move {
-            let _ =
-                crate::db::insert_log("INFO", &format!("LSD network changed to: {enabled}")).await;
-            if let Ok(mut settings) = conn.get_settings().await {
-                settings.bt_enable_lsd = enabled;
-                let _ = conn.apply_settings(settings).await;
-            }
-        });
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("LSD network changed to: {enabled}"),
+            move |settings| settings.bt_enable_lsd = enabled,
+        );
     }
 
     pub fn refresh_logs(&self) {
@@ -1547,7 +1663,9 @@ impl SettingsController {
     pub fn change_bt_encryption_mode(&self, mode: &str) {
         let canonical = encryption_mode_canonical(mode).to_owned();
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             format!("BitTorrent encryption mode changed to: {canonical}"),
             move |settings| settings.bt_encryption_mode = canonical,
         );
@@ -1559,7 +1677,9 @@ impl SettingsController {
     )]
     pub fn change_bt_anonymous_mode(&self, enabled: bool) {
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             format!("BitTorrent anonymous mode changed to: {enabled}"),
             move |settings| settings.bt_anonymous_mode = enabled,
         );
@@ -1571,7 +1691,9 @@ impl SettingsController {
     )]
     pub fn change_bt_allow_multiple_connections_per_ip(&self, enabled: bool) {
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             format!("BitTorrent multiple connections per IP changed to: {enabled}"),
             move |settings| settings.bt_allow_multiple_connections_per_ip = enabled,
         );
@@ -1583,7 +1705,9 @@ impl SettingsController {
     )]
     pub fn change_bt_validate_https_trackers(&self, enabled: bool) {
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             format!("BitTorrent validate HTTPS trackers changed to: {enabled}"),
             move |settings| settings.bt_validate_https_trackers = enabled,
         );
@@ -1595,7 +1719,9 @@ impl SettingsController {
     )]
     pub fn change_bt_ssrf_mitigation(&self, enabled: bool) {
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             format!("BitTorrent SSRF mitigation changed to: {enabled}"),
             move |settings| settings.bt_ssrf_mitigation = enabled,
         );
@@ -1604,7 +1730,9 @@ impl SettingsController {
     pub fn change_bt_proxy_type(&self, proxy_type: &str) {
         let canonical = proxy_type_canonical(proxy_type).to_owned();
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             format!("BitTorrent proxy type changed to: {canonical}"),
             move |settings| settings.bt_proxy_type = canonical,
         );
@@ -1613,7 +1741,9 @@ impl SettingsController {
     pub fn change_bt_proxy_host(&self, host: &str) {
         let host = host.trim().to_owned();
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             "BitTorrent proxy host updated".to_owned(),
             move |settings| settings.bt_proxy_host = host,
         );
@@ -1621,7 +1751,9 @@ impl SettingsController {
 
     pub fn change_bt_proxy_port(&self, port: u16) {
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             format!("BitTorrent proxy port changed to: {port}"),
             move |settings| settings.bt_proxy_port = port,
         );
@@ -1630,7 +1762,9 @@ impl SettingsController {
     pub fn change_bt_proxy_username(&self, username: &str) {
         let username = username.trim().to_owned();
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             "BitTorrent proxy username updated".to_owned(),
             move |settings| settings.bt_proxy_username = username,
         );
@@ -1639,9 +1773,44 @@ impl SettingsController {
     pub fn change_bt_proxy_password(&self, password: &str) {
         let password = password.to_owned();
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             "BitTorrent proxy password updated".to_owned(),
             move |settings| settings.bt_proxy_password = password,
+        );
+    }
+
+    /// Saves proxy host and port in a single settings write, so the two
+    /// fields cannot race as separate read-modify-write cycles.
+    pub fn change_bt_proxy_host_port(&self, host: &str, port: u16) {
+        let host = host.trim().to_owned();
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            "BitTorrent proxy host and port updated".to_owned(),
+            move |settings| {
+                settings.bt_proxy_host = host;
+                settings.bt_proxy_port = port;
+            },
+        );
+    }
+
+    /// Saves proxy credentials in a single settings write for the same
+    /// reason as [`Self::change_bt_proxy_host_port`].
+    pub fn change_bt_proxy_credentials(&self, username: &str, password: &str) {
+        let username = username.trim().to_owned();
+        let password = password.to_owned();
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            "BitTorrent proxy credentials updated".to_owned(),
+            move |settings| {
+                settings.bt_proxy_username = username;
+                settings.bt_proxy_password = password;
+            },
         );
     }
 
@@ -1651,7 +1820,9 @@ impl SettingsController {
     )]
     pub fn change_bt_proxy_hostnames(&self, enabled: bool) {
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             format!("BitTorrent proxy hostnames changed to: {enabled}"),
             move |settings| settings.bt_proxy_hostnames = enabled,
         );
@@ -1663,7 +1834,9 @@ impl SettingsController {
     )]
     pub fn change_bt_proxy_peer_connections(&self, enabled: bool) {
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             format!("BitTorrent proxy peer connections changed to: {enabled}"),
             move |settings| settings.bt_proxy_peer_connections = enabled,
         );
@@ -1675,7 +1848,9 @@ impl SettingsController {
     )]
     pub fn change_bt_proxy_tracker_connections(&self, enabled: bool) {
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             format!("BitTorrent proxy tracker connections changed to: {enabled}"),
             move |settings| settings.bt_proxy_tracker_connections = enabled,
         );
@@ -1687,7 +1862,9 @@ impl SettingsController {
     )]
     pub fn change_bt_proxy_send_host_in_connect(&self, enabled: bool) {
         update_connector_settings(
-            &self.connector,
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
             format!("BitTorrent proxy send host in CONNECT changed to: {enabled}"),
             move |settings| settings.bt_proxy_send_host_in_connect = enabled,
         );
@@ -1705,59 +1882,111 @@ fn emit_tidb_state(ui: &UiHandle, cfg: &AppConfig) {
     });
 }
 
-fn spawn_streaming_server_config_sync(conn: Arc<dyn ServerConnector>, ui: UiHandle) {
+fn current_connector_from(
+    connector: &Arc<std::sync::RwLock<Arc<dyn ServerConnector>>>,
+) -> Arc<dyn ServerConnector> {
+    Arc::clone(
+        &connector
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+fn set_connector_url_on(connector: &Arc<std::sync::RwLock<Arc<dyn ServerConnector>>>, url: String) {
+    let mut guard = connector
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = Arc::new(AppServerConnector::new(url));
+}
+
+/// Drops the snapshot
+/// if the connector was replaced (a different server selected) while
+/// the request was in flight, so a late response from the previous
+/// server cannot overwrite the selected server's displayed settings.
+fn spawn_streaming_server_config_sync_guarded(
+    connector: &Arc<std::sync::RwLock<Arc<dyn ServerConnector>>>,
+    ui: UiHandle,
+) {
+    let conn = current_connector_from(connector);
+    let connector = Arc::clone(connector);
     tokio::spawn(async move {
-        if let Ok(snapshot) = conn.get_settings_snapshot().await {
-            let settings = snapshot.settings;
-            let server_version = snapshot.server_version;
-
-            let torrent_profile = derive_torrent_profile(&settings);
-
-            ui.emit(UiEvent::StreamingServerConfigUpdated {
-                cache_size: format_cache_size(settings.cache_size),
-                cache_root: settings.cache_root,
-                seeding: settings.seeding_enabled,
-                dht: settings.bt_enable_dht,
-                pex: settings.bt_enable_pex,
-                lsd: settings.bt_enable_lsd,
-                server_version,
-                torrent_profile: torrent_profile.to_owned(),
-                proxy_streams_enabled: settings.proxy_streams_enabled,
-                bt_encryption_mode: encryption_mode_label(&settings.bt_encryption_mode),
-                bt_anonymous_mode: settings.bt_anonymous_mode,
-                bt_allow_multiple_connections_per_ip: settings.bt_allow_multiple_connections_per_ip,
-                bt_validate_https_trackers: settings.bt_validate_https_trackers,
-                bt_ssrf_mitigation: settings.bt_ssrf_mitigation,
-                bt_proxy_type: proxy_type_label(&settings.bt_proxy_type),
-                bt_proxy_host: settings.bt_proxy_host,
-                bt_proxy_port: settings.bt_proxy_port,
-                bt_proxy_username: settings.bt_proxy_username,
-                bt_proxy_password: settings.bt_proxy_password,
-                bt_proxy_hostnames: settings.bt_proxy_hostnames,
-                bt_proxy_peer_connections: settings.bt_proxy_peer_connections,
-                bt_proxy_tracker_connections: settings.bt_proxy_tracker_connections,
-                bt_proxy_send_host_in_connect: settings.bt_proxy_send_host_in_connect,
-            });
+        if let Ok(snapshot) = conn.get_settings_snapshot().await
+            && Arc::ptr_eq(&conn, &current_connector_from(&connector))
+        {
+            emit_streaming_server_config(&ui, snapshot);
         }
     });
 }
 
+fn emit_streaming_server_config(ui: &UiHandle, snapshot: server_connector::SettingsSnapshot) {
+    {
+        let settings = snapshot.settings;
+        let server_version = snapshot.server_version;
+
+        let torrent_profile = derive_torrent_profile(&settings);
+
+        ui.emit(UiEvent::StreamingServerConfigUpdated {
+            cache_size: format_cache_size(settings.cache_size),
+            cache_root: settings.cache_root,
+            seeding: settings.seeding_enabled,
+            dht: settings.bt_enable_dht,
+            pex: settings.bt_enable_pex,
+            lsd: settings.bt_enable_lsd,
+            server_version,
+            torrent_profile: torrent_profile.to_owned(),
+            proxy_streams_enabled: settings.proxy_streams_enabled,
+            bt_encryption_mode: encryption_mode_label(&settings.bt_encryption_mode),
+            bt_anonymous_mode: settings.bt_anonymous_mode,
+            bt_allow_multiple_connections_per_ip: settings.bt_allow_multiple_connections_per_ip,
+            bt_validate_https_trackers: settings.bt_validate_https_trackers,
+            bt_ssrf_mitigation: settings.bt_ssrf_mitigation,
+            bt_proxy_type: proxy_type_label(&settings.bt_proxy_type),
+            bt_proxy_host: settings.bt_proxy_host,
+            bt_proxy_port: settings.bt_proxy_port,
+            bt_proxy_username: settings.bt_proxy_username,
+            bt_proxy_password: settings.bt_proxy_password,
+            bt_proxy_hostnames: settings.bt_proxy_hostnames,
+            bt_proxy_peer_connections: settings.bt_proxy_peer_connections,
+            bt_proxy_tracker_connections: settings.bt_proxy_tracker_connections,
+            bt_proxy_send_host_in_connect: settings.bt_proxy_send_host_in_connect,
+        });
+    }
+}
+
 fn update_connector_settings(
-    connector: &Arc<std::sync::RwLock<Arc<dyn ServerConnector>>>,
+    connector: Arc<std::sync::RwLock<Arc<dyn ServerConnector>>>,
+    ui: UiHandle,
+    write_lock: Arc<tokio::sync::Mutex<()>>,
     log_msg: String,
     mutate: impl FnOnce(&mut server_connector::SettingsPayload) + Send + 'static,
 ) {
-    let conn = Arc::clone(
-        &connector
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
     tokio::spawn(async move {
+        let conn = current_connector_from(&connector);
+        // Hold the lock across the whole read-modify-write: overlapping
+        // edits must not both read the old payload and then race their
+        // full-payload writes.
+        let guard = write_lock.lock().await;
         let _ = crate::db::insert_log("INFO", &log_msg).await;
-        if let Ok(mut settings) = conn.get_settings().await {
-            mutate(&mut settings);
-            let _ = conn.apply_settings(settings).await;
+        let outcome = match conn.get_settings().await {
+            Ok(mut settings) => {
+                mutate(&mut settings);
+                conn.apply_settings(settings).await
+            }
+            Err(error) => Err(error),
+        };
+        drop(guard);
+        if let Err(error) = outcome {
+            tracing::warn!(%error, %log_msg, "streaming server settings write failed");
+            ui.emit(UiEvent::CoreError(
+                "Streaming server settings could not be saved; \
+                 showing the last saved values."
+                    .to_owned(),
+            ));
         }
+        // Re-project the authoritative server settings so the UI keeps
+        // the requested values on success and drops any optimistic
+        // values on failure (guarded against a server switch in flight).
+        spawn_streaming_server_config_sync_guarded(&connector, ui);
     });
 }
 
@@ -2794,6 +3023,7 @@ mod tests {
             ui,
             config: AppConfig::default(),
             connector: Arc::new(std::sync::RwLock::new(connector)),
+            connector_write_lock: Arc::new(tokio::sync::Mutex::new(())),
             playback,
         }
     }
@@ -3451,15 +3681,18 @@ mod tests {
         let base_url = format!("http://[::1]:{port}");
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let cache_root = Arc::new(std::sync::Mutex::new("/seeded-cache".to_owned()));
+        let cache_size = Arc::new(std::sync::Mutex::new(Some(10_737_418_240.0)));
 
         let accept_requests = Arc::clone(&requests);
         let accept_cache_root = Arc::clone(&cache_root);
+        let accept_cache_size = Arc::clone(&cache_size);
         let accept_base_url = base_url.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let requests = Arc::clone(&accept_requests);
                 let cache_root = Arc::clone(&accept_cache_root);
+                let cache_size = Arc::clone(&accept_cache_size);
                 let base_url = accept_base_url.clone();
                 std::thread::spawn(move || {
                     stream
@@ -3500,14 +3733,6 @@ mod tests {
                     let mut parts = request_line.split_whitespace();
                     let method = parts.next().unwrap_or_default().to_owned();
                     let path = parts.next().unwrap_or_default().to_owned();
-                    requests
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(CapturedRequest {
-                            method: method.clone(),
-                            path: path.clone(),
-                            body: body.clone(),
-                        });
 
                     let (status, payload) = match (method.as_str(), path.as_str()) {
                         ("GET", "/settings") => (
@@ -3519,7 +3744,7 @@ mod tests {
                                     "appPath": "/opt/stremio-server",
                                     "serverVersion": "9.9.9-test",
                                     "cacheRoot": *cache_root.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
-                                    "cacheSize": 10_737_418_240.0,
+                                    "cacheSize": *cache_size.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
                                     "proxyStreamsEnabled": true,
                                     "btMaxConnections": 55,
                                     "btHandshakeTimeout": 20000,
@@ -3536,18 +3761,34 @@ mod tests {
                         ("POST", "/settings") => {
                             if let Ok(value) =
                                 serde_json::from_str::<serde_json::Value>(&body)
-                                && let Some(root) =
-                                    value.get("cacheRoot").and_then(|root| root.as_str())
                             {
-                                *cache_root
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                                    root.to_owned();
+                                if let Some(root) =
+                                    value.get("cacheRoot").and_then(|root| root.as_str())
+                                {
+                                    *cache_root
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                        root.to_owned();
+                                }
+                                if let Some(size) = value.get("cacheSize") {
+                                    *cache_size
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                        size.as_f64();
+                                }
                             }
                             (200, "{\"success\":true}".to_owned())
                         }
                         _ => (404, "{\"error\":\"not found\"}".to_owned()),
                     };
+                    // Record only after the POST side effects above have
+                    // been stored, so tests waiting on a captured body
+                    // also observe the stored state (concurrent POSTs
+                    // from earlier steps cannot land afterwards).
+                    requests
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(CapturedRequest { method, path, body });
                     let response = format!(
                         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
                         payload.len()
@@ -3601,7 +3842,12 @@ mod tests {
         let runtime = Arc::new(runtime);
 
         let (ui, events) = recording_ui();
-        let controller = controller_for(&runtime, ui, None);
+        let controller = controller_with_connector(
+            &runtime,
+            ui,
+            Arc::new(AppServerConnector::new(server.base_url.clone())),
+            None,
+        );
 
         let seeded = wait_for_streaming_settings(&runtime, |settings| {
             settings.cache_root == "/seeded-cache" && settings.bt_max_connections == 55
@@ -3692,33 +3938,58 @@ mod tests {
         controller.change_proxy_streams_enabled(false);
         let after_proxy =
             wait_for_streaming_settings(&runtime, |settings| !settings.proxy_streams_enabled).await;
+        // Let this POST land (and store) before the cache-size sequence:
+        // concurrent core POSTs may otherwise arrive out of order.
+        wait_for_post_body(&server, |body| {
+            body.get("proxyStreamsEnabled") == Some(&serde_json::json!(false))
+        })
+        .await;
         assert_eq!(after_proxy.bt_max_connections, 200);
         assert_eq!(after_proxy.cache_size, Some(10_737_418_240.0));
 
         // Cache-size mapping at the boundaries, with the UI label the
         // settings page displays from the same call.
+        // Each change is confirmed before the next is issued: the UI
+        // label is only published once the server reports the new size.
+        let expect_cache_label = |label: &'static str| {
+            let events = Arc::clone(&events);
+            async move {
+                // Matches the production confirmation budget; the shared
+                // 10s event wait is too tight under parallel test load.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                loop {
+                    if recorded(&events).iter().any(
+                        |event| matches!(event, UiEvent::TorrentCacheSize(text) if text == label),
+                    ) {
+                        return;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "timed out waiting for cache size label {label}; recorded: {:?}",
+                        recorded(&events)
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }
+        };
         controller.apply_cache_settings(-1.0);
         wait_for_streaming_settings(&runtime, |settings| settings.cache_size.is_none()).await;
+        expect_cache_label("Infinite").await;
         controller.apply_cache_settings(0.0);
         wait_for_streaming_settings(&runtime, |settings| settings.cache_size == Some(0.0)).await;
+        expect_cache_label("No Caching").await;
         controller.apply_cache_settings(2.5);
         wait_for_streaming_settings(&runtime, |settings| {
             settings.cache_size == Some(2_684_354_560.0)
         })
         .await;
+        expect_cache_label("2.5 GB").await;
         controller.apply_cache_settings(50.0);
         wait_for_streaming_settings(&runtime, |settings| settings.cache_size.is_none()).await;
+        expect_cache_label("Infinite").await;
         controller.apply_cache_settings(49.5);
         wait_for_streaming_settings(&runtime, |settings| {
             settings.cache_size == Some(53_150_220_288.0)
-        })
-        .await;
-        wait_for_events(&events, |events| {
-            ["Infinite", "No Caching", "2.5 GB"].iter().all(|label| {
-                events
-                    .iter()
-                    .any(|event| matches!(event, UiEvent::TorrentCacheSize(text) if text == label))
-            })
         })
         .await;
 
@@ -3800,6 +4071,7 @@ mod tests {
         current: Arc<std::sync::Mutex<server_connector::SettingsPayload>>,
         applied: Arc<std::sync::Mutex<Vec<server_connector::SettingsPayload>>>,
         logs: server_connector::LogsSnapshot,
+        fail_apply: bool,
     }
 
     impl FakeConnector {
@@ -3814,7 +4086,13 @@ mod tests {
                     current_human_log: None,
                     current_json_log: None,
                 },
+                fail_apply: false,
             }
+        }
+
+        fn with_apply_failure(mut self) -> Self {
+            self.fail_apply = true;
+            self
         }
 
         fn with_logs(mut self, current_human_log: &str) -> Self {
@@ -3846,6 +4124,9 @@ mod tests {
             &self,
             settings: server_connector::SettingsPayload,
         ) -> anyhow::Result<()> {
+            if self.fail_apply {
+                anyhow::bail!("simulated apply failure");
+            }
             *self
                 .current
                 .lock()
@@ -4059,6 +4340,88 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn combined_proxy_mutators_write_both_fields_in_one_payload() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let (controller, applied) =
+            fake_connector_controller(&runtime, ui, FakeConnector::new(SEEDED_STREAMING_SETTINGS));
+
+        controller.change_bt_proxy_host_port(" new.example ", 9090);
+        let payloads = wait_for_applied(&applied, 1).await;
+        assert_eq!(payloads[0].bt_proxy_host, "new.example");
+        assert_eq!(payloads[0].bt_proxy_port, 9090);
+        assert_eq!(
+            payloads[0].bt_proxy_username, "alice",
+            "untouched fields preserved"
+        );
+
+        controller.change_bt_proxy_credentials(" bob ", "n3w pass");
+        let payloads = wait_for_applied(&applied, 2).await;
+        assert_eq!(payloads[1].bt_proxy_username, "bob");
+        assert_eq!(payloads[1].bt_proxy_password, "n3w pass");
+        assert_eq!(
+            payloads[1].bt_proxy_host, "new.example",
+            "previous save preserved"
+        );
+        assert_eq!(payloads[1].bt_proxy_port, 9090);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_connector_write_reports_error_and_resyncs_saved_values() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let (controller, applied) = fake_connector_controller(
+            &runtime,
+            ui,
+            FakeConnector::new(SEEDED_STREAMING_SETTINGS).with_apply_failure(),
+        );
+
+        controller.change_bt_encryption_mode("Require");
+
+        let snapshot = wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::CoreError(message) if message.contains("could not be saved"))
+            }) && events.iter().any(|event| {
+                matches!(event, UiEvent::StreamingServerConfigUpdated { bt_encryption_mode, .. } if bt_encryption_mode == "Allow")
+            })
+        })
+        .await;
+        let _ = snapshot;
+        assert!(
+            applied
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty(),
+            "failed write must not be recorded as applied"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cache_size_change_reports_not_ready_without_publishing_new_size() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        // The test runtime's streaming-server settings stay Loading, so
+        // dispatch is refused and no optimistic size may be published.
+        controller.apply_cache_settings(2.0);
+
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::CoreError(message) if message.contains("not ready"))
+            })
+        })
+        .await;
+        settle().await;
+        assert!(
+            !recorded(&events)
+                .iter()
+                .any(|event| matches!(event, UiEvent::TorrentCacheSize(_))),
+            "no unconfirmed cache size may be displayed"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connector_config_sync_projects_labels_and_derived_profile() {
         let (ui, events) = recording_ui();
         let fake = FakeConnector::new(
@@ -4093,7 +4456,10 @@ mod tests {
             }"#,
         );
         let connector: Arc<dyn ServerConnector> = Arc::new(fake);
-        spawn_streaming_server_config_sync(connector, ui);
+        spawn_streaming_server_config_sync_guarded(
+            &Arc::new(std::sync::RwLock::new(connector)),
+            ui,
+        );
 
         let snapshot = wait_for_events(&events, |events| {
             events
@@ -4233,6 +4599,29 @@ mod tests {
                 .iter()
                 .all(|req| req.path.r#type != "series")
         );
+
+        // Removing down to a single pick works, but the final pick
+        // cannot be toggled off (an empty list would mean defaults).
+        controller.toggle_board_spotlight_catalog(
+            "https://addon-a.example/manifest.json",
+            "anime",
+            "anime",
+        );
+        wait_for_settings(&runtime, |s| s.board_spotlight.catalogs.len() == 1).await;
+        controller.toggle_board_spotlight_catalog(
+            "https://addon-a.example/manifest.json",
+            "movie",
+            "top",
+        );
+        settle().await;
+        {
+            let model = runtime.model().expect("model");
+            assert_eq!(
+                model.ctx.profile.settings.board_spotlight.catalogs.len(),
+                1,
+                "the final selected catalog must survive a toggle-off attempt"
+            );
+        }
 
         // Reset clears custom picks back to empty.
         controller.reset_board_spotlight_catalogs();

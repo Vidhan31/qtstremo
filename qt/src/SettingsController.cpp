@@ -911,6 +911,43 @@ void SettingsController::changeBtProxyUsername(const QString& username) {
     }
 }
 
+void SettingsController::changeBtProxyHostPort(const QString& host, const QString& portText) {
+    const QString trimmedHost = host.trimmed();
+    const QString trimmedPort = portText.trimmed();
+    int port = 0;
+    if (!trimmedPort.isEmpty()) {
+        bool ok = false;
+        port = trimmedPort.toInt(&ok);
+        if (!ok) {
+            return;
+        }
+    }
+    const int clamped = std::clamp(port, 0, 65535);
+    const QByteArray hostUtf8 = trimmedHost.toUtf8();
+    if (!m_bridge.isNull() && m_bridge->withActiveSession([&hostUtf8, clamped](const auto& session) {
+            session.settings_change_bt_proxy_host_port(toRustStr(hostUtf8), static_cast<std::uint16_t>(clamped));
+        })) {
+        // Update both fields before emitting once, so bound text fields
+        // never re-render from a half-saved pair.
+        m_btProxyHost = trimmedHost;
+        m_btProxyPort = clamped;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::changeBtProxyCredentials(const QString& username, const QString& password) {
+    const QString trimmed = username.trimmed();
+    const QByteArray usernameUtf8 = trimmed.toUtf8();
+    const QByteArray passwordUtf8 = password.toUtf8();
+    if (!m_bridge.isNull() && m_bridge->withActiveSession([&usernameUtf8, &passwordUtf8](const auto& session) {
+            session.settings_change_bt_proxy_credentials(toRustStr(usernameUtf8), toRustStr(passwordUtf8));
+        })) {
+        m_btProxyUsername = trimmed;
+        m_btProxyPassword = password;
+        emit streamingChanged();
+    }
+}
+
 void SettingsController::changeBtProxyPassword(const QString& password) {
     if (dispatchString(m_bridge.data(), password,
                        [](const auto& session, rust::Str v) { session.settings_change_bt_proxy_password(v); }) &&

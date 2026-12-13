@@ -74,7 +74,7 @@ T.Popup {
                 Text {
                     Layout.fillWidth: true
                     text: qsTr(
-                              "Select up to %1 catalogs to feature in the Board spotlight. Leave empty to use defaults.").arg(
+                              "Select up to %1 catalogs to feature in the Board spotlight. At least one must stay selected; use Reset to default to restore the defaults.").arg(
                               SettingsController.boardSpotlightMaxCatalogs)
                     textFormat: Text.PlainText
                     color: Theme.textSecondary
@@ -145,6 +145,8 @@ T.Popup {
                     spacing: Theme.spaceXs
 
                     Image {
+                        id: previewLogoImage
+
                         visible: SettingsController.boardSpotlightPreviewLogoSource.length > 0 && status === Image.Ready
                         Layout.maximumWidth: 220
                         Layout.preferredHeight: 42
@@ -159,7 +161,10 @@ T.Popup {
                     }
 
                     Text {
-                        visible: SettingsController.boardSpotlightPreviewLogoSource.length === 0
+                        // Show the title whenever the logo has not
+                        // successfully loaded (absent, loading, or failed);
+                        // hide it only once the logo itself is displayed.
+                        visible: !previewLogoImage.visible
                         Layout.fillWidth: true
                         text: SettingsController.boardSpotlightPreviewName
                         textFormat: Text.PlainText
@@ -249,11 +254,15 @@ T.Popup {
 
                 readonly property bool atLimit: !catalogRow.selected && SettingsController.boardSpotlightSelectedCount
                                                 >= SettingsController.boardSpotlightMaxCatalogs
+                // The last selected catalog cannot be toggled off; Reset
+                // to default is the explicit way to restore defaults.
+                readonly property bool lastSelected: catalogRow.selected
+                                                     && SettingsController.boardSpotlightSelectedCount <= 1
                 readonly property string displayTitle: catalogRow.title.length > 0 ? catalogRow.title : catalogRow.name
 
                 width: ListView.view.width
                 implicitHeight: 68
-                enabled: !catalogRow.atLimit
+                enabled: !catalogRow.atLimit && !catalogRow.lastSelected
                 focusPolicy: Qt.StrongFocus
                 Accessible.role: Accessible.CheckBox
                 Accessible.name: catalogRow.displayTitle
@@ -275,7 +284,7 @@ T.Popup {
                     anchors.fill: parent
                     anchors.margins: Theme.spaceMd
                     spacing: Theme.spaceMd
-                    opacity: catalogRow.atLimit ? 0.5 : 1.0
+                    opacity: catalogRow.atLimit || catalogRow.lastSelected ? 0.5 : 1.0
 
                     // Preview thumbnail
                     Rectangle {
