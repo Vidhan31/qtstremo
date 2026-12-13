@@ -352,12 +352,16 @@ async fn create_session_internal(
 /// repeatedly). Mirrors the local-path branch of `resolve_path` used by
 /// `/create`; the path must exist as a file.
 ///
-/// Policy note: serving archives by direct path intentionally mirrors
-/// `/create`'s existing local-path support, so anything that can reach this
-/// server can ask it to open archive files on disk. Whether direct-path
-/// streaming should be restricted (e.g. to the local addon's scanned roots,
-/// or to session-created archives only) is an open decision — pin it with a
-/// policy test here when decided, rather than tightening ad hoc.
+/// Policy (decided): direct-path serving is intentional and unrestricted
+/// beyond requiring an existing file. It mirrors `/create`'s local-path
+/// support, which has the same reach, and the local addon depends on this
+/// exact shape (it never creates a session). The embedded desktop server
+/// binds loopback only; the standalone binary binds all interfaces with
+/// no authentication anywhere, i.e. it is LAN-trusted by design for
+/// casting — restricting only this endpoint would not change that
+/// posture. Pinned by `streams_archive_entry_by_direct_path` in
+/// `server/tests/archive_stream.rs`; revisit only together with the
+/// `/create` local-path policy, not ad hoc here.
 fn get_or_create_archive_session(state: &AppState, path: PathBuf) -> Result<String, StatusCode> {
     if !path.is_file() {
         return Err(StatusCode::NOT_FOUND);

@@ -1,5 +1,10 @@
 //! Integration test: the local addon streams archive entries via
 //! `/zip/stream?archive=<path>&file=<entry>` without a prior `/create` call.
+//!
+//! This also pins the decided direct-path policy (see
+//! `get_or_create_archive_session`): any existing file may be served by
+//! direct path — no scanned-root restriction, no canonicalization
+//! refusal of `..` segments — but a non-file path is a 404.
 
 fn crc32(data: &[u8]) -> u32 {
     let mut table = [0_u32; 256];
@@ -144,6 +149,59 @@ fn streams_archive_entry_by_direct_path() {
     ))
     .expect("request missing archive");
     assert_eq!(gone.status(), reqwest::StatusCode::NOT_FOUND);
+
+    // Policy pin: a direct path with `..` segments that resolves to a
+    // real file is served as-is (no canonical root restriction).
+    let traversal_path = archive_dir
+        .path()
+        .join("..")
+        .join(
+            archive_dir
+                .path()
+                .file_name()
+                .expect("temp dir has a file name"),
+        )
+        .join("library.zip");
+    let traversal = reqwest::blocking::get(format!(
+        "{base}/zip/stream?archive={}&file=hello.txt",
+        percent_encode_path(&traversal_path.to_string_lossy())
+    ))
+    .expect("request traversal-segment archive path");
+    assert_eq!(
+        traversal.status(),
+        reqwest::StatusCode::OK,
+        "direct path with .. segments to a real file must be served (decided policy)"
+    );
+    assert_eq!(traversal.text().expect("read body"), "hello archive");
+
+    // Policy pin: a directory (even named like an archive) is not a
+    // servable archive path — 404 from the is_file guard, not a 500
+    // from trying to parse a directory as zip.
+    let dir_archive = archive_dir.path().join("adir.zip");
+    std::fs::create_dir(&dir_archive).expect("create archive-named directory");
+    let dir_response = reqwest::blocking::get(format!(
+        "{base}/zip/stream?archive={}&file=hello.txt",
+        percent_encode_path(&dir_archive.to_string_lossy())
+    ))
+    .expect("request directory archive path");
+    assert_eq!(
+        dir_response.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "directory archive path must be a 404"
+    );
+
+    // The is_file guard (not downstream reader errors) produces these
+    // 404s: a nonexistent path with an unsupported extension would
+    // otherwise reach the reader factory and surface as a 500.
+    let gone_unsupported = reqwest::blocking::get(format!(
+        "{base}/zip/stream?archive=/nonexistent/definitely-missing.mkv&file=hello.txt"
+    ))
+    .expect("request missing unsupported archive");
+    assert_eq!(
+        gone_unsupported.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "nonexistent unsupported-extension path must be a 404 from the is_file guard"
+    );
 
     handle.shutdown().expect("shutdown embedded server");
     handle.join().expect("join embedded server");
