@@ -343,6 +343,86 @@ pub(crate) fn to_settings_sync(view: &SettingsSyncView) -> ffi::SettingsSyncData
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the streaming-server config event carries the full upstream bt settings set"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "each flag is an independent upstream bt toggle projected 1:1"
+)]
+pub(crate) fn to_streaming_server_config(
+    cache_size: &str,
+    cache_root: &str,
+    seeding: bool,
+    dht: bool,
+    pex: bool,
+    lsd: bool,
+    server_version: &str,
+    torrent_profile: &str,
+    proxy_streams_enabled: bool,
+    bt_encryption_mode: &str,
+    bt_anonymous_mode: bool,
+    bt_allow_multiple_connections_per_ip: bool,
+    bt_validate_https_trackers: bool,
+    bt_ssrf_mitigation: bool,
+    bt_proxy_type: &str,
+    bt_proxy_host: &str,
+    bt_proxy_port: u16,
+    bt_proxy_username: &str,
+    bt_proxy_password: &str,
+    bt_proxy_hostnames: bool,
+    bt_proxy_peer_connections: bool,
+    bt_proxy_tracker_connections: bool,
+    bt_proxy_send_host_in_connect: bool,
+) -> ffi::StreamingServerConfigData {
+    ffi::StreamingServerConfigData {
+        cache_size: cache_size.to_owned(),
+        cache_root: cache_root.to_owned(),
+        seeding,
+        dht,
+        pex,
+        lsd,
+        server_version: server_version.to_owned(),
+        torrent_profile: torrent_profile.to_owned(),
+        proxy_streams_enabled,
+        bt_encryption_mode: bt_encryption_mode.to_owned(),
+        bt_anonymous_mode,
+        bt_allow_multiple_connections_per_ip,
+        bt_validate_https_trackers,
+        bt_ssrf_mitigation,
+        bt_proxy_type: bt_proxy_type.to_owned(),
+        bt_proxy_host: bt_proxy_host.to_owned(),
+        bt_proxy_port,
+        bt_proxy_username: bt_proxy_username.to_owned(),
+        bt_proxy_password: bt_proxy_password.to_owned(),
+        bt_proxy_hostnames,
+        bt_proxy_peer_connections,
+        bt_proxy_tracker_connections,
+        bt_proxy_send_host_in_connect,
+    }
+}
+
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "each flag is an independent TIDB visibility toggle projected 1:1"
+)]
+pub(crate) fn to_tidb_settings(
+    has_api_key: bool,
+    show_intro: bool,
+    show_recap: bool,
+    show_credits: bool,
+    show_preview: bool,
+) -> ffi::TidbSettingsData {
+    ffi::TidbSettingsData {
+        has_api_key,
+        show_intro,
+        show_recap,
+        show_credits,
+        show_preview,
+    }
+}
+
 pub(crate) fn to_settings_bootstrap(
     view: &client_core::models::settings::SettingsBootstrapView,
 ) -> ffi::SettingsBootstrapData {
@@ -689,31 +769,31 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
             bt_proxy_tracker_connections,
             bt_proxy_send_host_in_connect,
         } => {
-            let data = ffi::StreamingServerConfigData {
-                cache_size: cache_size.clone(),
-                cache_root: cache_root.clone(),
-                seeding: *seeding,
-                dht: *dht,
-                pex: *pex,
-                lsd: *lsd,
-                server_version: server_version.clone(),
-                torrent_profile: torrent_profile.clone(),
-                proxy_streams_enabled: *proxy_streams_enabled,
-                bt_encryption_mode: bt_encryption_mode.clone(),
-                bt_anonymous_mode: *bt_anonymous_mode,
-                bt_allow_multiple_connections_per_ip: *bt_allow_multiple_connections_per_ip,
-                bt_validate_https_trackers: *bt_validate_https_trackers,
-                bt_ssrf_mitigation: *bt_ssrf_mitigation,
-                bt_proxy_type: bt_proxy_type.clone(),
-                bt_proxy_host: bt_proxy_host.clone(),
-                bt_proxy_port: *bt_proxy_port,
-                bt_proxy_username: bt_proxy_username.clone(),
-                bt_proxy_password: bt_proxy_password.clone(),
-                bt_proxy_hostnames: *bt_proxy_hostnames,
-                bt_proxy_peer_connections: *bt_proxy_peer_connections,
-                bt_proxy_tracker_connections: *bt_proxy_tracker_connections,
-                bt_proxy_send_host_in_connect: *bt_proxy_send_host_in_connect,
-            };
+            let data = to_streaming_server_config(
+                cache_size,
+                cache_root,
+                *seeding,
+                *dht,
+                *pex,
+                *lsd,
+                server_version,
+                torrent_profile,
+                *proxy_streams_enabled,
+                bt_encryption_mode,
+                *bt_anonymous_mode,
+                *bt_allow_multiple_connections_per_ip,
+                *bt_validate_https_trackers,
+                *bt_ssrf_mitigation,
+                bt_proxy_type,
+                bt_proxy_host,
+                *bt_proxy_port,
+                bt_proxy_username,
+                bt_proxy_password,
+                *bt_proxy_hostnames,
+                *bt_proxy_peer_connections,
+                *bt_proxy_tracker_connections,
+                *bt_proxy_send_host_in_connect,
+            );
             ffi::on_streaming_server_config_updated(receiver, &data);
         }
         UiEvent::TidbSettingsUpdated {
@@ -723,13 +803,13 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
             show_credits,
             show_preview,
         } => {
-            let data = ffi::TidbSettingsData {
-                has_api_key: *has_api_key,
-                show_intro: *show_intro,
-                show_recap: *show_recap,
-                show_credits: *show_credits,
-                show_preview: *show_preview,
-            };
+            let data = to_tidb_settings(
+                *has_api_key,
+                *show_intro,
+                *show_recap,
+                *show_credits,
+                *show_preview,
+            );
             ffi::on_tidb_settings_updated(receiver, &data);
         }
         UiEvent::TorrentCacheSize(cache_size) => {
@@ -908,7 +988,7 @@ mod tests {
         to_calendar_sync, to_content_settings_sync, to_details_sync, to_details_user_rating,
         to_discover_sync, to_library_sync, to_navigation_state, to_player_opening,
         to_search_results, to_search_suggestion, to_settings_bootstrap, to_settings_sync,
-        to_stream_link,
+        to_stream_link, to_streaming_server_config, to_tidb_settings,
     };
     use crate::bridge_impl::{QtUiSink, ping};
 
@@ -1078,6 +1158,25 @@ mod tests {
         assert_eq!(data.streaming_server_urls, vec!["https://server.example"]);
         assert_eq!(data.streaming_https_endpoint, "https://remote.example");
         assert_eq!(data.streaming_transcode_profile, "");
+        // Every remaining field, with the asymmetric values set above,
+        // so a swapped or dropped projection fails here.
+        assert_eq!(data.audio_language, "English");
+        assert!(data.discord_rpc_enabled);
+        assert!(!data.hide_spoilers);
+        assert!(data.gamepad_support);
+        assert!(!data.play_in_background);
+        assert!(data.esc_exit_fullscreen);
+        assert!(!data.board_spotlight_enabled);
+        assert_eq!(data.interface_scale, 125);
+        assert_eq!(data.user_id, "user-1");
+        assert_eq!(data.streaming_server_url, "https://server.example");
+        assert_eq!(data.streaming_server_status, "Online");
+        assert_eq!(
+            data.streaming_https_endpoint_options,
+            vec!["Disabled", "https://remote.example"]
+        );
+        assert_eq!(data.streaming_transcode_profile_options, vec!["Disabled"]);
+        assert_eq!(data.streaming_remote_url, "");
 
         let bootstrap =
             to_settings_bootstrap(&client_core::models::settings::SettingsBootstrapView {
@@ -1085,15 +1184,81 @@ mod tests {
                 spatial_audio_mode_label: String::new(),
                 spatial_audio_status: String::new(),
                 tidb_show_intro: true,
-                tidb_show_recap: true,
+                tidb_show_recap: false,
                 tidb_show_credits: true,
-                tidb_show_preview: true,
+                tidb_show_preview: false,
                 app_version: "0.1.0".to_owned(),
                 build_version: "abc123def456".to_owned(),
             });
         assert_eq!(bootstrap.interface_language_options.len(), 2);
+        assert!(bootstrap.tidb_show_intro);
+        assert!(!bootstrap.tidb_show_recap);
+        assert!(bootstrap.tidb_show_credits);
+        assert!(!bootstrap.tidb_show_preview);
         assert_eq!(bootstrap.app_version, "0.1.0");
         assert_eq!(bootstrap.build_version, "abc123def456");
+    }
+
+    #[test]
+    fn maps_streaming_server_config_and_tidb_projections() {
+        // Alternating booleans: any adjacent-field swap in the
+        // projection (dht<->pex, proxy hostnames<->peer, ...) flips
+        // at least one assertion.
+        let data = to_streaming_server_config(
+            "10.0 GB",
+            "/data/cache",
+            true,
+            false,
+            true,
+            false,
+            "9.9.9",
+            "Fast",
+            false,
+            "Require",
+            true,
+            false,
+            true,
+            false,
+            "SOCKS5 (Password)",
+            "proxy.example",
+            1080,
+            "alice",
+            "s3cret",
+            true,
+            false,
+            true,
+            false,
+        );
+        assert_eq!(data.cache_size, "10.0 GB");
+        assert_eq!(data.cache_root, "/data/cache");
+        assert!(data.seeding);
+        assert!(!data.dht);
+        assert!(data.pex);
+        assert!(!data.lsd);
+        assert_eq!(data.server_version, "9.9.9");
+        assert_eq!(data.torrent_profile, "Fast");
+        assert!(!data.proxy_streams_enabled);
+        assert_eq!(data.bt_encryption_mode, "Require");
+        assert!(data.bt_anonymous_mode);
+        assert!(!data.bt_allow_multiple_connections_per_ip);
+        assert!(data.bt_validate_https_trackers);
+        assert!(!data.bt_ssrf_mitigation);
+        assert_eq!(data.bt_proxy_type, "SOCKS5 (Password)");
+        assert_eq!(data.bt_proxy_host, "proxy.example");
+        assert_eq!(data.bt_proxy_port, 1080);
+        assert_eq!(data.bt_proxy_username, "alice");
+        assert_eq!(data.bt_proxy_password, "s3cret");
+        assert!(data.bt_proxy_hostnames);
+        assert!(!data.bt_proxy_peer_connections);
+        assert!(data.bt_proxy_tracker_connections);
+        assert!(!data.bt_proxy_send_host_in_connect);
+
+        let tidb = to_tidb_settings(true, false, true, false, true);
+        assert!(tidb.has_api_key);
+        assert!(!tidb.show_intro);
+        assert!(tidb.show_recap);
+        assert!(!tidb.show_credits);
+        assert!(tidb.show_preview);
     }
 
     #[test]

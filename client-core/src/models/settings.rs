@@ -609,7 +609,7 @@ pub struct SettingsController {
     runtime: Arc<Runtime<DesktopEnv, AppModel>>,
     ui: UiHandle,
     config: AppConfig,
-    connector: Arc<std::sync::RwLock<Arc<AppServerConnector>>>,
+    connector: Arc<std::sync::RwLock<Arc<dyn ServerConnector>>>,
     playback: Option<Arc<dyn PlaybackSettingsPort>>,
 }
 
@@ -639,9 +639,9 @@ impl SettingsController {
             || config.server_url.clone(),
             |model| model.ctx.profile.settings.streaming_server_url.to_string(),
         );
-        let connector = Arc::new(std::sync::RwLock::new(Arc::new(AppServerConnector::new(
-            server_url,
-        ))));
+        let connector: Arc<std::sync::RwLock<Arc<dyn ServerConnector>>> = Arc::new(
+            std::sync::RwLock::new(Arc::new(AppServerConnector::new(server_url))),
+        );
 
         let bootstrap = SettingsBootstrapView {
             interface_language_options: interface_language_options(),
@@ -671,7 +671,7 @@ impl SettingsController {
         (controller, bootstrap)
     }
 
-    fn current_connector(&self) -> Arc<AppServerConnector> {
+    fn current_connector(&self) -> Arc<dyn ServerConnector> {
         Arc::clone(
             &self
                 .connector
@@ -762,8 +762,11 @@ impl SettingsController {
     }
 
     pub fn change_interface_language(&self, lang: &str) {
-        let rt = Arc::clone(&self.runtime);
         let lang = interface_language_code(lang);
+        if lang.is_empty() {
+            return;
+        }
+        let rt = Arc::clone(&self.runtime);
         tokio::spawn(async move {
             let _ = crate::db::set_setting("interface_language", &lang).await;
             let _ =
@@ -791,7 +794,9 @@ impl SettingsController {
                     .await;
             if let Ok(model) = rt.model() {
                 let mut settings = model.ctx.profile.settings.clone();
-                settings.subtitles_language = Some(lang);
+                // An empty preference means "unset" upstream (same
+                // convention as audio_language), never Some("").
+                settings.subtitles_language = (!lang.is_empty()).then_some(lang);
                 drop(model);
                 rt.dispatch(RuntimeAction {
                     field: None,
@@ -1591,7 +1596,7 @@ fn emit_tidb_state(ui: &UiHandle, cfg: &AppConfig) {
     });
 }
 
-fn spawn_streaming_server_config_sync(conn: Arc<AppServerConnector>, ui: UiHandle) {
+fn spawn_streaming_server_config_sync(conn: Arc<dyn ServerConnector>, ui: UiHandle) {
     tokio::spawn(async move {
         if let Ok(snapshot) = conn.get_settings_snapshot().await {
             let settings = snapshot.settings;
@@ -1629,7 +1634,7 @@ fn spawn_streaming_server_config_sync(conn: Arc<AppServerConnector>, ui: UiHandl
 }
 
 fn update_connector_settings(
-    connector: &Arc<std::sync::RwLock<Arc<AppServerConnector>>>,
+    connector: &Arc<std::sync::RwLock<Arc<dyn ServerConnector>>>,
     log_msg: String,
     mutate: impl FnOnce(&mut server_connector::SettingsPayload) + Send + 'static,
 ) {
@@ -1988,5 +1993,1876 @@ mod tests {
         assert_eq!(encryption_mode_label(""), "Allow");
         assert_eq!(proxy_type_label("wireguard"), "wireguard");
         assert_eq!(proxy_type_label(""), "None");
+    }
+
+    #[test]
+    fn bt_wire_canonical_values_round_trip_through_ui_labels() {
+        // UI labels -> wire values the streaming server expects.
+        assert_eq!(encryption_mode_canonical("Allow"), "allow");
+        assert_eq!(encryption_mode_canonical("Require"), "require");
+        assert_eq!(encryption_mode_canonical("Disable"), "disable");
+        assert_eq!(encryption_mode_canonical(""), "allow");
+        assert_eq!(encryption_mode_canonical("bogus-mode"), "allow");
+
+        assert_eq!(proxy_type_canonical("None"), "none");
+        assert_eq!(proxy_type_canonical("SOCKS4"), "socks4");
+        assert_eq!(proxy_type_canonical("SOCKS5"), "socks5");
+        assert_eq!(proxy_type_canonical("SOCKS5 (Password)"), "socks5Password");
+        assert_eq!(proxy_type_canonical("HTTP"), "http");
+        assert_eq!(proxy_type_canonical("HTTP (Password)"), "httpPassword");
+        assert_eq!(proxy_type_canonical(""), "none");
+        assert_eq!(proxy_type_canonical("wireguard"), "none");
+
+        // Wire -> label -> wire is stable for every value a server
+        // can send back, so a settings round-trip cannot drift.
+        for wire in ["allow", "require", "disable"] {
+            assert_eq!(
+                encryption_mode_canonical(&encryption_mode_label(wire)),
+                wire
+            );
+        }
+        for wire in [
+            "none",
+            "socks4",
+            "socks5",
+            "socks5Password",
+            "http",
+            "httpPassword",
+        ] {
+            assert_eq!(proxy_type_canonical(&proxy_type_label(wire)), wire);
+        }
+    }
+
+    // ---- build_sync projection against the upstream profile model ----
+
+    fn empty_server_urls() -> ServerUrlsBucket {
+        let uid = stremio_core::types::profile::Profile::default().uid();
+        let mut bucket = ServerUrlsBucket::new::<DesktopEnv>(uid);
+        bucket.items.clear();
+        bucket
+    }
+
+    #[test]
+    fn build_sync_projects_upstream_profile_defaults() {
+        // Expected values are stremio-core's own `Settings::default()`
+        // (pinned rev), projected by hand - not derived from build_sync.
+        let view = build_sync(
+            &ProfileSettings::default(),
+            "user-1",
+            false,
+            &empty_server_urls(),
+            "Online",
+            None,
+            None,
+            None,
+            None,
+        );
+
+        assert_eq!(view.locale, "en-US");
+        assert_eq!(view.interface_language, "English");
+        assert_eq!(view.subtitles_language, "English");
+        assert_eq!(view.audio_language, "English");
+        assert!(view.hardware_acceleration);
+        assert!(view.binge_watching);
+        assert!(!view.discord_rpc_enabled);
+        assert!(!view.hide_spoilers);
+        assert!(!view.gamepad_support);
+        assert!(view.play_in_background);
+        assert!(view.subtitles_auto_select);
+        assert_eq!(view.subtitles_font, "Roboto");
+        assert_eq!(view.subtitles_size, "100");
+        assert!(!view.subtitles_bold);
+        assert_eq!(view.subtitles_offset, "5");
+        assert_eq!(view.seek_duration, "10");
+        assert_eq!(view.seek_short_duration, "3");
+        assert_eq!(view.next_video_popup_duration, "35");
+        assert_eq!(view.external_player, "");
+        assert!(!view.ass_subtitles_styling);
+        assert_eq!(
+            view.subtitles_text_color,
+            Some(RgbaColor {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255
+            })
+        );
+        assert_eq!(
+            view.subtitles_background_color,
+            Some(RgbaColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0
+            })
+        );
+        assert_eq!(
+            view.subtitles_outline_color,
+            Some(RgbaColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255
+            })
+        );
+        assert_eq!(view.user_id, "user-1");
+        assert!(!view.trakt_authenticated);
+        assert_eq!(view.streaming_server_url, "http://127.0.0.1:11470/");
+        assert_eq!(view.streaming_server_urls.len(), 0);
+        assert_eq!(view.streaming_server_status, "Online");
+        assert_eq!(view.streaming_https_endpoint, None);
+        assert_eq!(view.streaming_https_endpoint_options, vec!["Disabled"]);
+        assert_eq!(view.streaming_transcode_profile, None);
+        assert_eq!(view.streaming_transcode_profile_options, vec!["Disabled"]);
+        assert_eq!(view.streaming_remote_url, "");
+        assert_eq!(view.profile_lock_timeout_ms, 0);
+        assert!(!view.pause_on_minimize);
+        assert!(view.quit_on_close);
+        assert!(view.esc_exit_fullscreen);
+        assert!(!view.board_spotlight_enabled);
+        assert_eq!(view.interface_scale, 100);
+        assert_eq!(view.player_seek_step_seconds, 10.0);
+        assert_eq!(view.player_subtitle_size_percent, 100.0);
+        assert_eq!(view.player_subtitle_offset_percent, 5.0);
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one sentinel per projected field in a single settings value"
+    )]
+    fn build_sync_maps_every_nondefault_field_without_swapping() {
+        // Every field carries a distinctive sentinel so a swapped pair
+        // (seek vs seek-short, text vs background color, ...) fails here.
+        let settings = ProfileSettings {
+            interface_language: "deu".to_owned(),
+            interface_scale: 137,
+            hide_spoilers: true,
+            gamepad_support: true,
+            streaming_server_url: url::Url::parse("https://server.example:11470")
+                .expect("valid sentinel url"),
+            player_type: Some("mpv".to_owned()),
+            binge_watching: false,
+            play_in_background: false,
+            hardware_decoding: false,
+            next_video_notification_duration: 9_000,
+            audio_language: Some("jpn".to_owned()),
+            subtitles_language: Some("spa".to_owned()),
+            subtitles_auto_select: false,
+            subtitles_size: 133,
+            subtitles_font: "Monospace".to_owned(),
+            subtitles_bold: true,
+            subtitles_offset: 42,
+            subtitles_text_color: "#11223344".to_owned(),
+            subtitles_background_color: "#55667788".to_owned(),
+            subtitles_outline_color: "#99AABBCC".to_owned(),
+            ass_subtitles_styling: true,
+            esc_exit_fullscreen: false,
+            seek_time_duration: 20_000,
+            seek_short_time_duration: 7_000,
+            pause_on_minimize: true,
+            quit_on_close: false,
+            discord_rpc_enabled: true,
+            profile_lock_timeout: Some(45_000),
+            board_spotlight: stremio_core::types::profile::BoardSpotlight {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let streaming_settings = StreamingServerSettings {
+            app_path: "/opt/stremio-server".to_owned(),
+            cache_root: "/cache".to_owned(),
+            server_version: "9.9.9".to_owned(),
+            remote_https: Some("https://gw.example".to_owned()),
+            transcode_profile: Some("quicksync".to_owned()),
+            cache_size: Some(1_073_741_824.0),
+            proxy_streams_enabled: true,
+            bt_max_connections: 55,
+            bt_handshake_timeout: 20_000,
+            bt_request_timeout: 4_000,
+            bt_download_speed_soft_limit: 2_621_440.0,
+            bt_download_speed_hard_limit: 3_670_016.0,
+            bt_min_peers_for_stable: 5,
+        };
+        let network_info = stremio_core::types::streaming_server::NetworkInfo {
+            available_interfaces: vec![
+                "192.168.1.10".to_owned(),
+                "Disabled".to_owned(),
+                String::new(),
+                "192.168.1.10".to_owned(),
+                "10.0.0.2".to_owned(),
+            ],
+        };
+        let device_info = stremio_core::types::streaming_server::DeviceInfo {
+            available_hardware_accelerations: vec![
+                "nvidia-cuda".to_owned(),
+                "quicksync".to_owned(),
+                "Disabled".to_owned(),
+            ],
+        };
+
+        let view = build_sync(
+            &settings,
+            "user-9",
+            true,
+            &empty_server_urls(),
+            "Error",
+            Some(&streaming_settings),
+            Some(&network_info),
+            Some(&device_info),
+            Some("wss://remote.example"),
+        );
+
+        assert_eq!(view.locale, "de-DE");
+        assert_eq!(view.interface_language, "Deutsch");
+        assert_eq!(view.subtitles_language, "español");
+        assert_eq!(view.audio_language, "日本語 (にほんご)");
+        assert!(!view.hardware_acceleration);
+        assert!(!view.binge_watching);
+        assert!(view.discord_rpc_enabled);
+        assert!(view.hide_spoilers);
+        assert!(view.gamepad_support);
+        assert!(!view.play_in_background);
+        assert!(!view.subtitles_auto_select);
+        assert_eq!(view.subtitles_font, "Monospace");
+        assert_eq!(view.subtitles_size, "133");
+        assert!(view.subtitles_bold);
+        assert_eq!(view.subtitles_offset, "42");
+        assert_eq!(view.seek_duration, "20");
+        assert_eq!(view.seek_short_duration, "7");
+        assert_eq!(view.next_video_popup_duration, "9");
+        assert_eq!(view.external_player, "mpv");
+        assert!(view.ass_subtitles_styling);
+        assert_eq!(
+            view.subtitles_text_color,
+            Some(RgbaColor {
+                r: 0x11,
+                g: 0x22,
+                b: 0x33,
+                a: 0x44
+            })
+        );
+        assert_eq!(
+            view.subtitles_background_color,
+            Some(RgbaColor {
+                r: 0x55,
+                g: 0x66,
+                b: 0x77,
+                a: 0x88
+            })
+        );
+        assert_eq!(
+            view.subtitles_outline_color,
+            Some(RgbaColor {
+                r: 0x99,
+                g: 0xaa,
+                b: 0xbb,
+                a: 0xcc
+            })
+        );
+        assert_eq!(view.user_id, "user-9");
+        assert!(view.trakt_authenticated);
+        assert_eq!(view.streaming_server_url, "https://server.example:11470/");
+        assert_eq!(view.streaming_server_status, "Error");
+        // The current endpoint is not among the advertised interfaces;
+        // it must still be offered (appended once) or the UI could not
+        // show/select the active value. Duplicates, empties and an
+        // advertised "Disabled" collapse into the single leading entry.
+        assert_eq!(
+            view.streaming_https_endpoint,
+            Some("https://gw.example".to_owned())
+        );
+        assert_eq!(
+            view.streaming_https_endpoint_options,
+            vec!["Disabled", "192.168.1.10", "10.0.0.2", "https://gw.example"]
+        );
+        assert_eq!(
+            view.streaming_transcode_profile,
+            Some("quicksync".to_owned())
+        );
+        assert_eq!(
+            view.streaming_transcode_profile_options,
+            vec!["Disabled", "nvidia-cuda", "quicksync"]
+        );
+        assert_eq!(view.streaming_remote_url, "wss://remote.example");
+        assert_eq!(view.profile_lock_timeout_ms, 45_000);
+        assert!(view.pause_on_minimize);
+        assert!(!view.quit_on_close);
+        assert!(!view.esc_exit_fullscreen);
+        assert!(view.board_spotlight_enabled);
+        assert_eq!(view.interface_scale, 137);
+        assert_eq!(view.player_seek_step_seconds, 20.0);
+        assert_eq!(view.player_subtitle_size_percent, 133.0);
+        assert_eq!(view.player_subtitle_offset_percent, 42.0);
+    }
+
+    #[test]
+    fn build_sync_sorts_server_urls_by_mtime_desc_then_url() {
+        use chrono::TimeZone;
+
+        let mut bucket = empty_server_urls();
+        bucket.items.insert(
+            url::Url::parse("http://b.example").expect("valid url"),
+            chrono::Utc
+                .timestamp_opt(300, 0)
+                .single()
+                .expect("valid timestamp"),
+        );
+        bucket.items.insert(
+            url::Url::parse("http://a.example").expect("valid url"),
+            chrono::Utc
+                .timestamp_opt(300, 0)
+                .single()
+                .expect("valid timestamp"),
+        );
+        bucket.items.insert(
+            url::Url::parse("http://c.example").expect("valid url"),
+            chrono::Utc
+                .timestamp_opt(400, 0)
+                .single()
+                .expect("valid timestamp"),
+        );
+        bucket.items.insert(
+            url::Url::parse("http://d.example").expect("valid url"),
+            chrono::Utc
+                .timestamp_opt(100, 0)
+                .single()
+                .expect("valid timestamp"),
+        );
+
+        let view = build_sync(
+            &ProfileSettings::default(),
+            "",
+            false,
+            &bucket,
+            "Online",
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            view.streaming_server_urls,
+            vec![
+                "http://c.example/",
+                "http://a.example/",
+                "http://b.example/",
+                "http://d.example/"
+            ],
+            "newest first; equal mtimes fall back to URL order so the list is deterministic"
+        );
+    }
+
+    #[test]
+    fn build_sync_language_fallbacks_and_seek_truncation() {
+        let settings = ProfileSettings {
+            interface_language: "tlh".to_owned(),
+            subtitles_language: Some("xyz".to_owned()),
+            audio_language: None,
+            seek_time_duration: 10_999,
+            next_video_notification_duration: 999,
+            ..Default::default()
+        };
+
+        let streaming_settings = StreamingServerSettings {
+            app_path: "/opt/stremio-server".to_owned(),
+            cache_root: "/cache".to_owned(),
+            server_version: "9.9.9".to_owned(),
+            remote_https: None,
+            transcode_profile: None,
+            cache_size: None,
+            proxy_streams_enabled: false,
+            bt_max_connections: 55,
+            bt_handshake_timeout: 20_000,
+            bt_request_timeout: 4_000,
+            bt_download_speed_soft_limit: 2_621_440.0,
+            bt_download_speed_hard_limit: 3_670_016.0,
+            bt_min_peers_for_stable: 5,
+        };
+        let network_info = stremio_core::types::streaming_server::NetworkInfo {
+            available_interfaces: vec!["192.168.1.10".to_owned()],
+        };
+
+        let view = build_sync(
+            &settings,
+            "",
+            false,
+            &empty_server_urls(),
+            "Loading",
+            Some(&streaming_settings),
+            Some(&network_info),
+            None,
+            None,
+        );
+
+        // Unknown codes pass through untouched (never silently rewritten
+        // to English), while an absent preference displays as English.
+        assert_eq!(view.locale, "en-US");
+        assert_eq!(view.interface_language, "tlh");
+        assert_eq!(view.subtitles_language, "xyz");
+        assert_eq!(view.audio_language, "English");
+        // Millisecond durations are shown in whole seconds.
+        assert_eq!(view.seek_duration, "10");
+        assert!((view.player_seek_step_seconds - 10.999).abs() < 0.001);
+        assert_eq!(view.next_video_popup_duration, "0");
+        assert_eq!(
+            view.streaming_https_endpoint,
+            Some("Disabled".to_owned()),
+            "loaded streaming settings with no remote endpoint project as Disabled, not absent"
+        );
+        assert_eq!(
+            view.streaming_https_endpoint_options,
+            vec!["Disabled", "192.168.1.10"]
+        );
+    }
+
+    // ---- SettingsController mutators against a real core Runtime ----
+
+    struct RecordingSink(Arc<std::sync::Mutex<Vec<UiEvent>>>);
+
+    impl crate::ui::UiSink for RecordingSink {
+        fn send(&self, event: UiEvent) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(event);
+        }
+
+        fn quit(&self) {}
+    }
+
+    #[derive(Clone)]
+    struct RecordingPlayback(Arc<std::sync::Mutex<Vec<SpatialAudioMode>>>);
+
+    impl PlaybackSettingsPort for RecordingPlayback {
+        fn set_spatial_audio_mode(&self, mode: SpatialAudioMode) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(mode);
+        }
+    }
+
+    fn recording_ui() -> (UiHandle, Arc<std::sync::Mutex<Vec<UiEvent>>>) {
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        (UiHandle::new(RecordingSink(Arc::clone(&events))), events)
+    }
+
+    fn recorded(events: &Arc<std::sync::Mutex<Vec<UiEvent>>>) -> Vec<UiEvent> {
+        events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn controller_for(
+        runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+        ui: UiHandle,
+        playback: Option<Arc<dyn PlaybackSettingsPort>>,
+    ) -> SettingsController {
+        controller_with_connector(
+            runtime,
+            ui,
+            Arc::new(AppServerConnector::new("http://127.0.0.1:9")),
+            playback,
+        )
+    }
+
+    fn controller_with_connector(
+        runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+        ui: UiHandle,
+        connector: Arc<dyn ServerConnector>,
+        playback: Option<Arc<dyn PlaybackSettingsPort>>,
+    ) -> SettingsController {
+        // Struct literal, not ::new: construction spawns the startup
+        // syncs (DB + server), which these tests do not want.
+        SettingsController {
+            runtime: Arc::clone(runtime),
+            ui,
+            config: AppConfig::default(),
+            connector: Arc::new(std::sync::RwLock::new(connector)),
+            playback,
+        }
+    }
+
+    fn runtime_for_profile(
+        profile: stremio_core::types::profile::Profile,
+    ) -> Arc<Runtime<DesktopEnv, AppModel>> {
+        let uid = profile.uid();
+        let bucket = stremio_core::types::content_settings::ContentSettingsBucket::new(uid);
+        let model = crate::app_model::test_model(profile, bucket);
+        let (runtime, rx) = Runtime::<DesktopEnv, AppModel>::new(model, vec![], 1_000);
+        // Keep the receiver open (see event_loop tests): handlers emit
+        // events and the runtime panics on a disconnected channel.
+        std::mem::forget(rx);
+        Arc::new(runtime)
+    }
+
+    async fn wait_for_settings(
+        runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+        predicate: impl Fn(&ProfileSettings) -> bool,
+    ) -> ProfileSettings {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let snapshot = runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .clone();
+            if predicate(&snapshot) {
+                return snapshot;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for profile settings; last state: {snapshot:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn wait_for_streaming_settings(
+        runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+        predicate: impl Fn(&StreamingServerSettings) -> bool,
+    ) -> StreamingServerSettings {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let loadable = runtime
+                .model()
+                .expect("runtime model readable")
+                .streaming_server
+                .settings
+                .clone();
+            if let Loadable::Ready(settings) = &loadable
+                && predicate(settings)
+            {
+                return settings.clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for streaming settings; last state: {loadable:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn wait_for_events(
+        events: &Arc<std::sync::Mutex<Vec<UiEvent>>>,
+        predicate: impl Fn(&[UiEvent]) -> bool,
+    ) -> Vec<UiEvent> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let snapshot = recorded(events);
+            if predicate(&snapshot) {
+                return snapshot;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for UI events; recorded: {snapshot:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn settle() {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+
+    #[tokio::test]
+    async fn bool_mutators_write_the_upstream_fields_they_name() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.change_hardware_acceleration(false);
+        controller.change_binge_watching(false);
+        controller.change_discord_rpc_enabled(true);
+        controller.change_hide_spoilers(true);
+        controller.change_gamepad_support(true);
+        controller.change_play_in_background(false);
+        controller.change_subtitles_auto_select(false);
+        controller.change_subtitles_bold(true);
+        controller.change_ass_subtitles_styling(true);
+        controller.change_pause_on_minimize(true);
+        controller.change_quit_on_close(false);
+        controller.change_esc_exit_fullscreen(false);
+        controller.change_board_spotlight_enabled(true);
+        controller.change_interface_scale(150);
+
+        let settings = wait_for_settings(&runtime, |s| {
+            !s.hardware_decoding
+                && !s.binge_watching
+                && s.discord_rpc_enabled
+                && s.hide_spoilers
+                && s.gamepad_support
+                && !s.play_in_background
+                && !s.subtitles_auto_select
+                && s.subtitles_bold
+                && s.ass_subtitles_styling
+                && s.pause_on_minimize
+                && !s.quit_on_close
+                && !s.esc_exit_fullscreen
+                && s.board_spotlight.enabled
+                && s.interface_scale == 150
+        })
+        .await;
+        // Fields none of the calls above named must keep their
+        // upstream defaults (a misrouted write would show up here).
+        assert_eq!(settings.subtitles_font, "Roboto");
+        assert_eq!(settings.subtitles_size, 100);
+        assert_eq!(settings.seek_time_duration, 10_000);
+        assert!(!settings.surround_sound);
+
+        // Setters are assignments, not toggles: repeating the same
+        // value, then flipping back, must land exactly there.
+        controller.change_binge_watching(false);
+        controller.change_binge_watching(true);
+        wait_for_settings(&runtime, |s| s.binge_watching).await;
+    }
+
+    #[tokio::test]
+    async fn numeric_mutators_clamp_and_ignore_unparsable_input() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.change_subtitles_size("20");
+        wait_for_settings(&runtime, |s| s.subtitles_size == 50).await;
+        controller.change_subtitles_size("255");
+        wait_for_settings(&runtime, |s| s.subtitles_size == 200).await;
+        controller.change_subtitles_size("150");
+        wait_for_settings(&runtime, |s| s.subtitles_size == 150).await;
+        controller.change_subtitles_size("abc");
+        controller.change_subtitles_size("12.5");
+        settle().await;
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .subtitles_size,
+            150,
+            "unparsable sizes must not clobber the stored value"
+        );
+
+        controller.change_subtitles_offset("250");
+        wait_for_settings(&runtime, |s| s.subtitles_offset == 100).await;
+        controller.change_subtitles_offset("0");
+        wait_for_settings(&runtime, |s| s.subtitles_offset == 0).await;
+
+        controller.change_seek_duration("0");
+        wait_for_settings(&runtime, |s| s.seek_time_duration == 1_000).await;
+        controller.change_seek_duration("121");
+        wait_for_settings(&runtime, |s| s.seek_time_duration == 120_000).await;
+        controller.change_seek_duration("12");
+        controller.change_seek_short_duration("9");
+        let settings = wait_for_settings(&runtime, |s| {
+            s.seek_time_duration == 12_000 && s.seek_short_time_duration == 9_000
+        })
+        .await;
+        assert_eq!(
+            settings.seek_time_duration, 12_000,
+            "long seek must not be overwritten by the short-seek mutator"
+        );
+
+        controller.change_next_video_popup_duration("301");
+        wait_for_settings(&runtime, |s| s.next_video_notification_duration == 300_000).await;
+        controller.change_next_video_popup_duration("0");
+        wait_for_settings(&runtime, |s| s.next_video_notification_duration == 0).await;
+        controller.change_next_video_popup_duration("bogus");
+        settle().await;
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .next_video_notification_duration,
+            0,
+            "unparsable popup duration must not clobber the stored value"
+        );
+
+        controller.change_subtitles_font("  Courier New ");
+        wait_for_settings(&runtime, |s| s.subtitles_font == "Courier New").await;
+        controller.change_subtitles_font("   ");
+        controller.change_subtitles_font("");
+        settle().await;
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .subtitles_font,
+            "Courier New",
+            "blank font input must not erase the stored font"
+        );
+    }
+
+    #[tokio::test]
+    async fn language_and_player_mutators_store_upstream_codes() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.change_interface_language("Deutsch");
+        wait_for_settings(&runtime, |s| s.interface_language == "de-DE").await;
+        controller.change_interface_language("ger");
+        wait_for_settings(&runtime, |s| s.interface_language == "de-DE").await;
+        controller.change_interface_language("en-US");
+        wait_for_settings(&runtime, |s| s.interface_language == "en-US").await;
+
+        controller.change_subtitles_language("English");
+        wait_for_settings(&runtime, |s| s.subtitles_language.as_deref() == Some("eng")).await;
+        controller.change_subtitles_language("Français");
+        wait_for_settings(&runtime, |s| s.subtitles_language.as_deref() == Some("fra")).await;
+        // Empty clears the preference upstream instead of storing
+        // Some("") (the audio-language mutator already did this).
+        controller.change_subtitles_language("");
+        wait_for_settings(&runtime, |s| s.subtitles_language.is_none()).await;
+        controller.change_subtitles_language("English");
+        wait_for_settings(&runtime, |s| s.subtitles_language.as_deref() == Some("eng")).await;
+        controller.change_interface_language("");
+        settle().await;
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .interface_language,
+            "en-US",
+            "an empty interface language must not overwrite the stored locale"
+        );
+
+        controller.change_audio_language("de");
+        wait_for_settings(&runtime, |s| s.audio_language.as_deref() == Some("deu")).await;
+        controller.change_audio_language("");
+        wait_for_settings(&runtime, |s| s.audio_language.is_none()).await;
+        controller.change_audio_language("  jpn  ");
+        wait_for_settings(&runtime, |s| s.audio_language.as_deref() == Some("jpn")).await;
+
+        controller.change_external_player("mpv");
+        wait_for_settings(&runtime, |s| s.player_type.as_deref() == Some("mpv")).await;
+        controller.change_external_player("Built-in Player");
+        wait_for_settings(&runtime, |s| s.player_type.is_none()).await;
+        controller.change_external_player("VLC");
+        wait_for_settings(&runtime, |s| s.player_type.as_deref() == Some("VLC")).await;
+        controller.change_external_player("");
+        wait_for_settings(&runtime, |s| s.player_type.is_none()).await;
+    }
+
+    #[tokio::test]
+    async fn subtitle_color_mutators_round_trip_through_hex_into_sync() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.change_subtitles_text_color(RgbaColor {
+            r: 0x11,
+            g: 0x22,
+            b: 0x33,
+            a: 0x44,
+        });
+        controller.change_subtitles_background_color(RgbaColor {
+            r: 0x55,
+            g: 0x66,
+            b: 0x77,
+            a: 0x88,
+        });
+        controller.change_subtitles_outline_color(RgbaColor {
+            r: 0x99,
+            g: 0xaa,
+            b: 0xbb,
+            a: 0xcc,
+        });
+
+        let settings = wait_for_settings(&runtime, |s| {
+            s.subtitles_text_color == "#11223344"
+                && s.subtitles_background_color == "#55667788"
+                && s.subtitles_outline_color == "#99AABBCC"
+        })
+        .await;
+        let view = build_sync(
+            &settings,
+            "",
+            false,
+            &empty_server_urls(),
+            "Online",
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            view.subtitles_text_color,
+            Some(RgbaColor {
+                r: 0x11,
+                g: 0x22,
+                b: 0x33,
+                a: 0x44
+            })
+        );
+        assert_eq!(
+            view.subtitles_background_color,
+            Some(RgbaColor {
+                r: 0x55,
+                g: 0x66,
+                b: 0x77,
+                a: 0x88
+            })
+        );
+        assert_eq!(
+            view.subtitles_outline_color,
+            Some(RgbaColor {
+                r: 0x99,
+                g: 0xaa,
+                b: 0xbb,
+                a: 0xcc
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn spatial_audio_mutator_drives_flag_and_playback_port() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let applied = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let controller = controller_for(
+            &runtime,
+            ui,
+            Some(Arc::new(RecordingPlayback(Arc::clone(&applied)))),
+        );
+
+        controller.change_spatial_audio_mode("dolby-atmos");
+        settle().await;
+        assert!(
+            applied
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty(),
+            "an unknown mode must not reach the playback engine"
+        );
+        assert!(
+            recorded(&events).is_empty(),
+            "an unknown mode must not announce a status change"
+        );
+
+        controller.change_spatial_audio_mode("7.1 Virtual Surround");
+        wait_for_settings(&runtime, |s| s.surround_sound).await;
+        controller.change_spatial_audio_mode("Binaural HRTF");
+        wait_for_settings(&runtime, |s| !s.surround_sound).await;
+
+        assert_eq!(
+            *applied
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![
+                SpatialAudioMode::SurroundMatrix,
+                SpatialAudioMode::BinauralHrtf
+            ],
+            "only the surround-matrix mode sets the upstream surround flag"
+        );
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::SpatialAudioStatus(status) if status == "Applying spatial audio mode\u{2026}")
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn streaming_server_url_mutators_validate_and_sync_bucket() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+        let default_url = "http://127.0.0.1:11470/";
+
+        controller.select_streaming_server_url("not a url");
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::CoreError(message) if message == "Invalid streaming server URL")
+            })
+        })
+        .await;
+        controller.select_streaming_server_url("ftp://127.0.0.1:11471");
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::CoreError(message) if message == "Invalid streaming server URL: must use http or https")
+            })
+        })
+        .await;
+        settle().await;
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .streaming_server_url
+                .to_string(),
+            default_url,
+            "rejected URLs must not replace the selected server"
+        );
+
+        controller.select_streaming_server_url("http://127.0.0.1:11471");
+        wait_for_settings(&runtime, |s| {
+            s.streaming_server_url.to_string() == "http://127.0.0.1:11471/"
+        })
+        .await;
+
+        controller.add_streaming_server_url("http://127.0.0.1:11472");
+        controller.add_streaming_server_url("garbage");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let items = runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .streaming_server_urls
+                .items
+                .clone();
+            if items
+                .keys()
+                .any(|url| url.to_string() == "http://127.0.0.1:11472/")
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "added server URL never entered the upstream bucket: {items:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        // Upstream bucket semantics: the default loopback URL can never
+        // be deleted, even when explicitly requested.
+        controller.delete_streaming_server_url(default_url);
+        settle().await;
+        assert!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .streaming_server_urls
+                .items
+                .keys()
+                .any(|url| url.to_string() == default_url),
+            "deleting the default server URL must keep it in the bucket"
+        );
+
+        controller.delete_streaming_server_url("http://127.0.0.1:11472");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let items = runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .streaming_server_urls
+                .items
+                .clone();
+            if !items
+                .keys()
+                .any(|url| url.to_string() == "http://127.0.0.1:11472/")
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "deleted server URL stayed in the bucket: {items:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        // Deleting the currently selected URL resets the selection to
+        // the upstream default instead of leaving a dangling endpoint.
+        controller.delete_streaming_server_url("http://127.0.0.1:11471");
+        wait_for_settings(&runtime, |s| {
+            s.streaming_server_url.to_string() == default_url
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn export_data_without_auth_reports_not_authenticated() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.export_data();
+
+        let snapshot = wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::DataExportSynced(view) if !view.loading && view.state == Some(1))
+            })
+        })
+        .await;
+        assert!(
+            snapshot.iter().any(|event| matches!(
+                event,
+                UiEvent::DataExportSynced(view)
+                    if !view.loading && view.state == Some(1) && view.detail.as_deref() == Some("")
+            )),
+            "guests get the not-authenticated state, never a loading export: {snapshot:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn tidb_masked_key_is_ignored_and_show_toggles_emit_their_field() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.change_tidb_api_key("\u{2022}".repeat(12).as_str());
+        settle().await;
+        assert!(
+            recorded(&events).is_empty(),
+            "the masked-placeholder key must be a no-op, not stored as a real key"
+        );
+
+        controller.change_tidb_show_intro(false);
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(
+                    event,
+                    UiEvent::TidbSettingsUpdated {
+                        show_intro: false,
+                        show_recap: true,
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+        controller.change_tidb_show_recap(false);
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(
+                    event,
+                    UiEvent::TidbSettingsUpdated {
+                        show_recap: false,
+                        show_intro: true,
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn refresh_logs_reports_engine_failure_instead_of_inventing_logs() {
+        // No DB and no streaming server in this harness: the emitted
+        // text must say retrieval failed, with no fabricated sections.
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.refresh_logs();
+
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::StreamingLogsText(text) if text.contains("Failed to retrieve engine logs."))
+            })
+        })
+        .await;
+        settle().await;
+        for event in recorded(&events) {
+            if let UiEvent::StreamingLogsText(text) = &event {
+                assert!(
+                    !text.contains("No engine logs available."),
+                    "a failed fetch must not be dressed up as an empty-log success: {text}"
+                );
+            }
+        }
+    }
+
+    // ---- streaming-server settings against a local HTTP test server ----
+
+    #[derive(Clone)]
+    struct CapturedRequest {
+        method: String,
+        path: String,
+        body: String,
+    }
+
+    /// Minimal HTTP/1.1 test server speaking just enough of the
+    /// upstream streaming-server contract: `GET /settings` answers in
+    /// the `SettingsResponse` envelope stremio-core parses, `POST
+    /// /settings` answers `{"success":true}` and records the body.
+    /// `cacheRoot` is stateful so the cache-root flow (POST then GET)
+    /// observes the new root exactly like against a real server.
+    struct TestStreamingServer {
+        base_url: String,
+        requests: Arc<std::sync::Mutex<Vec<CapturedRequest>>>,
+    }
+
+    impl TestStreamingServer {
+        fn post_settings_bodies(&self) -> Vec<serde_json::Value> {
+            recorded_requests(&self.requests)
+                .iter()
+                .filter(|request| request.method == "POST" && request.path == "/settings")
+                .filter_map(|request| serde_json::from_str(&request.body).ok())
+                .collect()
+        }
+    }
+
+    fn recorded_requests(
+        requests: &Arc<std::sync::Mutex<Vec<CapturedRequest>>>,
+    ) -> Vec<CapturedRequest> {
+        requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one self-contained HTTP/1.1 test server in a single helper"
+    )]
+    fn start_test_streaming_server() -> TestStreamingServer {
+        use std::io::{Read, Write};
+
+        // IPv6 loopback on purpose: the in-process transport intercepts
+        // every fetch whose host is 127.0.0.1/localhost and routes it to
+        // the embedded server router, which would shadow this server.
+        let listener = std::net::TcpListener::bind("[::1]:0").expect("bind test server");
+        let port = listener.local_addr().expect("test server addr").port();
+        let base_url = format!("http://[::1]:{port}");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let cache_root = Arc::new(std::sync::Mutex::new("/seeded-cache".to_owned()));
+
+        let accept_requests = Arc::clone(&requests);
+        let accept_cache_root = Arc::clone(&cache_root);
+        let accept_base_url = base_url.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let requests = Arc::clone(&accept_requests);
+                let cache_root = Arc::clone(&accept_cache_root);
+                let base_url = accept_base_url.clone();
+                std::thread::spawn(move || {
+                    stream
+                        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                        .expect("set read timeout");
+                    let mut buffer: Vec<u8> = Vec::new();
+                    let mut chunk = [0_u8; 4096];
+                    let header_end = loop {
+                        if let Some(end) =
+                            buffer.windows(4).position(|window| window == b"\r\n\r\n")
+                        {
+                            break end;
+                        }
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => return,
+                            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+                        }
+                    };
+                    let headers = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+                    let mut lines = headers.lines();
+                    let request_line = lines.next().unwrap_or_default().to_owned();
+                    let content_length = lines
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    let body_start = header_end + 4;
+                    while buffer.len() < body_start + content_length {
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => break,
+                            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+                        }
+                    }
+                    let body = String::from_utf8_lossy(&buffer[body_start..]).into_owned();
+                    let mut parts = request_line.split_whitespace();
+                    let method = parts.next().unwrap_or_default().to_owned();
+                    let path = parts.next().unwrap_or_default().to_owned();
+                    requests
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(CapturedRequest {
+                            method: method.clone(),
+                            path: path.clone(),
+                            body: body.clone(),
+                        });
+
+                    let (status, payload) = match (method.as_str(), path.as_str()) {
+                        ("GET", "/settings") => (
+                            200,
+                            serde_json::json!({
+                                "baseUrl": format!("{base_url}/"),
+                                "options": [],
+                                "values": {
+                                    "appPath": "/opt/stremio-server",
+                                    "serverVersion": "9.9.9-test",
+                                    "cacheRoot": *cache_root.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+                                    "cacheSize": 10_737_418_240.0,
+                                    "proxyStreamsEnabled": true,
+                                    "btMaxConnections": 55,
+                                    "btHandshakeTimeout": 20000,
+                                    "btRequestTimeout": 4000,
+                                    "btDownloadSpeedSoftLimit": 2_621_440.0,
+                                    "btDownloadSpeedHardLimit": 3_670_016.0,
+                                    "btMinPeersForStable": 5,
+                                    "remoteHttps": null,
+                                    "transcodeProfile": null
+                                }
+                            })
+                            .to_string(),
+                        ),
+                        ("POST", "/settings") => {
+                            if let Ok(value) =
+                                serde_json::from_str::<serde_json::Value>(&body)
+                                && let Some(root) =
+                                    value.get("cacheRoot").and_then(|root| root.as_str())
+                            {
+                                *cache_root
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                    root.to_owned();
+                            }
+                            (200, "{\"success\":true}".to_owned())
+                        }
+                        _ => (404, "{\"error\":\"not found\"}".to_owned()),
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                });
+            }
+        });
+
+        TestStreamingServer { base_url, requests }
+    }
+
+    async fn wait_for_post_body(
+        server: &TestStreamingServer,
+        predicate: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(body) = server
+                .post_settings_bodies()
+                .iter()
+                .find(|body| predicate(body))
+            {
+                return body.clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for a matching POST /settings body; captured: {:?}",
+                server.post_settings_bodies()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one server-backed sequence covers preset, endpoint, cache and cache-root updates"
+    )]
+    async fn streaming_mutators_post_upstream_wire_shape_and_preserve_other_fields() {
+        let server = start_test_streaming_server();
+
+        let mut profile = stremio_core::types::profile::Profile::default();
+        profile.settings.streaming_server_url =
+            url::Url::parse(&server.base_url).expect("valid test server url");
+        let uid = profile.uid();
+        let bucket = stremio_core::types::content_settings::ContentSettingsBucket::new(uid);
+        let (model, effects) = crate::app_model::test_model_with_effects(profile, bucket);
+        let (runtime, rx) = Runtime::<DesktopEnv, AppModel>::new(model, effects, 1_000);
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        let seeded = wait_for_streaming_settings(&runtime, |settings| {
+            settings.cache_root == "/seeded-cache" && settings.bt_max_connections == 55
+        })
+        .await;
+        assert_eq!(seeded.cache_size, Some(10_737_418_240.0));
+        assert!(seeded.proxy_streams_enabled);
+
+        // Torrent preset: all six upstream preset fields change to the
+        // Fast literals, everything else is preserved on the wire.
+        controller.change_torrent_profile("Fast");
+        let fast =
+            wait_for_streaming_settings(&runtime, |settings| settings.bt_max_connections == 200)
+                .await;
+        assert_eq!(fast.bt_download_speed_hard_limit, 39_321_600.0);
+        assert_eq!(fast.bt_download_speed_soft_limit, 4_194_304.0);
+        assert_eq!(fast.bt_handshake_timeout, 20_000);
+        assert_eq!(fast.bt_min_peers_for_stable, 10);
+        assert_eq!(fast.bt_request_timeout, 4_000);
+        assert_eq!(fast.cache_root, "/seeded-cache");
+        assert_eq!(fast.cache_size, Some(10_737_418_240.0));
+        assert!(fast.proxy_streams_enabled);
+
+        let fast_body = wait_for_post_body(&server, |body| {
+            body.get("btMaxConnections") == Some(&serde_json::json!(200))
+        })
+        .await;
+        assert_eq!(fast_body["btDownloadSpeedHardLimit"], 39_321_600.0);
+        assert_eq!(fast_body["btDownloadSpeedSoftLimit"], 4_194_304.0);
+        assert_eq!(fast_body["btHandshakeTimeout"], 20_000);
+        assert_eq!(fast_body["btRequestTimeout"], 4_000);
+        assert_eq!(fast_body["btMinPeersForStable"], 10);
+        assert_eq!(fast_body["cacheSize"], 10_737_418_240.0);
+        assert_eq!(fast_body["proxyStreamsEnabled"], true);
+        assert!(
+            fast_body.get("cacheRoot").is_none(),
+            "an unchanged cache root must not be re-sent: {fast_body}"
+        );
+        // Upstream serializes an absent remote endpoint as "" (its
+        // empty-string-as-null convention), not JSON null.
+        assert_eq!(fast_body["remoteHttps"], "");
+        assert_eq!(fast_body["transcodeProfile"], serde_json::Value::Null);
+
+        // Unknown presets are ignored entirely: no dispatch, no POST.
+        let posts_before = server.post_settings_bodies().len();
+        controller.change_torrent_profile("Ludicrous Speed");
+        settle().await;
+        assert_eq!(
+            server.post_settings_bodies().len(),
+            posts_before,
+            "an unknown torrent profile must not reach the server"
+        );
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .streaming_server
+                .settings
+                .ready()
+                .expect("settings ready")
+                .bt_max_connections,
+            200
+        );
+
+        controller.change_streaming_https_endpoint("https://gw.example:443");
+        wait_for_streaming_settings(&runtime, |settings| {
+            settings.remote_https.as_deref() == Some("https://gw.example:443")
+        })
+        .await;
+        let https_body = wait_for_post_body(&server, |body| {
+            body.get("remoteHttps") == Some(&serde_json::json!("https://gw.example:443"))
+        })
+        .await;
+        assert_eq!(https_body["btMaxConnections"], 200);
+
+        controller.change_streaming_https_endpoint("Disabled");
+        wait_for_streaming_settings(&runtime, |settings| settings.remote_https.is_none()).await;
+
+        controller.change_streaming_transcode_profile("quicksync");
+        wait_for_streaming_settings(&runtime, |settings| {
+            settings.transcode_profile.as_deref() == Some("quicksync")
+        })
+        .await;
+        controller.change_streaming_transcode_profile("");
+        wait_for_streaming_settings(&runtime, |settings| settings.transcode_profile.is_none())
+            .await;
+
+        controller.change_proxy_streams_enabled(false);
+        let after_proxy =
+            wait_for_streaming_settings(&runtime, |settings| !settings.proxy_streams_enabled).await;
+        assert_eq!(after_proxy.bt_max_connections, 200);
+        assert_eq!(after_proxy.cache_size, Some(10_737_418_240.0));
+
+        // Cache-size mapping at the boundaries, with the UI label the
+        // settings page displays from the same call.
+        controller.apply_cache_settings(-1.0);
+        wait_for_streaming_settings(&runtime, |settings| settings.cache_size.is_none()).await;
+        controller.apply_cache_settings(0.0);
+        wait_for_streaming_settings(&runtime, |settings| settings.cache_size == Some(0.0)).await;
+        controller.apply_cache_settings(2.5);
+        wait_for_streaming_settings(&runtime, |settings| {
+            settings.cache_size == Some(2_684_354_560.0)
+        })
+        .await;
+        controller.apply_cache_settings(50.0);
+        wait_for_streaming_settings(&runtime, |settings| settings.cache_size.is_none()).await;
+        controller.apply_cache_settings(49.5);
+        wait_for_streaming_settings(&runtime, |settings| {
+            settings.cache_size == Some(53_150_220_288.0)
+        })
+        .await;
+        wait_for_events(&events, |events| {
+            ["Infinite", "No Caching", "2.5 GB"].iter().all(|label| {
+                events
+                    .iter()
+                    .any(|event| matches!(event, UiEvent::TorrentCacheSize(text) if text == label))
+            })
+        })
+        .await;
+
+        // A blank cache root is rejected before dispatch; a real one
+        // goes through upstream's dedicated cache-root flow (POST of
+        // exactly {"cacheRoot": ...}, then the new root is read back).
+        controller.change_cache_root("   ");
+        settle().await;
+        assert!(
+            server
+                .post_settings_bodies()
+                .iter()
+                .all(|body| body.get("cacheRoot").is_none_or(|root| root != "   ")),
+            "a blank cache root must never reach the server"
+        );
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .streaming_server
+                .settings
+                .ready()
+                .expect("settings ready")
+                .cache_root,
+            "/seeded-cache"
+        );
+        assert!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .streaming_server
+                .cache_root_update
+                .is_none(),
+            "a blank cache root must not start an update"
+        );
+
+        controller.change_cache_root("/tmp/new-cache");
+        let root_body = wait_for_post_body(&server, |body| {
+            body.get("cacheRoot") == Some(&serde_json::json!("/tmp/new-cache"))
+        })
+        .await;
+        assert_eq!(
+            root_body,
+            serde_json::json!({ "cacheRoot": "/tmp/new-cache" }),
+            "the cache-root flow posts only the new root"
+        );
+        let updated = wait_for_streaming_settings(&runtime, |settings| {
+            settings.cache_root == "/tmp/new-cache"
+        })
+        .await;
+        assert_eq!(updated.bt_max_connections, 200);
+        assert_eq!(updated.cache_size, Some(53_150_220_288.0));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let update = runtime
+                .model()
+                .expect("runtime model readable")
+                .streaming_server
+                .cache_root_update
+                .clone();
+            if matches!(&update, Some(Loadable::Ready(root)) if root == "/tmp/new-cache") {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cache root update never completed; state: {update:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    // ---- connector-backed mutators against a fake ServerConnector ----
+
+    /// Records every applied payload so tests can assert exactly what
+    /// a mutator would POST to the streaming server, and serves the
+    /// last applied payload back on the next read (like a real
+    /// server), which is what makes chained mutators compose.
+    struct FakeConnector {
+        current: Arc<std::sync::Mutex<server_connector::SettingsPayload>>,
+        applied: Arc<std::sync::Mutex<Vec<server_connector::SettingsPayload>>>,
+        logs: server_connector::LogsSnapshot,
+    }
+
+    impl FakeConnector {
+        fn new(wire_json: &str) -> Self {
+            Self {
+                current: Arc::new(std::sync::Mutex::new(
+                    serde_json::from_str(wire_json).expect("seed payload parses"),
+                )),
+                applied: Arc::new(std::sync::Mutex::new(Vec::new())),
+                logs: server_connector::LogsSnapshot {
+                    log_dir: String::new(),
+                    current_human_log: None,
+                    current_json_log: None,
+                },
+            }
+        }
+
+        fn with_logs(mut self, current_human_log: &str) -> Self {
+            self.logs.current_human_log = Some(current_human_log.to_owned());
+            self
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ServerConnector for FakeConnector {
+        async fn get_settings_snapshot(
+            &self,
+        ) -> anyhow::Result<server_connector::SettingsSnapshot> {
+            Ok(server_connector::SettingsSnapshot {
+                settings: self.get_settings().await?,
+                server_version: "9.9.9-test".to_owned(),
+            })
+        }
+
+        async fn get_settings(&self) -> anyhow::Result<server_connector::SettingsPayload> {
+            Ok(self
+                .current
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone())
+        }
+
+        async fn apply_settings(
+            &self,
+            settings: server_connector::SettingsPayload,
+        ) -> anyhow::Result<()> {
+            *self
+                .current
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = settings.clone();
+            self.applied
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(settings);
+            Ok(())
+        }
+
+        async fn get_logs(&self) -> anyhow::Result<server_connector::LogsSnapshot> {
+            Ok(self.logs.clone())
+        }
+
+        async fn get_current_log(&self) -> anyhow::Result<server_connector::CurrentLogTail> {
+            Ok(server_connector::CurrentLogTail {
+                path: None,
+                content: String::new(),
+            })
+        }
+
+        async fn get_changelog(
+            &self,
+            _force: bool,
+        ) -> anyhow::Result<server_connector::ChangelogPayload> {
+            anyhow::bail!("changelog not served by the fake connector")
+        }
+
+        async fn export_diagnostics(&self) -> anyhow::Result<Vec<u8>> {
+            anyhow::bail!("diagnostics not served by the fake connector")
+        }
+    }
+
+    fn fake_connector_controller(
+        runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+        ui: UiHandle,
+        fake: FakeConnector,
+    ) -> (
+        SettingsController,
+        Arc<std::sync::Mutex<Vec<server_connector::SettingsPayload>>>,
+    ) {
+        let applied = Arc::clone(&fake.applied);
+        let connector: Arc<dyn ServerConnector> = Arc::new(fake);
+        (
+            controller_with_connector(runtime, ui, connector, None),
+            applied,
+        )
+    }
+
+    async fn wait_for_applied(
+        applied: &Arc<std::sync::Mutex<Vec<server_connector::SettingsPayload>>>,
+        count: usize,
+    ) -> Vec<server_connector::SettingsPayload> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let snapshot = applied
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if snapshot.len() >= count {
+                return snapshot;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {count} applied payloads; got {}",
+                snapshot.len()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    const SEEDED_STREAMING_SETTINGS: &str = r#"{
+        "cacheRoot": "/data/cache",
+        "cacheSize": 5368709120.0,
+        "proxyStreamsEnabled": true,
+        "btMaxConnections": 123,
+        "btHandshakeTimeout": 20000,
+        "btRequestTimeout": 4000,
+        "btDownloadSpeedSoftLimit": 2621440.0,
+        "btDownloadSpeedHardLimit": 3670016.0,
+        "btMinPeersForStable": 5,
+        "btEnableDht": true,
+        "btEnablePex": false,
+        "btEnableLsd": false,
+        "btEncryptionMode": "allow",
+        "btAnonymousMode": false,
+        "btAllowMultipleConnectionsPerIp": false,
+        "btListenInterfaces": "192.168.1.10",
+        "btOutgoingInterfaces": "",
+        "btOutgoingPort": 0,
+        "btNumOutgoingPorts": 0,
+        "btProxyType": "none",
+        "btProxyHost": "proxy.example",
+        "btProxyPort": 1080,
+        "btProxyUsername": "alice",
+        "btProxyPassword": "s3cret",
+        "btProxyHostnames": true,
+        "btProxyPeerConnections": false,
+        "btProxyTrackerConnections": true,
+        "btProxySendHostInConnect": false,
+        "btValidateHttpsTrackers": true,
+        "btSsrfMitigation": true,
+        "autoUpdateEnabled": true,
+        "updateChannel": "stable",
+        "updateCheckIntervalHours": 6,
+        "seedingEnabled": true
+    }"#;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connector_mutators_post_only_their_field_and_preserve_the_rest() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let (controller, applied) =
+            fake_connector_controller(&runtime, ui, FakeConnector::new(SEEDED_STREAMING_SETTINGS));
+
+        controller.change_seeding_enabled(false);
+        wait_for_applied(&applied, 1).await;
+        controller.change_dht_enabled(false);
+        wait_for_applied(&applied, 2).await;
+        controller.change_pex_enabled(true);
+        wait_for_applied(&applied, 3).await;
+        controller.change_lsd_enabled(true);
+        wait_for_applied(&applied, 4).await;
+        controller.change_bt_encryption_mode("Require");
+        wait_for_applied(&applied, 5).await;
+        controller.change_bt_proxy_type("SOCKS5 (Password)");
+        wait_for_applied(&applied, 6).await;
+        controller.change_bt_proxy_host(" new.example ");
+        wait_for_applied(&applied, 7).await;
+        controller.change_bt_proxy_port(9090);
+        wait_for_applied(&applied, 8).await;
+        controller.change_bt_proxy_username(" bob ");
+        wait_for_applied(&applied, 9).await;
+        controller.change_bt_proxy_password("n3w pass");
+        wait_for_applied(&applied, 10).await;
+        controller.change_bt_anonymous_mode(true);
+        wait_for_applied(&applied, 11).await;
+        controller.change_bt_allow_multiple_connections_per_ip(true);
+        wait_for_applied(&applied, 12).await;
+        controller.change_bt_validate_https_trackers(false);
+        wait_for_applied(&applied, 13).await;
+        controller.change_bt_ssrf_mitigation(false);
+        wait_for_applied(&applied, 14).await;
+        controller.change_bt_proxy_hostnames(false);
+        wait_for_applied(&applied, 15).await;
+        controller.change_bt_proxy_peer_connections(true);
+        wait_for_applied(&applied, 16).await;
+        controller.change_bt_proxy_tracker_connections(false);
+        wait_for_applied(&applied, 17).await;
+        controller.change_bt_proxy_send_host_in_connect(true);
+        let payloads = wait_for_applied(&applied, 18).await;
+
+        // The final payload must equal the seed with exactly the
+        // fields above changed (canonical wire values included) and
+        // nothing else - a mutator writing the wrong field, or a
+        // read-modify-write dropping a field, breaks this equality.
+        let expected: serde_json::Value = serde_json::from_str(
+            r#"{
+                "cacheRoot": "/data/cache",
+                "cacheSize": 5368709120.0,
+                "proxyStreamsEnabled": true,
+                "btMaxConnections": 123,
+                "btHandshakeTimeout": 20000,
+                "btRequestTimeout": 4000,
+                "btDownloadSpeedSoftLimit": 2621440.0,
+                "btDownloadSpeedHardLimit": 3670016.0,
+                "btMinPeersForStable": 5,
+                "btEnableDht": false,
+                "btEnablePex": true,
+                "btEnableLsd": true,
+                "btEncryptionMode": "require",
+                "btAnonymousMode": true,
+                "btAllowMultipleConnectionsPerIp": true,
+                "btListenInterfaces": "192.168.1.10",
+                "btOutgoingInterfaces": "",
+                "btOutgoingPort": 0,
+                "btNumOutgoingPorts": 0,
+                "btProxyType": "socks5Password",
+                "btProxyHost": "new.example",
+                "btProxyPort": 9090,
+                "btProxyUsername": "bob",
+                "btProxyPassword": "n3w pass",
+                "btProxyHostnames": false,
+                "btProxyPeerConnections": true,
+                "btProxyTrackerConnections": false,
+                "btProxySendHostInConnect": true,
+                "btValidateHttpsTrackers": false,
+                "btSsrfMitigation": false,
+                "autoUpdateEnabled": true,
+                "updateChannel": "stable",
+                "updateCheckIntervalHours": 6,
+                "seedingEnabled": false
+            }"#,
+        )
+        .expect("expected payload literal parses");
+        assert_eq!(
+            serde_json::to_value(&payloads[17]).expect("applied payload serializes"),
+            expected
+        );
+
+        // Unknown labels fall back to the canonical defaults rather
+        // than leaking UI strings onto the wire.
+        controller.change_bt_encryption_mode("bogus-mode");
+        let payloads = wait_for_applied(&applied, 19).await;
+        assert_eq!(payloads[18].bt_encryption_mode, "allow");
+        controller.change_bt_proxy_type("wireguard");
+        let payloads = wait_for_applied(&applied, 20).await;
+        assert_eq!(payloads[19].bt_proxy_type, "none");
+        assert_eq!(payloads[19].bt_proxy_host, "new.example");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connector_config_sync_projects_labels_and_derived_profile() {
+        let (ui, events) = recording_ui();
+        let fake = FakeConnector::new(
+            r#"{
+                "cacheRoot": "/data/cache",
+                "cacheSize": 10737418240.0,
+                "proxyStreamsEnabled": true,
+                "btMaxConnections": 55,
+                "btHandshakeTimeout": 20000,
+                "btRequestTimeout": 4000,
+                "btDownloadSpeedSoftLimit": 2621440.0,
+                "btDownloadSpeedHardLimit": 3670016.0,
+                "btMinPeersForStable": 5,
+                "btEnableDht": true,
+                "btEnablePex": false,
+                "btEnableLsd": true,
+                "btEncryptionMode": "require",
+                "btAnonymousMode": true,
+                "btAllowMultipleConnectionsPerIp": false,
+                "btProxyType": "socks5Password",
+                "btProxyHost": "proxy.example",
+                "btProxyPort": 1080,
+                "btProxyUsername": "alice",
+                "btProxyPassword": "s3cret",
+                "btProxyHostnames": true,
+                "btProxyPeerConnections": false,
+                "btProxyTrackerConnections": true,
+                "btProxySendHostInConnect": false,
+                "btValidateHttpsTrackers": false,
+                "btSsrfMitigation": true,
+                "seedingEnabled": true
+            }"#,
+        );
+        let connector: Arc<dyn ServerConnector> = Arc::new(fake);
+        spawn_streaming_server_config_sync(connector, ui);
+
+        let snapshot = wait_for_events(&events, |events| {
+            events
+                .iter()
+                .any(|event| matches!(event, UiEvent::StreamingServerConfigUpdated { .. }))
+        })
+        .await;
+        let Some(UiEvent::StreamingServerConfigUpdated {
+            cache_size,
+            cache_root,
+            seeding,
+            dht,
+            pex,
+            lsd,
+            server_version,
+            torrent_profile,
+            proxy_streams_enabled,
+            bt_encryption_mode,
+            bt_anonymous_mode,
+            bt_allow_multiple_connections_per_ip,
+            bt_validate_https_trackers,
+            bt_ssrf_mitigation,
+            bt_proxy_type,
+            bt_proxy_host,
+            bt_proxy_port,
+            bt_proxy_username,
+            bt_proxy_password,
+            bt_proxy_hostnames,
+            bt_proxy_peer_connections,
+            bt_proxy_tracker_connections,
+            bt_proxy_send_host_in_connect,
+        }) = snapshot
+            .iter()
+            .find(|event| matches!(event, UiEvent::StreamingServerConfigUpdated { .. }))
+        else {
+            panic!("expected a streaming config event in {snapshot:?}");
+        };
+
+        assert_eq!(cache_size, "10.0 GB");
+        assert_eq!(cache_root, "/data/cache");
+        assert!(*seeding);
+        assert!(*dht);
+        assert!(!*pex);
+        assert!(*lsd);
+        assert_eq!(server_version, "9.9.9-test");
+        assert_eq!(torrent_profile, "Default");
+        assert!(*proxy_streams_enabled);
+        assert_eq!(bt_encryption_mode, "Require");
+        assert!(*bt_anonymous_mode);
+        assert!(!*bt_allow_multiple_connections_per_ip);
+        assert!(!*bt_validate_https_trackers);
+        assert!(*bt_ssrf_mitigation);
+        assert_eq!(bt_proxy_type, "SOCKS5 (Password)");
+        assert_eq!(bt_proxy_host, "proxy.example");
+        assert_eq!(*bt_proxy_port, 1080);
+        assert_eq!(bt_proxy_username, "alice");
+        assert_eq!(bt_proxy_password, "s3cret");
+        assert!(*bt_proxy_hostnames);
+        assert!(!*bt_proxy_peer_connections);
+        assert!(*bt_proxy_tracker_connections);
+        assert!(!*bt_proxy_send_host_in_connect);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refresh_logs_surfaces_fake_engine_logs_on_success() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let (controller, _applied) = fake_connector_controller(
+            &runtime,
+            ui,
+            FakeConnector::new("{}").with_logs("engine exploded\nsecond line"),
+        );
+
+        controller.refresh_logs();
+
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::StreamingLogsText(text) if text.contains("engine exploded"))
+            })
+        })
+        .await;
     }
 }

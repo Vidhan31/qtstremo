@@ -52,15 +52,27 @@ pub(crate) fn test_model(
     profile: stremio_core::types::profile::Profile,
     content_settings: stremio_core::types::content_settings::ContentSettingsBucket,
 ) -> AppModel {
+    test_model_with_effects(profile, content_settings).0
+}
+
+/// Like [`test_model`], but also returns the streaming server's initial
+/// fetch effects so tests can pass them to `Runtime::new` and let the
+/// model reach its `Ready` settings state against a local test server
+/// instead of staying in `Loading` forever.
+#[cfg(test)]
+pub(crate) fn test_model_with_effects(
+    profile: stremio_core::types::profile::Profile,
+    content_settings: stremio_core::types::content_settings::ContentSettingsBucket,
+) -> (AppModel, Vec<stremio_core::runtime::Effect>) {
     use stremio_core::types::{
         events::DismissedEventsBucket, library::LibraryBucket, notifications::NotificationsBucket,
         search_history::SearchHistoryBucket, server_urls::ServerUrlsBucket,
         stream_presets::StreamPresetsBucket, streams::StreamsBucket,
     };
 
-    let (streaming_server, _) = StreamingServer::new::<DesktopEnv>(&profile);
+    let (streaming_server, effects) = StreamingServer::new::<DesktopEnv>(&profile);
     let uid = profile.uid();
-    AppModel {
+    let model = AppModel {
         ctx: Ctx::new(
             profile,
             LibraryBucket::new(uid.clone(), vec![]),
@@ -89,7 +101,8 @@ pub(crate) fn test_model(
         addon_details: AddonDetails::default(),
         streaming_server,
         profiles_manager: ProfilesManager::default(),
-    }
+    };
+    (model, effects.into_iter().collect())
 }
 
 pub fn format_rate(bytes_per_second: f64) -> String {

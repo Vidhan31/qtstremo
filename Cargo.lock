@@ -1032,6 +1032,7 @@ version = "1.0.6"
 dependencies = [
  "anyhow",
  "arboard",
+ "async-trait",
  "blake3",
  "chrono",
  "core-env",

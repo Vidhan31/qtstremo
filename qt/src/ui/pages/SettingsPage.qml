@@ -483,6 +483,7 @@ Item {
                                         model: SettingsController.interfaceLanguageOptions
                                         currentIndex: Math.max(0, SettingsController.interfaceLanguageOptions.indexOf(
                                                                    SettingsController.interfaceLanguage))
+                                        objectName: "settingsInterfaceLanguageCombo"
                                         Accessible.name: qsTr("Interface language")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.interfaceLanguageOptions.length) {
@@ -502,6 +503,7 @@ Item {
                                         model: SettingsController.interfaceLanguageOptions
                                         currentIndex: Math.max(0, SettingsController.interfaceLanguageOptions.indexOf(
                                                                    SettingsController.subtitlesLanguage))
+                                        objectName: "settingsSubtitlesLanguageCombo"
                                         Accessible.name: qsTr("Subtitles language")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.interfaceLanguageOptions.length) {
@@ -521,6 +523,7 @@ Item {
                                         model: SettingsController.interfaceLanguageOptions
                                         currentIndex: Math.max(0, SettingsController.interfaceLanguageOptions.indexOf(
                                                                    SettingsController.audioLanguage))
+                                        objectName: "settingsAudioLanguageCombo"
                                         Accessible.name: qsTr("Audio language")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.interfaceLanguageOptions.length) {
@@ -564,6 +567,7 @@ Item {
                                     description: qsTr("Blur unwatched episode thumbnails and descriptions.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchHideSpoilers"
                                         checked: SettingsController.hideSpoilers
                                         Accessible.name: qsTr("Hide spoilers")
                                         onToggled: SettingsController.setHideSpoilers(checked)
@@ -575,6 +579,7 @@ Item {
                                     description: qsTr("Enable controller navigation across the interface.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchGamepadSupport"
                                         checked: SettingsController.gamepadSupport
                                         Accessible.name: qsTr("Gamepad support")
                                         onToggled: SettingsController.setGamepadSupport(checked)
@@ -586,6 +591,7 @@ Item {
                                     description: qsTr("Keep audio playback active when the app is in the background.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchPlayInBackground"
                                         checked: SettingsController.playInBackground
                                         Accessible.name: qsTr("Play in background")
                                         onToggled: SettingsController.setPlayInBackground(checked)
@@ -597,6 +603,7 @@ Item {
                                     description: qsTr("Automatically pause playback when the window is minimized.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchPauseOnMinimize"
                                         checked: SettingsController.pauseOnMinimize
                                         Accessible.name: qsTr("Pause on minimize")
                                         onToggled: SettingsController.setPauseOnMinimize(checked)
@@ -608,6 +615,7 @@ Item {
                                     description: qsTr("Pressing Escape while in full screen returns to windowed mode.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchEscExitFullscreen"
                                         checked: SettingsController.escExitFullscreen
                                         Accessible.name: qsTr("Escape key exits full screen")
                                         onToggled: SettingsController.setEscExitFullscreen(checked)
@@ -619,6 +627,7 @@ Item {
                                     description: qsTr("Show featured spotlight hero on the home board.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchBoardSpotlightEnabled"
                                         checked: SettingsController.boardSpotlightEnabled
                                         Accessible.name: qsTr("Board spotlight")
                                         onToggled: SettingsController.setBoardSpotlightEnabled(checked)
@@ -631,6 +640,7 @@ Item {
                                     showDivider: false
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchQuitOnClose"
                                         checked: SettingsController.quitOnClose
                                         Accessible.name: qsTr("Quit on close")
                                         onToggled: SettingsController.setQuitOnClose(checked)
@@ -656,6 +666,7 @@ Item {
                                     description: qsTr("Use GPU decoding when available for smoother playback.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchHardwareAcceleration"
                                         checked: SettingsController.hardwareAcceleration
                                         Accessible.name: qsTr("Hardware acceleration")
                                         onToggled: SettingsController.setHardwareAcceleration(checked)
@@ -668,6 +679,7 @@ Item {
                                     showDivider: false
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchBingeWatching"
                                         checked: SettingsController.bingeWatching
                                         Accessible.name: qsTr("Binge watching")
                                         onToggled: SettingsController.setBingeWatching(checked)
@@ -684,6 +696,7 @@ Item {
                                     description: qsTr("Show what you are watching on your Discord profile.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchDiscordRpcEnabled"
                                         checked: SettingsController.discordRpcEnabled
                                         Accessible.name: qsTr("Discord rich presence")
                                         onToggled: SettingsController.setDiscordRpcEnabled(checked)
@@ -777,6 +790,7 @@ Item {
                                     description: qsTr("Show skip button for episode intros when available.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchTidbShowIntro"
                                         checked: SettingsController.tidbShowIntro
                                         Accessible.name: qsTr("TIDB: Intro markers")
                                         onToggled: SettingsController.setTidbShowIntro(checked)
@@ -788,6 +802,7 @@ Item {
                                     description: qsTr("Show skip button for episode recaps when available.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchTidbShowRecap"
                                         checked: SettingsController.tidbShowRecap
                                         Accessible.name: qsTr("TIDB: Recap markers")
                                         onToggled: SettingsController.setTidbShowRecap(checked)
@@ -799,6 +814,7 @@ Item {
                                     description: qsTr("Show skip button for end credits when available.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchTidbShowCredits"
                                         checked: SettingsController.tidbShowCredits
                                         Accessible.name: qsTr("TIDB: Credits markers")
                                         onToggled: SettingsController.setTidbShowCredits(checked)
@@ -811,6 +827,7 @@ Item {
                                     showDivider: false
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchTidbShowPreview"
                                         checked: SettingsController.tidbShowPreview
                                         Accessible.name: qsTr("TIDB: Preview markers")
                                         onToggled: SettingsController.setTidbShowPreview(checked)
@@ -963,6 +980,7 @@ Item {
                                                     checked: serverUrlRow.isSelected
                                                     enabled: !serverUrlRow.isSelected
                                                     focusPolicy: Qt.StrongFocus
+                                                    objectName: "settingsServerUrlSelectRadio"
                                                     Accessible.name: qsTr("Select %1").arg(serverUrlRow.modelData)
                                                     onClicked: SettingsController.selectStreamingServerUrl(
                                                                    serverUrlRow.modelData)
@@ -1048,6 +1066,7 @@ Item {
                                                     iconSize: 15
                                                     buttonSize: 32
                                                     tooltipText: qsTr("Remove server URL")
+                                                    objectName: "settingsServerUrlDeleteButton"
                                                     accessibleName: qsTr("Remove %1").arg(serverUrlRow.modelData)
                                                     enabled: !serverUrlRow.isDefaultUrl
                                                     onClicked: SettingsController.deleteStreamingServerUrl(
@@ -1108,6 +1127,7 @@ Item {
                                         model: SettingsController.torrentProfileOptions
                                         currentIndex: Math.max(0, SettingsController.torrentProfileOptions.indexOf(
                                                                    SettingsController.torrentProfile))
+                                        objectName: "settingsTorrentProfileCombo"
                                         Accessible.name: qsTr("Torrent profile")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.torrentProfileOptions.length) {
@@ -1128,6 +1148,7 @@ Item {
                                         currentIndex: Math.max(0,
                                                                SettingsController.streamingHttpsEndpointOptions.indexOf(
                                                                    SettingsController.streamingHttpsEndpoint))
+                                        objectName: "settingsHttpsEndpointCombo"
                                         Accessible.name: qsTr("Remote HTTPS endpoint")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx
@@ -1149,6 +1170,7 @@ Item {
                                         currentIndex: Math.max(0,
                                                                SettingsController.streamingTranscodeProfileOptions.indexOf(
                                                                    SettingsController.streamingTranscodeProfile))
+                                        objectName: "settingsTranscodeProfileCombo"
                                         Accessible.name: qsTr("Transcode profile")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx
@@ -1169,6 +1191,7 @@ Item {
                                         model: SettingsController.cacheSizeOptions
                                         currentIndex: Math.max(0, SettingsController.cacheSizeOptions.indexOf(
                                                                    SettingsController.cacheSize))
+                                        objectName: "settingsCacheSizeCombo"
                                         Accessible.name: qsTr("Cache size")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.cacheSizeOptions.length) {
@@ -1208,6 +1231,7 @@ Item {
                                     description: qsTr("Proxy HTTP streams through the local streaming server.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchProxyStreamsEnabled"
                                         checked: SettingsController.proxyStreamsEnabled
                                         Accessible.name: qsTr("Proxy streams")
                                         onToggled: SettingsController.setProxyStreamsEnabled(checked)
@@ -1274,6 +1298,7 @@ Item {
                                     description: qsTr("Continue uploading downloaded pieces to peers.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchSeedingEnabled"
                                         checked: SettingsController.seedingEnabled
                                         Accessible.name: qsTr("Seeding")
                                         onToggled: SettingsController.setSeedingEnabled(checked)
@@ -1285,6 +1310,7 @@ Item {
                                     description: qsTr("Distributed Hash Table for trackerless peer discovery.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchDhtEnabled"
                                         checked: SettingsController.dhtEnabled
                                         Accessible.name: qsTr("DHT")
                                         onToggled: SettingsController.setDhtEnabled(checked)
@@ -1296,6 +1322,7 @@ Item {
                                     description: qsTr("Peer Exchange to discover peers from connected peers.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchPexEnabled"
                                         checked: SettingsController.pexEnabled
                                         Accessible.name: qsTr("PEX")
                                         onToggled: SettingsController.setPexEnabled(checked)
@@ -1308,6 +1335,7 @@ Item {
                                     showDivider: false
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchLsdEnabled"
                                         checked: SettingsController.lsdEnabled
                                         Accessible.name: qsTr("LSD")
                                         onToggled: SettingsController.setLsdEnabled(checked)
@@ -1327,6 +1355,7 @@ Item {
                                     showDivider: settingsPageRoot.showAdvancedTorrent
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchShowAdvancedTorrent"
                                         checked: settingsPageRoot.showAdvancedTorrent
                                         Accessible.name: qsTr("Show advanced torrent and proxy options")
                                         onToggled: settingsPageRoot.showAdvancedTorrent = checked
@@ -1343,6 +1372,7 @@ Item {
                                         model: SettingsController.btEncryptionModeOptions
                                         currentIndex: Math.max(0, SettingsController.btEncryptionModeOptions.indexOf(
                                                                    SettingsController.btEncryptionMode))
+                                        objectName: "settingsBtEncryptionCombo"
                                         Accessible.name: qsTr("Protocol encryption")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.btEncryptionModeOptions.length) {
@@ -1359,6 +1389,7 @@ Item {
                                     description: qsTr("Omit client user-agent and identifying peer metadata.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchBtAnonymousMode"
                                         checked: SettingsController.btAnonymousMode
                                         Accessible.name: qsTr("Anonymous mode")
                                         onToggled: SettingsController.setBtAnonymousMode(checked)
@@ -1371,6 +1402,7 @@ Item {
                                     description: qsTr("Allow multiple simultaneous peer connections from the same IP.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchBtAllowMultipleConnectionsPerIp"
                                         checked: SettingsController.btAllowMultipleConnectionsPerIp
                                         Accessible.name: qsTr("Multiple connections per IP")
                                         onToggled: SettingsController.setBtAllowMultipleConnectionsPerIp(checked)
@@ -1383,6 +1415,7 @@ Item {
                                     description: qsTr("Verify TLS certificates when contacting HTTPS trackers.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchBtValidateHttpsTrackers"
                                         checked: SettingsController.btValidateHttpsTrackers
                                         Accessible.name: qsTr("Validate HTTPS trackers")
                                         onToggled: SettingsController.setBtValidateHttpsTrackers(checked)
@@ -1396,6 +1429,7 @@ Item {
                                                      "Block trackers and peers from targeting private or local addresses.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchBtSsrfMitigation"
                                         checked: SettingsController.btSsrfMitigation
                                         Accessible.name: qsTr("SSRF mitigation")
                                         onToggled: SettingsController.setBtSsrfMitigation(checked)
@@ -1413,6 +1447,7 @@ Item {
                                         model: SettingsController.btProxyTypeOptions
                                         currentIndex: Math.max(0, SettingsController.btProxyTypeOptions.indexOf(
                                                                    SettingsController.btProxyType))
+                                        objectName: "settingsBtProxyTypeCombo"
                                         Accessible.name: qsTr("BitTorrent proxy")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.btProxyTypeOptions.length) {
@@ -1511,6 +1546,7 @@ Item {
                                     description: qsTr("Resolve tracker hostnames through the proxy.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchBtProxyHostnames"
                                         checked: SettingsController.btProxyHostnames
                                         Accessible.name: qsTr("Proxy hostnames")
                                         onToggled: SettingsController.setBtProxyHostnames(checked)
@@ -1524,6 +1560,7 @@ Item {
                                     description: qsTr("Route BitTorrent peer traffic through the proxy.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchBtProxyPeerConnections"
                                         checked: SettingsController.btProxyPeerConnections
                                         Accessible.name: qsTr("Proxy peer connections")
                                         onToggled: SettingsController.setBtProxyPeerConnections(checked)
@@ -1537,6 +1574,7 @@ Item {
                                     description: qsTr("Route tracker announcements through the proxy.")
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchBtProxyTrackerConnections"
                                         checked: SettingsController.btProxyTrackerConnections
                                         Accessible.name: qsTr("Proxy tracker connections")
                                         onToggled: SettingsController.setBtProxyTrackerConnections(checked)
@@ -1551,6 +1589,7 @@ Item {
                                     showDivider: false
 
                                     AppSwitch {
+                                        objectName: "settingsSwitchBtProxySendHostInConnect"
                                         checked: SettingsController.btProxySendHostInConnect
                                         Accessible.name: qsTr("Send host in CONNECT")
                                         onToggled: SettingsController.setBtProxySendHostInConnect(checked)

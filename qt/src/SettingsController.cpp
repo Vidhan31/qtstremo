@@ -423,18 +423,18 @@ void SettingsController::setBoardSpotlightEnabled(bool enabled) {
 
 void SettingsController::changeInterfaceScale(int scale) {
     const int normalized = m_interfaceScaleOptions.contains(scale) ? scale : 100;
-    if (!m_bridge.isNull()) {
-        m_bridge->withActiveSession([normalized](const auto& session) {
+    if (!m_bridge.isNull() && m_bridge->withActiveSession([normalized](const auto& session) {
             session.settings_change_interface_scale(static_cast<std::uint8_t>(normalized));
-        });
-        if (m_interfaceScale != normalized) {
-            m_interfaceScale = normalized;
-            emit settingsChanged();
-        }
+        }) &&
+        m_interfaceScale != normalized) {
+        m_interfaceScale = normalized;
+        emit settingsChanged();
     }
 }
 
 void SettingsController::stepInterfaceScale(int delta) {
+    // delta==0 is the Ctrl+0 reset-zoom shortcut (see Main.qml), not a
+    // no-op step: it always returns to 100%.
     if (delta == 0) {
         changeInterfaceScale(100);
         return;
@@ -565,8 +565,16 @@ void SettingsController::deleteStreamingServerUrl(const QString& value) {
 }
 
 bool SettingsController::isDefaultStreamingServerUrl(const QString& value) const {
-    const QUrl parsed(value.trimmed());
-    return parsed.isValid() && parsed == QUrl(QStringLiteral("http://127.0.0.1:11470/"));
+    QUrl parsed(value.trimmed());
+    if (!parsed.isValid()) {
+        return false;
+    }
+    // QUrl keeps an empty path distinct from "/"; both spellings name
+    // the same default endpoint.
+    if (parsed.path().isEmpty()) {
+        parsed.setPath(QStringLiteral("/"));
+    }
+    return parsed == QUrl(QStringLiteral("http://127.0.0.1:11470/"));
 }
 
 void SettingsController::changeCacheRoot(const QString& path) {

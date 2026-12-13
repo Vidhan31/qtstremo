@@ -952,11 +952,11 @@ pub fn start_event_loop(
                             streaming_remote_url,
                         )) = &settings_cloned
                     {
-                        if let Some((prev_user_id, prev_trakt)) = &last_trakt_state
-                            && prev_user_id == user_id
-                            && !*prev_trakt
-                            && *trakt_authenticated
-                        {
+                        if should_install_trakt_addon(
+                            last_trakt_state.as_ref(),
+                            user_id,
+                            *trakt_authenticated,
+                        ) {
                             runtime.dispatch(RuntimeAction {
                                 field: Some(AppModelField::Ctx),
                                 action: Action::Ctx(ActionCtx::InstallTraktAddon),
@@ -1000,6 +1000,26 @@ pub fn start_event_loop(
                 }
             }
         }
+    })
+}
+
+/// Whether a settings sync just observed the Trakt auth transition that
+/// requires dispatching `InstallTraktAddon`: the same user was previously
+/// synced as not-authenticated and is now authenticated. A first sighting
+/// (`prev` is `None`) never installs - on startup stremio-core loads the
+/// persisted profile (Trakt addon included) itself - and a different
+/// user's transition must not install into this profile either.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "mirrors the upstream Trakt auth flag carried by the settings sync state"
+)]
+fn should_install_trakt_addon(
+    prev: Option<&(String, bool)>,
+    user_id: &str,
+    trakt_authenticated: bool,
+) -> bool {
+    prev.is_some_and(|(prev_user_id, prev_trakt)| {
+        prev_user_id == user_id && !*prev_trakt && trakt_authenticated
     })
 }
 
@@ -1665,6 +1685,50 @@ mod tests {
         assert_eq!(format_ctx_error(&api_error), "Invalid password");
         assert_eq!(format_ctx_error(&env_error), "Storage is not available");
         assert_eq!(format_ctx_error(&other_error), "User is not logged in");
+    }
+
+    #[test]
+    fn trakt_addon_installs_only_on_same_user_sign_in_transition() {
+        use super::should_install_trakt_addon;
+
+        let signed_out = Some(("user-1".to_owned(), false));
+        let signed_in = Some(("user-1".to_owned(), true));
+
+        // The false -> true transition for the user we just synced is the
+        // only trigger; installing on first sight (startup), on every
+        // sync while signed in, or across an account switch would either
+        // reinstall redundantly or install into the wrong profile.
+        assert!(should_install_trakt_addon(
+            signed_out.as_ref(),
+            "user-1",
+            true
+        ));
+        assert!(!should_install_trakt_addon(None, "user-1", true));
+        assert!(!should_install_trakt_addon(
+            signed_in.as_ref(),
+            "user-1",
+            true
+        ));
+        assert!(!should_install_trakt_addon(
+            signed_out.as_ref(),
+            "user-1",
+            false
+        ));
+        assert!(!should_install_trakt_addon(
+            signed_in.as_ref(),
+            "user-1",
+            false
+        ));
+        assert!(!should_install_trakt_addon(
+            signed_out.as_ref(),
+            "user-2",
+            true
+        ));
+        assert!(!should_install_trakt_addon(
+            signed_in.as_ref(),
+            "user-2",
+            true
+        ));
     }
 
     #[test]

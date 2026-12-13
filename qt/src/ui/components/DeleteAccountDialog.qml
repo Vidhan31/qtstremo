@@ -96,6 +96,7 @@ T.Popup {
 
         AppTextField {
             id: passwordInput
+            objectName: "deleteAccountPasswordInput"
 
             Layout.fillWidth: true
             isPassword: true
@@ -115,6 +116,7 @@ T.Popup {
 
             AppButton {
                 id: cancelButton
+                objectName: "deleteAccountCancelButton"
 
                 variant: "secondary"
                 text: qsTr("Cancel")
@@ -124,6 +126,7 @@ T.Popup {
 
             AppButton {
                 id: deleteButton
+                objectName: "deleteAccountDeleteButton"
 
                 variant: "danger"
                 text: qsTr("Delete Account")

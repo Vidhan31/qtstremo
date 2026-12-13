@@ -13,6 +13,7 @@ server-connector = { path = "../server-connector" }
 credential-store = { path = "../credential-store" }
 stream-ranking = { path = "../stream-ranking" }
 
+async-trait.workspace = true
 tokio = { workspace = true, features = ["full"] }
 tokio-util = { workspace = true, features = ["rt"] }
 serde = { workspace = true, features = ["derive"] }

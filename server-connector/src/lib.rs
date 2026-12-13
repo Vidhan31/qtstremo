@@ -178,6 +178,15 @@ pub struct ChangelogSectionPayload {
 /// Abstraction for querying and configuring the streaming server.
 #[async_trait::async_trait]
 pub trait ServerConnector: Send + Sync + 'static {
+    /// Fetches settings together with the server-reported version.
+    /// The default drops the version; the HTTP/in-process transports
+    /// override it with the payload's own `serverVersion`.
+    async fn get_settings_snapshot(&self) -> Result<SettingsSnapshot> {
+        Ok(SettingsSnapshot {
+            settings: self.get_settings().await?,
+            server_version: String::new(),
+        })
+    }
     /// Fetches the current server settings.
     async fn get_settings(&self) -> Result<SettingsPayload>;
     /// Applies updated server settings.
@@ -331,24 +340,6 @@ impl AppServerConnector {
         }
     }
 
-    /// Fetches both server settings and the reported server version.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the request or response deserialization fails.
-    pub async fn get_settings_snapshot(&self) -> Result<SettingsSnapshot> {
-        #[cfg(feature = "in-process")]
-        {
-            self.dispatch_in_process(http::Method::GET, "/settings", None::<()>)
-                .await
-        }
-        #[cfg(not(feature = "in-process"))]
-        {
-            self.dispatch_http(reqwest::Method::GET, "/settings", None::<()>)
-                .await
-        }
-    }
-
     #[cfg(feature = "in-process")]
     async fn dispatch_in_process<IN, OUT>(
         &self,
@@ -426,6 +417,19 @@ impl AppServerConnector {
 
 #[async_trait::async_trait]
 impl ServerConnector for AppServerConnector {
+    async fn get_settings_snapshot(&self) -> Result<SettingsSnapshot> {
+        #[cfg(feature = "in-process")]
+        {
+            self.dispatch_in_process(http::Method::GET, "/settings", None::<()>)
+                .await
+        }
+        #[cfg(not(feature = "in-process"))]
+        {
+            self.dispatch_http(reqwest::Method::GET, "/settings", None::<()>)
+                .await
+        }
+    }
+
     async fn get_settings(&self) -> Result<SettingsPayload> {
         self.get_settings_snapshot()
             .await
@@ -641,6 +645,83 @@ mod tests {
         assert_eq!(snapshot.settings.cache_root, "/library/cache");
         assert_eq!(snapshot.settings.cache_size, Some(2_147_483_648.0));
         assert_eq!(snapshot.settings.bt_max_connections, 800);
+    }
+
+    #[test]
+    fn settings_payload_round_trips_the_full_upstream_wire_shape() {
+        // Every field carries a distinctive value: a renamed serde key
+        // or a skipped field changes the serialized JSON and fails
+        // here, instead of silently resetting that setting upstream
+        // on the next apply_settings.
+        let wire = r#"{
+            "cacheRoot": "/data/cache",
+            "cacheSize": 5368709120.0,
+            "proxyStreamsEnabled": true,
+            "btMaxConnections": 123,
+            "btHandshakeTimeout": 21000,
+            "btRequestTimeout": 4100,
+            "btDownloadSpeedSoftLimit": 111.5,
+            "btDownloadSpeedHardLimit": 222.5,
+            "btMinPeersForStable": 9,
+            "btEnableDht": false,
+            "btEnablePex": true,
+            "btEnableLsd": false,
+            "btEncryptionMode": "require",
+            "btAnonymousMode": true,
+            "btAllowMultipleConnectionsPerIp": true,
+            "btListenInterfaces": "192.168.1.10",
+            "btOutgoingInterfaces": "10.0.0.2",
+            "btOutgoingPort": 6881,
+            "btNumOutgoingPorts": 7,
+            "btProxyType": "socks5Password",
+            "btProxyHost": "proxy.example",
+            "btProxyPort": 1080,
+            "btProxyUsername": "alice",
+            "btProxyPassword": "s3cret",
+            "btProxyHostnames": false,
+            "btProxyPeerConnections": true,
+            "btProxyTrackerConnections": false,
+            "btProxySendHostInConnect": true,
+            "btValidateHttpsTrackers": false,
+            "btSsrfMitigation": true,
+            "autoUpdateEnabled": true,
+            "updateChannel": "prerelease",
+            "updateCheckIntervalHours": 24,
+            "seedingEnabled": false
+        }"#;
+        let settings: SettingsPayload =
+            serde_json::from_str(wire).expect("full upstream payload parses");
+        assert_eq!(settings.cache_root, "/data/cache");
+        assert_eq!(settings.cache_size, Some(5_368_709_120.0));
+        assert!(settings.proxy_streams_enabled);
+        assert_eq!(settings.bt_max_connections, 123);
+        assert_eq!(settings.bt_proxy_type, "socks5Password");
+        assert_eq!(settings.bt_proxy_password, "s3cret");
+        assert_eq!(settings.bt_listen_interfaces, "192.168.1.10");
+        assert_eq!(settings.update_channel, "prerelease");
+        assert!(!settings.seeding_enabled);
+
+        let serialized = serde_json::to_value(&settings).expect("payload serializes");
+        assert_eq!(
+            serialized,
+            serde_json::from_str::<serde_json::Value>(wire).expect("wire literal parses"),
+            "round-trip must reproduce the upstream keys and values exactly"
+        );
+
+        // The read-modify-write pattern every settings mutator uses:
+        // flipping one field must change exactly that key on the wire,
+        // never zero or drop the untouched fields.
+        let mut mutated = settings;
+        mutated.seeding_enabled = true;
+        let mutated_wire = serde_json::to_value(&mutated).expect("mutated payload serializes");
+        let changed_keys: Vec<&String> = serialized
+            .as_object()
+            .expect("serialized payload is an object")
+            .keys()
+            .filter(|key| serialized[*key] != mutated_wire[*key])
+            .collect();
+        assert_eq!(changed_keys, vec!["seedingEnabled"]);
+        assert_eq!(mutated_wire["seedingEnabled"], true);
     }
 
     #[test]
