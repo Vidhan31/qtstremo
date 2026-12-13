@@ -92,6 +92,12 @@ impl AppPaths {
 
 pub fn initialize() -> Result<&'static AppPaths> {
     if let Some(paths) = APP_PATHS.get() {
+        // Re-ensure the directories on every call, not just the first:
+        // a session restart in the same process must survive the app
+        // root having been removed underneath it (cache cleanup or
+        // manual deletion), instead of failing later at DB open with
+        // paths pointing at a missing directory.
+        paths.create_directories()?;
         return Ok(paths);
     }
 

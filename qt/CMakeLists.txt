@@ -451,7 +451,7 @@ if(BUILD_TESTING)
     add_test(NAME BridgeRestartTest
         COMMAND test_bridge sessionRestartAndGarbageInputsSurvive)
     set_tests_properties(BridgeRestartTest PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;STREMIO_TEST_RESTART_PROBE=1"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 120
     )
 
