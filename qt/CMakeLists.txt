@@ -203,6 +203,7 @@ set(STREMIO_QML_FILES
     src/ui/components/MetaPreviewPane.qml
     src/ui/components/NavRail.qml
     src/ui/components/NavRailButton.qml
+    src/ui/components/DeleteAccountDialog.qml
     src/ui/components/PasswordResetDialog.qml
     src/ui/components/ProfilePickerView.qml
     src/ui/components/SettingsCard.qml

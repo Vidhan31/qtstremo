@@ -416,6 +416,10 @@ struct CallbackAccess {
                        [state](BridgeClient* client) { client->handleRustStreamingServerConfigUpdated(state); });
     }
 
+    static void onTidbSettingsUpdated(std::size_t receiver, const TidbSettingsState& state) {
+        postToReceiver(receiver, [state](BridgeClient* client) { client->handleRustTidbSettingsUpdated(state); });
+    }
+
     static void onTorrentCacheSize(std::size_t receiver, const QString& cacheSize) {
         postToReceiver(receiver, [cacheSize](BridgeClient* client) { client->handleRustTorrentCacheSize(cacheSize); });
     }
@@ -502,6 +506,7 @@ struct BridgeClient::Impl {
     std::optional<SettingsSyncState> lastSettings;
     std::optional<SettingsBootstrapState> lastSettingsBootstrap;
     std::optional<StreamingServerConfigState> lastStreamingServerConfig;
+    std::optional<TidbSettingsState> lastTidbSettings;
 };
 
 BridgeClient::BridgeClient(QObject* parent)
@@ -973,6 +978,9 @@ void BridgeClient::replaySettingsState() const {
     if (m_impl->lastStreamingServerConfig.has_value()) {
         emit const_cast<BridgeClient*>(this)->streamingServerConfigUpdated(*m_impl->lastStreamingServerConfig);
     }
+    if (m_impl->lastTidbSettings.has_value()) {
+        emit const_cast<BridgeClient*>(this)->tidbSettingsUpdated(*m_impl->lastTidbSettings);
+    }
 }
 
 void BridgeClient::handleRustLoading(bool loading) {
@@ -1271,6 +1279,11 @@ void BridgeClient::handleRustSettingsBootstrapped(const SettingsBootstrapState& 
 void BridgeClient::handleRustStreamingServerConfigUpdated(const StreamingServerConfigState& state) {
     m_impl->lastStreamingServerConfig = state;
     emit streamingServerConfigUpdated(state);
+}
+
+void BridgeClient::handleRustTidbSettingsUpdated(const TidbSettingsState& state) {
+    m_impl->lastTidbSettings = state;
+    emit tidbSettingsUpdated(state);
 }
 
 void BridgeClient::handleRustTorrentCacheSize(const QString& cacheSize) {
@@ -1798,12 +1811,18 @@ void on_settings_synced(std::size_t receiver, const SettingsSyncData& data) {
             .gamepadSupport = data.gamepad_support,
             .pauseOnMinimize = data.pause_on_minimize,
             .quitOnClose = data.quit_on_close,
+            .escExitFullscreen = data.esc_exit_fullscreen,
+            .interfaceScale = static_cast<int>(data.interface_scale),
+            .userId = stremio::qt::toQString(data.user_id),
             .traktAuthenticated = data.trakt_authenticated,
+            .streamingServerUrl = stremio::qt::toQString(data.streaming_server_url),
             .streamingServerUrls = stremio::qt::toStringList(data.streaming_server_urls),
+            .streamingServerStatus = stremio::qt::toQString(data.streaming_server_status),
             .streamingHttpsEndpoint = stremio::qt::toQString(data.streaming_https_endpoint),
             .streamingHttpsEndpointOptions = stremio::qt::toStringList(data.streaming_https_endpoint_options),
             .streamingTranscodeProfile = stremio::qt::toQString(data.streaming_transcode_profile),
             .streamingTranscodeProfileOptions = stremio::qt::toStringList(data.streaming_transcode_profile_options),
+            .streamingRemoteUrl = stremio::qt::toQString(data.streaming_remote_url),
         });
 }
 
@@ -1811,6 +1830,12 @@ void on_settings_bootstrapped(std::size_t receiver, const SettingsBootstrapData&
     stremio::qt::CallbackAccess::onSettingsBootstrapped(
         receiver, stremio::qt::SettingsBootstrapState {
                       .interfaceLanguageOptions = stremio::qt::toStringList(data.interface_language_options),
+                      .tidbShowIntro = data.tidb_show_intro,
+                      .tidbShowRecap = data.tidb_show_recap,
+                      .tidbShowCredits = data.tidb_show_credits,
+                      .tidbShowPreview = data.tidb_show_preview,
+                      .appVersion = stremio::qt::toQString(data.app_version),
+                      .buildVersion = stremio::qt::toQString(data.build_version),
                   });
 }
 
@@ -1818,13 +1843,39 @@ void on_streaming_server_config_updated(std::size_t receiver, const StreamingSer
     stremio::qt::CallbackAccess::onStreamingServerConfigUpdated(
         receiver, stremio::qt::StreamingServerConfigState {
                       .cacheSize = stremio::qt::toQString(data.cache_size),
+                      .cacheRoot = stremio::qt::toQString(data.cache_root),
                       .seeding = data.seeding,
                       .dht = data.dht,
                       .pex = data.pex,
                       .lsd = data.lsd,
                       .serverVersion = stremio::qt::toQString(data.server_version),
                       .torrentProfile = stremio::qt::toQString(data.torrent_profile),
+                      .proxyStreamsEnabled = data.proxy_streams_enabled,
+                      .btEncryptionMode = stremio::qt::toQString(data.bt_encryption_mode),
+                      .btAnonymousMode = data.bt_anonymous_mode,
+                      .btAllowMultipleConnectionsPerIp = data.bt_allow_multiple_connections_per_ip,
+                      .btValidateHttpsTrackers = data.bt_validate_https_trackers,
+                      .btSsrfMitigation = data.bt_ssrf_mitigation,
+                      .btProxyType = stremio::qt::toQString(data.bt_proxy_type),
+                      .btProxyHost = stremio::qt::toQString(data.bt_proxy_host),
+                      .btProxyPort = data.bt_proxy_port,
+                      .btProxyUsername = stremio::qt::toQString(data.bt_proxy_username),
+                      .btProxyPassword = stremio::qt::toQString(data.bt_proxy_password),
+                      .btProxyHostnames = data.bt_proxy_hostnames,
+                      .btProxyPeerConnections = data.bt_proxy_peer_connections,
+                      .btProxyTrackerConnections = data.bt_proxy_tracker_connections,
+                      .btProxySendHostInConnect = data.bt_proxy_send_host_in_connect,
                   });
+}
+
+void on_tidb_settings_updated(std::size_t receiver, const TidbSettingsData& data) {
+    stremio::qt::CallbackAccess::onTidbSettingsUpdated(receiver, stremio::qt::TidbSettingsState {
+                                                                     .hasApiKey = data.has_api_key,
+                                                                     .showIntro = data.show_intro,
+                                                                     .showRecap = data.show_recap,
+                                                                     .showCredits = data.show_credits,
+                                                                     .showPreview = data.show_preview,
+                                                                 });
 }
 
 void on_torrent_cache_size(std::size_t receiver, rust::Str cache_size) {

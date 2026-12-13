@@ -523,6 +523,9 @@ pub fn start_event_loop(
                                 .unwrap_or_default(),
                             model.ctx.profile.has_trakt::<DesktopEnv>(),
                             model.ctx.streaming_server_urls.clone(),
+                            models::settings::streaming_server_status_label(
+                                &model.streaming_server.settings,
+                            ),
                             match &model.streaming_server.settings {
                                 Loadable::Ready(settings) => Some(settings.clone()),
                                 _ => None,
@@ -535,6 +538,11 @@ pub fn start_event_loop(
                                 Loadable::Ready(info) => Some(info.clone()),
                                 _ => None,
                             },
+                            model
+                                .streaming_server
+                                .remote_url
+                                .as_ref()
+                                .map(ToString::to_string),
                         )
                     });
                     let data_export_cloned =
@@ -936,9 +944,11 @@ pub fn start_event_loop(
                             user_id,
                             trakt_authenticated,
                             server_urls,
+                            streaming_server_status,
                             streaming_settings,
                             network_info,
                             device_info,
+                            streaming_remote_url,
                         )) = &settings_cloned
                     {
                         models::settings::sync(
@@ -947,9 +957,11 @@ pub fn start_event_loop(
                             user_id,
                             *trakt_authenticated,
                             server_urls,
+                            streaming_server_status,
                             streaming_settings.as_ref(),
                             network_info.as_ref(),
                             device_info.as_ref(),
+                            streaming_remote_url.as_deref(),
                         );
                     }
                     if data_export_sync_needed && let Some(data_export) = &data_export_cloned {

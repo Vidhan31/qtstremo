@@ -169,6 +169,7 @@ signals:
     void settingsSynced(const stremio::qt::SettingsSyncState& state);
     void settingsBootstrapped(const stremio::qt::SettingsBootstrapState& state);
     void streamingServerConfigUpdated(const stremio::qt::StreamingServerConfigState& state);
+    void tidbSettingsUpdated(const stremio::qt::TidbSettingsState& state);
     void torrentCacheSizeUpdated(const QString& cacheSize);
 
     void addonsSynced(const stremio::qt::AddonsSyncState& state);
@@ -230,6 +231,7 @@ private:
     void handleRustSettingsSynced(const SettingsSyncState& state);
     void handleRustSettingsBootstrapped(const SettingsBootstrapState& state);
     void handleRustStreamingServerConfigUpdated(const StreamingServerConfigState& state);
+    void handleRustTidbSettingsUpdated(const TidbSettingsState& state);
     void handleRustTorrentCacheSize(const QString& cacheSize);
     void handleRustAddonsSynced(const AddonsSyncState& state);
     void handleRustAddonDetailsSynced(const AddonDetailsSyncState& state);

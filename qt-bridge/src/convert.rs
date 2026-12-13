@@ -326,12 +326,18 @@ pub(crate) fn to_settings_sync(view: &SettingsSyncView) -> ffi::SettingsSyncData
         gamepad_support: view.gamepad_support,
         pause_on_minimize: view.pause_on_minimize,
         quit_on_close: view.quit_on_close,
+        esc_exit_fullscreen: view.esc_exit_fullscreen,
+        interface_scale: view.interface_scale,
+        user_id: view.user_id.clone(),
         trakt_authenticated: view.trakt_authenticated,
+        streaming_server_url: view.streaming_server_url.clone(),
         streaming_server_urls: view.streaming_server_urls.clone(),
+        streaming_server_status: view.streaming_server_status.clone(),
         streaming_https_endpoint: view.streaming_https_endpoint.clone().unwrap_or_default(),
         streaming_https_endpoint_options: view.streaming_https_endpoint_options.clone(),
         streaming_transcode_profile: view.streaming_transcode_profile.clone().unwrap_or_default(),
         streaming_transcode_profile_options: view.streaming_transcode_profile_options.clone(),
+        streaming_remote_url: view.streaming_remote_url.clone(),
     }
 }
 
@@ -340,6 +346,12 @@ pub(crate) fn to_settings_bootstrap(
 ) -> ffi::SettingsBootstrapData {
     ffi::SettingsBootstrapData {
         interface_language_options: view.interface_language_options.clone(),
+        tidb_show_intro: view.tidb_show_intro,
+        tidb_show_recap: view.tidb_show_recap,
+        tidb_show_credits: view.tidb_show_credits,
+        tidb_show_preview: view.tidb_show_preview,
+        app_version: view.app_version.clone(),
+        build_version: view.build_version.clone(),
     }
 }
 
@@ -652,23 +664,71 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
         }
         UiEvent::StreamingServerConfigUpdated {
             cache_size,
+            cache_root,
             seeding,
             dht,
             pex,
             lsd,
             server_version,
             torrent_profile,
+            proxy_streams_enabled,
+            bt_encryption_mode,
+            bt_anonymous_mode,
+            bt_allow_multiple_connections_per_ip,
+            bt_validate_https_trackers,
+            bt_ssrf_mitigation,
+            bt_proxy_type,
+            bt_proxy_host,
+            bt_proxy_port,
+            bt_proxy_username,
+            bt_proxy_password,
+            bt_proxy_hostnames,
+            bt_proxy_peer_connections,
+            bt_proxy_tracker_connections,
+            bt_proxy_send_host_in_connect,
         } => {
             let data = ffi::StreamingServerConfigData {
                 cache_size: cache_size.clone(),
+                cache_root: cache_root.clone(),
                 seeding: *seeding,
                 dht: *dht,
                 pex: *pex,
                 lsd: *lsd,
                 server_version: server_version.clone(),
                 torrent_profile: torrent_profile.clone(),
+                proxy_streams_enabled: *proxy_streams_enabled,
+                bt_encryption_mode: bt_encryption_mode.clone(),
+                bt_anonymous_mode: *bt_anonymous_mode,
+                bt_allow_multiple_connections_per_ip: *bt_allow_multiple_connections_per_ip,
+                bt_validate_https_trackers: *bt_validate_https_trackers,
+                bt_ssrf_mitigation: *bt_ssrf_mitigation,
+                bt_proxy_type: bt_proxy_type.clone(),
+                bt_proxy_host: bt_proxy_host.clone(),
+                bt_proxy_port: *bt_proxy_port,
+                bt_proxy_username: bt_proxy_username.clone(),
+                bt_proxy_password: bt_proxy_password.clone(),
+                bt_proxy_hostnames: *bt_proxy_hostnames,
+                bt_proxy_peer_connections: *bt_proxy_peer_connections,
+                bt_proxy_tracker_connections: *bt_proxy_tracker_connections,
+                bt_proxy_send_host_in_connect: *bt_proxy_send_host_in_connect,
             };
             ffi::on_streaming_server_config_updated(receiver, &data);
+        }
+        UiEvent::TidbSettingsUpdated {
+            has_api_key,
+            show_intro,
+            show_recap,
+            show_credits,
+            show_preview,
+        } => {
+            let data = ffi::TidbSettingsData {
+                has_api_key: *has_api_key,
+                show_intro: *show_intro,
+                show_recap: *show_recap,
+                show_credits: *show_credits,
+                show_preview: *show_preview,
+            };
+            ffi::on_tidb_settings_updated(receiver, &data);
         }
         UiEvent::TorrentCacheSize(cache_size) => {
             ffi::on_torrent_cache_size(receiver, cache_size);
@@ -981,7 +1041,9 @@ mod tests {
             subtitles_outline_color: None,
             user_id: "user-1".to_owned(),
             trakt_authenticated: true,
+            streaming_server_url: "https://server.example".to_owned(),
             streaming_server_urls: vec!["https://server.example".to_owned()],
+            streaming_server_status: "Online".to_owned(),
             streaming_https_endpoint: Some("https://remote.example".to_owned()),
             streaming_https_endpoint_options: vec![
                 "Disabled".to_owned(),
@@ -989,8 +1051,11 @@ mod tests {
             ],
             streaming_transcode_profile: None,
             streaming_transcode_profile_options: vec!["Disabled".to_owned()],
+            streaming_remote_url: String::new(),
             pause_on_minimize: false,
             quit_on_close: true,
+            esc_exit_fullscreen: true,
+            interface_scale: 125,
             player_seek_step_seconds: 10.0,
             player_subtitle_size_percent: 100.0,
             player_subtitle_offset_percent: 100.0,
@@ -1013,8 +1078,16 @@ mod tests {
                 interface_language_options: vec!["English".to_owned(), "Spanish".to_owned()],
                 spatial_audio_mode_label: String::new(),
                 spatial_audio_status: String::new(),
+                tidb_show_intro: true,
+                tidb_show_recap: true,
+                tidb_show_credits: true,
+                tidb_show_preview: true,
+                app_version: "0.1.0".to_owned(),
+                build_version: "abc123def456".to_owned(),
             });
         assert_eq!(bootstrap.interface_language_options.len(), 2);
+        assert_eq!(bootstrap.app_version, "0.1.0");
+        assert_eq!(bootstrap.build_version, "abc123def456");
     }
 
     #[test]

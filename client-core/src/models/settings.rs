@@ -42,10 +42,42 @@ pub trait PlaybackSettingsPort: Send + Sync + 'static {
 
 /// Initial settings state returned during startup before async DB/server sync completes.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "TIDB visibility toggles are independent binary preferences"
+)]
 pub struct SettingsBootstrapView {
     pub interface_language_options: Vec<String>,
     pub spatial_audio_mode_label: String,
     pub spatial_audio_status: String,
+    pub tidb_show_intro: bool,
+    pub tidb_show_recap: bool,
+    pub tidb_show_credits: bool,
+    pub tidb_show_preview: bool,
+    pub app_version: String,
+    pub build_version: String,
+}
+
+const ALLOWED_INTERFACE_SCALES: [u8; 5] = [75, 100, 125, 150, 175];
+
+/// Normalizes an interface zoom percentage to the supported discrete steps, defaulting to `100`.
+#[must_use]
+pub fn normalize_interface_scale(value: u8) -> u8 {
+    if ALLOWED_INTERFACE_SCALES.contains(&value) {
+        value
+    } else {
+        100
+    }
+}
+
+/// Formats a `stremio-core` `Loadable` streaming-server settings state into a UI status badge string.
+#[must_use]
+pub fn streaming_server_status_label<T, E>(loadable: &Loadable<T, E>) -> &'static str {
+    match loadable {
+        Loadable::Ready(_) => "Online",
+        Loadable::Err(_) => "Error",
+        Loadable::Loading => "Loading",
+    }
 }
 
 fn spatial_audio_mode_from_value(value: &str) -> Option<SpatialAudioMode> {
@@ -514,7 +546,7 @@ pub struct SettingsController {
     runtime: Arc<Runtime<DesktopEnv, AppModel>>,
     ui: UiHandle,
     config: AppConfig,
-    connector: Arc<AppServerConnector>,
+    connector: Arc<std::sync::RwLock<Arc<AppServerConnector>>>,
     playback: Option<Arc<dyn PlaybackSettingsPort>>,
 }
 
@@ -544,13 +576,21 @@ impl SettingsController {
             || config.server_url.clone(),
             |model| model.ctx.profile.settings.streaming_server_url.to_string(),
         );
-        let connector = Arc::new(AppServerConnector::new(server_url));
+        let connector = Arc::new(std::sync::RwLock::new(Arc::new(AppServerConnector::new(
+            server_url,
+        ))));
 
         let bootstrap = SettingsBootstrapView {
             interface_language_options: interface_language_options(),
             spatial_audio_mode_label: spatial_audio_mode_label(initial_spatial_audio_mode)
                 .to_owned(),
             spatial_audio_status: "Checking spatial audio support…".to_owned(),
+            tidb_show_intro: config.tidb_show_intro,
+            tidb_show_recap: config.tidb_show_recap,
+            tidb_show_credits: config.tidb_show_credits,
+            tidb_show_preview: config.tidb_show_preview,
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            build_version: env!("STREMIO_BUILD_VERSION").to_owned(),
         };
 
         let controller = Self {
@@ -566,6 +606,23 @@ impl SettingsController {
         controller.spawn_initial_sync(initial_spatial_audio_mode);
 
         (controller, bootstrap)
+    }
+
+    fn current_connector(&self) -> Arc<AppServerConnector> {
+        Arc::clone(
+            &self
+                .connector
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    fn set_connector_url(&self, url: String) {
+        let mut guard = self
+            .connector
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Arc::new(AppServerConnector::new(url));
     }
 
     fn spawn_initial_sync(&self, initial_spatial_audio_mode: SpatialAudioMode) {
@@ -603,39 +660,25 @@ impl SettingsController {
         }
 
         {
-            let conn = Arc::clone(&self.connector);
+            let conn = self.current_connector();
             let ui = self.ui.clone();
-            tokio::spawn(async move {
-                if let Ok(snapshot) = conn.get_settings_snapshot().await {
-                    let settings = snapshot.settings;
-                    let server_version = snapshot.server_version;
+            spawn_streaming_server_config_sync(conn, ui);
+        }
 
-                    let torrent_profile = if settings.bt_max_connections >= 400 {
-                        "Ultra Fast"
-                    } else if settings.bt_max_connections >= 100 {
-                        "Fast"
-                    } else if settings.bt_max_connections <= 35 {
-                        "Soft"
-                    } else {
-                        "Default"
-                    };
-
-                    ui.emit(UiEvent::StreamingServerConfigUpdated {
-                        cache_size: format_cache_size(settings.cache_size),
-                        seeding: settings.seeding_enabled,
-                        dht: settings.bt_enable_dht,
-                        pex: settings.bt_enable_pex,
-                        lsd: settings.bt_enable_lsd,
-                        server_version,
-                        torrent_profile: torrent_profile.to_owned(),
-                    });
-                }
+        {
+            let has_api_key = crate::secure_settings::has_tidb_api_key();
+            self.ui.emit(UiEvent::TidbSettingsUpdated {
+                has_api_key,
+                show_intro: self.config.tidb_show_intro,
+                show_recap: self.config.tidb_show_recap,
+                show_credits: self.config.tidb_show_credits,
+                show_preview: self.config.tidb_show_preview,
             });
         }
     }
 
     pub fn apply_cache_settings(&self, val_gb: f32) {
-        let conn = Arc::clone(&self.connector);
+        let conn = self.current_connector();
         let ui = self.ui.clone();
         tokio::spawn(async move {
             if let Ok(mut settings) = conn.get_settings().await {
@@ -701,7 +744,7 @@ impl SettingsController {
     }
 
     pub fn change_torrent_profile(&self, profile: &str) {
-        let conn = Arc::clone(&self.connector);
+        let conn = self.current_connector();
         let profile = profile.trim().to_ascii_lowercase().replace(' ', "");
         tokio::spawn(async move {
             if let Ok(mut settings) = conn.get_settings().await {
@@ -847,7 +890,16 @@ impl SettingsController {
         tokio::spawn(async move {
             if let Err(error) = crate::secure_settings::set_tidb_api_key(&value).await {
                 ui.emit(UiEvent::ErrorMessage(error.to_string()));
+                return;
             }
+            let cfg = crate::config::load_config();
+            ui.emit(UiEvent::TidbSettingsUpdated {
+                has_api_key: !value.trim().is_empty(),
+                show_intro: cfg.tidb_show_intro,
+                show_recap: cfg.tidb_show_recap,
+                show_credits: cfg.tidb_show_credits,
+                show_preview: cfg.tidb_show_preview,
+            });
         });
     }
 
@@ -859,6 +911,7 @@ impl SettingsController {
         let mut cfg = crate::config::load_config();
         cfg.tidb_show_intro = value;
         crate::config::save_config(&cfg);
+        emit_tidb_state(&self.ui, &cfg);
     }
 
     #[expect(
@@ -869,6 +922,7 @@ impl SettingsController {
         let mut cfg = crate::config::load_config();
         cfg.tidb_show_recap = value;
         crate::config::save_config(&cfg);
+        emit_tidb_state(&self.ui, &cfg);
     }
 
     #[expect(
@@ -879,6 +933,7 @@ impl SettingsController {
         let mut cfg = crate::config::load_config();
         cfg.tidb_show_credits = value;
         crate::config::save_config(&cfg);
+        emit_tidb_state(&self.ui, &cfg);
     }
 
     #[expect(
@@ -889,6 +944,7 @@ impl SettingsController {
         let mut cfg = crate::config::load_config();
         cfg.tidb_show_preview = value;
         crate::config::save_config(&cfg);
+        emit_tidb_state(&self.ui, &cfg);
     }
 
     #[expect(
@@ -1078,12 +1134,106 @@ impl SettingsController {
         }
     }
 
+    pub fn select_streaming_server_url(&self, value: &str) {
+        let Ok(url) = url::Url::parse(value.trim()) else {
+            return;
+        };
+        if !matches!(url.scheme(), "http" | "https") {
+            return;
+        }
+        let url_str = url.to_string();
+        update_profile_settings(&self.runtime, move |settings| {
+            settings.streaming_server_url = url;
+        });
+        self.set_connector_url(url_str);
+        spawn_streaming_server_config_sync(self.current_connector(), self.ui.clone());
+    }
+
+    pub fn reload_streaming_server(&self) {
+        if let Ok(model) = self.runtime.model() {
+            let selected = model.ctx.profile.settings.streaming_server_url.to_string();
+            drop(model);
+            self.set_connector_url(selected);
+        }
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::StreamingServer),
+            action: Action::StreamingServer(ActionStreamingServer::Reload),
+        });
+        spawn_streaming_server_config_sync(self.current_connector(), self.ui.clone());
+    }
+
     pub fn delete_streaming_server_url(&self, value: &str) {
         if let Ok(url) = url::Url::parse(value.trim()) {
             self.runtime.dispatch(RuntimeAction {
                 field: Some(AppModelField::Ctx),
                 action: Action::Ctx(ActionCtx::DeleteServerUrl(url)),
             });
+        }
+    }
+
+    pub fn change_cache_root(&self, value: &str) {
+        let trimmed = value.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        let conn = self.current_connector();
+        let ui = self.ui.clone();
+        let runtime = Arc::clone(&self.runtime);
+        tokio::spawn(async move {
+            let _ = crate::db::insert_log(
+                "INFO",
+                &format!("Streaming cache directory changed to: {trimmed}"),
+            )
+            .await;
+            if let Ok(mut settings) = conn.get_settings().await {
+                settings.cache_root = trimmed;
+                if conn.apply_settings(settings).await.is_ok() {
+                    spawn_streaming_server_config_sync(conn, ui);
+                    runtime.dispatch(RuntimeAction {
+                        field: Some(AppModelField::StreamingServer),
+                        action: Action::StreamingServer(ActionStreamingServer::Reload),
+                    });
+                }
+            }
+        });
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_esc_exit_fullscreen(&self, value: bool) {
+        update_profile_settings(&self.runtime, |settings| {
+            settings.esc_exit_fullscreen = value;
+        });
+    }
+
+    pub fn change_interface_scale(&self, value: u8) {
+        let normalized = normalize_interface_scale(value);
+        update_profile_settings(&self.runtime, move |settings| {
+            settings.interface_scale = normalized;
+        });
+    }
+
+    pub fn subscribe_calendar(&self) {
+        let user_id = self
+            .runtime
+            .model()
+            .ok()
+            .and_then(|model| {
+                model
+                    .ctx
+                    .profile
+                    .auth
+                    .as_ref()
+                    .map(|auth| auth.user.id.0.clone())
+            })
+            .filter(|id| !id.is_empty());
+        let Some(user_id) = user_id else {
+            return;
+        };
+        if let Err(error) = open::that(format!("https://www.strem.io/calendar/{user_id}.ics")) {
+            tracing::warn!(%error, "failed to open calendar subscription URL");
         }
     }
 
@@ -1132,7 +1282,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_seeding_enabled(&self, enabled: bool) {
-        let conn = Arc::clone(&self.connector);
+        let conn = self.current_connector();
         tokio::spawn(async move {
             let _ =
                 crate::db::insert_log("INFO", &format!("Torrent seeding changed to: {enabled}"))
@@ -1149,7 +1299,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_dht_enabled(&self, enabled: bool) {
-        let conn = Arc::clone(&self.connector);
+        let conn = self.current_connector();
         tokio::spawn(async move {
             let _ =
                 crate::db::insert_log("INFO", &format!("DHT network changed to: {enabled}")).await;
@@ -1165,7 +1315,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_pex_enabled(&self, enabled: bool) {
-        let conn = Arc::clone(&self.connector);
+        let conn = self.current_connector();
         tokio::spawn(async move {
             let _ =
                 crate::db::insert_log("INFO", &format!("PEX network changed to: {enabled}")).await;
@@ -1181,7 +1331,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_lsd_enabled(&self, enabled: bool) {
-        let conn = Arc::clone(&self.connector);
+        let conn = self.current_connector();
         tokio::spawn(async move {
             let _ =
                 crate::db::insert_log("INFO", &format!("LSD network changed to: {enabled}")).await;
@@ -1193,7 +1343,7 @@ impl SettingsController {
     }
 
     pub fn refresh_logs(&self) {
-        let conn = Arc::clone(&self.connector);
+        let conn = self.current_connector();
         let ui = self.ui.clone();
         tokio::spawn(async move {
             let mut logs_combined = String::new();
@@ -1224,7 +1374,7 @@ impl SettingsController {
     }
 
     pub fn open_logs_folder(&self) {
-        let conn = Arc::clone(&self.connector);
+        let conn = self.current_connector();
         tokio::spawn(async move {
             if let Ok(logs) = conn.get_logs().await {
                 let path = logs.log_dir;
@@ -1238,6 +1388,284 @@ impl SettingsController {
                 }
             }
         });
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_proxy_streams_enabled(&self, enabled: bool) {
+        update_connector_settings(
+            &self.connector,
+            format!("Proxy streams changed to: {enabled}"),
+            move |settings| settings.proxy_streams_enabled = enabled,
+        );
+    }
+
+    pub fn change_bt_encryption_mode(&self, mode: &str) {
+        let canonical = encryption_mode_canonical(mode).to_owned();
+        update_connector_settings(
+            &self.connector,
+            format!("BitTorrent encryption mode changed to: {canonical}"),
+            move |settings| settings.bt_encryption_mode = canonical,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_anonymous_mode(&self, enabled: bool) {
+        update_connector_settings(
+            &self.connector,
+            format!("BitTorrent anonymous mode changed to: {enabled}"),
+            move |settings| settings.bt_anonymous_mode = enabled,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_allow_multiple_connections_per_ip(&self, enabled: bool) {
+        update_connector_settings(
+            &self.connector,
+            format!("BitTorrent multiple connections per IP changed to: {enabled}"),
+            move |settings| settings.bt_allow_multiple_connections_per_ip = enabled,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_validate_https_trackers(&self, enabled: bool) {
+        update_connector_settings(
+            &self.connector,
+            format!("BitTorrent validate HTTPS trackers changed to: {enabled}"),
+            move |settings| settings.bt_validate_https_trackers = enabled,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_ssrf_mitigation(&self, enabled: bool) {
+        update_connector_settings(
+            &self.connector,
+            format!("BitTorrent SSRF mitigation changed to: {enabled}"),
+            move |settings| settings.bt_ssrf_mitigation = enabled,
+        );
+    }
+
+    pub fn change_bt_proxy_type(&self, proxy_type: &str) {
+        let canonical = proxy_type_canonical(proxy_type).to_owned();
+        update_connector_settings(
+            &self.connector,
+            format!("BitTorrent proxy type changed to: {canonical}"),
+            move |settings| settings.bt_proxy_type = canonical,
+        );
+    }
+
+    pub fn change_bt_proxy_host(&self, host: &str) {
+        let host = host.trim().to_owned();
+        update_connector_settings(
+            &self.connector,
+            "BitTorrent proxy host updated".to_owned(),
+            move |settings| settings.bt_proxy_host = host,
+        );
+    }
+
+    pub fn change_bt_proxy_port(&self, port: u16) {
+        update_connector_settings(
+            &self.connector,
+            format!("BitTorrent proxy port changed to: {port}"),
+            move |settings| settings.bt_proxy_port = port,
+        );
+    }
+
+    pub fn change_bt_proxy_username(&self, username: &str) {
+        let username = username.trim().to_owned();
+        update_connector_settings(
+            &self.connector,
+            "BitTorrent proxy username updated".to_owned(),
+            move |settings| settings.bt_proxy_username = username,
+        );
+    }
+
+    pub fn change_bt_proxy_password(&self, password: &str) {
+        let password = password.to_owned();
+        update_connector_settings(
+            &self.connector,
+            "BitTorrent proxy password updated".to_owned(),
+            move |settings| settings.bt_proxy_password = password,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_proxy_hostnames(&self, enabled: bool) {
+        update_connector_settings(
+            &self.connector,
+            format!("BitTorrent proxy hostnames changed to: {enabled}"),
+            move |settings| settings.bt_proxy_hostnames = enabled,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_proxy_peer_connections(&self, enabled: bool) {
+        update_connector_settings(
+            &self.connector,
+            format!("BitTorrent proxy peer connections changed to: {enabled}"),
+            move |settings| settings.bt_proxy_peer_connections = enabled,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_proxy_tracker_connections(&self, enabled: bool) {
+        update_connector_settings(
+            &self.connector,
+            format!("BitTorrent proxy tracker connections changed to: {enabled}"),
+            move |settings| settings.bt_proxy_tracker_connections = enabled,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_proxy_send_host_in_connect(&self, enabled: bool) {
+        update_connector_settings(
+            &self.connector,
+            format!("BitTorrent proxy send host in CONNECT changed to: {enabled}"),
+            move |settings| settings.bt_proxy_send_host_in_connect = enabled,
+        );
+    }
+}
+
+fn emit_tidb_state(ui: &UiHandle, cfg: &AppConfig) {
+    let has_api_key = crate::secure_settings::has_tidb_api_key();
+    ui.emit(UiEvent::TidbSettingsUpdated {
+        has_api_key,
+        show_intro: cfg.tidb_show_intro,
+        show_recap: cfg.tidb_show_recap,
+        show_credits: cfg.tidb_show_credits,
+        show_preview: cfg.tidb_show_preview,
+    });
+}
+
+fn spawn_streaming_server_config_sync(conn: Arc<AppServerConnector>, ui: UiHandle) {
+    tokio::spawn(async move {
+        if let Ok(snapshot) = conn.get_settings_snapshot().await {
+            let settings = snapshot.settings;
+            let server_version = snapshot.server_version;
+
+            let torrent_profile = if settings.bt_max_connections >= 400 {
+                "Ultra Fast"
+            } else if settings.bt_max_connections >= 100 {
+                "Fast"
+            } else if settings.bt_max_connections <= 35 {
+                "Soft"
+            } else {
+                "Default"
+            };
+
+            ui.emit(UiEvent::StreamingServerConfigUpdated {
+                cache_size: format_cache_size(settings.cache_size),
+                cache_root: settings.cache_root,
+                seeding: settings.seeding_enabled,
+                dht: settings.bt_enable_dht,
+                pex: settings.bt_enable_pex,
+                lsd: settings.bt_enable_lsd,
+                server_version,
+                torrent_profile: torrent_profile.to_owned(),
+                proxy_streams_enabled: settings.proxy_streams_enabled,
+                bt_encryption_mode: encryption_mode_label(&settings.bt_encryption_mode).to_owned(),
+                bt_anonymous_mode: settings.bt_anonymous_mode,
+                bt_allow_multiple_connections_per_ip: settings.bt_allow_multiple_connections_per_ip,
+                bt_validate_https_trackers: settings.bt_validate_https_trackers,
+                bt_ssrf_mitigation: settings.bt_ssrf_mitigation,
+                bt_proxy_type: proxy_type_label(&settings.bt_proxy_type).to_owned(),
+                bt_proxy_host: settings.bt_proxy_host,
+                bt_proxy_port: settings.bt_proxy_port,
+                bt_proxy_username: settings.bt_proxy_username,
+                bt_proxy_password: settings.bt_proxy_password,
+                bt_proxy_hostnames: settings.bt_proxy_hostnames,
+                bt_proxy_peer_connections: settings.bt_proxy_peer_connections,
+                bt_proxy_tracker_connections: settings.bt_proxy_tracker_connections,
+                bt_proxy_send_host_in_connect: settings.bt_proxy_send_host_in_connect,
+            });
+        }
+    });
+}
+
+fn update_connector_settings(
+    connector: &Arc<std::sync::RwLock<Arc<AppServerConnector>>>,
+    log_msg: String,
+    mutate: impl FnOnce(&mut server_connector::SettingsPayload) + Send + 'static,
+) {
+    let conn = Arc::clone(
+        &connector
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    tokio::spawn(async move {
+        let _ = crate::db::insert_log("INFO", &log_msg).await;
+        if let Ok(mut settings) = conn.get_settings().await {
+            mutate(&mut settings);
+            let _ = conn.apply_settings(settings).await;
+        }
+    });
+}
+
+fn encryption_mode_label(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "require" | "requireencryption" | "forced" => "Require",
+        "disable" | "disableencryption" | "disabled" => "Disable",
+        _ => "Allow",
+    }
+}
+
+fn encryption_mode_canonical(label: &str) -> &'static str {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "require" | "requireencryption" | "forced" => "require",
+        "disable" | "disableencryption" | "disabled" => "disable",
+        _ => "allow",
+    }
+}
+
+fn proxy_type_label(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "socks4" => "SOCKS4",
+        "socks5" => "SOCKS5",
+        "socks5password" | "socks5_password" | "socks5_pw" | "socks5 (password)" => {
+            "SOCKS5 (Password)"
+        }
+        "http" => "HTTP",
+        "httppassword" | "http_password" | "http_pw" | "http (password)" => "HTTP (Password)",
+        _ => "None",
+    }
+}
+
+fn proxy_type_canonical(label: &str) -> &'static str {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "socks4" => "socks4",
+        "socks5" => "socks5",
+        "socks5password" | "socks5_password" | "socks5_pw" | "socks5 (password)" => {
+            "socks5Password"
+        }
+        "http" => "http",
+        "httppassword" | "http_password" | "http_pw" | "http (password)" => "httpPassword",
+        _ => "none",
     }
 }
 
@@ -1261,6 +1689,10 @@ fn build_disabled_prefixed_options(available: &[String], current: Option<&str>) 
 
 #[must_use]
 #[expect(
+    clippy::too_many_arguments,
+    reason = "settings sync projects profile, trakt, server URLs, and streaming server capabilities together"
+)]
+#[expect(
     clippy::fn_params_excessive_bools,
     reason = "Trakt authentication is a binary upstream state projected into the UI view"
 )]
@@ -1269,9 +1701,11 @@ pub fn build_sync(
     user_id: &str,
     trakt_authenticated: bool,
     server_urls: &ServerUrlsBucket,
+    streaming_server_status: &str,
     streaming_settings: Option<&StreamingServerSettings>,
     network_info: Option<&stremio_core::types::streaming_server::NetworkInfo>,
     device_info: Option<&stremio_core::types::streaming_server::DeviceInfo>,
+    streaming_remote_url: Option<&str>,
 ) -> SettingsSyncView {
     let locale = map_interface_language_to_locale(&settings.interface_language).to_owned();
     let mut urls = server_urls
@@ -1313,7 +1747,9 @@ pub fn build_sync(
         subtitles_outline_color: parse_rgba_hex(&settings.subtitles_outline_color),
         user_id: user_id.to_owned(),
         trakt_authenticated,
+        streaming_server_url: settings.streaming_server_url.to_string(),
         streaming_server_urls: urls,
+        streaming_server_status: streaming_server_status.to_owned(),
         streaming_https_endpoint: streaming_settings
             .map(|ss| ss.remote_https.as_deref().unwrap_or("Disabled").to_owned()),
         streaming_https_endpoint_options: build_disabled_prefixed_options(
@@ -1330,9 +1766,12 @@ pub fn build_sync(
             device_info.map_or(&[], |info| info.available_hardware_accelerations.as_slice()),
             streaming_settings.and_then(|ss| ss.transcode_profile.as_deref()),
         ),
+        streaming_remote_url: streaming_remote_url.unwrap_or_default().to_owned(),
         profile_lock_timeout_ms: crate::models::profiles_manager::profile_lock_timeout_ms(settings),
         pause_on_minimize: settings.pause_on_minimize,
         quit_on_close: settings.quit_on_close,
+        esc_exit_fullscreen: settings.esc_exit_fullscreen,
+        interface_scale: normalize_interface_scale(settings.interface_scale),
         player_seek_step_seconds: seek_millis_to_seconds(settings.seek_time_duration),
         player_subtitle_size_percent: f32::from(settings.subtitles_size),
         player_subtitle_offset_percent: f32::from(settings.subtitles_offset),
@@ -1364,9 +1803,11 @@ pub fn sync(
     user_id: &str,
     trakt_authenticated: bool,
     server_urls: &ServerUrlsBucket,
+    streaming_server_status: &str,
     streaming_settings: Option<&StreamingServerSettings>,
     network_info: Option<&stremio_core::types::streaming_server::NetworkInfo>,
     device_info: Option<&stremio_core::types::streaming_server::DeviceInfo>,
+    streaming_remote_url: Option<&str>,
 ) {
     let _span = tracing::info_span!("apply_ui_settings").entered();
     let view = build_sync(
@@ -1374,9 +1815,11 @@ pub fn sync(
         user_id,
         trakt_authenticated,
         server_urls,
+        streaming_server_status,
         streaming_settings,
         network_info,
         device_info,
+        streaming_remote_url,
     );
     ui.emit(UiEvent::SettingsSynced(view));
 }

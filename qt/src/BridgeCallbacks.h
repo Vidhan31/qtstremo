@@ -24,6 +24,7 @@ struct PlayerOpeningData;
 struct SettingsSyncData;
 struct SettingsBootstrapData;
 struct StreamingServerConfigData;
+struct TidbSettingsData;
 struct CloudProfileItem;
 struct CloudProfilesData;
 struct SearchResultsSyncData;
@@ -89,6 +90,7 @@ void on_content_settings_sync_error(std::size_t receiver, rust::Str message);
 void on_settings_synced(std::size_t receiver, const SettingsSyncData& data);
 void on_settings_bootstrapped(std::size_t receiver, const SettingsBootstrapData& data);
 void on_streaming_server_config_updated(std::size_t receiver, const StreamingServerConfigData& data);
+void on_tidb_settings_updated(std::size_t receiver, const TidbSettingsData& data);
 void on_torrent_cache_size(std::size_t receiver, rust::Str cache_size);
 
 void on_addons_synced(std::size_t receiver, const AddonsSyncData& data);

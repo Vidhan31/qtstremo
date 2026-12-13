@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Templates as T
 import Stremio
@@ -9,6 +10,7 @@ Item {
     id: settingsPageRoot
 
     property int activeSection: 0
+    property bool showAdvancedTorrent: false
     readonly property bool compactLayout: width < 840
 
     function sectionTitle(index: int): string {
@@ -21,6 +23,10 @@ Item {
             return qsTr("Catalogs & Streams");
         case 3:
             return qsTr("Streaming");
+        case 4:
+            return qsTr("Shortcuts");
+        case 5:
+            return qsTr("About");
         default:
             return "";
         }
@@ -36,8 +42,36 @@ Item {
             return qsTr("Reorder, rename, or hide catalogs across Board, Search, and Streams.");
         case 3:
             return qsTr("Streaming server endpoints, cache limits, and torrent options.");
+        case 4:
+            return qsTr("Keyboard shortcuts for desktop navigation and window controls.");
+        case 5:
+            return qsTr("Application version details, support links, and legal information.");
         default:
             return "";
+        }
+    }
+
+    component ShortcutKeyBadge: Rectangle {
+        id: keyBadgeRoot
+
+        required property string keyText
+
+        radius: Theme.radiusSm
+        color: Theme.controlBackground
+        border.color: Theme.border
+        border.width: Theme.borderWidth
+        implicitWidth: keyLabel.implicitWidth + Theme.spaceMd * 2
+        implicitHeight: 28
+
+        Text {
+            id: keyLabel
+
+            anchors.centerIn: parent
+            text: keyBadgeRoot.keyText
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontCaption
+            font.weight: Font.Medium
         }
     }
 
@@ -225,6 +259,18 @@ Item {
                         iconName: "download"
                         text: qsTr("Streaming")
                     }
+
+                    SidebarNavButton {
+                        sectionIndex: 4
+                        iconName: "settings"
+                        text: qsTr("Shortcuts")
+                    }
+
+                    SidebarNavButton {
+                        sectionIndex: 5
+                        iconName: "notifications-outline"
+                        text: qsTr("About")
+                    }
                 }
 
                 Item {
@@ -293,6 +339,20 @@ Item {
                             selectionControl: true
                             selected: settingsPageRoot.activeSection === 3
                             onClicked: settingsPageRoot.activeSection = 3
+                        }
+
+                        AppChip {
+                            text: qsTr("Shortcuts")
+                            selectionControl: true
+                            selected: settingsPageRoot.activeSection === 4
+                            onClicked: settingsPageRoot.activeSection = 4
+                        }
+
+                        AppChip {
+                            text: qsTr("About")
+                            selectionControl: true
+                            selected: settingsPageRoot.activeSection === 5
+                            onClicked: settingsPageRoot.activeSection = 5
                         }
                     }
                 }
@@ -455,7 +515,6 @@ Item {
                                 SettingsRow {
                                     title: qsTr("Audio language")
                                     description: qsTr("Default preferred audio track language.")
-                                    showDivider: false
 
                                     AppComboBox {
                                         Layout.preferredWidth: 200
@@ -467,6 +526,29 @@ Item {
                                             if (idx >= 0 && idx < SettingsController.interfaceLanguageOptions.length) {
                                                 SettingsController.changeAudioLanguage(
                                                             SettingsController.interfaceLanguageOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Interface zoom")
+                                    description: qsTr("Scale interface typography and spacing (Ctrl + / - / 0).")
+                                    showDivider: false
+
+                                    RowLayout {
+                                        spacing: Theme.spaceXs
+
+                                        Repeater {
+                                            model: SettingsController.interfaceScaleOptions
+
+                                            delegate: AppChip {
+                                                required property int modelData
+
+                                                text: qsTr("%1%").arg(modelData)
+                                                selectionControl: true
+                                                selected: SettingsController.interfaceScale === modelData
+                                                onClicked: SettingsController.changeInterfaceScale(modelData)
                                             }
                                         }
                                     }
@@ -507,6 +589,17 @@ Item {
                                         checked: SettingsController.pauseOnMinimize
                                         Accessible.name: qsTr("Pause on minimize")
                                         onToggled: SettingsController.setPauseOnMinimize(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Escape key exits full screen")
+                                    description: qsTr("Pressing Escape while in full screen returns to windowed mode.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.escExitFullscreen
+                                        Accessible.name: qsTr("Escape key exits full screen")
+                                        onToggled: SettingsController.setEscExitFullscreen(checked)
                                     }
                                 }
 
@@ -580,7 +673,6 @@ Item {
                                     description: SettingsController.traktAuthenticated ? qsTr(
                                                                                              "Connected — watch history and progress sync with Trakt.") :
                                                                                          qsTr("Connect your Trakt account to scrobble and sync history.")
-                                    showDivider: false
 
                                     RowLayout {
                                         spacing: Theme.spaceMd
@@ -613,6 +705,93 @@ Item {
                                                                                           qsTr("Connect Trakt")
                                             onClicked: SettingsController.toggleTrakt()
                                         }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Calendar")
+                                    description: AuthController.authenticated && !AuthController.guest ? qsTr(
+                                                                                                             "Add new episodes from your library to your calendar app.") :
+                                                                                                         qsTr("Log in to subscribe.")
+
+                                    AppButton {
+                                        variant: "secondary"
+                                        text: qsTr("Subscribe")
+                                        enabled: AuthController.authenticated && !AuthController.guest
+                                                 && SettingsController.userId.length > 0
+                                        onClicked: SettingsController.subscribeCalendar()
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("TheIntroDB (TIDB) API key")
+                                    description: SettingsController.tidbHasApiKey ? qsTr(
+                                                                                        "API key saved in system keychain. Enter a new key to replace or clear.") :
+                                                                                    qsTr("Optional API key for community intro, recap, and credits markers.")
+
+                                    RowLayout {
+                                        spacing: Theme.spaceSm
+
+                                        AppTextField {
+                                            id: tidbApiKeyField
+
+                                            Layout.preferredWidth: 200
+                                            isPassword: true
+                                            placeholderText: SettingsController.tidbHasApiKey ? "••••••••••••" : qsTr(
+                                                                                                    "Enter TIDB API key")
+                                            onSubmitted: SettingsController.changeTidbApiKey(text)
+                                        }
+
+                                        AppButton {
+                                            variant: "secondary"
+                                            text: qsTr("Save")
+                                            onClicked: SettingsController.changeTidbApiKey(tidbApiKeyField.text)
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("TIDB: Intro markers")
+                                    description: qsTr("Show skip button for episode intros when available.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.tidbShowIntro
+                                        Accessible.name: qsTr("TIDB: Intro markers")
+                                        onToggled: SettingsController.setTidbShowIntro(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("TIDB: Recap markers")
+                                    description: qsTr("Show skip button for episode recaps when available.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.tidbShowRecap
+                                        Accessible.name: qsTr("TIDB: Recap markers")
+                                        onToggled: SettingsController.setTidbShowRecap(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("TIDB: Credits markers")
+                                    description: qsTr("Show skip button for end credits when available.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.tidbShowCredits
+                                        Accessible.name: qsTr("TIDB: Credits markers")
+                                        onToggled: SettingsController.setTidbShowCredits(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("TIDB: Preview markers")
+                                    description: qsTr("Show skip button for next-episode previews when available.")
+                                    showDivider: false
+
+                                    AppSwitch {
+                                        checked: SettingsController.tidbShowPreview
+                                        Accessible.name: qsTr("TIDB: Preview markers")
+                                        onToggled: SettingsController.setTidbShowPreview(checked)
                                     }
                                 }
                             }
@@ -651,12 +830,26 @@ Item {
                                     description: AuthController.guest ? qsTr(
                                                                             "Leave guest mode and sign in with a Stremio account.") :
                                                                         qsTr("Sign out of your Stremio account on this device.")
-                                    showDivider: AuthController.dataExportMessage.length > 0
+                                    showDivider: (AuthController.authenticated && !AuthController.guest)
+                                                 || AuthController.dataExportMessage.length > 0
 
                                     AppButton {
                                         variant: AuthController.guest ? "primary" : "secondary"
                                         text: AuthController.guest ? qsTr("Sign in") : qsTr("Sign out")
                                         onClicked: AuthController.logout()
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: AuthController.authenticated && !AuthController.guest
+                                    title: qsTr("Delete account")
+                                    description: qsTr("Permanently delete your Stremio account and synced data.")
+                                    showDivider: AuthController.dataExportMessage.length > 0
+
+                                    AppButton {
+                                        variant: "danger"
+                                        text: qsTr("Delete account")
+                                        onClicked: deleteAccountDialog.open()
                                     }
                                 }
 
@@ -713,12 +906,18 @@ Item {
                                             id: serverUrlRow
 
                                             required property string modelData
+                                            readonly property bool isSelected: serverUrlRow.modelData
+                                                                               === SettingsController.streamingServerUrl
+                                            readonly property bool isDefaultUrl: serverUrlRow.modelData
+                                                                                 === "http://127.0.0.1:11470/"
+                                                                                 || serverUrlRow.modelData
+                                                                                 === "http://127.0.0.1:11470"
 
                                             Layout.fillWidth: true
                                             implicitHeight: 46
                                             radius: Theme.radiusMd
-                                            color: Theme.controlBackground
-                                            border.color: Theme.borderSubtle
+                                            color: isSelected ? Theme.surfaceHover : Theme.controlBackground
+                                            border.color: isSelected ? Theme.accent : Theme.borderSubtle
                                             border.width: Theme.borderWidth
 
                                             RowLayout {
@@ -727,11 +926,32 @@ Item {
                                                 anchors.rightMargin: Theme.spaceSm
                                                 spacing: Theme.spaceMd
 
-                                                Rectangle {
-                                                    width: 8
-                                                    height: 8
-                                                    radius: 4
-                                                    color: Theme.accent
+                                                T.RadioButton {
+                                                    checked: serverUrlRow.isSelected
+                                                    enabled: !serverUrlRow.isSelected
+                                                    focusPolicy: Qt.StrongFocus
+                                                    Accessible.name: qsTr("Select %1").arg(serverUrlRow.modelData)
+                                                    onClicked: SettingsController.selectStreamingServerUrl(
+                                                                   serverUrlRow.modelData)
+
+                                                    indicator: Rectangle {
+                                                        implicitWidth: 18
+                                                        implicitHeight: 18
+                                                        radius: 9
+                                                        color: "transparent"
+                                                        border.color: serverUrlRow.isSelected ? Theme.accent :
+                                                                                                Theme.borderStrong
+                                                        border.width: 2
+
+                                                        Rectangle {
+                                                            anchors.centerIn: parent
+                                                            width: 8
+                                                            height: 8
+                                                            radius: 4
+                                                            visible: serverUrlRow.isSelected
+                                                            color: Theme.accent
+                                                        }
+                                                    }
                                                 }
 
                                                 Text {
@@ -743,13 +963,61 @@ Item {
                                                     elide: Text.ElideMiddle
                                                 }
 
+                                                Rectangle {
+                                                    visible: serverUrlRow.isSelected
+                                                             && SettingsController.streamingServerStatus.length > 0
+                                                    radius: Theme.radiusPill
+                                                    color: Theme.overlay
+                                                    border.color: Theme.borderSubtle
+                                                    border.width: Theme.borderWidth
+                                                    implicitWidth: statusBadgeRow.implicitWidth + Theme.spaceMd * 2
+                                                    implicitHeight: 24
+
+                                                    RowLayout {
+                                                        id: statusBadgeRow
+
+                                                        anchors.centerIn: parent
+                                                        spacing: Theme.spaceXs
+
+                                                        Rectangle {
+                                                            width: 7
+                                                            height: 7
+                                                            radius: 4
+                                                            color: {
+                                                                if (SettingsController.streamingServerStatus
+                                                                        === "Online") {
+                                                                    return Theme.success;
+                                                                }
+                                                                if (SettingsController.streamingServerStatus
+                                                                        === "Error") {
+                                                                    return Theme.danger;
+                                                                }
+                                                                if (SettingsController.streamingServerStatus
+                                                                        === "Loading") {
+                                                                    return Theme.warning;
+                                                                }
+                                                                return Theme.textMuted;
+                                                            }
+                                                        }
+
+                                                        Text {
+                                                            text: SettingsController.streamingServerStatus
+                                                            color: Theme.textSecondary
+                                                            font.family: Theme.fontFamily
+                                                            font.pixelSize: Theme.fontMicro
+                                                            font.weight: Font.Medium
+                                                        }
+                                                    }
+                                                }
+
                                                 AppIconButton {
                                                     iconName: "close"
                                                     iconSize: 15
                                                     buttonSize: 32
                                                     tooltipText: qsTr("Remove server URL")
                                                     accessibleName: qsTr("Remove %1").arg(serverUrlRow.modelData)
-                                                    enabled: SettingsController.streamingServerUrls.length > 1
+                                                    enabled: !serverUrlRow.isDefaultUrl
+                                                             && SettingsController.streamingServerUrls.length > 1
                                                     onClicked: SettingsController.deleteStreamingServerUrl(
                                                                    serverUrlRow.modelData)
                                                 }
@@ -784,6 +1052,12 @@ Item {
                                                     newServerUrlField.text = "";
                                                 }
                                             }
+                                        }
+
+                                        AppButton {
+                                            variant: "secondary"
+                                            text: qsTr("Reload")
+                                            onClicked: SettingsController.reloadStreamingServer()
                                         }
                                     }
                                 }
@@ -857,7 +1131,6 @@ Item {
                                 SettingsRow {
                                     title: qsTr("Cache size")
                                     description: qsTr("Maximum disk space reserved for torrent caching.")
-                                    showDivider: false
 
                                     AppComboBox {
                                         Layout.preferredWidth: 200
@@ -871,6 +1144,53 @@ Item {
                                                             SettingsController.cacheSizeOptions[idx]);
                                             }
                                         }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Caching directory")
+                                    description: SettingsController.cacheRoot.length > 0 ? SettingsController.cacheRoot :
+                                                                                           qsTr("Default server cache location.")
+
+                                    AppButton {
+                                        variant: "secondary"
+                                        text: qsTr("Change...")
+                                        onClicked: cacheRootDialog.open()
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: SettingsController.streamingRemoteUrl.length > 0
+                                    title: qsTr("Remote access URL")
+                                    description: SettingsController.streamingRemoteUrl
+
+                                    AppButton {
+                                        variant: "secondary"
+                                        text: qsTr("Copy URL")
+                                        onClicked: SettingsController.copyRemoteUrl()
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Proxy streams")
+                                    description: qsTr("Proxy HTTP streams through the local streaming server.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.proxyStreamsEnabled
+                                        Accessible.name: qsTr("Proxy streams")
+                                        onToggled: SettingsController.setProxyStreamsEnabled(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Server logs")
+                                    description: qsTr("Open the directory containing streaming server log files.")
+                                    showDivider: false
+
+                                    AppButton {
+                                        variant: "secondary"
+                                        text: qsTr("Open logs folder")
+                                        onClicked: SettingsController.openLogsFolder()
                                     }
                                 }
                             }
@@ -924,10 +1244,439 @@ Item {
                                     }
                                 }
                             }
+
+                            SettingsCard {
+                                Layout.fillWidth: true
+                                title: qsTr("Advanced torrent & proxy")
+                                subtitle: qsTr("Power-user BitTorrent encryption, privacy, and proxy routing.")
+
+                                SettingsRow {
+                                    title: qsTr("Show advanced options")
+                                    description: qsTr(
+                                                     "Reveal protocol encryption, SSRF mitigation, and BitTorrent proxy settings.")
+                                    showDivider: settingsPageRoot.showAdvancedTorrent
+
+                                    AppSwitch {
+                                        checked: settingsPageRoot.showAdvancedTorrent
+                                        Accessible.name: qsTr("Show advanced torrent and proxy options")
+                                        onToggled: settingsPageRoot.showAdvancedTorrent = checked
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: settingsPageRoot.showAdvancedTorrent
+                                    title: qsTr("Protocol encryption")
+                                    description: qsTr("Controls peer connection encryption negotiation.")
+
+                                    AppComboBox {
+                                        Layout.preferredWidth: 200
+                                        model: SettingsController.btEncryptionModeOptions
+                                        currentIndex: Math.max(0, SettingsController.btEncryptionModeOptions.indexOf(
+                                                                   SettingsController.btEncryptionMode))
+                                        Accessible.name: qsTr("Protocol encryption")
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.btEncryptionModeOptions.length) {
+                                                SettingsController.changeBtEncryptionMode(
+                                                            SettingsController.btEncryptionModeOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: settingsPageRoot.showAdvancedTorrent
+                                    title: qsTr("Anonymous mode")
+                                    description: qsTr("Omit client user-agent and identifying peer metadata.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.btAnonymousMode
+                                        Accessible.name: qsTr("Anonymous mode")
+                                        onToggled: SettingsController.setBtAnonymousMode(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: settingsPageRoot.showAdvancedTorrent
+                                    title: qsTr("Multiple connections per IP")
+                                    description: qsTr("Allow multiple simultaneous peer connections from the same IP.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.btAllowMultipleConnectionsPerIp
+                                        Accessible.name: qsTr("Multiple connections per IP")
+                                        onToggled: SettingsController.setBtAllowMultipleConnectionsPerIp(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: settingsPageRoot.showAdvancedTorrent
+                                    title: qsTr("Validate HTTPS trackers")
+                                    description: qsTr("Verify TLS certificates when contacting HTTPS trackers.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.btValidateHttpsTrackers
+                                        Accessible.name: qsTr("Validate HTTPS trackers")
+                                        onToggled: SettingsController.setBtValidateHttpsTrackers(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: settingsPageRoot.showAdvancedTorrent
+                                    title: qsTr("SSRF mitigation")
+                                    description: qsTr(
+                                                     "Block trackers and peers from targeting private or local addresses.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.btSsrfMitigation
+                                        Accessible.name: qsTr("SSRF mitigation")
+                                        onToggled: SettingsController.setBtSsrfMitigation(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: settingsPageRoot.showAdvancedTorrent
+                                    title: qsTr("BitTorrent proxy")
+                                    description: qsTr("Route BitTorrent traffic through an external proxy.")
+                                    showDivider: SettingsController.btProxyType !== "None"
+
+                                    AppComboBox {
+                                        Layout.preferredWidth: 200
+                                        model: SettingsController.btProxyTypeOptions
+                                        currentIndex: Math.max(0, SettingsController.btProxyTypeOptions.indexOf(
+                                                                   SettingsController.btProxyType))
+                                        Accessible.name: qsTr("BitTorrent proxy")
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.btProxyTypeOptions.length) {
+                                                SettingsController.changeBtProxyType(
+                                                            SettingsController.btProxyTypeOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: settingsPageRoot.showAdvancedTorrent && SettingsController.btProxyType
+                                             !== "None"
+                                    title: qsTr("Proxy host & port")
+                                    description: qsTr("Hostname or IP and port of the BitTorrent proxy.")
+
+                                    RowLayout {
+                                        spacing: Theme.spaceSm
+
+                                        AppTextField {
+                                            id: btProxyHostField
+
+                                            Layout.preferredWidth: 160
+                                            text: SettingsController.btProxyHost
+                                            placeholderText: qsTr("127.0.0.1")
+                                            onSubmitted: SettingsController.changeBtProxyHost(text)
+                                        }
+
+                                        AppTextField {
+                                            id: btProxyPortField
+
+                                            Layout.preferredWidth: 80
+                                            text: SettingsController.btProxyPort > 0 ? (""
+                                                                                        + SettingsController.btProxyPort) :
+                                                                                       ""
+                                            placeholderText: qsTr("1080")
+                                            onSubmitted: SettingsController.changeBtProxyPortText(text)
+                                        }
+
+                                        AppButton {
+                                            variant: "secondary"
+                                            text: qsTr("Save")
+                                            onClicked: {
+                                                SettingsController.changeBtProxyHost(btProxyHostField.text);
+                                                SettingsController.changeBtProxyPortText(btProxyPortField.text);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: settingsPageRoot.showAdvancedTorrent && (SettingsController.btProxyType
+                                                                                      === "SOCKS5 (Password)"
+                                                                                      || SettingsController.btProxyType
+                                                                                      === "HTTP (Password)")
+                                    title: qsTr("Proxy credentials")
+                                    description: qsTr("Username and password for authenticated proxies.")
+
+                                    RowLayout {
+                                        spacing: Theme.spaceSm
+
+                                        AppTextField {
+                                            id: btProxyUsernameField
+
+                                            Layout.preferredWidth: 120
+                                            text: SettingsController.btProxyUsername
+                                            placeholderText: qsTr("Username")
+                                            onSubmitted: SettingsController.changeBtProxyUsername(text)
+                                        }
+
+                                        AppTextField {
+                                            id: btProxyPasswordField
+
+                                            Layout.preferredWidth: 140
+                                            isPassword: true
+                                            text: SettingsController.btProxyPassword
+                                            placeholderText: qsTr("Password")
+                                            onSubmitted: SettingsController.changeBtProxyPassword(text)
+                                        }
+
+                                        AppButton {
+                                            variant: "secondary"
+                                            text: qsTr("Save")
+                                            onClicked: {
+                                                SettingsController.changeBtProxyUsername(btProxyUsernameField.text);
+                                                SettingsController.changeBtProxyPassword(btProxyPasswordField.text);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: settingsPageRoot.showAdvancedTorrent && SettingsController.btProxyType
+                                             !== "None"
+                                    title: qsTr("Proxy hostnames")
+                                    description: qsTr("Resolve tracker hostnames through the proxy.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.btProxyHostnames
+                                        Accessible.name: qsTr("Proxy hostnames")
+                                        onToggled: SettingsController.setBtProxyHostnames(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: settingsPageRoot.showAdvancedTorrent && SettingsController.btProxyType
+                                             !== "None"
+                                    title: qsTr("Proxy peer connections")
+                                    description: qsTr("Route BitTorrent peer traffic through the proxy.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.btProxyPeerConnections
+                                        Accessible.name: qsTr("Proxy peer connections")
+                                        onToggled: SettingsController.setBtProxyPeerConnections(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: settingsPageRoot.showAdvancedTorrent && SettingsController.btProxyType
+                                             !== "None"
+                                    title: qsTr("Proxy tracker connections")
+                                    description: qsTr("Route tracker announcements through the proxy.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.btProxyTrackerConnections
+                                        Accessible.name: qsTr("Proxy tracker connections")
+                                        onToggled: SettingsController.setBtProxyTrackerConnections(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: settingsPageRoot.showAdvancedTorrent && SettingsController.btProxyType
+                                             !== "None"
+                                    title: qsTr("Send host in CONNECT")
+                                    description: qsTr("Include target hostname in HTTP CONNECT proxy requests.")
+                                    showDivider: false
+
+                                    AppSwitch {
+                                        checked: SettingsController.btProxySendHostInConnect
+                                        Accessible.name: qsTr("Send host in CONNECT")
+                                        onToggled: SettingsController.setBtProxySendHostInConnect(checked)
+                                    }
+                                }
+                            }
+                        }
+
+                        // ==========================================
+                        // Section 4: Shortcuts
+                        // ==========================================
+                        ColumnLayout {
+                            visible: settingsPageRoot.activeSection === 4
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceXl
+
+                            SettingsCard {
+                                Layout.fillWidth: true
+                                title: qsTr("General")
+
+                                SettingsRow {
+                                    title: qsTr("Interface zoom")
+                                    description: qsTr("Decrease, increase, or reset UI scale.")
+
+                                    RowLayout {
+                                        spacing: Theme.spaceXs
+
+                                        ShortcutKeyBadge {
+                                            keyText: "Ctrl + -"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "Ctrl + +"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "Ctrl + 0"
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Go to Search")
+                                    description: qsTr("Focus the top search bar.")
+
+                                    ShortcutKeyBadge {
+                                        keyText: "Ctrl + F"
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Navigate History")
+                                    description: qsTr("Move back or forward in navigation history.")
+
+                                    RowLayout {
+                                        spacing: Theme.spaceXs
+
+                                        ShortcutKeyBadge {
+                                            keyText: "Alt + Left"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "Alt + Right"
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Toggle Fullscreen")
+                                    description: qsTr("Switch between windowed and full screen mode.")
+
+                                    ShortcutKeyBadge {
+                                        keyText: "F11"
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Exit Fullscreen")
+                                    description: qsTr("Return to windowed mode when Escape exit is enabled.")
+                                    showDivider: false
+
+                                    ShortcutKeyBadge {
+                                        keyText: "Esc"
+                                    }
+                                }
+                            }
+                        }
+
+                        // ==========================================
+                        // Section 5: About
+                        // ==========================================
+                        ColumnLayout {
+                            visible: settingsPageRoot.activeSection === 5
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceXl
+
+                            SettingsCard {
+                                Layout.fillWidth: true
+                                title: qsTr("About Stremio")
+
+                                SettingsRow {
+                                    title: qsTr("App version")
+                                    description: SettingsController.appVersion.length > 0
+                                                 ? SettingsController.appVersion : qsTr("Unknown")
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Build version")
+                                    description: SettingsController.buildVersion.length > 0
+                                                 ? SettingsController.buildVersion : qsTr("Unknown")
+                                    showDivider: SettingsController.serverVersion.length > 0
+                                }
+
+                                SettingsRow {
+                                    visible: SettingsController.serverVersion.length > 0
+                                    title: qsTr("Server version")
+                                    description: SettingsController.serverVersion
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Version details")
+                                    description: qsTr("Copy app, build, and server version details to clipboard.")
+                                    showDivider: false
+
+                                    AppButton {
+                                        variant: "secondary"
+                                        text: qsTr("Copy details")
+                                        onClicked: SettingsController.copyVersionDetails()
+                                    }
+                                }
+                            }
+
+                            SettingsCard {
+                                Layout.fillWidth: true
+                                title: qsTr("Help & legal")
+
+                                SettingsRow {
+                                    title: qsTr("Contact support")
+                                    description: qsTr("Visit the Stremio Help Center.")
+
+                                    AppButton {
+                                        variant: "secondary"
+                                        text: qsTr("Open")
+                                        onClicked: Qt.openUrlExternally("https://stremio.zendesk.com/hc/en-us")
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Source code")
+                                    description: qsTr("View the upstream Stremio Web repository.")
+
+                                    AppButton {
+                                        variant: "secondary"
+                                        text: qsTr("Open")
+                                        onClicked: Qt.openUrlExternally("https://github.com/stremio/stremio-web")
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Terms of Service")
+                                    description: qsTr("Read the Stremio Terms of Service.")
+
+                                    AppButton {
+                                        variant: "secondary"
+                                        text: qsTr("Open")
+                                        onClicked: Qt.openUrlExternally("https://www.stremio.com/tos")
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Privacy Policy")
+                                    description: qsTr("Read the Stremio Privacy Policy.")
+                                    showDivider: false
+
+                                    AppButton {
+                                        variant: "secondary"
+                                        text: qsTr("Open")
+                                        onClicked: Qt.openUrlExternally("https://www.stremio.com/privacy")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    DeleteAccountDialog {
+        id: deleteAccountDialog
+    }
+
+    FolderDialog {
+        id: cacheRootDialog
+
+        title: qsTr("Select caching directory")
+        onAccepted: SettingsController.changeCacheRootUrl(cacheRootDialog.selectedFolder)
     }
 }

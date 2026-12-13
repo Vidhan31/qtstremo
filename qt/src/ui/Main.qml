@@ -78,6 +78,38 @@ T.ApplicationWindow {
         onActivated: NavigationState.forward()
     }
 
+    Shortcut {
+        sequences: ["F11"]
+        onActivated: {
+            window.visibility = (window.visibility === Window.FullScreen) ? Window.Windowed : Window.FullScreen;
+        }
+    }
+
+    Shortcut {
+        sequences: ["Escape"]
+        enabled: SettingsController.escExitFullscreen && window.visibility === Window.FullScreen &&
+                 !window.profilePickerActive && !addonDetailsDialog.opened && !ContentSettingsController.dialogOpen
+        onActivated: window.visibility = Window.Windowed
+    }
+
+    Shortcut {
+        sequences: [StandardKey.ZoomOut]
+        enabled: window.workspaceActive
+        onActivated: SettingsController.stepInterfaceScale(-1)
+    }
+
+    Shortcut {
+        sequences: [StandardKey.ZoomIn, "Ctrl+="]
+        enabled: window.workspaceActive
+        onActivated: SettingsController.stepInterfaceScale(1)
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+0"]
+        enabled: window.workspaceActive
+        onActivated: SettingsController.stepInterfaceScale(0)
+    }
+
     Component.onCompleted: {
         BridgeClient.startSession();
     }

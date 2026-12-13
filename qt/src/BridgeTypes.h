@@ -231,26 +231,62 @@ struct SettingsSyncState {
     bool gamepadSupport = false;
     bool pauseOnMinimize = false;
     bool quitOnClose = false;
+    bool escExitFullscreen = true;
+    int interfaceScale = 100;
+    QString userId;
     bool traktAuthenticated = false;
+    QString streamingServerUrl;
     QStringList streamingServerUrls;
+    QString streamingServerStatus;
     QString streamingHttpsEndpoint;
     QStringList streamingHttpsEndpointOptions;
     QString streamingTranscodeProfile;
     QStringList streamingTranscodeProfileOptions;
+    QString streamingRemoteUrl;
 };
 
 struct StreamingServerConfigState {
     QString cacheSize;
+    QString cacheRoot;
     bool seeding = false;
     bool dht = false;
     bool pex = false;
     bool lsd = false;
     QString serverVersion;
     QString torrentProfile;
+    bool proxyStreamsEnabled = false;
+    QString btEncryptionMode;
+    bool btAnonymousMode = false;
+    bool btAllowMultipleConnectionsPerIp = false;
+    bool btValidateHttpsTrackers = true;
+    bool btSsrfMitigation = true;
+    QString btProxyType;
+    QString btProxyHost;
+    std::uint16_t btProxyPort = 0;
+    QString btProxyUsername;
+    QString btProxyPassword;
+    bool btProxyHostnames = false;
+    bool btProxyPeerConnections = false;
+    bool btProxyTrackerConnections = false;
+    bool btProxySendHostInConnect = false;
+};
+
+struct TidbSettingsState {
+    bool hasApiKey = false;
+    bool showIntro = true;
+    bool showRecap = true;
+    bool showCredits = true;
+    bool showPreview = true;
 };
 
 struct SettingsBootstrapState {
     QStringList interfaceLanguageOptions;
+    bool tidbShowIntro = true;
+    bool tidbShowRecap = true;
+    bool tidbShowCredits = true;
+    bool tidbShowPreview = true;
+    QString appVersion;
+    QString buildVersion;
 };
 
 struct PlayerOpeningEntry {
