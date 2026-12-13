@@ -445,6 +445,16 @@ if(BUILD_TESTING)
         TIMEOUT 60
     )
 
+    # Own process: boots a real session twice in one process and probes
+    # garbage controller inputs against the live Rust side. A panic across
+    # the FFI boundary (panic=abort in release) must fail only this entry.
+    add_test(NAME BridgeRestartTest
+        COMMAND test_bridge sessionRestartAndGarbageInputsSurvive)
+    set_tests_properties(BridgeRestartTest PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;STREMIO_TEST_RESTART_PROBE=1"
+        TIMEOUT 120
+    )
+
     if(UNIX AND NOT APPLE)
         add_test(NAME NoQtCopyRelocTest
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-no-qt-copy-reloc.sh" "$<TARGET_FILE:stremio-qt>"

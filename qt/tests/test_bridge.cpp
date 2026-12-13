@@ -44,6 +44,7 @@
 #include <QUrl>
 #include <QtTest/QTest>
 
+#include <climits>
 #include <clocale>
 #include <cstdio>
 #include <exception>
@@ -324,6 +325,85 @@ private slots:
         const QString reply = client.ping(QStringLiteral("qt-ctest"));
         QCOMPARE(reply, QStringLiteral("Rust pong: qt-ctest"));
         QCOMPARE(client.lastPong(), reply);
+    }
+
+    // Runs in its OWN process via the BridgeRestartTest CTest entry: a
+    // second session boot in the same process is exactly what the main
+    // suite cannot do (process-global logger/DB/single-instance state),
+    // and a Rust panic across the FFI boundary aborts the whole process
+    // (panic=abort in release), which must not take the other tests down.
+    void sessionRestartAndGarbageInputsSurvive() {
+        if (!qEnvironmentVariableIsSet("STREMIO_TEST_RESTART_PROBE")) {
+            QSKIP("session-restart probe runs only in its dedicated per-process CTest entry");
+        }
+        QTemporaryDir dataHome;
+        QVERIFY(dataHome.isValid());
+        const QString isolatedRoot = dataHome.filePath(QStringLiteral("stremio-native"));
+        QVERIFY(qputenv("STREMIO_DATA_DIR", isolatedRoot.toUtf8()));
+        QVERIFY(qputenv("XDG_DATA_HOME", dataHome.path().toUtf8()));
+
+        stremio::qt::BridgeClient bridge;
+
+        bridge.startSession();
+        QTRY_VERIFY_WITH_TIMEOUT(bridge.sessionReady(), 20000);
+        QVERIFY2(bridge.sessionError().isEmpty(), qPrintable(bridge.sessionError()));
+
+        bridge.shutdownSession();
+        QVERIFY(bridge.sessionShutDown());
+        QVERIFY(!bridge.sessionReady());
+
+        // Second boot in the same process: fresh callback gate, DB
+        // re-install, single-instance rebind, logger still active.
+        bridge.startSession();
+        QTRY_VERIFY_WITH_TIMEOUT(bridge.sessionReady(), 20000);
+        QVERIFY2(bridge.sessionError().isEmpty(), qPrintable(bridge.sessionError()));
+
+        // Garbage indices/values from QML reach Rust unchecked. None of
+        // these may panic across the FFI boundary (which aborts the
+        // process in release builds) or kill the live session.
+        stremio::qt::BoardController board(&bridge);
+        stremio::qt::SearchController search(&bridge);
+        stremio::qt::DetailsController details(&bridge);
+        stremio::qt::NavigationState navigation(&bridge);
+        stremio::qt::SettingsController settings(&bridge);
+        stremio::qt::ContentSettingsController contentSettings(&bridge);
+
+        board.catalogVisible(-1);
+        board.catalogVisible(INT_MAX);
+        search.catalogVisible(-1);
+        search.catalogVisible(INT_MAX);
+        details.selectSeason(INT_MIN);
+        details.selectSeason(INT_MAX);
+        details.stepSeason(1000);
+        details.stepSeason(-1000);
+        details.selectManualEpisode(-1, -1);
+        details.selectManualEpisode(INT_MAX, INT_MAX);
+        navigation.selectTab(-1);
+        navigation.selectTab(999);
+        settings.applyCacheSettings(-1.0);
+        settings.applyCacheSettings(std::numeric_limits<double>::quiet_NaN());
+        settings.applyCacheSettings(std::numeric_limits<double>::infinity());
+        contentSettings.moveItemTo(QStringLiteral("no-such-key"), INT_MAX);
+        contentSettings.moveItemTo(QString(), -1);
+
+        QCoreApplication::processEvents();
+        QVERIFY2(bridge.sessionReady(), "session must survive garbage inputs");
+        QVERIFY2(bridge.globalError().isEmpty(), qPrintable(bridge.globalError()));
+
+        // The Rust runtime must still be processing actions afterwards: a
+        // panic swallowed by a dead spawned task (unwind profiles) would
+        // otherwise pass the checks above while the session is wedged.
+        // (The release preset currently does not build at all — Qt 6.12
+        // headers trip -Werror=null-dereference under -O3 in generated
+        // qmlcache TUs — so FFI-boundary panics, which abort in every
+        // profile, are what this probe pins today.)
+        QCOMPARE(bridge.ping(QStringLiteral("after-garbage")), QStringLiteral("Rust pong: after-garbage"));
+        navigation.selectTab(stremio::qt::NavigationState::DiscoverTab);
+        QTRY_VERIFY_WITH_TIMEOUT(navigation.activeTab() == stremio::qt::NavigationState::DiscoverTab, 5000);
+        QVERIFY2(bridge.sessionReady(), "session still ready after valid post-garbage calls");
+
+        bridge.shutdownSession();
+        QVERIFY(bridge.sessionShutDown());
     }
 
     void bootsAppSessionAndDefersShutdownUntilAfterWindowCloses() {
