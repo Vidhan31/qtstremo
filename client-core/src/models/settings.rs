@@ -610,10 +610,12 @@ impl SettingsController {
                     let settings = snapshot.settings;
                     let server_version = snapshot.server_version;
 
-                    let torrent_profile = if settings.bt_max_connections >= 200 {
+                    let torrent_profile = if settings.bt_max_connections >= 400 {
                         "Ultra Fast"
                     } else if settings.bt_max_connections >= 100 {
                         "Fast"
+                    } else if settings.bt_max_connections <= 35 {
+                        "Soft"
                     } else {
                         "Default"
                     };
@@ -700,15 +702,43 @@ impl SettingsController {
 
     pub fn change_torrent_profile(&self, profile: &str) {
         let conn = Arc::clone(&self.connector);
-        let profile = profile.to_owned();
+        let profile = profile.trim().to_ascii_lowercase().replace(' ', "");
         tokio::spawn(async move {
             if let Ok(mut settings) = conn.get_settings().await {
-                if profile == "default" {
-                    settings.bt_max_connections = 35;
-                } else if profile == "fast" {
-                    settings.bt_max_connections = 100;
-                } else if profile == "ultrafast" {
-                    settings.bt_max_connections = 200;
+                match profile.as_str() {
+                    "soft" => {
+                        settings.bt_download_speed_hard_limit = 1_677_721.6;
+                        settings.bt_download_speed_soft_limit = 1_677_721.6;
+                        settings.bt_handshake_timeout = 20_000;
+                        settings.bt_max_connections = 35;
+                        settings.bt_min_peers_for_stable = 5;
+                        settings.bt_request_timeout = 4_000;
+                    }
+                    "default" => {
+                        settings.bt_download_speed_hard_limit = 3_670_016.0;
+                        settings.bt_download_speed_soft_limit = 2_621_440.0;
+                        settings.bt_handshake_timeout = 20_000;
+                        settings.bt_max_connections = 55;
+                        settings.bt_min_peers_for_stable = 5;
+                        settings.bt_request_timeout = 4_000;
+                    }
+                    "fast" => {
+                        settings.bt_download_speed_hard_limit = 39_321_600.0;
+                        settings.bt_download_speed_soft_limit = 4_194_304.0;
+                        settings.bt_handshake_timeout = 20_000;
+                        settings.bt_max_connections = 200;
+                        settings.bt_min_peers_for_stable = 10;
+                        settings.bt_request_timeout = 4_000;
+                    }
+                    "ultrafast" => {
+                        settings.bt_download_speed_hard_limit = 78_643_200.0;
+                        settings.bt_download_speed_soft_limit = 8_388_608.0;
+                        settings.bt_handshake_timeout = 25_000;
+                        settings.bt_max_connections = 400;
+                        settings.bt_min_peers_for_stable = 10;
+                        settings.bt_request_timeout = 6_000;
+                    }
+                    _ => {}
                 }
                 let _ = crate::db::insert_log(
                     "INFO",
@@ -1212,6 +1242,23 @@ impl SettingsController {
 }
 
 /// Projects profile + streaming server settings into a UI-agnostic [`SettingsSyncView`].
+fn build_disabled_prefixed_options(available: &[String], current: Option<&str>) -> Vec<String> {
+    let mut options = vec!["Disabled".to_owned()];
+    for item in available {
+        if !item.is_empty() && !item.eq_ignore_ascii_case("disabled") && !options.contains(item) {
+            options.push(item.clone());
+        }
+    }
+    if let Some(current) = current
+        && !current.is_empty()
+        && !current.eq_ignore_ascii_case("disabled")
+        && !options.iter().any(|opt| opt == current)
+    {
+        options.push(current.to_owned());
+    }
+    options
+}
+
 #[must_use]
 #[expect(
     clippy::fn_params_excessive_bools,
@@ -1223,6 +1270,8 @@ pub fn build_sync(
     trakt_authenticated: bool,
     server_urls: &ServerUrlsBucket,
     streaming_settings: Option<&StreamingServerSettings>,
+    network_info: Option<&stremio_core::types::streaming_server::NetworkInfo>,
+    device_info: Option<&stremio_core::types::streaming_server::DeviceInfo>,
 ) -> SettingsSyncView {
     let locale = map_interface_language_to_locale(&settings.interface_language).to_owned();
     let mut urls = server_urls
@@ -1267,12 +1316,20 @@ pub fn build_sync(
         streaming_server_urls: urls,
         streaming_https_endpoint: streaming_settings
             .map(|ss| ss.remote_https.as_deref().unwrap_or("Disabled").to_owned()),
+        streaming_https_endpoint_options: build_disabled_prefixed_options(
+            network_info.map_or(&[], |info| info.available_interfaces.as_slice()),
+            streaming_settings.and_then(|ss| ss.remote_https.as_deref()),
+        ),
         streaming_transcode_profile: streaming_settings.map(|ss| {
             ss.transcode_profile
                 .as_deref()
                 .unwrap_or("Disabled")
                 .to_owned()
         }),
+        streaming_transcode_profile_options: build_disabled_prefixed_options(
+            device_info.map_or(&[], |info| info.available_hardware_accelerations.as_slice()),
+            streaming_settings.and_then(|ss| ss.transcode_profile.as_deref()),
+        ),
         profile_lock_timeout_ms: crate::models::profiles_manager::profile_lock_timeout_ms(settings),
         pause_on_minimize: settings.pause_on_minimize,
         quit_on_close: settings.quit_on_close,
@@ -1294,6 +1351,10 @@ fn seek_millis_to_seconds(milliseconds: u32) -> f32 {
 /// Emits [`UiEvent::SettingsSynced`] via `ui`.
 #[tracing::instrument(skip_all)]
 #[expect(
+    clippy::too_many_arguments,
+    reason = "settings sync projects profile, trakt, server URLs, and streaming server capabilities together"
+)]
+#[expect(
     clippy::fn_params_excessive_bools,
     reason = "Trakt authentication is a binary upstream state projected into the UI view"
 )]
@@ -1304,6 +1365,8 @@ pub fn sync(
     trakt_authenticated: bool,
     server_urls: &ServerUrlsBucket,
     streaming_settings: Option<&StreamingServerSettings>,
+    network_info: Option<&stremio_core::types::streaming_server::NetworkInfo>,
+    device_info: Option<&stremio_core::types::streaming_server::DeviceInfo>,
 ) {
     let _span = tracing::info_span!("apply_ui_settings").entered();
     let view = build_sync(
@@ -1312,6 +1375,8 @@ pub fn sync(
         trakt_authenticated,
         server_urls,
         streaming_settings,
+        network_info,
+        device_info,
     );
     ui.emit(UiEvent::SettingsSynced(view));
 }

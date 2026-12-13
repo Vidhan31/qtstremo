@@ -335,10 +335,14 @@ mod bridge_impl {
             discord_rpc_enabled: bool,
             hide_spoilers: bool,
             gamepad_support: bool,
+            pause_on_minimize: bool,
+            quit_on_close: bool,
             trakt_authenticated: bool,
             streaming_server_urls: Vec<String>,
             streaming_https_endpoint: String,
+            streaming_https_endpoint_options: Vec<String>,
             streaming_transcode_profile: String,
+            streaming_transcode_profile_options: Vec<String>,
         }
 
         /// Streaming-server runtime configuration snapshot.
@@ -654,6 +658,8 @@ mod bridge_impl {
             fn settings_change_discord_rpc_enabled(&self, enabled: bool) -> Result<()>;
             fn settings_change_hide_spoilers(&self, enabled: bool) -> Result<()>;
             fn settings_change_gamepad_support(&self, enabled: bool) -> Result<()>;
+            fn settings_change_pause_on_minimize(&self, enabled: bool) -> Result<()>;
+            fn settings_change_quit_on_close(&self, enabled: bool) -> Result<()>;
             fn settings_clear_search_history(&self) -> Result<()>;
             fn settings_toggle_trakt(&self) -> Result<()>;
             fn settings_add_streaming_server_url(&self, value: &str) -> Result<()>;
@@ -1170,6 +1176,14 @@ mod bridge_impl {
 
         fn settings_change_gamepad_support(&self, enabled: bool) -> Result<(), String> {
             self.with_controllers(|c| c.settings.change_gamepad_support(enabled))
+        }
+
+        fn settings_change_pause_on_minimize(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_pause_on_minimize(enabled))
+        }
+
+        fn settings_change_quit_on_close(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_quit_on_close(enabled))
         }
 
         fn settings_clear_search_history(&self) -> Result<(), String> {

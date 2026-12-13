@@ -527,6 +527,14 @@ pub fn start_event_loop(
                                 Loadable::Ready(settings) => Some(settings.clone()),
                                 _ => None,
                             },
+                            match &model.streaming_server.network_info {
+                                Loadable::Ready(info) => Some(info.clone()),
+                                _ => None,
+                            },
+                            match &model.streaming_server.device_info {
+                                Loadable::Ready(info) => Some(info.clone()),
+                                _ => None,
+                            },
                         )
                     });
                     let data_export_cloned =
@@ -929,6 +937,8 @@ pub fn start_event_loop(
                             trakt_authenticated,
                             server_urls,
                             streaming_settings,
+                            network_info,
+                            device_info,
                         )) = &settings_cloned
                     {
                         models::settings::sync(
@@ -938,6 +948,8 @@ pub fn start_event_loop(
                             *trakt_authenticated,
                             server_urls,
                             streaming_settings.as_ref(),
+                            network_info.as_ref(),
+                            device_info.as_ref(),
                         );
                     }
                     if data_export_sync_needed && let Some(data_export) = &data_export_cloned {

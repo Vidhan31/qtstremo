@@ -72,6 +72,14 @@ bool SettingsController::gamepadSupport() const {
     return m_gamepadSupport;
 }
 
+bool SettingsController::pauseOnMinimize() const {
+    return m_pauseOnMinimize;
+}
+
+bool SettingsController::quitOnClose() const {
+    return m_quitOnClose;
+}
+
 bool SettingsController::traktAuthenticated() const {
     return m_traktAuthenticated;
 }
@@ -84,8 +92,16 @@ QString SettingsController::streamingHttpsEndpoint() const {
     return m_streamingHttpsEndpoint;
 }
 
+QStringList SettingsController::streamingHttpsEndpointOptions() const {
+    return m_streamingHttpsEndpointOptions;
+}
+
 QString SettingsController::streamingTranscodeProfile() const {
     return m_streamingTranscodeProfile;
+}
+
+QStringList SettingsController::streamingTranscodeProfileOptions() const {
+    return m_streamingTranscodeProfileOptions;
 }
 
 QStringList SettingsController::interfaceLanguageOptions() const {
@@ -94,6 +110,10 @@ QStringList SettingsController::interfaceLanguageOptions() const {
 
 QString SettingsController::cacheSize() const {
     return m_cacheSize;
+}
+
+QStringList SettingsController::cacheSizeOptions() const {
+    return m_cacheSizeOptions;
 }
 
 bool SettingsController::seedingEnabled() const {
@@ -194,6 +214,26 @@ void SettingsController::setGamepadSupport(bool enabled) {
     }
 }
 
+void SettingsController::setPauseOnMinimize(bool enabled) {
+    if (!m_bridge.isNull() && m_bridge->withActiveSession([enabled](const auto& session) {
+            session.settings_change_pause_on_minimize(enabled);
+        }) &&
+        m_pauseOnMinimize != enabled) {
+        m_pauseOnMinimize = enabled;
+        emit settingsChanged();
+    }
+}
+
+void SettingsController::setQuitOnClose(bool enabled) {
+    if (!m_bridge.isNull() && m_bridge->withActiveSession([enabled](const auto& session) {
+            session.settings_change_quit_on_close(enabled);
+        }) &&
+        m_quitOnClose != enabled) {
+        m_quitOnClose = enabled;
+        emit settingsChanged();
+    }
+}
+
 void SettingsController::setSeedingEnabled(bool enabled) {
     if (!m_bridge.isNull() && m_bridge->withActiveSession([enabled](const auto& session) {
             session.settings_change_seeding_enabled(enabled);
@@ -288,6 +328,22 @@ void SettingsController::applyCacheSettingsText(const QString& text) {
     }
 }
 
+void SettingsController::changeCacheSize(const QString& option) {
+    const QString trimmed = option.trimmed();
+    if (trimmed.compare(QStringLiteral("No Caching"), Qt::CaseInsensitive) == 0) {
+        applyCacheSettings(0.0);
+        return;
+    }
+    if (trimmed.compare(QStringLiteral("Infinite"), Qt::CaseInsensitive) == 0) {
+        applyCacheSettings(50.0);
+        return;
+    }
+    const QStringList parts = trimmed.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (!parts.isEmpty()) {
+        applyCacheSettingsText(parts.first());
+    }
+}
+
 void SettingsController::handleSettingsSynced(const SettingsSyncState& state) {
     m_interfaceLanguage = state.interfaceLanguage;
     m_subtitlesLanguage = state.subtitlesLanguage;
@@ -297,10 +353,18 @@ void SettingsController::handleSettingsSynced(const SettingsSyncState& state) {
     m_discordRpcEnabled = state.discordRpcEnabled;
     m_hideSpoilers = state.hideSpoilers;
     m_gamepadSupport = state.gamepadSupport;
+    m_pauseOnMinimize = state.pauseOnMinimize;
+    m_quitOnClose = state.quitOnClose;
     m_traktAuthenticated = state.traktAuthenticated;
     m_streamingServerUrls = state.streamingServerUrls;
     m_streamingHttpsEndpoint = state.streamingHttpsEndpoint;
+    m_streamingHttpsEndpointOptions = state.streamingHttpsEndpointOptions.isEmpty()
+                                          ? QStringList {QStringLiteral("Disabled")}
+                                          : state.streamingHttpsEndpointOptions;
     m_streamingTranscodeProfile = state.streamingTranscodeProfile;
+    m_streamingTranscodeProfileOptions = state.streamingTranscodeProfileOptions.isEmpty()
+                                             ? QStringList {QStringLiteral("Disabled")}
+                                             : state.streamingTranscodeProfileOptions;
     emit settingsChanged();
 }
 
@@ -316,11 +380,7 @@ void SettingsController::handleStreamingServerConfigUpdated(const StreamingServe
     m_pexEnabled = state.pex;
     m_lsdEnabled = state.lsd;
     m_serverVersion = state.serverVersion;
-    // Rust reports display labels ("Ultra Fast"); the picker options
-    // are normalized ids ("ultrafast"), so map labels onto them.
-    QString torrentProfile = state.torrentProfile.trimmed().toLower();
-    torrentProfile.remove(QLatin1Char(' '));
-    m_torrentProfile = torrentProfile;
+    m_torrentProfile = state.torrentProfile;
     emit streamingChanged();
 }
 
@@ -338,10 +398,14 @@ void SettingsController::handleProfileReset() {
     m_discordRpcEnabled = false;
     m_hideSpoilers = false;
     m_gamepadSupport = false;
+    m_pauseOnMinimize = false;
+    m_quitOnClose = false;
     m_traktAuthenticated = false;
     m_streamingServerUrls.clear();
     m_streamingHttpsEndpoint.clear();
+    m_streamingHttpsEndpointOptions = {QStringLiteral("Disabled")};
     m_streamingTranscodeProfile.clear();
+    m_streamingTranscodeProfileOptions = {QStringLiteral("Disabled")};
     // The bootstrap language options and the streaming-server config
     // are startup/server-global snapshots that are not re-sent on a
     // profile switch, so keep them instead of blanking the page

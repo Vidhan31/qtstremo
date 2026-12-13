@@ -1675,14 +1675,13 @@ private slots:
         config.pex = true;
         config.lsd = false;
         config.serverVersion = QStringLiteral("2.0.0");
-        // Rust sends display labels; the picker expects normalized ids.
         config.torrentProfile = QStringLiteral("Ultra Fast");
         emit bridge.streamingServerConfigUpdated(config);
         QCOMPARE(settings.cacheSize(), QStringLiteral("10 GB"));
         QVERIFY(settings.seedingEnabled());
         QVERIFY(!settings.dhtEnabled());
         QVERIFY(settings.pexEnabled());
-        QCOMPARE(settings.torrentProfile(), QStringLiteral("ultrafast"));
+        QCOMPARE(settings.torrentProfile(), QStringLiteral("Ultra Fast"));
 
         emit bridge.torrentCacheSizeUpdated(QStringLiteral("20 GB"));
         QCOMPARE(settings.cacheSize(), QStringLiteral("20 GB"));
@@ -1707,7 +1706,7 @@ private slots:
         QCOMPARE(settings.interfaceLanguageOptions().size(), 2);
         QCOMPARE(settings.cacheSize(), QStringLiteral("20 GB"));
         QVERIFY(settings.seedingEnabled());
-        QCOMPARE(settings.torrentProfile(), QStringLiteral("ultrafast"));
+        QCOMPARE(settings.torrentProfile(), QStringLiteral("Ultra Fast"));
         QCOMPARE(settings.serverVersion(), QStringLiteral("2.0.0"));
     }
 

@@ -1174,9 +1174,26 @@ pub fn sync_tab_from_model(
                         Loadable::Ready(settings) => Some(settings.clone()),
                         _ => None,
                     },
+                    match &model.streaming_server.network_info {
+                        Loadable::Ready(info) => Some(info.clone()),
+                        _ => None,
+                    },
+                    match &model.streaming_server.device_info {
+                        Loadable::Ready(info) => Some(info.clone()),
+                        _ => None,
+                    },
                 )
             });
-            if let Some((settings, user_id, trakt, server_urls, streaming_settings)) = snapshot {
+            if let Some((
+                settings,
+                user_id,
+                trakt,
+                server_urls,
+                streaming_settings,
+                network_info,
+                device_info,
+            )) = snapshot
+            {
                 models::settings::sync(
                     ui,
                     &settings,
@@ -1184,6 +1201,8 @@ pub fn sync_tab_from_model(
                     trakt,
                     &server_urls,
                     streaming_settings.as_ref(),
+                    network_info.as_ref(),
+                    device_info.as_ref(),
                 );
             }
         }

@@ -1786,20 +1786,25 @@ void on_content_settings_sync_error(std::size_t receiver, rust::Str message) {
 
 void on_settings_synced(std::size_t receiver, const SettingsSyncData& data) {
     stremio::qt::CallbackAccess::onSettingsSynced(
-        receiver, stremio::qt::SettingsSyncState {
-                      .interfaceLanguage = stremio::qt::toQString(data.interface_language),
-                      .subtitlesLanguage = stremio::qt::toQString(data.subtitles_language),
-                      .audioLanguage = stremio::qt::toQString(data.audio_language),
-                      .hardwareAcceleration = data.hardware_acceleration,
-                      .bingeWatching = data.binge_watching,
-                      .discordRpcEnabled = data.discord_rpc_enabled,
-                      .hideSpoilers = data.hide_spoilers,
-                      .gamepadSupport = data.gamepad_support,
-                      .traktAuthenticated = data.trakt_authenticated,
-                      .streamingServerUrls = stremio::qt::toStringList(data.streaming_server_urls),
-                      .streamingHttpsEndpoint = stremio::qt::toQString(data.streaming_https_endpoint),
-                      .streamingTranscodeProfile = stremio::qt::toQString(data.streaming_transcode_profile),
-                  });
+        receiver,
+        stremio::qt::SettingsSyncState {
+            .interfaceLanguage = stremio::qt::toQString(data.interface_language),
+            .subtitlesLanguage = stremio::qt::toQString(data.subtitles_language),
+            .audioLanguage = stremio::qt::toQString(data.audio_language),
+            .hardwareAcceleration = data.hardware_acceleration,
+            .bingeWatching = data.binge_watching,
+            .discordRpcEnabled = data.discord_rpc_enabled,
+            .hideSpoilers = data.hide_spoilers,
+            .gamepadSupport = data.gamepad_support,
+            .pauseOnMinimize = data.pause_on_minimize,
+            .quitOnClose = data.quit_on_close,
+            .traktAuthenticated = data.trakt_authenticated,
+            .streamingServerUrls = stremio::qt::toStringList(data.streaming_server_urls),
+            .streamingHttpsEndpoint = stremio::qt::toQString(data.streaming_https_endpoint),
+            .streamingHttpsEndpointOptions = stremio::qt::toStringList(data.streaming_https_endpoint_options),
+            .streamingTranscodeProfile = stremio::qt::toQString(data.streaming_transcode_profile),
+            .streamingTranscodeProfileOptions = stremio::qt::toStringList(data.streaming_transcode_profile_options),
+        });
 }
 
 void on_settings_bootstrapped(std::size_t receiver, const SettingsBootstrapData& data) {

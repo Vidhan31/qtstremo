@@ -324,10 +324,14 @@ pub(crate) fn to_settings_sync(view: &SettingsSyncView) -> ffi::SettingsSyncData
         discord_rpc_enabled: view.discord_rpc_enabled,
         hide_spoilers: view.hide_spoilers,
         gamepad_support: view.gamepad_support,
+        pause_on_minimize: view.pause_on_minimize,
+        quit_on_close: view.quit_on_close,
         trakt_authenticated: view.trakt_authenticated,
         streaming_server_urls: view.streaming_server_urls.clone(),
         streaming_https_endpoint: view.streaming_https_endpoint.clone().unwrap_or_default(),
+        streaming_https_endpoint_options: view.streaming_https_endpoint_options.clone(),
         streaming_transcode_profile: view.streaming_transcode_profile.clone().unwrap_or_default(),
+        streaming_transcode_profile_options: view.streaming_transcode_profile_options.clone(),
     }
 }
 
@@ -979,7 +983,12 @@ mod tests {
             trakt_authenticated: true,
             streaming_server_urls: vec!["https://server.example".to_owned()],
             streaming_https_endpoint: Some("https://remote.example".to_owned()),
+            streaming_https_endpoint_options: vec![
+                "Disabled".to_owned(),
+                "https://remote.example".to_owned(),
+            ],
             streaming_transcode_profile: None,
+            streaming_transcode_profile_options: vec!["Disabled".to_owned()],
             pause_on_minimize: false,
             quit_on_close: true,
             player_seek_step_seconds: 10.0,
@@ -992,6 +1001,8 @@ mod tests {
         assert_eq!(data.subtitles_language, "Spanish");
         assert!(data.hardware_acceleration);
         assert!(!data.binge_watching);
+        assert!(!data.pause_on_minimize);
+        assert!(data.quit_on_close);
         assert!(data.trakt_authenticated);
         assert_eq!(data.streaming_server_urls, vec!["https://server.example"]);
         assert_eq!(data.streaming_https_endpoint, "https://remote.example");

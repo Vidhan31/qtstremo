@@ -229,10 +229,14 @@ struct SettingsSyncState {
     bool discordRpcEnabled = false;
     bool hideSpoilers = false;
     bool gamepadSupport = false;
+    bool pauseOnMinimize = false;
+    bool quitOnClose = false;
     bool traktAuthenticated = false;
     QStringList streamingServerUrls;
     QString streamingHttpsEndpoint;
+    QStringList streamingHttpsEndpointOptions;
     QString streamingTranscodeProfile;
+    QStringList streamingTranscodeProfileOptions;
 };
 
 struct StreamingServerConfigState {
