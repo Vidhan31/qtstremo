@@ -90,7 +90,15 @@ impl SevenZ {
             while let Some((req, resp_tx)) = rx.recv().await {
                 match req {
                     ReaderRequest::Read(size) => {
-                        let mut buf = vec![0u8; usize::try_from(size).unwrap_or(usize::MAX)];
+                        // Cap the allocation per read request: `size` is
+                        // archive-controlled (a crafted header can claim
+                        // huge blocks), while the SDK happily accepts short
+                        // reads and calls us again for the remainder.
+                        const MAX_READ_CHUNK: usize = 1 << 20;
+                        let capped = usize::try_from(size)
+                            .unwrap_or(usize::MAX)
+                            .min(MAX_READ_CHUNK);
+                        let mut buf = vec![0u8; capped];
                         let result = reader.read(&mut buf).await;
                         match result {
                             Ok(n) => {
@@ -350,5 +358,192 @@ impl SevenZ {
             }
         })
         .await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::SeekFrom;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    // Fixtures generated with the system 7z (store method, no compression):
+    //   normal.7z:     hello.txt        ("hello sevenz\n")
+    //   backslash.7z:  ..\evil.txt      ("EVIL\n", literal backslash in name)
+    //   encrypted.7z:  hello.txt with header encryption, password "secret"
+    // The binding has no password support (CryptoGetTextPassword returns
+    // E_NOTIMPL), so encrypted archives must fail cleanly, never extract.
+    /// Owned writer that appends into shared storage (`extract` requires
+    /// the writer to be `'static`).
+    struct SharedVec(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SharedVec {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("fixture readable")
+    }
+
+    #[tokio::test]
+    async fn lists_and_extracts_normal_archive() {
+        let path = format!("{}/tests/fixtures/normal.7z", env!("CARGO_MANIFEST_DIR"));
+        let file = tokio::fs::File::open(path).await.expect("fixture file");
+        let mut archive = SevenZ::open(file).await.expect("open normal fixture");
+        let entries = archive.entries().await.expect("entries");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "hello.txt");
+        assert_eq!(entries[0].size, 13);
+        assert!(!entries[0].is_dir);
+
+        let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        archive
+            .extract(0, SharedVec(Arc::clone(&out)))
+            .await
+            .expect("extract");
+        assert_eq!(
+            out.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_slice(),
+            b"hello sevenz\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn extracts_lzma2_compressed_archive() {
+        let mut archive = SevenZ::open(std::io::Cursor::new(fixture("lzma2.7z")))
+            .await
+            .expect("open lzma2 fixture");
+        let entries = archive.entries().await.expect("entries");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "hello.txt");
+        let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        archive
+            .extract(0, SharedVec(Arc::clone(&out)))
+            .await
+            .expect("extract lzma2");
+        assert_eq!(
+            out.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_slice(),
+            b"hello sevenz\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn backslash_entry_name_is_listed_verbatim() {
+        let mut archive = SevenZ::open(std::io::Cursor::new(fixture("backslash.7z")))
+            .await
+            .expect("open backslash fixture");
+        let entries = archive.entries().await.expect("entries");
+        assert_eq!(entries.len(), 1);
+        // Pin the raw name: callers extracting to disk must validate
+        // separators themselves (this binding extracts to a writer).
+        assert_eq!(entries[0].name, r"..\evil.txt");
+    }
+
+    #[tokio::test]
+    async fn encrypted_archive_fails_cleanly_without_password_support() {
+        // Header-encrypted archives refuse to open without password support.
+        let Ok(mut archive) = SevenZ::open(std::io::Cursor::new(fixture("encrypted.7z"))).await
+        else {
+            return;
+        };
+        match archive.get_entry_index("hello.txt").await {
+            Err(_) | Ok(None) => return, // names hidden by header encryption
+            Ok(Some(index)) => {
+                let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                let result = archive.extract(index, SharedVec(out)).await;
+                assert!(
+                    result.is_err(),
+                    "encrypted entry must not extract without password support"
+                );
+            }
+        }
+    }
+
+    /// Reader that serves `budget` bytes total, then errors. Seeks are
+    /// delegated to the inner cursor and do not consume the budget.
+    struct BudgetReader {
+        cursor: std::io::Cursor<Vec<u8>>,
+        budget: usize,
+    }
+
+    impl AsyncRead for BudgetReader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if self.budget == 0 {
+                return Poll::Ready(Err(std::io::Error::other("reader budget exhausted")));
+            }
+            // The inner cursor is in-memory and never pends, so a plain
+            // synchronous read is a faithful poll_read for this fixture.
+            let allowed = buf.remaining().min(self.budget);
+            let initialized = buf.initialize_unfilled_to(allowed);
+            match std::io::Read::read(&mut self.cursor, initialized) {
+                Ok(n) => {
+                    buf.advance(n);
+                    self.budget -= n;
+                    Poll::Ready(Ok(()))
+                }
+                Err(error) => Poll::Ready(Err(error)),
+            }
+        }
+    }
+
+    impl AsyncSeek for BudgetReader {
+        fn start_seek(mut self: Pin<&mut Self>, position: SeekFrom) -> std::io::Result<()> {
+            Pin::new(&mut self.cursor).start_seek(position)
+        }
+
+        fn poll_complete(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<u64>> {
+            Pin::new(&mut self.cursor).poll_complete(cx)
+        }
+    }
+
+    #[tokio::test]
+    async fn reader_error_mid_stream_terminates_instead_of_hanging() {
+        let bytes = fixture("normal.7z");
+        // Budget covers the initial reads (archive signature + header
+        // seek/read at the tail) but runs out during extraction data.
+        let reader = BudgetReader {
+            cursor: std::io::Cursor::new(bytes.clone()),
+            budget: bytes.len().saturating_sub(8),
+        };
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut archive = SevenZ::open(reader).await?;
+            let index = archive
+                .get_entry_index("hello.txt")
+                .await?
+                .expect("entry index");
+            let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            archive.extract(index, SharedVec(out)).await
+        })
+        .await;
+        let result = outcome.expect("extraction must terminate, not hang on a dead driver");
+        assert!(
+            result.is_err(),
+            "truncated/erroring reader must surface as an error, got success"
+        );
     }
 }

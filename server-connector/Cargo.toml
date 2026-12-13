@@ -19,5 +19,8 @@ tower = { workspace = true, features = ["util"], optional = true }
 default = []
 in-process = ["dep:stream-server", "dep:axum", "dep:tower"]
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
 [lints]
 workspace = true

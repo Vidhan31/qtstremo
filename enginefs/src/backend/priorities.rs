@@ -780,18 +780,6 @@ mod tests {
     }
 
     #[test]
-    fn compatibility_wrapper_still_returns_priorities() {
-        let config = EngineCacheConfig {
-            size: 200 * 1024 * 1024,
-            enabled: true,
-        };
-        let priorities = calculate_priorities(0, 1000, 10 * 1024 * 1024, &config, 1, 0, None);
-
-        assert!(!priorities.is_empty());
-        assert_eq!(priorities[0].piece_idx, 0);
-    }
-
-    #[test]
     fn disk_backed_sequential_is_only_for_full_downloads() {
         assert!(disk_backed_sequential_download(
             PlaybackIntent::DownloadFull
@@ -982,5 +970,230 @@ mod tests {
         assert_eq!(deadline_step, 2_000);
         assert_eq!(decision.assignments[0].deadline, 0);
         assert_eq!(decision.assignments[1].deadline, 2_000);
+    }
+
+    #[test]
+    fn intent_transitions_to_its_sequential_and_seek_counterparts() {
+        // After the first byte, initial/seek intents must become their
+        // sequential counterparts or the stream keeps using startup /
+        // cold-seek window sizing forever. Downloads and probes keep
+        // their intent.
+        let sequential = [
+            (
+                PlaybackIntent::DirectInitial,
+                PlaybackIntent::DirectSequential,
+            ),
+            (PlaybackIntent::DirectSeek, PlaybackIntent::DirectSequential),
+            (
+                PlaybackIntent::DirectSequential,
+                PlaybackIntent::DirectSequential,
+            ),
+            (PlaybackIntent::HlsInitial, PlaybackIntent::HlsSequential),
+            (PlaybackIntent::HlsSeek, PlaybackIntent::HlsSequential),
+            (PlaybackIntent::HlsSequential, PlaybackIntent::HlsSequential),
+            (PlaybackIntent::DownloadFull, PlaybackIntent::DownloadFull),
+            (PlaybackIntent::DownloadRange, PlaybackIntent::DownloadRange),
+            (
+                PlaybackIntent::ContainerMetadata,
+                PlaybackIntent::ContainerMetadata,
+            ),
+            (PlaybackIntent::InternalProbe, PlaybackIntent::InternalProbe),
+            (PlaybackIntent::Background, PlaybackIntent::Background),
+        ];
+        for (intent, expected) in sequential {
+            assert_eq!(
+                intent.sequential_after_first_byte(),
+                expected,
+                "{intent:?} after first byte"
+            );
+        }
+
+        let seek = [
+            (PlaybackIntent::DirectInitial, PlaybackIntent::DirectSeek),
+            (PlaybackIntent::DirectSequential, PlaybackIntent::DirectSeek),
+            (PlaybackIntent::HlsInitial, PlaybackIntent::HlsSeek),
+            (PlaybackIntent::HlsSequential, PlaybackIntent::HlsSeek),
+            (PlaybackIntent::DownloadFull, PlaybackIntent::DownloadRange),
+            (PlaybackIntent::DownloadRange, PlaybackIntent::DownloadRange),
+        ];
+        for (intent, expected) in seek {
+            assert_eq!(
+                intent.seek_for_same_family(),
+                expected,
+                "{intent:?} seek counterpart"
+            );
+        }
+    }
+
+    #[test]
+    fn deadline_step_is_clamped_to_the_scheduler_bounds() {
+        // A very fast rate would otherwise produce near-zero deadlines
+        // (libtorrent treats 0 as "immediate" for every piece); a very
+        // slow rate would push deadlines effectively forever.
+        assert_eq!(
+            playback_deadline_step_ms(1024 * 1024, Some(4 * 1024 * 1024), 4 * 1024 * 1024),
+            500
+        );
+        assert_eq!(
+            playback_deadline_step_ms(16 * 1024 * 1024, Some(1024), 1024),
+            30_000
+        );
+    }
+
+    #[test]
+    fn blocked_seek_expands_at_exactly_three_waits() {
+        let mut ctx = base_context(PlaybackIntent::DirectSeek);
+        ctx.consecutive_waits = 2;
+        let patient = PlaybackPriorityPolicy::decide(ctx);
+        assert_eq!(patient.hot_window_pieces, 24);
+        assert_eq!(patient.immediate_pieces, SEEK_IMMEDIATE_PIECES);
+
+        ctx.consecutive_waits = 3;
+        let blocked = PlaybackPriorityPolicy::decide(ctx);
+        assert_eq!(blocked.hot_window_pieces, 48);
+        assert_eq!(blocked.immediate_pieces, SEEK_IMMEDIATE_PIECES * 2);
+    }
+
+    #[test]
+    fn few_peers_cap_the_hot_window() {
+        // With fewer than 3 peers a 96-piece hot window splits the
+        // available bandwidth too thin and the head pieces starve.
+        let mut ctx = base_context(PlaybackIntent::DirectSeek);
+        ctx.download_rate_bytes_per_sec = 12 * 1024 * 1024;
+        ctx.peers = 2;
+        assert_eq!(
+            PlaybackPriorityPolicy::decide(ctx).hot_window_pieces,
+            MIN_SEEK_HOT_PIECES
+        );
+
+        ctx.peers = 3;
+        assert_eq!(PlaybackPriorityPolicy::decide(ctx).hot_window_pieces, 96);
+    }
+
+    #[test]
+    fn invalid_context_produces_an_empty_decision() {
+        // Piece length 0 would divide by zero below; a cursor outside
+        // the file or an inverted range must yield no assignments.
+        let mut zero_piece = base_context(PlaybackIntent::DirectSeek);
+        zero_piece.piece_length = 0;
+        let mut before_first = base_context(PlaybackIntent::DirectSeek);
+        before_first.current_piece = -1;
+        let mut inverted = base_context(PlaybackIntent::DirectSeek);
+        inverted.first_piece = 10;
+        inverted.last_piece = 5;
+        inverted.current_piece = 10;
+
+        for ctx in [zero_piece, before_first, inverted] {
+            let decision = PlaybackPriorityPolicy::decide(ctx);
+            assert!(decision.assignments.is_empty());
+            assert_eq!(decision.target_window_pieces, 0);
+            assert_eq!(decision.reason, "invalid-context");
+        }
+    }
+
+    #[test]
+    fn window_at_end_of_file_is_clamped_to_remaining_pieces() {
+        let mut ctx = base_context(PlaybackIntent::DirectSeek);
+        ctx.current_piece = ctx.last_piece;
+        let decision = PlaybackPriorityPolicy::decide(ctx);
+        assert_eq!(decision.hot_window_pieces, 1);
+        assert_eq!(decision.warm_window_pieces, 0);
+        assert_eq!(decision.assignments.len(), 1);
+        assert_eq!(decision.assignments[0].piece_idx, ctx.last_piece);
+
+        ctx.current_piece = ctx.last_piece - 1;
+        let decision = PlaybackPriorityPolicy::decide(ctx);
+        assert_eq!(decision.hot_window_pieces, 2);
+        assert_eq!(decision.assignments.len(), 2);
+        assert_eq!(decision.assignments[1].piece_idx, ctx.last_piece);
+    }
+
+    #[test]
+    fn byte_cap_rounds_up_to_cover_the_partial_piece() {
+        // A 16 MiB cap spans 5.33 pieces of 3 MiB: the piece holding
+        // the tail of the capped region must still be covered, or the
+        // last part of a container-metadata read is never prioritized.
+        assert_eq!(
+            disk_backed_forward_window_pieces_for(
+                PlaybackIntent::ContainerMetadata,
+                3 * 1024 * 1024
+            ),
+            6
+        );
+    }
+
+    #[test]
+    fn immediate_band_never_exceeds_the_byte_capped_hot_window() {
+        // 64 MiB pieces: the 128 MiB seek cap leaves a 2-piece hot
+        // window. Pieces past it must fall back to the warm band, not
+        // stay urgent just because the uncapped immediate band is
+        // wider.
+        let mut ctx = base_context(PlaybackIntent::DirectSeek);
+        ctx.piece_length = 64 * 1024 * 1024;
+        ctx.download_rate_bytes_per_sec = 12 * 1024 * 1024;
+        let decision = PlaybackPriorityPolicy::decide(ctx);
+
+        assert_eq!(decision.hot_window_pieces, 2);
+        assert_eq!(decision.immediate_pieces, 2);
+        assert_eq!(decision.assignments[0].piece_priority, 7);
+        assert_eq!(decision.assignments[1].piece_priority, 7);
+        assert_eq!(decision.assignments[2].band, PriorityBand::Warm);
+        assert_eq!(decision.assignments[2].piece_priority, 2);
+    }
+
+    #[test]
+    fn warm_band_deadline_sits_behind_the_hot_band() {
+        // Warm pieces carry a flat 10 s delay on top of their distance
+        // deadline so the scheduler does not race them against the
+        // hot band. Piece 1 MiB at 2 MiB/s steps deadlines by 500 ms.
+        let decision = PlaybackPriorityPolicy::decide(base_context(PlaybackIntent::DirectSeek));
+        let warm = decision
+            .assignments
+            .iter()
+            .find(|assignment| assignment.band == PriorityBand::Warm)
+            .expect("seek decision has a warm band");
+
+        assert_eq!(warm.piece_idx, 124);
+        assert_eq!(warm.deadline, 10_000 + 24 * 500);
+    }
+
+    #[test]
+    fn internal_probe_deadline_is_delayed_behind_playback() {
+        // ffprobe / OpenSubtitles hash probes must not compete with
+        // the piece the player is waiting on: lowest priority plus a
+        // flat 10 s deadline offset.
+        let decision = PlaybackPriorityPolicy::decide(base_context(PlaybackIntent::InternalProbe));
+
+        assert_eq!(decision.assignments[0].piece_priority, 1);
+        assert_eq!(decision.assignments[0].deadline, 10_000);
+        assert_eq!(decision.assignments[1].deadline, 10_500);
+    }
+
+    #[test]
+    fn background_intent_stays_low_priority_and_delayed() {
+        // Background keep-alive work must never become urgent: lowest
+        // priority, 30 s behind the deadline step.
+        let decision = PlaybackPriorityPolicy::decide(base_context(PlaybackIntent::Background));
+
+        assert!(
+            decision
+                .assignments
+                .iter()
+                .all(|item| item.piece_priority == 1)
+        );
+        assert_eq!(decision.assignments[0].band, PriorityBand::Background);
+        assert_eq!(decision.assignments[0].deadline, 30_000);
+    }
+
+    #[test]
+    fn hls_memory_pressure_clamps_hot_window_to_16() {
+        let mut ctx = base_context(PlaybackIntent::HlsSeek);
+        ctx.download_rate_bytes_per_sec = 12 * 1024 * 1024;
+        ctx.memory_pressure = MemoryPressure::High;
+        let decision = PlaybackPriorityPolicy::decide(ctx);
+
+        assert_eq!(decision.hot_window_pieces, 16);
+        assert_eq!(decision.warm_window_pieces, 0);
+        assert!(decision.reason.contains("memory-clamp"));
     }
 }

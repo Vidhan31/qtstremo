@@ -1,17 +1,47 @@
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::Waker;
 use std::task::{Context, Poll};
 use tempfile::NamedTempFile;
 use tokio::fs::{File, OpenOptions};
 use tokio::io::{self, AsyncRead, AsyncSeek, AsyncWrite};
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 
 #[derive(Clone, Debug)]
 struct StateSnapshot {
     written_bytes: u64,
     is_complete: bool,
     error: Option<String>,
+}
+
+/// Wakers of tasks currently blocked reading from a `ProgressiveCache`,
+/// keyed by a per-reader id.
+///
+/// A fresh `Notify::notified()` future per poll does not work here:
+/// dropping the future at the end of `poll_read` deregisters its
+/// waiter, so a later `notify_waiters` wakes nobody and the reader
+/// sleeps forever. Writers drain this slot after updating the shared
+/// state, which makes the wakeup reliable.
+///
+/// Each reader keeps exactly one entry: re-polling replaces its waker
+/// instead of appending another, and dropping a reader removes its
+/// entry, so a stalled extraction cannot grow this list with
+/// duplicate or dead wakers.
+type ReaderWakers = Arc<Mutex<Vec<(u64, Waker)>>>;
+
+fn wake_readers(slot: &ReaderWakers) {
+    let wakers: Vec<Waker> = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain(..)
+        .map(|(_, waker)| waker)
+        .collect();
+    for waker in wakers {
+        waker.wake();
+    }
 }
 
 /// The core cache controller
@@ -22,7 +52,8 @@ pub(crate) struct ProgressiveCache {
     // Keep the temp file struct alive
     _temp_file_handle: Arc<NamedTempFile>,
     total_size: Option<u64>,
-    notify: Arc<Notify>,
+    reader_wakers: ReaderWakers,
+    next_reader_id: Arc<AtomicU64>,
 }
 
 impl ProgressiveCache {
@@ -63,7 +94,7 @@ impl ProgressiveCache {
         };
 
         let (tx, rx) = watch::channel(initial_state);
-        let notify = Arc::new(Notify::new());
+        let reader_wakers: ReaderWakers = Arc::new(Mutex::new(Vec::new()));
 
         // Open async file for writer
         let writer_file = OpenOptions::new()
@@ -76,8 +107,13 @@ impl ProgressiveCache {
             state_tx: tx.clone(),
             file: writer_file,
             _video_file_size: total_size,
-            notify: Arc::clone(&notify),
+            reader_wakers: Arc::clone(&reader_wakers),
             path: temp_path.clone(),
+            // Writers keep the temp file alive: sync writers are opened
+            // by path from spawned extraction tasks, which may not run
+            // until after the owning ProgressiveCache (and any reader
+            // handed out) has been dropped.
+            _temp_file_handle: Arc::clone(&handle),
         };
 
         Ok((
@@ -86,20 +122,30 @@ impl ProgressiveCache {
                 temp_path,
                 _temp_file_handle: handle,
                 total_size,
-                notify,
+                reader_wakers,
+                next_reader_id: Arc::new(AtomicU64::new(1)),
             },
             writer,
         ))
     }
 
+    #[expect(
+        clippy::used_underscore_binding,
+        reason = "_temp_file_handle is cloned precisely so the reader keeps the temp file alive"
+    )]
     pub(crate) async fn reader(&self) -> io::Result<ProgressiveReader> {
         let file = File::open(&self.temp_path).await?;
+        let reader_id = self.next_reader_id.fetch_add(1, Ordering::SeqCst);
         Ok(ProgressiveReader {
             state_rx: self.state_rx.clone(),
             file,
             pos: 0,
             total_size: self.total_size,
-            notify: Arc::clone(&self.notify),
+            reader_wakers: Arc::clone(&self.reader_wakers),
+            reader_id,
+            // The reader keeps the temp file alive for exactly as long
+            // as the reader itself can be polled.
+            _temp_file_handle: Arc::clone(&self._temp_file_handle),
         })
     }
 }
@@ -108,8 +154,9 @@ pub(crate) struct CacheWriter {
     state_tx: watch::Sender<StateSnapshot>,
     file: File,
     _video_file_size: Option<u64>,
-    notify: Arc<Notify>,
+    reader_wakers: ReaderWakers,
     path: PathBuf, // kept for sync writer creation
+    _temp_file_handle: Arc<NamedTempFile>,
 }
 
 impl AsyncWrite for CacheWriter {
@@ -125,7 +172,7 @@ impl AsyncWrite for CacheWriter {
             self.state_tx.send_modify(|state| {
                 state.written_bytes += u64::try_from(n).unwrap_or(u64::MAX);
             });
-            self.notify.notify_waiters();
+            wake_readers(&self.reader_wakers);
         }
         poll
     }
@@ -144,7 +191,7 @@ impl CacheWriter {
         self.state_tx.send_modify(|state| {
             state.is_complete = true;
         });
-        self.notify.notify_waiters();
+        wake_readers(&self.reader_wakers);
     }
 
     pub(crate) fn set_error(&self, err: String) {
@@ -152,18 +199,23 @@ impl CacheWriter {
             state.error = Some(err);
             state.is_complete = true;
         });
-        self.notify.notify_waiters();
+        wake_readers(&self.reader_wakers);
     }
 
     /// Create a synchronous writer that shares the same state.
     /// Useful for legacy/sync libraries like 7z or unrar.
+    #[expect(
+        clippy::used_underscore_binding,
+        reason = "_temp_file_handle is cloned precisely so the sync writer keeps the temp file alive"
+    )]
     pub(crate) fn try_clone_sync(&self) -> io::Result<SyncCacheWriter> {
         let file = std::fs::OpenOptions::new().write(true).open(&self.path)?;
 
         Ok(SyncCacheWriter {
             state_tx: self.state_tx.clone(),
             file,
-            notify: Arc::clone(&self.notify),
+            reader_wakers: Arc::clone(&self.reader_wakers),
+            _temp_file_handle: Arc::clone(&self._temp_file_handle),
         })
     }
 }
@@ -172,7 +224,8 @@ impl CacheWriter {
 pub(crate) struct SyncCacheWriter {
     state_tx: watch::Sender<StateSnapshot>,
     file: std::fs::File,
-    notify: Arc<Notify>,
+    reader_wakers: ReaderWakers,
+    _temp_file_handle: Arc<NamedTempFile>,
 }
 
 impl SyncCacheWriter {
@@ -180,7 +233,7 @@ impl SyncCacheWriter {
         self.state_tx.send_modify(|state| {
             state.is_complete = true;
         });
-        self.notify.notify_waiters();
+        wake_readers(&self.reader_wakers);
     }
 
     pub(crate) fn set_error(&self, err: String) {
@@ -188,7 +241,7 @@ impl SyncCacheWriter {
             state.error = Some(err);
             state.is_complete = true;
         });
-        self.notify.notify_waiters();
+        wake_readers(&self.reader_wakers);
     }
 }
 
@@ -199,7 +252,7 @@ impl std::io::Write for SyncCacheWriter {
             self.state_tx.send_modify(|state| {
                 state.written_bytes += u64::try_from(n).unwrap_or(u64::MAX);
             });
-            self.notify.notify_waiters();
+            wake_readers(&self.reader_wakers);
         }
         Ok(n)
     }
@@ -214,7 +267,18 @@ pub(crate) struct ProgressiveReader {
     file: File,
     pos: u64,
     total_size: Option<u64>,
-    notify: Arc<Notify>,
+    reader_wakers: ReaderWakers,
+    reader_id: u64,
+    _temp_file_handle: Arc<NamedTempFile>,
+}
+
+impl Drop for ProgressiveReader {
+    fn drop(&mut self) {
+        self.reader_wakers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(id, _)| *id != self.reader_id);
+    }
 }
 
 impl AsyncRead for ProgressiveReader {
@@ -275,19 +339,30 @@ impl AsyncRead for ProgressiveReader {
                 return Poll::Ready(Ok(()));
             }
 
-            // Wait for notification
-            // We use `notify.notified()` which gives a future.
-            // We need to poll that future.
-
-            // NOTE: We recreate the future every time. `notified()` is cancel-safe.
-            // Efficient implementation would cache it, but this is fine for now.
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-
-            match notified.poll(cx) {
-                Poll::Ready(()) => {} // Woke up, retry
-                Poll::Pending => return Poll::Pending,
+            // Nothing to read yet: register the waker, then re-check
+            // the snapshot. A writer that updated state between the
+            // first snapshot and registration is caught by the
+            // re-check; a writer that updates after registration
+            // drains and wakes this slot. Either way the wakeup
+            // cannot be lost.
+            {
+                let mut slot = self
+                    .reader_wakers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match slot.iter_mut().find(|(id, _)| *id == self.reader_id) {
+                    Some(entry) => entry.1.clone_from(cx.waker()),
+                    None => slot.push((self.reader_id, cx.waker().clone())),
+                }
             }
+            let rechecked = self.state_rx.borrow().clone();
+            if rechecked.written_bytes != current_state.written_bytes
+                || rechecked.is_complete != current_state.is_complete
+                || rechecked.error.is_some() != current_state.error.is_some()
+            {
+                continue;
+            }
+            return Poll::Pending;
         }
     }
 }
@@ -323,5 +398,265 @@ impl AsyncSeek for ProgressiveReader {
             self.pos = new_pos;
         }
         poll
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn written_bytes_are_readable_before_finish() {
+        let (cache, mut writer) = ProgressiveCache::new(Some(11)).await.expect("cache");
+        writer.write_all(b"hello").await.expect("write");
+
+        let mut reader = cache.reader().await.expect("reader");
+        let mut first = [0u8; 5];
+        tokio::time::timeout(Duration::from_secs(2), reader.read_exact(&mut first))
+            .await
+            .expect("read written must not hang")
+            .expect("read written");
+        assert_eq!(&first, b"hello");
+
+        writer.write_all(b" world").await.expect("write more");
+        writer.finish();
+        let mut rest = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), reader.read_to_end(&mut rest))
+            .await
+            .expect("read rest must not hang")
+            .expect("read rest");
+        assert_eq!(rest, b" world");
+    }
+
+    #[tokio::test]
+    async fn pending_read_wakes_when_writer_writes() {
+        let (cache, mut writer) = ProgressiveCache::new(Some(5)).await.expect("cache");
+        let mut reader = cache.reader().await.expect("reader");
+        let read_task = tokio::spawn(async move {
+            let mut buf = [0u8; 5];
+            reader.read_exact(&mut buf).await.map(|_| buf)
+        });
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!read_task.is_finished(), "read must wait for written bytes");
+
+        writer.write_all(b"hello").await.expect("write");
+        let buf = tokio::time::timeout(Duration::from_secs(2), read_task)
+            .await
+            .expect("read must wake after write")
+            .expect("read task")
+            .expect("read succeeds");
+        assert_eq!(&buf, b"hello");
+    }
+
+    #[tokio::test]
+    async fn pending_read_wakes_with_error_when_writer_fails() {
+        let (cache, writer) = ProgressiveCache::new(Some(16)).await.expect("cache");
+        let mut reader = cache.reader().await.expect("reader");
+        let read_task = tokio::spawn(async move {
+            let mut buf = [0u8; 4];
+            reader.read(&mut buf).await
+        });
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!read_task.is_finished());
+
+        writer.set_error("extractor exploded".to_string());
+        let result = tokio::time::timeout(Duration::from_secs(2), read_task)
+            .await
+            .expect("read must wake after the error")
+            .expect("read task");
+        let err = result.expect_err("reader must surface the writer error");
+        assert!(err.to_string().contains("extractor exploded"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn pending_read_wakes_with_eof_when_writer_finishes_early() {
+        let (cache, mut writer) = ProgressiveCache::new(Some(5)).await.expect("cache");
+        writer.write_all(b"abc").await.expect("write");
+        let mut reader = cache.reader().await.expect("reader");
+        let read_task = tokio::spawn(async move {
+            let mut buf = [0u8; 5];
+            reader.read_exact(&mut buf).await
+        });
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        writer.finish();
+        let result = tokio::time::timeout(Duration::from_secs(2), read_task)
+            .await
+            .expect("read must wake at EOF")
+            .expect("read task");
+        assert_eq!(
+            result.expect_err("short read at EOF must fail").kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_pending_polls_keep_one_waker_and_drop_removes_it() {
+        use std::{
+            pin::Pin,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            task::Wake,
+        };
+        use tokio::io::AsyncRead as _;
+
+        struct CountingWaker(Arc<AtomicUsize>);
+
+        impl Wake for CountingWaker {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let (cache, mut writer) = ProgressiveCache::new(Some(6)).await.expect("cache");
+        let mut reader = cache.reader().await.expect("reader");
+        let wake_total = Arc::new(AtomicUsize::new(0));
+        let waker = Waker::from(Arc::new(CountingWaker(Arc::clone(&wake_total))));
+        let mut cx = Context::from_waker(&waker);
+
+        // Poll the same pending reader repeatedly, as a stalled
+        // extraction with a retrying consumer would.
+        for _ in 0..5 {
+            let mut buf = [0u8; 4];
+            let mut read_buf = tokio::io::ReadBuf::new(&mut buf);
+            assert!(matches!(
+                Pin::new(&mut reader).poll_read(&mut cx, &mut read_buf),
+                Poll::Pending
+            ));
+        }
+
+        writer.write_all(b"hello").await.expect("write");
+        assert_eq!(
+            wake_total.load(Ordering::SeqCst),
+            1,
+            "one reader must be woken once per write, not once per poll"
+        );
+
+        // Drain the written bytes, poll pending again, then drop the
+        // reader: a later write must not wake the dropped reader.
+        let mut drained = [0u8; 5];
+        reader.read_exact(&mut drained).await.expect("drain");
+        let mut buf = [0u8; 4];
+        let mut read_buf = tokio::io::ReadBuf::new(&mut buf);
+        assert!(matches!(
+            Pin::new(&mut reader).poll_read(&mut cx, &mut read_buf),
+            Poll::Pending
+        ));
+        drop(reader);
+
+        writer.write_all(b"!").await.expect("write after drop");
+        assert_eq!(
+            wake_total.load(Ordering::SeqCst),
+            1,
+            "a dropped reader's waker must be removed, not woken"
+        );
+    }
+
+    #[tokio::test]
+    async fn finish_makes_reads_hit_eof() {
+        let (cache, mut writer) = ProgressiveCache::new(Some(3)).await.expect("cache");
+        writer.write_all(b"abc").await.expect("write");
+        writer.finish();
+
+        let mut reader = cache.reader().await.expect("reader");
+        let mut buf = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(2), reader.read_to_end(&mut buf))
+            .await
+            .expect("finished cache must reach EOF, not hang");
+        read.expect("read to end");
+        assert_eq!(buf, b"abc");
+        assert_eq!(reader.read(&mut [0u8; 4]).await.expect("read at EOF"), 0);
+    }
+
+    #[tokio::test]
+    async fn writer_error_propagates_to_reader() {
+        let (cache, writer) = ProgressiveCache::new(Some(16)).await.expect("cache");
+        writer.set_error("extractor exploded".to_string());
+
+        let mut reader = cache.reader().await.expect("reader");
+        let result = tokio::time::timeout(Duration::from_secs(2), reader.read(&mut [0u8; 4]))
+            .await
+            .expect("errored cache must fail fast, not hang");
+        let err = result.expect_err("reader must surface the writer error");
+        assert!(err.to_string().contains("extractor exploded"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn sync_writer_bytes_are_readable() {
+        use std::io::Write as _;
+
+        let (cache, writer) = ProgressiveCache::new(Some(5)).await.expect("cache");
+        let mut sync_writer = writer.try_clone_sync().expect("sync writer");
+        sync_writer.write_all(b"sync!").expect("sync write");
+        writer.finish();
+
+        let mut reader = cache.reader().await.expect("reader");
+        let mut buf = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), reader.read_to_end(&mut buf))
+            .await
+            .expect("sync read must not hang")
+            .expect("read");
+        assert_eq!(buf, b"sync!");
+    }
+
+    #[tokio::test]
+    async fn seek_end_requires_a_known_total_size() {
+        let (cache, _writer) = ProgressiveCache::new(None).await.expect("cache");
+        let mut reader = cache.reader().await.expect("reader");
+
+        let err = reader
+            .seek(io::SeekFrom::End(0))
+            .await
+            .expect_err("SeekFrom::End without total size must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn seek_bounds_are_checked_and_seek_back_reads_again() {
+        let (cache, mut writer) = ProgressiveCache::new(Some(20)).await.expect("cache");
+        writer.write_all(b"0123456789").await.expect("write");
+        writer.finish();
+
+        let mut reader = cache.reader().await.expect("reader");
+        assert_eq!(
+            reader.seek(io::SeekFrom::End(-5)).await.expect("seek end"),
+            15
+        );
+        assert_eq!(
+            reader
+                .seek(io::SeekFrom::End(-25))
+                .await
+                .expect_err("seek before start must fail")
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            reader
+                .seek(io::SeekFrom::Current(-999))
+                .await
+                .expect_err("relative seek before start must fail")
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        assert_eq!(
+            reader
+                .seek(io::SeekFrom::Start(5))
+                .await
+                .expect("seek back"),
+            5
+        );
+        let mut buf = [0u8; 5];
+        tokio::time::timeout(Duration::from_secs(2), reader.read_exact(&mut buf))
+            .await
+            .expect("re-read must not hang")
+            .expect("re-read");
+        assert_eq!(&buf, b"56789");
     }
 }

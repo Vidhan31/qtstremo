@@ -396,6 +396,10 @@ impl LibtorrentBackend {
                     let mut session = alert_session.write().await;
                     session.pop_alerts()
                 };
+                // Scope direct memory reads/labels to this session: the
+                // same torrent may live in another memory session whose
+                // copy must never satisfy this session's alerts.
+                let memory_token = alert_session.read().await.memory_session_token();
 
                 for mut alert in alerts {
                     // Wake priority, pause, and piece-byte waiters before doing
@@ -435,12 +439,13 @@ impl LibtorrentBackend {
                         alert_playback.observe_piece_verified(&alert.info_hash, alert.piece_index);
 
                         if matches!(alert_storage_mode, LibtorrentStorageMode::MemoryOnly) {
-                            if !alert.info_hash.is_empty() {
-                                libtorrent_sys::memory_label_last_unlabeled_storage(
-                                    &alert.info_hash,
-                                );
-                            }
+                            // No labeling here: an alert carries only a hash,
+                            // so labeling by guess could claim another
+                            // torrent's unlabeled storage in this session.
+                            // Storages are labeled exactly at creation; the
+                            // v2-only fallback runs on the handle side.
                             let piece_data = libtorrent_sys::memory_read_piece_direct(
+                                memory_token,
                                 &alert.info_hash,
                                 alert.piece_index,
                             );
@@ -514,12 +519,24 @@ impl LibtorrentBackend {
                             metadata_path.join(format!("{}.torrent", info_hash.to_lowercase()));
                         if !cache_file.exists() {
                             let metadata = handle.get_metadata();
-                            if !metadata.is_empty() && std::fs::write(&cache_file, metadata).is_ok()
+                            // Write to a sibling temp file and rename, so a
+                            // crash mid-write can never leave a truncated
+                            // `.torrent` that poisons every future add.
+                            let temp_file = metadata_path.join(format!(
+                                "{}.tmp-{}",
+                                info_hash.to_lowercase(),
+                                std::process::id()
+                            ));
+                            if !metadata.is_empty()
+                                && std::fs::write(&temp_file, &metadata).is_ok()
+                                && std::fs::rename(&temp_file, &cache_file).is_ok()
                             {
                                 tracing::info!(
                                     "Instant Loading: Saved metadata for {} to cache.",
                                     info_hash
                                 );
+                            } else {
+                                let _ = std::fs::remove_file(&temp_file);
                             }
                         }
                     }
@@ -611,34 +628,61 @@ impl TorrentBackend for LibtorrentBackend {
         let mut handle = match source {
             TorrentSource::Url(url) => {
                 // Instant Loading Part 1: Check Metadata Cache
-                if let Ok(params) = libtorrent_sys::parse_magnet(&url) {
-                    let info_hash = params.info_hash.to_lowercase();
+                if let Ok(mut params) = libtorrent_sys::parse_magnet(&url) {
+                    // The metadata writer keys its cache file by
+                    // handle.info_hash() — get_best() truncated to a
+                    // SHA-1-sized hex string: the v2 hash prefix when a
+                    // v2 hash is present (v2-only and hybrid), else the
+                    // v1 hash. params.info_hash stays v1-only, so key by
+                    // the truncated v2 hash here or the lookup can never
+                    // match what the writer saved.
+                    let info_hash = if params.info_hash_v2.is_empty() {
+                        std::mem::take(&mut params.info_hash)
+                    } else {
+                        params.info_hash_v2.chars().take(40).collect::<String>()
+                    }
+                    .to_lowercase();
                     let cache_file = self.metadata_path.join(format!("{}.torrent", info_hash));
 
                     if cache_file.exists() {
-                        if let Ok(cached_data) = std::fs::read(&cache_file) {
-                            tracing::info!(
-                                "Instant Loading: Found cached metadata for {}. Skipping magnet resolution.",
-                                info_hash
-                            );
-                            let mut p = params;
-                            p.torrent_data = cached_data;
-                            p.save_path = save_path;
-                            p.paused = true;
-                            p.auto_managed = false;
-                            // Inject known trackers immediately
-                            for &t in DEFAULT_TRACKERS {
-                                if !p.trackers.contains(&t.to_string()) {
-                                    p.trackers.push(t.to_string());
+                        match std::fs::read(&cache_file) {
+                            Ok(cached_data) => {
+                                tracing::info!(
+                                    "Instant Loading: Found cached metadata for {}. Skipping magnet resolution.",
+                                    info_hash
+                                );
+                                let mut p = params;
+                                p.torrent_data = cached_data;
+                                p.save_path = save_path.clone();
+                                p.paused = true;
+                                p.auto_managed = false;
+                                // Inject known trackers immediately
+                                for &t in DEFAULT_TRACKERS {
+                                    if !p.trackers.contains(&t.to_string()) {
+                                        p.trackers.push(t.to_string());
+                                    }
+                                }
+                                match session.add_torrent(&p) {
+                                    Ok(handle) => handle,
+                                    Err(e) => {
+                                        // A corrupt/truncated cache file must not
+                                        // brick this torrent forever: drop it and
+                                        // fall back to resolving the magnet again.
+                                        tracing::warn!(
+                                            "Instant Loading: cached metadata for {} rejected ({}); falling back to magnet",
+                                            info_hash,
+                                            e
+                                        );
+                                        let _ = std::fs::remove_file(&cache_file);
+                                        session
+                                            .add_magnet(&url, &save_path)
+                                            .map_err(|e| anyhow!("Failed to add magnet: {}", e))?
+                                    }
                                 }
                             }
-                            session
-                                .add_torrent(&p)
-                                .map_err(|e| anyhow!("Failed to add torrent from cache: {}", e))?
-                        } else {
-                            session
+                            Err(_) => session
                                 .add_magnet(&url, &save_path)
-                                .map_err(|e| anyhow!("Failed to add magnet: {}", e))?
+                                .map_err(|e| anyhow!("Failed to add magnet: {}", e))?,
                         }
                     } else {
                         session
@@ -707,6 +751,7 @@ impl TorrentBackend for LibtorrentBackend {
         self.playback.register_torrent(&info_hash).await;
         Ok(LibtorrentTorrentHandle {
             session: self.session.clone(),
+            memory_token: handle.memory_session_token(),
             info_hash,
             save_path: self.save_path.clone(),
             config: self.config.clone(),
@@ -724,6 +769,7 @@ impl TorrentBackend for LibtorrentBackend {
         match session.find_torrent(info_hash) {
             Ok(_) => Some(LibtorrentTorrentHandle {
                 session: self.session.clone(),
+                memory_token: session.memory_session_token(),
                 info_hash: info_hash.to_string(),
                 save_path: self.save_path.clone(),
                 config: self.config.clone(),
@@ -752,7 +798,9 @@ impl TorrentBackend for LibtorrentBackend {
 
         self.piece_cache.clear_torrent(info_hash);
         self.piece_waiter.clear_torrent(info_hash);
-        libtorrent_sys::memory_clear_torrent(info_hash);
+        // Native memory storage is cleared inside session_remove_torrent,
+        // scoped to this session's token, so another session holding the
+        // same torrent is not disturbed.
         Ok(())
     }
     async fn list_torrents(&self) -> Vec<String> {

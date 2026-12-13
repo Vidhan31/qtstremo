@@ -843,6 +843,10 @@ void BridgeClient::setForcedDispatchResultForTest(bool result) {
     m_forcedDispatchResultForTest = result;
 }
 
+std::size_t BridgeClient::callbackTokenForTest() const {
+    return m_impl->callbackToken;
+}
+
 bool BridgeClient::copyTextToClipboard(const QString& text) const {
     auto* clipboard = QGuiApplication::clipboard();
     if (clipboard == nullptr || text.isEmpty()) {

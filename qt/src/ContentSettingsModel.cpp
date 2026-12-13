@@ -148,7 +148,23 @@ void ContentSettingsModel::rebuildVisible() {
 // final index and list size. The model is never reset, so scroll position
 // and delegate focus survive rapid Move Up / toggle interactions from a
 // customization dialog.
-void ContentSettingsModel::applyVisibleItems(const QVector<ContentSettingsItemEntry>& next, bool moveContextChanged) {
+void ContentSettingsModel::applyVisibleItems(const QVector<ContentSettingsItemEntry>& nextInput,
+                                             bool moveContextChanged) {
+    // Dedupe by key (first occurrence wins). The diff below assumes keys are
+    // unique: with a repeated key the insert loop would skip the second copy
+    // and the final comparison loop would then read past the end of
+    // m_visibleItems. Keys are unique in practice; this keeps a bad snapshot
+    // from becoming an out-of-bounds read.
+    QVector<ContentSettingsItemEntry> next;
+    next.reserve(nextInput.size());
+    QSet<QString> seenKeys;
+    for (const auto& item : nextInput) {
+        if (!seenKeys.contains(item.key)) {
+            seenKeys.insert(item.key);
+            next.append(item);
+        }
+    }
+
     const int previousCount = count();
     QSet<int> dirtyRows;
     bool structuralChange = false;

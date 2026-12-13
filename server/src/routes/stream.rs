@@ -163,7 +163,12 @@ impl PlaybackQuery {
                     parsed.hls = true;
                 }
                 "f" => {
-                    if let Some((_, value)) = url::form_urlencoded::parse(field.as_bytes()).next() {
+                    if let Some((_, value)) = url::form_urlencoded::parse(field.as_bytes()).next()
+                        && !value.is_empty()
+                    {
+                        // An empty `f=`/`f` filter would match every file
+                        // (contains("") is always true) and play the first
+                        // file instead of the intended largest match.
                         parsed.filters.push(value.into_owned());
                     }
                 }
@@ -298,12 +303,40 @@ fn available_space_for_path_uncached(path: &FsPath) -> Option<u64> {
     best_available
 }
 
+const DOWNLOAD_SAFETY_MARGIN: u64 = 512 * 1024 * 1024;
+
+fn required_download_space(
+    file_size: u64,
+    existing_len: u64,
+    requested_len: u64,
+    scope: DiskCheckScope,
+) -> u64 {
+    let remaining = file_size.saturating_sub(existing_len);
+    match scope {
+        DiskCheckScope::Partial => requested_len.min(DOWNLOAD_SAFETY_MARGIN),
+        DiskCheckScope::Full => remaining.saturating_add(DOWNLOAD_SAFETY_MARGIN),
+    }
+}
+
 fn ensure_download_disk_ready(
     root: &FsPath,
     file_name: &str,
     file_size: u64,
     requested_len: u64,
     scope: DiskCheckScope,
+) -> Result<(), String> {
+    ensure_download_disk_ready_with(root, file_name, file_size, requested_len, scope, || {
+        available_space_for_path(root)
+    })
+}
+
+fn ensure_download_disk_ready_with(
+    root: &FsPath,
+    file_name: &str,
+    file_size: u64,
+    requested_len: u64,
+    scope: DiskCheckScope,
+    available_space: impl FnOnce() -> Option<u64>,
 ) -> Result<(), String> {
     std::fs::create_dir_all(root).map_err(|e| {
         format!(
@@ -327,14 +360,9 @@ fn ensure_download_disk_ready(
         .join(file_name)
         .metadata()
         .map_or(0, |metadata| metadata.len().min(file_size));
-    let remaining = file_size.saturating_sub(existing_len);
-    let safety_margin = 512 * 1024 * 1024u64;
-    let required = match scope {
-        DiskCheckScope::Partial => requested_len.min(safety_margin),
-        DiskCheckScope::Full => remaining.saturating_add(safety_margin),
-    };
+    let required = required_download_space(file_size, existing_len, requested_len, scope);
 
-    let available = available_space_for_path(root).ok_or_else(|| {
+    let available = available_space().ok_or_else(|| {
         format!(
             "could not determine available disk space for download cache: {}",
             root.display()
@@ -381,6 +409,11 @@ async fn prepare_stream_target(
     filters: &[String],
     range_header: Option<&str>,
 ) -> Result<PreparedStreamTarget, Box<Response>> {
+    if !compat::is_info_hash(info_hash) {
+        return Err(Box::new(
+            (StatusCode::BAD_REQUEST, "Invalid info hash").into_response(),
+        ));
+    }
     let engine = if let Some(e) = engine_fs.get_engine(info_hash).await {
         e
     } else {
@@ -662,6 +695,10 @@ pub(crate) async fn stream_video(
     clippy::too_many_arguments,
     reason = "Internal stream helper passing request context"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "stream serving keeps refresh/open/seek/lifecycle ordering in one place"
+)]
 async fn serve_prepared_stream(
     engine_fs: &Arc<enginefs::EngineFS>,
     target: PreparedStreamTarget,
@@ -701,19 +738,24 @@ async fn serve_prepared_stream(
     } else {
         LifecycleMode::Manual
     };
-    let lifecycle = notify_stream_start(
-        engine_fs,
-        info_hash,
-        idx,
-        stream_id,
-        start,
-        priority,
-        playback_intent,
-        flags,
-        lifecycle_mode,
-    )
-    .await;
 
+    // Refresh the HLS lease BEFORE opening the reader: refreshing can
+    // re-select the playback priority generation (cancelling the previous
+    // generation's permit token), so doing it after `get_file_with_intent`
+    // could cancel the permit this very request just acquired and make the
+    // first read fail with `Interrupted`. The lease is not stream
+    // registration — counters/lifecycle (`on_stream_start`) still only fire
+    // after a successful open below.
+    if flags.is_hls {
+        engine_fs
+            .refresh_hls_playback(info_hash, idx, "hls-loopback")
+            .await;
+    }
+
+    // Open (and seek) the reader BEFORE notifying stream start: if the
+    // file cannot be opened, no lifecycle start/end pair should fire and
+    // no multifile activation/cleanup should be scheduled for a stream
+    // that never existed.
     let Some(mut file) = engine
         .get_file_with_intent(idx, start, priority, playback_intent)
         .await
@@ -722,7 +764,7 @@ async fn serve_prepared_stream(
             stream_id,
             info_hash = %info_hash,
             file_idx = idx,
-            "stream_video get_file returned none after stream start"
+            "stream_video get_file returned none"
         );
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -738,7 +780,10 @@ async fn serve_prepared_stream(
         file.name.clone()
     };
 
-    if start >= size {
+    // A zero-length file with no Range is a valid empty 200 (HEAD already
+    // behaved this way); only a range starting at/past a non-empty EOF is
+    // unsatisfiable.
+    if size > 0 && start >= size {
         return (StatusCode::RANGE_NOT_SATISFIABLE, "Range Not Satisfiable").into_response();
     }
 
@@ -748,6 +793,19 @@ async fn serve_prepared_stream(
         tracing::warn!(stream_id, info_hash = %info_hash, file_idx = idx, error = %e, "stream_video seek error");
         return (StatusCode::INTERNAL_SERVER_ERROR, "Seek failed").into_response();
     }
+
+    let lifecycle = notify_stream_start(
+        engine_fs,
+        info_hash,
+        idx,
+        stream_id,
+        start,
+        priority,
+        playback_intent,
+        flags,
+        lifecycle_mode,
+    )
+    .await;
 
     let res_headers =
         build_stream_headers(&name, requested_content_length, start, end, size, flags);
@@ -806,12 +864,10 @@ async fn notify_stream_start(
             "playback request without Range; treating as direct initial, not full download"
         );
     }
+    // NOTE: the HLS lease refresh deliberately does NOT happen here. It
+    // runs in `serve_prepared_stream` before the reader is opened (see
+    // there); calling it after opening could cancel this reader's permit.
     engine_fs.on_stream_start(info_hash, idx).await;
-    if flags.is_hls {
-        engine_fs
-            .refresh_hls_playback(info_hash, idx, "hls-loopback")
-            .await;
-    }
     if lifecycle_mode == LifecycleMode::Manual {
         engine_fs
             .activate_multifile_file_for_playback(
@@ -899,6 +955,44 @@ mod tests {
     }
 
     #[test]
+    fn empty_f_filter_is_ignored_so_largest_video_wins() {
+        for query in ["f=", "f", "hls=1&f="] {
+            assert!(
+                PlaybackQuery::parse(Some(query)).filters.is_empty(),
+                "empty f filter in {query:?} must be dropped"
+            );
+        }
+        assert_eq!(
+            PlaybackQuery::parse(Some("f=1080p")).filters,
+            ["1080p".to_owned()]
+        );
+
+        let files = vec![
+            compat::FileCandidate {
+                index: 0,
+                name: "small.mkv".to_owned(),
+                length: 10,
+            },
+            compat::FileCandidate {
+                index: 1,
+                name: "big.mkv".to_owned(),
+                length: 20,
+            },
+            compat::FileCandidate {
+                index: 2,
+                name: "notes.txt".to_owned(),
+                length: 99,
+            },
+        ];
+        let parsed = PlaybackQuery::parse(Some("f="));
+        assert_eq!(
+            compat::resolve_file_idx("-1", &files, &parsed.filters),
+            Ok(1),
+            "empty f must not match the first file; largest video wins"
+        );
+    }
+
+    #[test]
     fn parses_standard_ranges() {
         assert_eq!(parse_range("bytes=0-0", 10), Some((0, 0)));
         assert_eq!(parse_range("bytes=5-", 10), Some((5, 9)));
@@ -916,12 +1010,13 @@ mod tests {
     #[test]
     fn accepts_small_partial_download_when_cache_root_is_writable() {
         let temp = tempfile::tempdir().expect("temp dir");
-        ensure_download_disk_ready(
+        ensure_download_disk_ready_with(
             temp.path(),
             "movie.mkv",
             10 * 1024 * 1024,
             1,
             DiskCheckScope::Partial,
+            || Some(1),
         )
         .expect("writable temp dir should pass partial request safety check");
     }
@@ -1037,5 +1132,470 @@ mod tests {
         assert!(query.download);
         assert!(query.hls);
         assert_eq!(query.filters, ["Episode 02"]);
+    }
+
+    #[test]
+    fn priority_overrides_beat_download_and_metadata() {
+        // Priority 255 is the internal probe channel (ffprobe /
+        // OpenSubtitles hash) and 0 is background keep-alive. Both
+        // must win over download and container-metadata handling or
+        // a probe read would trigger a full download.
+        let file_size = 100 * 1024 * 1024;
+        let tail = enginefs::backend::priorities::container_metadata_start(file_size);
+
+        assert_eq!(
+            playback_intent_for_request(flags(true, false), 255, 0, file_size, file_size),
+            PlaybackIntent::InternalProbe
+        );
+        assert_eq!(
+            playback_intent_for_request(flags(false, true), 255, tail, 1024, file_size),
+            PlaybackIntent::InternalProbe
+        );
+        assert_eq!(
+            playback_intent_for_request(flags(true, false), 0, 0, file_size, file_size),
+            PlaybackIntent::Background
+        );
+    }
+
+    #[test]
+    fn hls_requests_classify_to_hls_intents() {
+        let hls = |is_partial| StreamRequestFlags {
+            is_hls: true,
+            is_download: false,
+            is_partial,
+        };
+
+        assert_eq!(
+            playback_intent_for_request(hls(false), 1, 0, 10_000, 10_000),
+            PlaybackIntent::HlsInitial
+        );
+        assert_eq!(
+            playback_intent_for_request(hls(true), 1, 5_000, 1_000, 10_000),
+            PlaybackIntent::HlsSeek
+        );
+
+        // A tail probe on an HLS stream is still a container-metadata
+        // read, not a seek: that check runs before the HLS family.
+        let file_size = 100 * 1024 * 1024;
+        let tail = enginefs::backend::priorities::container_metadata_start(file_size);
+        assert_eq!(
+            playback_intent_for_request(hls(true), 1, tail, 1024, file_size),
+            PlaybackIntent::ContainerMetadata
+        );
+    }
+
+    #[test]
+    fn query_booleans_accept_1_true_and_yes_only() {
+        for (value, expected) in [
+            ("1", true),
+            ("true", true),
+            ("TRUE", true),
+            ("yes", true),
+            ("Yes", true),
+            ("0", false),
+            ("false", false),
+            ("no", false),
+            ("2", false),
+            ("", false),
+        ] {
+            assert_eq!(query_value_is_true(value), expected, "value={value:?}");
+        }
+
+        let intent = PlaybackQuery::parse(Some("enginefs-intent=HLS"));
+        assert!(intent.hls);
+        let other = PlaybackQuery::parse(Some("enginefs-intent=direct"));
+        assert!(!other.hls);
+    }
+
+    #[test]
+    fn content_type_matches_extension_case_insensitively() {
+        assert_eq!(content_type_for_name("Movie.MKV"), "video/x-matroska");
+        assert_eq!(content_type_for_name("movie.Mp4"), "video/mp4");
+        assert_eq!(
+            content_type_for_name("no-extension"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            content_type_for_name("archive.tar.gz"),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn partial_response_carries_content_range_full_response_does_not() {
+        let partial = StreamRequestFlags {
+            is_hls: false,
+            is_download: false,
+            is_partial: true,
+        };
+        let headers = build_stream_headers("movie.mkv", 100, 900, 999, 1000, partial);
+        assert_eq!(
+            headers
+                .get(header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok()),
+            Some("bytes 900-999/1000")
+        );
+        assert_eq!(
+            headers
+                .get(header::CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok()),
+            Some("100")
+        );
+        assert!(
+            headers.get(header::CONTENT_DISPOSITION).is_none(),
+            "plain playback must not force a download disposition"
+        );
+
+        let full = StreamRequestFlags {
+            is_partial: false,
+            ..partial
+        };
+        let headers = build_stream_headers("movie.mkv", 1000, 0, 999, 1000, full);
+        assert!(headers.get(header::CONTENT_RANGE).is_none());
+        assert_eq!(
+            headers
+                .get(header::CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok()),
+            Some("1000")
+        );
+
+        let download = StreamRequestFlags {
+            is_download: true,
+            ..partial
+        };
+        let headers = build_stream_headers("movie.mkv", 100, 900, 999, 1000, download);
+        assert!(headers.get(header::CONTENT_DISPOSITION).is_some());
+    }
+
+    // 512 MiB safety margin, as a literal: these tests pin the policy
+    // value instead of deriving expectations from the code under test.
+    // Available space is injected, so the outcome never depends on how
+    // much room the development or CI disk happens to have left.
+    const MARGIN: u64 = 512 * 1024 * 1024;
+
+    #[test]
+    fn full_download_disk_check_requires_remaining_plus_safety_margin() {
+        // A full download whose size exactly equals the available
+        // space still fails, because the margin must fit on top:
+        // required = 1000 + 536_870_912.
+        let temp = tempfile::tempdir().expect("temp dir");
+
+        let err = ensure_download_disk_ready_with(
+            temp.path(),
+            "movie.mkv",
+            1000,
+            1000,
+            DiskCheckScope::Full,
+            || Some(1000),
+        )
+        .expect_err("full download must reserve the safety margin");
+        assert!(
+            err.contains("insufficient download cache space: available=1000 required=536871912"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn full_download_only_requires_the_remaining_bytes_plus_margin() {
+        // 400 of 1000 bytes already exist on disk, so exactly the
+        // remaining 600 bytes plus the margin must fit: available
+        // 536_871_512 is enough, but would not be if the full file
+        // size were required again.
+        let temp = tempfile::tempdir().expect("temp dir");
+        std::fs::write(temp.path().join("movie.mkv"), [0u8; 400]).expect("existing partial file");
+
+        ensure_download_disk_ready_with(
+            temp.path(),
+            "movie.mkv",
+            1000,
+            1000,
+            DiskCheckScope::Full,
+            || Some(600 + MARGIN),
+        )
+        .expect("remaining bytes plus margin exactly fitting must pass");
+    }
+
+    #[test]
+    fn partial_download_disk_check_caps_requirement_at_the_margin() {
+        // A partial request far larger than the 512 MiB margin only
+        // requires the margin, not the whole requested length. Exactly
+        // the margin available is sufficient.
+        let temp = tempfile::tempdir().expect("temp dir");
+
+        ensure_download_disk_ready_with(
+            temp.path(),
+            "movie.mkv",
+            10 * 1024 * 1024 * 1024,
+            10 * 1024 * 1024 * 1024,
+            DiskCheckScope::Partial,
+            || Some(MARGIN),
+        )
+        .expect("partial check caps its requirement at the safety margin");
+    }
+
+    fn zero_length_torrent() -> (Vec<u8>, String) {
+        // libtorrent rejects torrents whose total length is zero, so the
+        // zero-length file rides along in a two-file torrent whose single
+        // piece hashes the 4 payload bytes of the second file.
+        let piece_hash = crate::local_addon::torrent::sha1_digest(b"data");
+        let mut info = b"d5:filesl\
+            d6:lengthi0e4:pathl9:empty.mkvee\
+            d6:lengthi4e4:pathl11:payload.bineee\
+            4:name6:bundle12:piece lengthi16384e6:pieces20:"
+            .to_vec();
+        info.extend_from_slice(&piece_hash);
+        info.push(b'e');
+        let mut bytes = b"d4:info".to_vec();
+        bytes.extend_from_slice(&info);
+        bytes.push(b'e');
+        let hash = hex::encode(crate::local_addon::torrent::sha1_digest(&info));
+        (bytes, hash)
+    }
+
+    #[tokio::test]
+    async fn zero_length_file_get_head_and_range_semantics() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = crate::state::AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            crate::routes::system::ServerSettings::default(),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+        let (torrent_bytes, hash) = zero_length_torrent();
+        state
+            .engine
+            .add_torrent(enginefs::backend::TorrentSource::Bytes(torrent_bytes), None)
+            .await
+            .expect("add zero-length torrent");
+
+        // HEAD on the zero-length file: 200 with Content-Length 0.
+        let head = head_stream_video(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path((hash.clone(), "0".to_owned())),
+            RawQuery(None),
+        )
+        .await;
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(head.headers().get(header::CONTENT_LENGTH).unwrap(), "0");
+
+        // Plain GET (no Range) must agree: empty 200, not 416.
+        let get = stream_video(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path((hash.clone(), "0".to_owned())),
+            RawQuery(None),
+        )
+        .await;
+        assert_eq!(
+            get.status(),
+            StatusCode::OK,
+            "zero-length GET without Range must be an empty 200, not 416"
+        );
+        assert_eq!(get.headers().get(header::CONTENT_LENGTH).unwrap(), "0");
+        let body = axum::body::to_bytes(get.into_body(), usize::MAX)
+            .await
+            .expect("read body");
+        assert!(body.is_empty(), "zero-length file body must be empty");
+
+        // An explicit Range on an empty file is still unsatisfiable.
+        let mut range_headers = HeaderMap::new();
+        range_headers.insert(header::RANGE, "bytes=0-".parse().expect("range header"));
+        let ranged = stream_video(
+            State(state.clone()),
+            range_headers,
+            Path((hash.clone(), "0".to_owned())),
+            RawQuery(None),
+        )
+        .await;
+        assert_eq!(ranged.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_malformed_info_hash_without_creating_engine() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = crate::state::AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            crate::routes::system::ServerSettings::default(),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        for malformed in ["nothex", "0123", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"] {
+            let response = stream_video(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path((malformed.to_owned(), "0".to_owned())),
+                RawQuery(None),
+            )
+            .await;
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "malformed info hash {malformed} must be rejected"
+            );
+            assert!(
+                state.engine.get_engine(malformed).await.is_none(),
+                "no engine may be created for malformed hash {malformed}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_stream_open_does_not_fire_stream_start() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = crate::state::AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            crate::routes::system::ServerSettings::default(),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+        let (torrent_bytes, hash) = zero_length_torrent();
+        state
+            .engine
+            .add_torrent(enginefs::backend::TorrentSource::Bytes(torrent_bytes), None)
+            .await
+            .expect("add torrent");
+        let engine = state
+            .engine
+            .get_engine(&hash)
+            .await
+            .expect("engine present after add");
+
+        // File index 99 does not exist: opening the reader fails. Stream
+        // start must not fire for a stream that never opened.
+        let target = PreparedStreamTarget {
+            _metadata_resolution: MetadataResolutionGuard::acquire(&engine).await,
+            engine: Arc::clone(&engine),
+            idx: 99,
+            size: 4,
+            name: "payload.bin".to_owned(),
+            start: 0,
+            end: 3,
+            is_partial: false,
+            requested_content_length: 4,
+        };
+        let response = serve_prepared_stream(
+            &state.engine,
+            target,
+            &hash,
+            4242,
+            &HeaderMap::new(),
+            &PlaybackQuery::default(),
+            "memoryOnly",
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let snapshot = state.engine.diagnostics_snapshot().await;
+        assert_eq!(
+            snapshot.streams.engine_active_streams, 0,
+            "failed open must not register an active stream"
+        );
+        assert!(
+            snapshot
+                .streams
+                .active_file_streams
+                .iter()
+                .all(|stream| stream.count == 0),
+            "no file stream may be registered for the failed open: {:?}",
+            snapshot.streams.active_file_streams
+        );
+    }
+
+    #[tokio::test]
+    async fn hls_refresh_before_open_keeps_download_intent_reader_alive() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = crate::state::AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            crate::routes::system::ServerSettings::default(),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+        let (torrent_bytes, hash) = zero_length_torrent();
+        state
+            .engine
+            .add_torrent(enginefs::backend::TorrentSource::Bytes(torrent_bytes), None)
+            .await
+            .expect("add torrent");
+        let engine = state
+            .engine
+            .get_engine(&hash)
+            .await
+            .expect("engine present after add");
+
+        // `download` + `hls` together select the DownloadFull playback
+        // intent (native priority 7), while an HLS lease refresh selects
+        // priority 1 and cancels the previous generation's permit token.
+        // Refreshing after the reader opens (the old order) therefore made
+        // the first read fail with `Interrupted`; refreshing first leaves
+        // the reader merely waiting for pieces that never arrive here, so
+        // the body stays pending instead of erroring.
+        let target = PreparedStreamTarget {
+            _metadata_resolution: MetadataResolutionGuard::acquire(&engine).await,
+            engine: Arc::clone(&engine),
+            idx: 1,
+            size: 4,
+            name: "payload.bin".to_owned(),
+            start: 0,
+            end: 3,
+            is_partial: false,
+            requested_content_length: 4,
+        };
+        let query = PlaybackQuery {
+            download: true,
+            hls: true,
+            filters: Vec::new(),
+        };
+        let response = serve_prepared_stream(
+            &state.engine,
+            target,
+            &hash,
+            4243,
+            &HeaderMap::new(),
+            &query,
+            "memoryOnly",
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let read = tokio::time::timeout(
+            Duration::from_secs(1),
+            axum::body::to_bytes(response.into_body(), usize::MAX),
+        )
+        .await;
+        // `Err` here can only be the timeout's `Elapsed`: the body read
+        // itself never completed (neither with bytes nor an error).
+        assert!(
+            read.is_err(),
+            "first read must wait for pieces, not fail after headers commit: {read:?}"
+        );
+    }
+
+    #[test]
+    fn partial_download_below_the_margin_available_fails() {
+        let temp = tempfile::tempdir().expect("temp dir");
+
+        let err = ensure_download_disk_ready_with(
+            temp.path(),
+            "movie.mkv",
+            10 * 1024 * 1024 * 1024,
+            10 * 1024 * 1024 * 1024,
+            DiskCheckScope::Partial,
+            || Some(MARGIN - 1),
+        )
+        .expect_err("one byte below the margin must fail");
+        assert!(
+            err.contains(
+                "insufficient download cache space: available=536870911 required=536870912"
+            ),
+            "{err}"
+        );
     }
 }

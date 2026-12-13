@@ -34,6 +34,9 @@ chardetng = { workspace = true }
 
 
 
+[dev-dependencies]
+tempfile = "3.23.0"
+
 [features]
 default = ["libtorrent"]
 libtorrent = ["dep:libtorrent-sys", "dep:tokio-util"]

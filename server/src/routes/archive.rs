@@ -5,7 +5,7 @@ use crate::state::AppState;
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path, Query, State},
+    extract::{Path, Query, RawQuery, State},
     http::{Method, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
     routing::get,
@@ -23,10 +23,97 @@ struct CreateResponse {
     key: String,
 }
 
-#[derive(Deserialize)]
+/// Percent-decoded values from the raw `/stream` query string. The
+/// `archive` value is kept as bytes: the local addon percent-encodes the
+/// archive path's native bytes, so a non-UTF-8 filename (e.g. byte
+/// `0xE9` encoded as `%E9`) cannot survive a `String` round-trip.
+#[derive(Default)]
 struct StreamParams {
-    key: String,
+    /// Session key from a prior `/create` (or a `torrent:<hash>/<path>` key).
+    key: Option<String>,
+    /// Direct local archive path (used by the local addon, which never goes
+    /// through `/create`). Resolved to a session on demand below.
+    archive: Option<Vec<u8>>,
     file: Option<String>,
+}
+
+/// Percent-decode a query value to raw bytes. `+` decodes to a space,
+/// matching the form-encoding semantics the previous serde `Query`
+/// extraction applied; malformed `%` sequences pass through literally.
+fn percent_decode_bytes(value: &str) -> Vec<u8> {
+    fn hex_value(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' if index + 2 < bytes.len()
+                && let (Some(high), Some(low)) =
+                    (hex_value(bytes[index + 1]), hex_value(bytes[index + 2])) =>
+            {
+                decoded.push((high << 4) | low);
+                index += 3;
+            }
+            b'+' => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    decoded
+}
+
+/// Parse the raw (still percent-encoded) query string into the stream
+/// parameters. The first occurrence of each key wins.
+fn parse_stream_params(raw_query: Option<&str>) -> StreamParams {
+    let mut params = StreamParams::default();
+    let Some(raw_query) = raw_query else {
+        return params;
+    };
+    for pair in raw_query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let decoded = percent_decode_bytes(value);
+        match name {
+            "key" if params.key.is_none() => {
+                params.key = Some(String::from_utf8_lossy(&decoded).into_owned());
+            }
+            "archive" if params.archive.is_none() => {
+                params.archive = Some(decoded);
+            }
+            "file" if params.file.is_none() => {
+                params.file = Some(String::from_utf8_lossy(&decoded).into_owned());
+            }
+            _ => {}
+        }
+    }
+    params
+}
+
+/// Build a path from percent-decoded archive bytes, preserving the
+/// native encoding on Unix. Other platforms fall back to lossy UTF-8,
+/// which is exact for the UTF-8 paths Windows can represent anyway.
+fn path_from_archive_bytes(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec()))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+    }
 }
 
 #[derive(Deserialize)]
@@ -341,21 +428,78 @@ async fn create_session_internal(
     Json(CreateResponse { key }).into_response()
 }
 
+/// Resolve a direct local archive path to a session key, reusing the session
+/// for that path when one exists (the local addon streams the same archive
+/// repeatedly). Mirrors the local-path branch of `resolve_path` used by
+/// `/create`; the path must exist as a file.
+///
+/// Policy (decided): direct-path serving is intentional and unrestricted
+/// beyond requiring an existing file. It mirrors `/create`'s local-path
+/// support, which has the same reach, and the local addon depends on this
+/// exact shape (it never creates a session). The embedded desktop server
+/// binds loopback only; the standalone binary binds all interfaces with
+/// no authentication anywhere, i.e. it is LAN-trusted by design for
+/// casting — restricting only this endpoint would not change that
+/// posture. Pinned by `streams_archive_entry_by_direct_path` in
+/// `server/tests/archive_stream.rs`; revisit only together with the
+/// `/create` local-path policy, not ad hoc here.
+fn get_or_create_archive_session(state: &AppState, path: PathBuf) -> Result<String, StatusCode> {
+    if !path.is_file() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    // Collect the key first: `get_mut` while iterating would try to lock a
+    // shard the iterator already holds, deadlocking the handler.
+    let existing_key = {
+        state
+            .archive_cache
+            .iter()
+            .find(|entry| entry.value().path == path)
+            .map(|entry| entry.key().clone())
+    };
+    if let Some(key) = existing_key {
+        if let Some(mut session) = state.archive_cache.get_mut(&key) {
+            session.last_accessed = std::time::Instant::now();
+        }
+        return Ok(key);
+    }
+    let key = Uuid::new_v4().to_string();
+    let now = std::time::Instant::now();
+    state.archive_cache.insert(
+        key.clone(),
+        ArchiveSession {
+            path,
+            selected_file: None,
+            created: now,
+            last_accessed: now,
+            is_temp: false,
+        },
+    );
+    Ok(key)
+}
+
 async fn stream_content_query(
     State(state): State<AppState>,
     headers: header::HeaderMap,
-    Query(params): Query<StreamParams>,
+    RawQuery(raw_query): RawQuery,
 ) -> Result<Response, StatusCode> {
+    // Parse the raw query manually: serde's `Query<String>` cannot
+    // reconstruct a non-UTF-8 archive path from its percent-encoded
+    // bytes, so `archive=` is decoded to bytes first (see StreamParams).
+    let params = parse_stream_params(raw_query.as_deref());
+    let key = match (&params.key, &params.archive) {
+        (Some(key), _) => key.clone(),
+        (None, Some(archive)) => {
+            get_or_create_archive_session(&state, path_from_archive_bytes(archive))?
+        }
+        (None, None) => return Err(StatusCode::BAD_REQUEST),
+    };
     let file = if let Some(file) = params.file {
         file
     } else {
-        let session = state
-            .archive_cache
-            .get(&params.key)
-            .ok_or(StatusCode::NOT_FOUND)?;
+        let session = state.archive_cache.get(&key).ok_or(StatusCode::NOT_FOUND)?;
         session.selected_file.clone().ok_or(StatusCode::NOT_FOUND)?
     };
-    stream_file(&state, &params.key, &file, &headers).await
+    stream_file(&state, &key, &file, &headers).await
 }
 
 async fn stream_content_path(
@@ -538,7 +682,23 @@ async fn stream_file(
         .seek(tokio::io::SeekFrom::Start(start))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let len = end - start + 1;
+    // Zero-size entry without a Range: end saturates to 0, so the
+    // inclusive-range arithmetic would claim one byte that does not
+    // exist. Nonempty entries and parsed ranges keep the usual math
+    // (parse_range already returns None for size 0).
+    let len = if file_size == 0 { 0 } else { end - start + 1 };
+    if len == 0 {
+        // An empty response must not mask a failed extraction: probe
+        // one byte so a recorded reader error (e.g. corrupt local
+        // headers failing in the extraction task) surfaces as 500,
+        // and an in-flight extraction is waited out. A complete empty
+        // entry answers Ok(0) here.
+        let mut probe = [0_u8; 1];
+        reader
+            .read(&mut probe)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
 
     // Limit reader
     let limited_reader = reader.take(len);

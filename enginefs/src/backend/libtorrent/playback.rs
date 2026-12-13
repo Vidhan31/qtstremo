@@ -2117,4 +2117,146 @@ mod tests {
         tokio::time::advance(PAUSE_QUIET_CONFIRMATION).await;
         assert!(tracker.observe(status, Instant::now()));
     }
+
+    #[test]
+    fn foreground_selection_is_never_subordinate() {
+        let mut state = TorrentPlaybackState::new();
+        let foreground = state.select(7, 1, true, false, true, true);
+        assert!(!foreground.subordinate);
+        // A second foreground range open on the same file (MPV fires
+        // these constantly) is still foreground, even though a
+        // foreground permit now exists.
+        let foreground_again = state.select(7, 1, true, false, true, true);
+        assert!(!foreground_again.subordinate);
+
+        // A probe for a different file cannot ride on the foreground
+        // selection for file 7.
+        let other = state.select(8, 1, true, false, true, false);
+        assert!(other.changed);
+        assert!(!other.subordinate);
+    }
+
+    #[test]
+    fn probe_without_foreground_permits_is_not_subordinate() {
+        // Subordinate means "a foreground stream already owns this
+        // selection". A lone probe (ffprobe on a cold torrent) owns
+        // its own selection and must not be treated as a rider.
+        let mut state = TorrentPlaybackState::new();
+        // Seed the selection without any permit, then probe the same
+        // file: same-file alone must not make the probe subordinate.
+        state.select(7, 1, false, false, true, false);
+        let probe = state.select(7, 1, true, false, true, false);
+
+        assert!(!probe.subordinate);
+        assert_eq!(state.active_foreground_permits(), 0);
+        assert_eq!(state.active_playback_permits(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pause_confirmation_resets_when_upload_totals_move() {
+        let mut tracker = PauseSilenceTracker::default();
+        let mut status = PauseStatusSnapshot {
+            is_paused: true,
+            num_peers: 0,
+            total_downloaded: 10_000,
+            total_uploaded: 200,
+            download_rate: 0,
+            upload_rate: 0,
+        };
+        assert!(!tracker.observe(status, Instant::now()));
+
+        tokio::time::advance(PAUSE_QUIET_CONFIRMATION).await;
+        status.total_uploaded += 1;
+        assert!(!tracker.observe(status, Instant::now()));
+        tokio::time::advance(PAUSE_QUIET_CONFIRMATION).await;
+        assert!(tracker.observe(status, Instant::now()));
+    }
+
+    #[test]
+    fn priority_window_keeps_piece_zero_and_filters_negative_pieces() {
+        // Piece 0 is the first piece of every torrent: dropping it
+        // would leave the head of the file unprioritized. Negative
+        // indices are caller bugs and stay filtered.
+        let mut windows = ActivePriorityWindows::default();
+        let changes = windows.replace(
+            1,
+            vec![
+                piece_priority(-1, 7, Some(0)),
+                piece_priority(0, 7, Some(0)),
+            ],
+        );
+
+        assert_eq!(
+            changes,
+            vec![PiecePriorityChange::Apply(piece_priority(0, 7, Some(0)))]
+        );
+        assert_eq!(
+            windows.effective_for(0),
+            Some(piece_priority(0, 7, Some(0)))
+        );
+    }
+
+    #[test]
+    fn verified_piece_leaves_the_effective_window() {
+        // After verification the piece must be re-applied cleanly if
+        // a later stream asks for it again (seek back to the head):
+        // a stale effective entry would suppress that Apply.
+        let mut windows = ActivePriorityWindows::default();
+        windows.replace(1, vec![piece_priority(10, 7, Some(500))]);
+        windows.mark_piece_verified(10);
+        assert_eq!(windows.effective_for(10), None);
+
+        let changes = windows.replace(2, vec![piece_priority(10, 7, Some(500))]);
+        assert_eq!(
+            changes,
+            vec![PiecePriorityChange::Apply(piece_priority(10, 7, Some(500)))]
+        );
+    }
+
+    #[test]
+    fn metadata_permit_counts_as_activity_for_idle_scheduling() {
+        // A metadata-only fetch (no playback permit, no HLS) is real
+        // activity: scheduling idle pause would pause the torrent
+        // mid-metadata and stall probe results.
+        let mut state = TorrentPlaybackState::new();
+        state.metadata_permits = 1;
+
+        assert!(state.has_activity(Instant::now()));
+        state.schedule_idle_if_needed(Instant::now());
+        assert!(state.idle_deadline.is_none());
+
+        let mut idle = TorrentPlaybackState::new();
+        idle.schedule_idle_if_needed(Instant::now());
+        assert!(idle.idle_deadline.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hls_activity_expires_at_exactly_the_ttl() {
+        let mut state = TorrentPlaybackState::new();
+        state.select(2, 1, false, true, true, false);
+
+        tokio::time::advance(HLS_ACTIVITY_TTL).await;
+        assert!(!state.hls_is_active(Instant::now()));
+    }
+
+    #[test]
+    fn same_file_priority_change_starts_a_new_generation() {
+        // Raising a file's native priority (stream -> download) must
+        // retire the old generation even though the file is unchanged,
+        // or stale windows keep applying under the old priority.
+        let mut state = TorrentPlaybackState::new();
+        let first = state.select(7, 1, true, false, true, true);
+        let second = state.select(7, 7, true, false, true, true);
+
+        assert!(second.changed);
+        assert_eq!(second.generation, first.generation + 1);
+        assert!(first.cancellation.is_cancelled());
+        assert!(!second.cancellation.is_cancelled());
+    }
+
+    #[test]
+    fn desired_priorities_rejects_out_of_range_index() {
+        assert!(desired_priorities(3, 3, 1).is_err());
+        assert!(desired_priorities(0, 0, 1).is_err());
+    }
 }

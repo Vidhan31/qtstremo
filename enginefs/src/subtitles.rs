@@ -24,8 +24,11 @@ static DIALOGUE_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     ).expect("valid regex")
 });
 static VTT_CUE_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(\d{2}):(\d{2}):(\d{2})\.(\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})\.(\d{3})")
-        .expect("valid regex")
+    // Hours are optional in WebVTT timestamps (MM:SS.mmm is valid).
+    Regex::new(
+        r"^\s*(?:(\d{2}):)?(\d{2}):(\d{2})\.(\d{3})\s*-->\s*(?:(\d{2}):)?(\d{2}):(\d{2})\.(\d{3})",
+    )
+    .expect("valid regex")
 });
 static HTML_COLOR_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"<font\s+color=["']?([^"'>]+)["']?>"#).expect("valid regex"));
@@ -147,12 +150,29 @@ fn parse_srt(content: &str) -> Vec<SubtitleCue> {
     let mut cues = Vec::new();
     let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
 
-    for block in normalized.split("\n\n") {
-        let mut lines = block.lines();
-        let Some(_) = lines.next() else {
-            continue;
-        };
-        let Some(timestamp_line) = lines.next() else {
+    // Group lines into blocks separated by blank lines (a separator line
+    // containing only spaces still separates blocks in the wild).
+    let mut blocks: Vec<Vec<&str>> = vec![Vec::new()];
+    for line in normalized.lines() {
+        if line.trim().is_empty() {
+            blocks.push(Vec::new());
+        } else {
+            blocks
+                .last_mut()
+                .expect("block grouping always has a current block")
+                .push(line);
+        }
+    }
+
+    for block in &blocks {
+        // Blocks normally start with an index line, but some emitters omit
+        // it: accept the timestamp on the first line too.
+        let timestamp_offset = usize::from(
+            !block
+                .first()
+                .is_some_and(|line| SRT_TIMESTAMP_PATTERN.is_match(line)),
+        );
+        let Some(timestamp_line) = block.get(timestamp_offset) else {
             continue;
         };
         let Some(caps) = SRT_TIMESTAMP_PATTERN.captures(timestamp_line) else {
@@ -173,7 +193,7 @@ fn parse_srt(content: &str) -> Vec<SubtitleCue> {
             caps.get(8).map_or("0", |m| m.as_str()),
         );
 
-        let text = lines.collect::<Vec<_>>().join("\n");
+        let text = block[timestamp_offset + 1..].join("\n");
         let text = text.trim();
 
         // Parse inline SRT styling tags
@@ -193,9 +213,10 @@ fn parse_srt(content: &str) -> Vec<SubtitleCue> {
 /// Parse ASS/SSA format
 fn parse_ass(content: &str) -> Vec<SubtitleCue> {
     let mut cues = Vec::new();
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
 
     // Find [Events] section and parse Dialogue lines
-    for caps in DIALOGUE_PATTERN.captures_iter(content) {
+    for caps in DIALOGUE_PATTERN.captures_iter(&normalized) {
         // ASS uses centiseconds (1/100th second)
         let start_ms = parse_ass_time(
             caps.get(1).map_or("0", |m| m.as_str()),
@@ -480,6 +501,57 @@ mod tests {
     }
 
     #[test]
+    fn ass_dialogue_with_crlf_and_commas_keeps_clean_text() {
+        // Windows-created ASS files are CRLF throughout and dialogue
+        // text routinely contains commas; neither may leak into the
+        // converted cue text, and centiseconds must scale to ms.
+        let ass = "[Script Info]\r\nScriptType: v4.00+\r\n\r\n[Events]\r\n\
+                   Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n\
+                   Dialogue: 0,0:00:01.00,0:00:04.50,Default,,0,0,0,,Hello, {\\i1}world{\\i0}!\r\n";
+        let parsed = ParsedSubtitle::parse(ass);
+
+        assert_eq!(parsed.cues.len(), 1);
+        assert_eq!(parsed.cues[0].start_ms, 1000);
+        assert_eq!(parsed.cues[0].end_ms, 4500);
+        assert_eq!(parsed.cues[0].text, "Hello, world!");
+        assert!(
+            parsed.cues[0]
+                .style
+                .as_ref()
+                .is_some_and(|style| style.italic)
+        );
+    }
+
+    #[test]
+    fn vtt_cues_without_hours_are_parsed() {
+        // WebVTT allows MM:SS.mmm timestamps (no hours component),
+        // which sub-hour tracks from many generators use.
+        let vtt = "WEBVTT\n\n00:04.000 --> 00:07.500\nHello\n\n00:08.000 --> 00:09.000\nWorld\n";
+        let parsed = ParsedSubtitle::parse(vtt);
+
+        assert_eq!(parsed.cues.len(), 2);
+        assert_eq!(parsed.cues[0].start_ms, 4000);
+        assert_eq!(parsed.cues[0].end_ms, 7500);
+        assert_eq!(parsed.cues[0].text, "Hello");
+        assert_eq!(parsed.cues[1].text, "World");
+    }
+
+    #[test]
+    fn srt_corrupt_cue_does_not_drop_its_neighbours() {
+        // Downloaded SRTs often contain one cue with a broken
+        // timestamp line; the cues around it must still play.
+        let srt = "1\n00:00:01,000 --> 00:00:04,000\nFirst\n\n\
+                   2\nnot a timestamp line\nBroken\n\n\
+                   3\n00:00:09,000 --> 00:00:12,000\nThird\n";
+        let parsed = ParsedSubtitle::parse(srt);
+
+        assert_eq!(parsed.cues.len(), 2);
+        assert_eq!(parsed.cues[0].text, "First");
+        assert_eq!(parsed.cues[1].start_ms, 9000);
+        assert_eq!(parsed.cues[1].text, "Third");
+    }
+
+    #[test]
     fn test_decode_utf8_and_bom() {
         let plain = b"1\n00:00:01,000 --> 00:00:04,000\nHello";
         assert_eq!(
@@ -526,5 +598,26 @@ mod tests {
         assert!(!had_errors);
         let decoded = decode_subtitle_bytes(&encoded);
         assert_eq!(decoded.as_ref(), cyrillic);
+    }
+
+    #[test]
+    fn srt_without_index_lines_still_parses_cues() {
+        let content =
+            "00:00:01,000 --> 00:00:04,000\nFirst cue\n\n00:00:05,000 --> 00:00:08,000\nSecond cue";
+        let cues = parse_srt(content);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].text, "First cue");
+        assert_eq!((cues[0].start_ms, cues[0].end_ms), (1000, 4000));
+        assert_eq!(cues[1].text, "Second cue");
+        assert_eq!((cues[1].start_ms, cues[1].end_ms), (5000, 8000));
+    }
+
+    #[test]
+    fn srt_blank_lines_with_spaces_still_separate_cues() {
+        let content = "1\n00:00:01,000 --> 00:00:04,000\nFirst cue\n   \n2\n00:00:05,000 --> 00:00:08,000\nSecond cue";
+        let cues = parse_srt(content);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].text, "First cue");
+        assert_eq!(cues[1].text, "Second cue");
     }
 }

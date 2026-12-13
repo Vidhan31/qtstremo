@@ -18,6 +18,7 @@ use axum::{
     routing::get,
 };
 
+use self::index::IndexPath;
 pub(crate) use self::index::LocalIndex;
 pub(crate) use self::scanner::scan_background;
 
@@ -67,9 +68,13 @@ fn dispatch_catalog(
         .values()
         .flatten()
         .filter(|item| item.metadata.type_ == type_)
-        // De-duplicate by IMDB ID
+        // De-duplicate by IMDB ID, falling back to the lossless
+        // native path bytes so distinct non-UTF-8 files never merge.
         .fold(std::collections::HashMap::new(), |mut acc, item| {
-            let key = item.imdb_id.clone().unwrap_or_else(|| item.path.clone());
+            let key = item
+                .imdb_id
+                .clone()
+                .map_or_else(|| item.path.cache_key(), String::into_bytes);
             acc.entry(key).or_insert(item);
             acc
         })
@@ -83,7 +88,7 @@ fn dispatch_catalog(
                 .clone()
                 .unwrap_or_else(|| "Unknown".to_string()),
             poster: None,
-            description: format!("Local file: {}", item.path),
+            description: format!("Local file: {}", item.path.display_path()),
         })
         .collect();
 
@@ -291,47 +296,150 @@ fn stream_local_item(
         };
     }
 
-    // Check for archive path: archive:{abs_path}|{internal_path}
-    if let Some(content) = item.path.strip_prefix("archive:")
-        && let Some((archive_path, internal_path)) = content.split_once('|')
-    {
-        // Use /zip/stream generic endpoint (works for all supported types via factory)
-        let url = format!(
-            "{}/zip/stream?archive={}&file={}",
-            state.base_url,
-            urlencoding::encode(archive_path),
-            urlencoding::encode(internal_path)
-        );
+    match &item.path {
+        IndexPath::Archive {
+            archive_path,
+            internal_path,
+        } => {
+            // Use /zip/stream generic endpoint (works for all supported types via factory).
+            // The archive path is percent-encoded from its native
+            // bytes, so a non-UTF-8 archive filename survives intact.
+            let url = format!(
+                "{}/zip/stream?archive={}&file={}",
+                state.base_url,
+                percent_encode_path_bytes(
+                    archive_path.as_os_str().as_encoded_bytes(),
+                    SlashHandling::Encode,
+                ),
+                urlencoding::encode(internal_path)
+            );
 
-        return StreamResponse {
+            StreamResponse {
+                streams: vec![StreamItem {
+                    title: item
+                        .metadata
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| "Archive File".to_string()),
+                    info_hash: None,
+                    file_idx: None,
+                    url: Some(url),
+                    behavior_hints: StreamBehaviorHints {
+                        not_web_ready: false, // It IS web ready via our HTTP proxy
+                        binge_group: Some(format!("archive:{}", archive_path.to_string_lossy())),
+                    },
+                }],
+            }
+        }
+        IndexPath::Local(path) => StreamResponse {
             streams: vec![StreamItem {
-                title: item
-                    .metadata
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| "Archive File".to_string()),
+                title: "Local File".to_string(),
                 info_hash: None,
                 file_idx: None,
-                url: Some(url),
+                url: Some(file_url_for_path(path)),
                 behavior_hints: StreamBehaviorHints {
-                    not_web_ready: false, // It IS web ready via our HTTP proxy
-                    binge_group: Some(format!("archive:{archive_path}")),
+                    not_web_ready: true,
+                    binge_group: None,
                 },
             }],
-        };
+        },
+        // Torrent items are handled by the info_hash branch above;
+        // without an engine reference there is nothing playable here.
+        IndexPath::Torrent(_) => StreamResponse {
+            streams: Vec::new(),
+        },
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlashHandling {
+    /// Keep `/` separators literal (path encoding).
+    Keep,
+    /// Encode `/` as `%2F` (single query-value encoding).
+    Encode,
+}
+
+/// Percent-encodes raw path bytes, keeping unreserved characters
+/// (and `/` separators in `SlashHandling::Keep` mode) literal.
+/// Works on the native encoded bytes, so non-UTF-8 filename bytes
+/// are preserved as `%XX` instead of being lossy-replaced.
+fn percent_encode_path_bytes(bytes: &[u8], slash_handling: SlashHandling) -> String {
+    use std::fmt::Write as _;
+
+    let mut encoded = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(char::from(byte));
+            }
+            b'/' if slash_handling == SlashHandling::Keep => encoded.push('/'),
+            _ => {
+                let _ = write!(encoded, "%{byte:02X}");
+            }
+        }
+    }
+    encoded
+}
+
+/// Builds a `file://` URL for a native path, percent-encoding its
+/// original bytes so non-UTF-8 filenames (e.g. Latin-1 `Caf\xE9...`)
+/// still resolve to the file on disk.
+fn file_url_for_path(path: &std::path::Path) -> String {
+    if let Ok(url) = url::Url::from_file_path(path) {
+        return url.to_string();
+    }
+    // Relative paths (and anything `Url` rejects): encode the
+    // native bytes ourselves instead of a lossy string.
+    format!(
+        "file://{}",
+        percent_encode_path_bytes(path.as_os_str().as_encoded_bytes(), SlashHandling::Keep,)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use super::{SlashHandling, file_url_for_path, percent_encode_path_bytes};
+    #[cfg(unix)]
+    use std::path::PathBuf;
+
+    #[cfg(unix)]
+    #[test]
+    fn file_url_preserves_non_utf8_filename_bytes() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+        let absolute = PathBuf::from(OsString::from_vec(b"/tmp/Caf\xE9.2010.mkv".to_vec()));
+        assert_eq!(
+            file_url_for_path(&absolute),
+            "file:///tmp/Caf%E9.2010.mkv",
+            "the original 0xE9 byte must survive as %E9, not a lossy replacement"
+        );
+
+        let relative = PathBuf::from(OsString::from_vec(b"Caf\xE9.mkv".to_vec()));
+        assert_eq!(file_url_for_path(&relative), "file://Caf%E9.mkv");
     }
 
-    // Local File Stream
-    StreamResponse {
-        streams: vec![StreamItem {
-            title: "Local File".to_string(),
-            info_hash: None,
-            file_idx: None,
-            url: Some(format!("file://{}", item.path)),
-            behavior_hints: StreamBehaviorHints {
-                not_web_ready: true,
-                binge_group: None,
-            },
-        }],
+    #[cfg(unix)]
+    #[test]
+    fn file_url_encodes_spaces_in_absolute_paths() {
+        assert_eq!(
+            file_url_for_path(std::path::Path::new("/tmp/my movie.mkv")),
+            "file:///tmp/my%20movie.mkv"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn archive_query_encoding_preserves_non_utf8_bytes() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+        let archive = PathBuf::from(OsString::from_vec(b"/tmp/Caf\xE9.zip".to_vec()));
+        assert_eq!(
+            percent_encode_path_bytes(
+                archive.as_os_str().as_encoded_bytes(),
+                SlashHandling::Encode
+            ),
+            "%2Ftmp%2FCaf%E9.zip"
+        );
     }
 }

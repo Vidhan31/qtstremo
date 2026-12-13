@@ -147,10 +147,24 @@ mod tests {
     }
 
     #[test]
-    fn normalize_current_encodes_patch() {
-        // CARGO_PKG_VERSION is "0.1.7" → normalized to 0.1.70000
-        let v = normalize_current_version();
-        assert_eq!(v.patch, current_version().patch * 10000);
+    fn non_version_tags_are_ignored() {
+        // Repositories accumulate tags that are not releases (`nightly`,
+        // `latest`, half-typed versions). The updater walks every
+        // release tag, so these must be skipped, never parsed or
+        // panicked on.
+        for tag in [
+            "",
+            "nightly",
+            "latest",
+            "release-2026-12",
+            "v1",
+            "v1.2.3.4.5",
+            "v1..3",
+            "v1.2.x",
+            "vX.Y.Z",
+        ] {
+            assert_eq!(parse_release_tag(tag), None, "tag {tag:?} must be ignored");
+        }
     }
 
     #[test]

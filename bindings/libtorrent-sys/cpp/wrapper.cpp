@@ -391,10 +391,25 @@ create_session_memory_only(SessionSettings const &settings) {
 
   lt::session_params params = make_session_params(std::move(pack), settings);
 
-  // CRITICAL: Use memory-only disk I/O constructor - no files written to disk
-  params.disk_io_constructor = memory_disk_io_constructor;
+  // CRITICAL: Use memory-only disk I/O constructor - no files written to disk.
+  // The capturing lambda records the created instance's session token into
+  // `binding`; after the lt::session is constructed (which calls the
+  // constructor), the token is copied onto the Session wrapper so session
+  // operations and handles can scope memory-storage access to this session.
+  auto binding = std::make_shared<memory_session_binding>();
+  params.disk_io_constructor =
+      [binding](lt::io_context &ioc, lt::settings_interface const &settings,
+                lt::counters &counters) {
+        return memory_disk_io_constructor_for_binding(ioc, settings, counters,
+                                                      binding);
+      };
 
-  return std::make_unique<Session>(std::move(params), settings.enable_pex);
+  auto session = std::make_unique<Session>(std::move(params), settings.enable_pex);
+  {
+    std::lock_guard<std::mutex> lock(binding->mutex);
+    session->memory_token = binding->token;
+  }
+  return session;
 }
 
 void session_abort(Session &session) { session.session.abort(); }
@@ -515,9 +530,26 @@ session_add_torrent(Session &session, AddTorrentParams const &params) {
   lt::torrent_handle h = session.session.add_torrent(p);
   if (!h.is_valid())
     throw std::runtime_error("Failed to add torrent");
-  memory_label_last_unlabeled_storage(sha1_to_hex(h.info_hashes().get_best()));
+  // Label only within this session's instance (its storage was created by
+  // the add above); v1/hybrid storages are already labeled at creation.
+  // v1/hybrid storages are labeled exactly at creation from
+  // storage_params; only v2-only torrents may need the unambiguous
+  // fallback, so never label on behalf of a v1 torrent.
+  if (!h.info_hashes().has_v1()) {
+    auto hex = sha1_to_hex(h.info_hashes().get_best());
+    memory_label_storage_for_token(session.memory_token,
+                                   std::string(hex.data(), hex.size()));
+  }
 
-  return std::make_unique<TorrentHandle>(std::move(h));
+  return std::make_unique<TorrentHandle>(std::move(h), session.memory_token);
+}
+
+uint64_t session_memory_token(Session const &session) {
+  return session.memory_token;
+}
+
+uint64_t handle_memory_session_token(TorrentHandle const &handle) {
+  return handle.memory_token;
 }
 
 std::unique_ptr<TorrentHandle> session_add_magnet(Session &session,
@@ -547,9 +579,16 @@ std::unique_ptr<TorrentHandle> session_add_magnet(Session &session,
   lt::torrent_handle h = session.session.add_torrent(p);
   if (!h.is_valid())
     throw std::runtime_error("Failed to add torrent");
-  memory_label_last_unlabeled_storage(sha1_to_hex(h.info_hashes().get_best()));
+  // v1/hybrid storages are labeled exactly at creation from
+  // storage_params; only v2-only torrents may need the unambiguous
+  // fallback, so never label on behalf of a v1 torrent.
+  if (!h.info_hashes().has_v1()) {
+    auto hex = sha1_to_hex(h.info_hashes().get_best());
+    memory_label_storage_for_token(session.memory_token,
+                                   std::string(hex.data(), hex.size()));
+  }
 
-  return std::make_unique<TorrentHandle>(std::move(h));
+  return std::make_unique<TorrentHandle>(std::move(h), session.memory_token);
 }
 
 void session_remove_torrent(Session &session, TorrentHandle const &handle,
@@ -558,7 +597,11 @@ void session_remove_torrent(Session &session, TorrentHandle const &handle,
   lt::remove_flags_t flags =
       delete_files ? lt::session::delete_files : lt::remove_flags_t{};
   session.session.remove_torrent(handle.handle, flags);
-  memory_clear_torrent(info_hash);
+  // Clear only this session's storage for the hash; another live session
+  // holding the same torrent keeps its (still valid) storage.
+  memory_clear_torrent_for_token(
+      session.memory_token,
+      std::string(info_hash.data(), info_hash.size()));
 }
 
 // ============================================================================
@@ -581,7 +624,7 @@ std::unique_ptr<TorrentHandle> session_find_torrent(Session const &session,
   lt::torrent_handle h = session.session.find_torrent(hash);
   if (!h.is_valid())
     throw std::runtime_error("Torrent not found");
-  return std::make_unique<TorrentHandle>(std::move(h));
+  return std::make_unique<TorrentHandle>(std::move(h), session.memory_token);
 }
 
 TorrentStatus session_get_torrent_status(Session const &session,
@@ -776,12 +819,16 @@ rust::String handle_get_info_hash(TorrentHandle const &handle) {
 }
 
 std::unique_ptr<TorrentHandle> handle_clone(TorrentHandle const &handle) {
-  return std::make_unique<TorrentHandle>(handle.handle);
+  return std::make_unique<TorrentHandle>(handle.handle, handle.memory_token);
 }
 
 rust::String handle_get_info_hash_v2(TorrentHandle const &handle) {
   auto ih = handle.handle.info_hashes();
   return ih.has_v2() ? sha256_to_hex(ih.v2) : rust::String("");
+}
+
+bool handle_has_v1_info_hash(TorrentHandle const &handle) {
+  return handle.handle.info_hashes().has_v1();
 }
 
 rust::String handle_get_name(TorrentHandle const &handle) {
@@ -1185,6 +1232,11 @@ AddTorrentParams parse_magnet_uri(rust::Str uri) {
   AddTorrentParams result;
   result.magnet_uri = rust::String(rust_str_to_std(uri));
   result.name = rust::String(p.name);
+  // Consumers key the metadata cache (and lookups) by info_hash; leaving it
+  // empty silently disables the instant-loading fast path.
+  auto ih = p.info_hashes;
+  result.info_hash = ih.has_v1() ? sha1_to_hex(ih.v1) : rust::String("");
+  result.info_hash_v2 = ih.has_v2() ? sha256_to_hex(ih.v2) : rust::String("");
   for (const auto &t : p.trackers)
     result.trackers.push_back(rust::String(t));
   return result;

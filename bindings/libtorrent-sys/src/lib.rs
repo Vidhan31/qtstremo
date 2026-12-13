@@ -454,6 +454,7 @@ mod ffi {
         fn handle_clone(handle: &TorrentHandle) -> UniquePtr<TorrentHandle>;
         fn handle_get_info_hash(handle: &TorrentHandle) -> String;
         fn handle_get_info_hash_v2(handle: &TorrentHandle) -> String;
+        fn handle_has_v1_info_hash(handle: &TorrentHandle) -> bool;
         fn handle_get_name(handle: &TorrentHandle) -> String;
         fn handle_get_status(handle: &TorrentHandle) -> TorrentStatus;
 
@@ -559,11 +560,17 @@ mod ffi {
         fn get_file_error_alert_type() -> i32;
         fn get_performance_alert_type() -> i32;
 
+        /// Token of a session's memory-storage instance (0 for disk-backed
+        /// sessions). Scopes the memory_* functions below to one session.
+        fn session_memory_token(session: &Session) -> u64;
+        fn handle_memory_session_token(handle: &TorrentHandle) -> u64;
+
         /// Read piece data directly from memory storage, bypassing libtorrent's
         /// internal read_piece() which fails with custom disk interfaces.
-        fn memory_read_piece_direct(info_hash: &str, piece: i32) -> Vec<u8>;
-        fn memory_label_last_unlabeled_storage(info_hash: &str);
-        fn memory_clear_torrent(info_hash: &str);
+        /// Scoped to the session identified by `token` (0 returns empty).
+        fn memory_read_piece_direct(token: u64, info_hash: &str, piece: i32) -> Vec<u8>;
+        fn memory_label_last_unlabeled_storage(token: u64, info_hash: &str);
+        fn memory_clear_torrent(token: u64, info_hash: &str);
         fn memory_storage_stats() -> MemoryStorageStats;
     }
 }
@@ -577,6 +584,9 @@ pub use ffi::*;
 /// High-level wrapper around the FFI session
 pub struct LibtorrentSession {
     inner: cxx::UniquePtr<ffi::Session>,
+    /// Token of this session's memory-storage instance (0 = disk-backed).
+    /// Scopes direct memory reads/labels/clears to this session.
+    memory_token: u64,
 }
 
 impl std::fmt::Debug for LibtorrentSession {
@@ -592,20 +602,39 @@ impl LibtorrentSession {
     /// Create a new libtorrent session with the given settings
     pub fn new(settings: SessionSettings) -> Result<Self, cxx::Exception> {
         let inner = ffi::create_session(&settings)?;
-        Ok(Self { inner })
+        let memory_token = ffi::session_memory_token(&inner);
+        Ok(Self {
+            inner,
+            memory_token,
+        })
     }
 
     /// Create a new session with memory-only storage (no disk writes)
     /// Use this when `cache_size` = 0 to avoid any disk I/O
     pub fn new_memory_only(settings: SessionSettings) -> Result<Self, cxx::Exception> {
         let inner = ffi::create_session_memory_only(&settings)?;
-        Ok(Self { inner })
+        let memory_token = ffi::session_memory_token(&inner);
+        Ok(Self {
+            inner,
+            memory_token,
+        })
     }
 
     /// Create a new session with normal filesystem-backed storage.
     pub fn new_disk_backed(settings: SessionSettings) -> Result<Self, cxx::Exception> {
         let inner = ffi::create_session_disk_backed(&settings)?;
-        Ok(Self { inner })
+        let memory_token = ffi::session_memory_token(&inner);
+        Ok(Self {
+            inner,
+            memory_token,
+        })
+    }
+
+    /// Token of this session's memory-storage instance (0 = disk-backed).
+    /// Pass to `memory_read_piece_direct` / label / clear free functions so
+    /// they only touch this session's storage.
+    pub fn memory_session_token(&self) -> u64 {
+        self.memory_token
     }
 
     /// Add a torrent using full params
@@ -756,6 +785,19 @@ impl LibtorrentHandle {
     /// Get info hash (v1)
     pub fn info_hash(&self) -> String {
         ffi::handle_get_info_hash(&self.inner)
+    }
+
+    /// Token of the owning session's memory-storage instance (0 =
+    /// disk-backed). Scopes direct memory reads for this handle's torrent.
+    pub fn memory_session_token(&self) -> u64 {
+        ffi::handle_memory_session_token(&self.inner)
+    }
+
+    /// Whether this torrent has a v1 (SHA-1) info-hash. v1/hybrid memory
+    /// storages are labeled exactly at creation; the unlabeled-storage
+    /// fallback must only ever run for v2-only torrents.
+    pub fn has_v1_info_hash(&self) -> bool {
+        ffi::handle_has_v1_info_hash(&self.inner)
     }
 
     /// Get name
@@ -967,6 +1009,12 @@ impl LibtorrentHandle {
     pub fn read_piece(&mut self, piece: i32) -> Result<(), cxx::Exception> {
         ffi::handle_read_piece(self.inner.pin_mut(), piece)
     }
+
+    /// Connect this torrent to a peer at `ip`:`port` (e.g. a local seeder
+    /// session, bypassing trackers/DHT).
+    pub fn connect_peer(&mut self, ip: &str, port: u16) -> Result<(), cxx::Exception> {
+        ffi::handle_connect_peer(self.inner.pin_mut(), ip, port)
+    }
 }
 
 /// Get libtorrent version string
@@ -977,4 +1025,608 @@ pub fn version() -> String {
 /// Parse a magnet URI into `AddTorrentParams`
 pub fn parse_magnet(uri: &str) -> Result<AddTorrentParams, cxx::Exception> {
     ffi::parse_magnet_uri(uri)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RFC 4648 base32 without padding (magnet `btmh`/`btih` form).
+    fn base32_encode(data: &[u8]) -> String {
+        const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        let mut encoded = String::new();
+        for chunk in data.chunks(5) {
+            let mut buffer = [0_u8; 5];
+            buffer[..chunk.len()].copy_from_slice(chunk);
+            let value = u64::from_be_bytes([
+                0, 0, 0, buffer[0], buffer[1], buffer[2], buffer[3], buffer[4],
+            ]);
+            let chars = match chunk.len() {
+                1 => 2,
+                2 => 4,
+                3 => 5,
+                4 => 7,
+                _ => 8,
+            };
+            for i in 0..chars {
+                let shift = 35 - 5 * i;
+                let index = usize::try_from((value >> shift) & 0x1F).unwrap_or_default();
+                encoded.push(char::from(ALPHABET[index]));
+            }
+        }
+        encoded
+    }
+
+    #[test]
+    fn parse_magnet_populates_v1_info_hash_name_and_trackers() {
+        let params = parse_magnet(
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\
+             &dn=Some%20Name&tr=udp%3A%2F%2Ftracker.example%3A1337%2Fannounce",
+        )
+        .expect("parse v1 magnet");
+        assert_eq!(params.info_hash, "0123456789abcdef0123456789abcdef01234567");
+        assert_eq!(params.info_hash_v2, "");
+        assert_eq!(params.name, "Some Name");
+        assert_eq!(params.trackers, ["udp://tracker.example:1337/announce"]);
+    }
+
+    #[test]
+    fn parse_magnet_populates_v1_info_hash_from_base32() {
+        // Bytes 0x00..=0x13 encoded as base32 magnet hash.
+        let raw: Vec<u8> = (0_u8..=0x13).collect();
+        let encoded = base32_encode(&raw);
+        assert_eq!(encoded.len(), 32);
+        let params = parse_magnet(&format!("magnet:?xt=urn:btih:{encoded}"))
+            .expect("parse base32 v1 magnet");
+        assert_eq!(params.info_hash, "000102030405060708090a0b0c0d0e0f10111213");
+    }
+
+    #[test]
+    fn parse_magnet_populates_v2_info_hash_from_btmh() {
+        // libtorrent's btmh form is hex: "1220" multihash prefix + 64 hex
+        // chars (same vector shape as libtorrent's own test_magnet.cpp).
+        let params = parse_magnet(
+            "magnet:?xt=urn:btmh:1220abababababababababababababababababababababababababababababababab",
+        )
+        .expect("parse v2 magnet");
+        assert_eq!(
+            params.info_hash_v2,
+            "abababababababababababababababababababababababababababababababab"
+        );
+        assert_eq!(params.info_hash, "");
+    }
+
+    #[test]
+    fn parse_magnet_populates_both_hashes_for_hybrid_magnet() {
+        let params = parse_magnet(
+            "magnet:?xt=urn:btmh:1220cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\
+             &xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        )
+        .expect("parse hybrid magnet");
+        assert_eq!(params.info_hash, "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd");
+        assert_eq!(
+            params.info_hash_v2,
+            "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        );
+    }
+
+    #[test]
+    fn parse_magnet_rejects_garbage() {
+        assert!(parse_magnet("magnet:?dn=no-hash").is_err());
+        assert!(parse_magnet("https://example.com/not-a-magnet").is_err());
+    }
+
+    fn free_loopback_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind probe listener")
+            .local_addr()
+            .expect("probe addr")
+            .port()
+    }
+
+    fn loopback_settings(listen_port: u16) -> SessionSettings {
+        SessionSettings {
+            listen_interfaces: format!("127.0.0.1:{listen_port}"),
+            enable_dht: false,
+            enable_pex: false,
+            enable_lsd: false,
+            enable_upnp: false,
+            enable_natpmp: false,
+            ..Default::default()
+        }
+    }
+
+    /// Single-file torrent bytes + info-hash for `content`.
+    fn torrent_for(name: &str, content: &[u8]) -> (Vec<u8>, String) {
+        use sha1::{Digest, Sha1};
+
+        let piece_hash = Sha1::digest(content);
+        let mut info = format!(
+            "d6:lengthi{}e4:name{}:{}12:piece lengthi16384e6:pieces20:",
+            content.len(),
+            name.len(),
+            name
+        )
+        .into_bytes();
+        info.extend_from_slice(&piece_hash);
+        info.push(b'e');
+        let hash = hex::encode(Sha1::digest(&info));
+        let mut bytes = b"d4:info".to_vec();
+        bytes.extend_from_slice(&info);
+        bytes.push(b'e');
+        (bytes, hash)
+    }
+
+    fn benc_str(out: &mut Vec<u8>, bytes: &[u8]) {
+        out.extend_from_slice(bytes.len().to_string().as_bytes());
+        out.push(b':');
+        out.extend_from_slice(bytes);
+    }
+
+    fn benc_int(out: &mut Vec<u8>, value: i64) {
+        out.push(b'i');
+        out.extend_from_slice(value.to_string().as_bytes());
+        out.push(b'e');
+    }
+
+    /// Merkle root over 32-byte nodes, zero-hash padded to a power of two.
+    fn merkle_root(mut nodes: Vec<[u8; 32]>) -> [u8; 32] {
+        use sha2::Sha256;
+        while !nodes.len().is_power_of_two() {
+            nodes.push([0; 32]);
+        }
+        while nodes.len() > 1 {
+            let mut next: Vec<[u8; 32]> = Vec::new();
+            let mut i = 0;
+            while i < nodes.len() {
+                let mut pair = Vec::with_capacity(64);
+                pair.extend_from_slice(&nodes[i]);
+                pair.extend_from_slice(&nodes[i + 1]);
+                next.push(<Sha256 as sha2::Digest>::digest(&pair).into());
+                i += 2;
+            }
+            nodes = next;
+        }
+        nodes[0]
+    }
+
+    /// Hand-build a hybrid (v1+v2, BEP 52) single-file torrent.
+    ///
+    /// Layout: 64 KiB pieces (four 16 KiB v2 blocks each). The v2
+    /// `pieces root` is the merkle root over per-piece roots, each a
+    /// complete merkle tree over that piece's block SHA-256 leaves
+    /// (zero-hash padded past the data; a partial final block hashes
+    /// only its actual bytes). `piece layers` maps the file root to the
+    /// concatenated per-piece roots. The v1 `pieces` field carries the
+    /// per-piece SHA-1s as usual. Returns the torrent bytes, the v1
+    /// info-hash (SHA-1 of the info dict) and the v2 info-hash
+    /// (SHA-256 of the info dict), both hex.
+    fn hybrid_torrent_for(name: &str, content: &[u8]) -> (Vec<u8>, String, String) {
+        bt52_torrent_for(name, content, true)
+    }
+
+    /// Same layout without the v1 `pieces` field: a v2-only (BEP 52)
+    /// torrent. The returned v1 hash slot is the SHA-1 of the info dict
+    /// and carries no meaning for it.
+    fn v2_only_torrent_for(name: &str, content: &[u8]) -> (Vec<u8>, String, String) {
+        bt52_torrent_for(name, content, false)
+    }
+
+    fn bt52_torrent_for(name: &str, content: &[u8], include_v1: bool) -> (Vec<u8>, String, String) {
+        use sha1::{Digest, Sha1};
+        use sha2::Sha256;
+
+        const PIECE_LEN: usize = 65_536;
+        const BLOCK_LEN: usize = 16_384;
+        let blocks_per_piece = PIECE_LEN / BLOCK_LEN;
+        let num_pieces = content.len().div_ceil(PIECE_LEN);
+
+        let sha256 = |data: &[u8]| -> [u8; 32] { <Sha256 as sha2::Digest>::digest(data).into() };
+        let mut piece_roots: Vec<[u8; 32]> = Vec::new();
+        let mut v1_pieces: Vec<u8> = Vec::new();
+        for piece in 0..num_pieces {
+            let piece_start = piece * PIECE_LEN;
+            let piece_end = (piece_start + PIECE_LEN).min(content.len());
+            v1_pieces.extend_from_slice(&Sha1::digest(&content[piece_start..piece_end]));
+
+            let mut leaves: Vec<[u8; 32]> = Vec::new();
+            for block in 0..blocks_per_piece {
+                let block_start = piece_start + block * BLOCK_LEN;
+                if block_start >= piece_end {
+                    leaves.push([0; 32]);
+                } else {
+                    let block_end = (block_start + BLOCK_LEN).min(piece_end);
+                    leaves.push(sha256(&content[block_start..block_end]));
+                }
+            }
+            piece_roots.push(merkle_root(leaves));
+        }
+
+        let pieces_root = merkle_root(piece_roots.clone());
+
+        let mut leaf = Vec::new();
+        leaf.push(b'd');
+        benc_str(&mut leaf, b"length");
+        benc_int(
+            &mut leaf,
+            i64::try_from(content.len()).expect("content len fits i64"),
+        );
+        benc_str(&mut leaf, b"pieces root");
+        benc_str(&mut leaf, &pieces_root);
+        leaf.push(b'e');
+
+        let mut file_tree = Vec::new();
+        file_tree.push(b'd');
+        benc_str(&mut file_tree, name.as_bytes());
+        file_tree.push(b'd');
+        benc_str(&mut file_tree, b"");
+        file_tree.extend_from_slice(&leaf);
+        file_tree.push(b'e');
+        file_tree.push(b'e');
+
+        let mut info = Vec::new();
+        info.push(b'd');
+        benc_str(&mut info, b"file tree");
+        info.extend_from_slice(&file_tree);
+        if include_v1 {
+            benc_str(&mut info, b"length");
+            benc_int(
+                &mut info,
+                i64::try_from(content.len()).expect("content len fits i64"),
+            );
+        }
+        benc_str(&mut info, b"meta version");
+        benc_int(&mut info, 2);
+        benc_str(&mut info, b"name");
+        benc_str(&mut info, name.as_bytes());
+        benc_str(&mut info, b"piece length");
+        benc_int(
+            &mut info,
+            i64::try_from(PIECE_LEN).expect("piece len fits i64"),
+        );
+        if include_v1 {
+            benc_str(&mut info, b"pieces");
+            benc_str(&mut info, &v1_pieces);
+        }
+        info.push(b'e');
+
+        let v1_hash = hex::encode(Sha1::digest(&info));
+        let v2_hash = hex::encode(<Sha256 as sha2::Digest>::digest(&info));
+
+        let mut layers_value: Vec<u8> = Vec::new();
+        for root in &piece_roots {
+            layers_value.extend_from_slice(root);
+        }
+        let mut layers = Vec::new();
+        layers.push(b'd');
+        benc_str(&mut layers, &pieces_root);
+        benc_str(&mut layers, &layers_value);
+        layers.push(b'e');
+
+        let mut torrent = Vec::new();
+        torrent.push(b'd');
+        benc_str(&mut torrent, b"info");
+        torrent.extend_from_slice(&info);
+        benc_str(&mut torrent, b"piece layers");
+        torrent.extend_from_slice(&layers);
+        torrent.push(b'e');
+        (torrent, v1_hash, v2_hash)
+    }
+
+    fn add_params(
+        torrent_data: Vec<u8>,
+        save_path: &std::path::Path,
+        name: &str,
+    ) -> AddTorrentParams {
+        AddTorrentParams {
+            torrent_data,
+            save_path: save_path.to_string_lossy().into_owned(),
+            name: name.to_owned(),
+            paused: false,
+            auto_managed: false,
+            ..Default::default()
+        }
+    }
+
+    /// Two memory-only sessions alive at once must not hijack each other's
+    /// piece storage. Regression shape: session B constructed after A used
+    /// to become the single global disk-I/O pointer, so direct reads for
+    /// A's torrent searched B's (empty) storage and returned nothing, and
+    /// label-by-guess could attribute pieces to the wrong info-hash.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "One scenario drives two clients, a duplicate third session, and cross-session removal checks"
+    )]
+    #[test]
+    fn memory_sessions_do_not_hijack_each_others_pieces() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let content_one: &[u8] = b"hello-one";
+        let content_two: &[u8] = b"hello-two!!";
+        std::fs::write(dir.path().join("data1.bin"), content_one).expect("write file 1");
+        std::fs::write(dir.path().join("data2.bin"), content_two).expect("write file 2");
+        let (torrent_one, hash_one) = torrent_for("data1.bin", content_one);
+        let (torrent_two, hash_two) = torrent_for("data2.bin", content_two);
+
+        let seeder_port = free_loopback_port();
+        let mut seeder =
+            LibtorrentSession::new_disk_backed(loopback_settings(seeder_port)).expect("seeder");
+        seeder
+            .add_torrent(&add_params(torrent_one.clone(), dir.path(), "data1.bin"))
+            .expect("seeder add torrent 1");
+        seeder
+            .add_torrent(&add_params(torrent_two.clone(), dir.path(), "data2.bin"))
+            .expect("seeder add torrent 2");
+
+        // Client B is constructed AFTER client A on purpose: under the old
+        // single-global design, B's construction hijacked every direct
+        // read/label for A's storage.
+        let mut client_a =
+            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("client a");
+        let mut client_b =
+            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("client b");
+        let mut handle_a = client_a
+            .add_torrent(&add_params(torrent_one.clone(), dir.path(), "data1.bin"))
+            .expect("client a add torrent 1");
+        let mut handle_b = client_b
+            .add_torrent(&add_params(torrent_two, dir.path(), "data2.bin"))
+            .expect("client b add torrent 2");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let (mut read_one, mut read_two): (Vec<u8>, Vec<u8>);
+        loop {
+            let _ = handle_a.connect_peer("127.0.0.1", seeder_port);
+            let _ = handle_b.connect_peer("127.0.0.1", seeder_port);
+            client_a.wait_for_alert(50);
+            client_b.wait_for_alert(50);
+            let _ = client_a.pop_alerts();
+            let _ = client_b.pop_alerts();
+            let _ = seeder.pop_alerts();
+            read_one = ffi::memory_read_piece_direct(client_a.memory_session_token(), &hash_one, 0);
+            read_two = ffi::memory_read_piece_direct(client_b.memory_session_token(), &hash_two, 0);
+            if read_one == content_one && read_two == content_two {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for pieces: read_one={read_one:?} read_two={read_two:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        assert_eq!(read_one, content_one, "client A must read its own piece");
+        assert_eq!(read_two, content_two, "client B must read its own piece");
+        assert!(
+            ffi::memory_read_piece_direct(client_a.memory_session_token(), &"0".repeat(64), 0)
+                .is_empty(),
+            "unknown hash returns nothing rather than another torrent's bytes"
+        );
+        assert!(
+            ffi::memory_read_piece_direct(0, &hash_one, 0).is_empty(),
+            "token 0 (no memory session) returns nothing"
+        );
+
+        // Duplicate complete copy: a third memory session downloads the
+        // same torrent as client A. Token-scoped direct reads must return
+        // each session's own piece, and removing the torrent from C must
+        // not disturb A's or B's storage. A partial copy in a third
+        // session cannot be simulated through the public API — writes
+        // only land via libtorrent's verified-piece flow — so the
+        // cross-session partial-read shape is pinned by the scoping
+        // itself (a read for A's token never consults C's instance).
+        let mut client_c =
+            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("client c");
+        let mut handle_c = client_c
+            .add_torrent(&add_params(torrent_one, dir.path(), "data1.bin"))
+            .expect("client c add torrent 1");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let _ = handle_c.connect_peer("127.0.0.1", seeder_port);
+            client_c.wait_for_alert(50);
+            let _ = client_c.pop_alerts();
+            let _ = seeder.pop_alerts();
+            if handle_c.have_piece(0) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for duplicate session piece"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            ffi::memory_read_piece_direct(client_a.memory_session_token(), &hash_one, 0),
+            content_one,
+            "session A reads its own copy with a duplicate live in C"
+        );
+        assert_eq!(
+            ffi::memory_read_piece_direct(client_c.memory_session_token(), &hash_one, 0),
+            content_one,
+            "session C reads its own copy"
+        );
+        // Removing the torrent from C must clear only C's storage: A and B
+        // keep theirs and stay readable (regression: the old global clear
+        // erased every live session's storage for the hash).
+        client_c
+            .remove_torrent(&handle_c, false)
+            .expect("client c remove torrent");
+        assert!(
+            ffi::memory_read_piece_direct(client_c.memory_session_token(), &hash_one, 0).is_empty(),
+            "removed session's storage is cleared"
+        );
+        assert_eq!(
+            ffi::memory_read_piece_direct(client_a.memory_session_token(), &hash_one, 0),
+            content_one,
+            "session A's storage survives C's removal"
+        );
+        assert_eq!(
+            ffi::memory_read_piece_direct(client_b.memory_session_token(), &hash_two, 0),
+            content_two,
+            "session B's storage survives C's removal"
+        );
+    }
+
+    /// A hybrid v1+v2 torrent downloaded into a memory-only session must
+    /// verify against the memory disk I/O: libtorrent checks the piece
+    /// via `async_hash` (SHA-1 plus the v2 span of 16 KiB block hashes).
+    /// (Instrumented during development: this download flow does not
+    /// call `async_hash2` at all, and neither does `force_recheck` against
+    /// the memory `check_files` no-op; `async_hash2` is still fixed to the
+    /// 16 KiB block contract for the paths that do call it.)
+    /// Piece length (64 KiB) is deliberately larger than one v2 block and
+    /// the file ends mid-block in the second piece, so an `async_hash`
+    /// that leaves the v2 span zeroed (the previous behavior) makes
+    /// libtorrent reject the pieces and `have_piece` stays false —
+    /// mutation-verified by disabling the v2 fill.
+    #[test]
+    fn hybrid_torrent_pieces_verify_in_memory_session() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // Deterministic pattern, not produced by any production code.
+        let content: Vec<u8> = (0..85_536_u32)
+            .map(|i| u8::try_from((i * 31 + 7) % 251).unwrap_or_default())
+            .collect();
+        std::fs::write(dir.path().join("hybrid.bin"), &content).expect("write hybrid file");
+        let (torrent, _v1_hash, v2_hash) = hybrid_torrent_for("hybrid.bin", &content);
+
+        let seeder_port = free_loopback_port();
+        let mut seeder =
+            LibtorrentSession::new_disk_backed(loopback_settings(seeder_port)).expect("seeder");
+        seeder
+            .add_torrent(&add_params(torrent.clone(), dir.path(), "hybrid.bin"))
+            .expect("seeder add hybrid");
+
+        let mut client =
+            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("memory client");
+        let mut handle = client
+            .add_torrent(&add_params(torrent, dir.path(), "hybrid.bin"))
+            .expect("client add hybrid");
+
+        // NOTE: handle.info_hash() reports get_best() (the v2 hash,
+        // truncated), not the v1 hash, for hybrid torrents. The v2
+        // getter is the unambiguous check that libtorrent parsed this
+        // as a hybrid torrent.
+        assert_eq!(
+            ffi::handle_get_info_hash_v2(&handle.inner),
+            v2_hash,
+            "hybrid v2 info-hash"
+        );
+        assert_eq!(handle.num_pieces(), 2);
+        assert_eq!(handle.piece_length(), 65_536);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let _ = handle.connect_peer("127.0.0.1", seeder_port);
+            client.wait_for_alert(50);
+            let _ = client.pop_alerts();
+            let _ = seeder.pop_alerts();
+            if handle.have_piece(0) && handle.have_piece(1) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for verified pieces: have0={} have1={} presence={:?}",
+                handle.have_piece(0),
+                handle.have_piece(1),
+                handle.piece_presence(0, 1)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        assert!(handle.have_piece(0), "piece 0 verified (v1+v2 hashes)");
+        assert!(
+            handle.have_piece(1),
+            "piece 1 verified (partial last block)"
+        );
+        // The wrapper identifies torrents by info_hashes().get_best()
+        // truncated to a SHA-1-sized hex string (the same string alerts
+        // carry); for a hybrid torrent that is the first 20 bytes of
+        // the v2 hash, which is also how the storage gets labeled.
+        let best_truncated = &v2_hash[..40];
+        assert_eq!(
+            ffi::memory_read_piece_direct(client.memory_session_token(), best_truncated, 0),
+            content[..65_536],
+            "memory piece 0 bytes"
+        );
+        assert_eq!(
+            ffi::memory_read_piece_direct(client.memory_session_token(), best_truncated, 1),
+            content[65_536..],
+            "memory piece 1 bytes"
+        );
+    }
+
+    /// Two v2-only torrents in ONE memory session must be labeled
+    /// exactly (at storage creation, from the torrent object), not by
+    /// guessing which unlabeled storage a later label call means: both
+    /// are added before either downloads, then read back by their own
+    /// (truncated) v2 hashes.
+    #[test]
+    fn v2_only_torrents_label_exactly_in_memory_session() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let content_a: Vec<u8> = (0..85_536_u32)
+            .map(|i| u8::try_from((i * 17 + 3) % 251).unwrap_or_default())
+            .collect();
+        let content_b: Vec<u8> = (0..70_000_u32)
+            .map(|i| u8::try_from((i * 29 + 11) % 251).unwrap_or_default())
+            .collect();
+        std::fs::write(dir.path().join("a.bin"), &content_a).expect("write a");
+        std::fs::write(dir.path().join("b.bin"), &content_b).expect("write b");
+        let (torrent_a, _v1_a, v2_a) = v2_only_torrent_for("a.bin", &content_a);
+        let (torrent_b, _v1_b, v2_b) = v2_only_torrent_for("b.bin", &content_b);
+
+        let seeder_port = free_loopback_port();
+        let mut seeder =
+            LibtorrentSession::new_disk_backed(loopback_settings(seeder_port)).expect("seeder");
+        seeder
+            .add_torrent(&add_params(torrent_a.clone(), dir.path(), "a.bin"))
+            .expect("seeder add a");
+        seeder
+            .add_torrent(&add_params(torrent_b.clone(), dir.path(), "b.bin"))
+            .expect("seeder add b");
+
+        let mut client =
+            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("memory client");
+        let mut handle_a = client
+            .add_torrent(&add_params(torrent_a, dir.path(), "a.bin"))
+            .expect("client add a");
+        let mut handle_b = client
+            .add_torrent(&add_params(torrent_b, dir.path(), "b.bin"))
+            .expect("client add b");
+        assert!(!handle_a.has_v1_info_hash(), "a is v2-only");
+        assert!(!handle_b.has_v1_info_hash(), "b is v2-only");
+        assert_eq!(
+            ffi::handle_get_info_hash_v2(&handle_a.inner),
+            v2_a,
+            "a parsed as v2-only"
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let _ = handle_a.connect_peer("127.0.0.1", seeder_port);
+            let _ = handle_b.connect_peer("127.0.0.1", seeder_port);
+            client.wait_for_alert(50);
+            let _ = client.pop_alerts();
+            let _ = seeder.pop_alerts();
+            if handle_a.have_piece(0) && handle_b.have_piece(0) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for v2-only pieces: have_a={} have_b={}",
+                handle_a.have_piece(0),
+                handle_b.have_piece(0)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let token = client.memory_session_token();
+        assert_eq!(
+            ffi::memory_read_piece_direct(token, &v2_a[..40], 0),
+            content_a[..65_536],
+            "torrent A's bytes read under A's hash"
+        );
+        assert_eq!(
+            ffi::memory_read_piece_direct(token, &v2_b[..40], 0),
+            content_b[..65_536],
+            "torrent B's bytes read under B's hash"
+        );
+    }
 }

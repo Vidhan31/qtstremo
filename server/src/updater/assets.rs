@@ -80,22 +80,29 @@ pub(crate) fn parse_sha256sums(text: &str) -> HashMap<String, String> {
             continue;
         }
 
-        if let Some((left, right)) = line.split_once("  ") {
-            let hash = left.trim();
-            let name = right.trim().trim_start_matches('*');
-            if is_sha256(hash) && !name.is_empty() {
-                checksums.insert(name.to_string(), hash.to_ascii_lowercase());
-                continue;
+        // BSD style: `SHA256(name)= hash` or `SHA256 (name) = hash`.
+        if let Some(rest) = line.strip_prefix("SHA256") {
+            if let Some((left, hash)) = rest.split_once('=')
+                && let Some(name) = left
+                    .trim()
+                    .strip_prefix('(')
+                    .and_then(|name| name.strip_suffix(')'))
+                && is_sha256(hash.trim())
+            {
+                checksums.insert(name.to_string(), hash.trim().to_ascii_lowercase());
             }
+            continue;
         }
 
-        if let Some((left, hash)) = line.split_once('=') {
-            let left = left.trim();
-            let hash = hash.trim();
-            if left.starts_with("SHA256(") && left.ends_with(')') && is_sha256(hash) {
-                let name = &left["SHA256(".len()..left.len() - 1];
-                checksums.insert(name.to_string(), hash.to_ascii_lowercase());
-            }
+        // Coreutils style: the hash is separated from the name by
+        // whitespace; binary mode marks the name with a leading '*'.
+        let Some(separator) = line.find(char::is_whitespace) else {
+            continue;
+        };
+        let hash = &line[..separator];
+        let name = line[separator..].trim().trim_start_matches('*').trim();
+        if is_sha256(hash) && !name.is_empty() {
+            checksums.insert(name.to_string(), hash.to_ascii_lowercase());
         }
     }
     checksums
@@ -133,15 +140,51 @@ pub(crate) async fn download_asset(
         .send()
         .await?
         .error_for_status()?;
-    let mut stream = response.bytes_stream();
-    let mut file = tokio::fs::File::create(dest).await?;
 
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        file.write_all(&chunk).await?;
+    // Enforce the declared release size (when the release provides one):
+    // a lying or compromised origin must not fill the disk before the
+    // checksum check ever runs.
+    if asset.size > 0
+        && let Some(content_length) = response.content_length()
+        && content_length > asset.size
+    {
+        return Err(UpdateError::new(
+            UpdateErrorKind::InvalidRelease,
+            format!(
+                "asset {} declares {} bytes but upstream sent {}",
+                asset.name, asset.size, content_length
+            ),
+        ));
     }
-    file.flush().await?;
-    Ok(())
+
+    let result = async {
+        let mut stream = response.bytes_stream();
+        let mut file = tokio::fs::File::create(dest).await?;
+        let mut written: u64 = 0;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            written = written.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+            if asset.size > 0 && written > asset.size {
+                return Err(UpdateError::new(
+                    UpdateErrorKind::InvalidRelease,
+                    format!(
+                        "asset {} exceeded its declared size of {} bytes",
+                        asset.name, asset.size
+                    ),
+                ));
+            }
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        Ok(())
+    }
+    .await;
+
+    if result.is_err() {
+        // Never leave a partial download behind at the destination.
+        let _ = tokio::fs::remove_file(dest).await;
+    }
+    result
 }
 
 pub(crate) async fn sha256_file(path: &Path) -> Result<String, UpdateError> {
@@ -207,6 +250,35 @@ mod tests {
             parsed.get(SERVER_WINDOWS_ASSET_NAME),
             Some(&hash.to_ascii_lowercase())
         );
+    }
+
+    #[test]
+    fn sha256sums_accept_coreutils_separators_and_uppercase_hashes() {
+        // `sha256sum` separates hash and name with a space plus a mode
+        // char (' ' for text, '*' for binary); hand-written release
+        // scripts often emit a single space. Blank lines, comments and
+        // malformed lines must not poison the usable entries.
+        let text = format!(
+            "# generated release checksums\n\
+             \n\
+             {} {}\n\
+             {} *{}\n\
+             not-a-hash  {}\n",
+            "A".repeat(64),
+            SERVER_WINDOWS_ASSET_NAME,
+            "b".repeat(64),
+            STREMIO_RUNTIME_WINDOWS_ASSET_NAME,
+            UPDATER_WINDOWS_ASSET_NAME,
+        );
+
+        let parsed = parse_sha256sums(&text);
+
+        assert_eq!(parsed.get(SERVER_WINDOWS_ASSET_NAME), Some(&"a".repeat(64)));
+        assert_eq!(
+            parsed.get(STREMIO_RUNTIME_WINDOWS_ASSET_NAME),
+            Some(&"b".repeat(64))
+        );
+        assert!(!parsed.contains_key(UPDATER_WINDOWS_ASSET_NAME));
     }
 
     #[tokio::test]

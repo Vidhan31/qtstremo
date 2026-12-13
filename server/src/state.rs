@@ -1,8 +1,9 @@
 use crate::routes::system::ServerSettings;
 use enginefs::EngineFS;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::RwLock;
 
 use crate::local_addon::LocalIndex;
@@ -38,6 +39,14 @@ pub struct AppState {
     pub archive_cache: Arc<dashmap::DashMap<String, crate::archives::ArchiveSession>>,
     /// Discovered SSDP/DLNA casting devices.
     pub devices: Arc<RwLock<Vec<crate::ssdp::Device>>>,
+    /// Serializes whole settings updates (snapshot → patch → save →
+    /// apply/rollback) so overlapping failed updates cannot roll a
+    /// rejected patch back over a newer one. Lock order: update → save.
+    pub settings_update_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes `save_settings` snapshot + file write so an older
+    /// snapshot can never overwrite a newer one on disk. Always acquired
+    /// after `settings_update_lock` when both are held.
+    pub settings_save_lock: Arc<tokio::sync::Mutex<()>>,
     /// Shared outbound HTTP client.
     pub http_client: reqwest::Client,
     /// HTTP client configured to accept invalid TLS certs for proxy routes.
@@ -54,6 +63,83 @@ impl std::fmt::Debug for AppState {
                 &self.download_engine_disk_backed,
             )
             .finish_non_exhaustive()
+    }
+}
+
+static SETTINGS_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Mode for a new settings temp file (Unix): never looser than `0600`
+/// (the file can contain `bt_proxy_password`), and stricter existing
+/// destination permissions (e.g. `0400`) are preserved.
+#[cfg(unix)]
+async fn settings_temp_mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+
+    match tokio::fs::metadata(path).await {
+        Ok(metadata) => metadata.permissions().mode() & 0o600,
+        Err(_) => 0o600,
+    }
+}
+
+/// Write `contents` to `path` atomically: fully write a unique sibling temp
+/// file (created `0600` on Unix — see [`settings_temp_mode`] — so the
+/// rename never loosens a restrictive destination), then rename it over
+/// the destination. Readers (including a racing second writer) only ever
+/// observe a complete previous or next file, never a truncated/interleaved one.
+async fn write_settings_atomic(path: &Path, contents: &str) -> anyhow::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let sequence = SETTINGS_WRITE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp_path = path.with_extension(format!("json.tmp-{}-{sequence}", std::process::id()));
+
+    let write_result = async {
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            options.mode(settings_temp_mode(path).await);
+        }
+        let mut file = options.open(&temp_path).await?;
+        file.write_all(contents.as_bytes()).await?;
+        file.flush().await?;
+        // Durable before the rename commits it: a crash after rename
+        // must not resurrect a zero-filled destination. A failure here
+        // is still pre-commit, so the caller may safely roll back.
+        file.sync_all().await?;
+        Ok::<(), std::io::Error>(())
+    }
+    .await;
+    if let Err(err) = write_result {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(err.into());
+    }
+
+    match tokio::fs::rename(&temp_path, path).await {
+        Ok(()) => {
+            // The rename has committed the new contents; syncing the
+            // parent directory only hardens crash durability of the
+            // rename itself. A failure here must NOT surface as an
+            // error — callers treat Err as "destination unchanged" and
+            // would roll in-memory state back past the committed write.
+            #[cfg(unix)]
+            if let Some(parent) = path.parent()
+                && let Ok(dir) = tokio::fs::File::open(parent).await
+                && let Err(err) = dir.sync_all().await
+            {
+                tracing::warn!(
+                    "settings: parent directory sync after rename failed for {}: {err}",
+                    path.display()
+                );
+            }
+            Ok(())
+        }
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            Err(err.into())
+        }
     }
 }
 
@@ -150,6 +236,8 @@ impl AppState {
             local_index: LocalIndex::new(),
             archive_cache: Arc::new(dashmap::DashMap::new()),
             devices: Arc::new(RwLock::new(Vec::new())),
+            settings_update_lock: Arc::new(tokio::sync::Mutex::new(())),
+            settings_save_lock: Arc::new(tokio::sync::Mutex::new(())),
             http_client,
             proxy_http_client,
         }
@@ -191,21 +279,39 @@ impl AppState {
             .any(|entry| now.duration_since(entry.value().last_accessed) < active_window)
     }
 
+    /// Builds an `AppState` over a real (empty) memory-backed engine rooted
+    /// at `engine_root`, for handler-level tests that need a state without
+    /// booting the whole server.
+    #[cfg(test)]
+    pub(crate) async fn test_app_state(
+        engine_root: PathBuf,
+        settings: ServerSettings,
+        config_dir: PathBuf,
+    ) -> Self {
+        let engine = Arc::new(
+            EngineFS::new(engine_root, enginefs::backend::BackendConfig::default())
+                .await
+                .expect("test engine"),
+        );
+        Self::new(engine, settings, config_dir)
+    }
+
     /// Persists the current [`ServerSettings`] to `settings.json`.
     ///
     /// # Errors
     ///
     /// Returns an error if serialization or file I/O fails.
     pub async fn save_settings(&self) -> anyhow::Result<()> {
+        // Serialize snapshot + write under the save lock (acquired after
+        // the update lock everywhere) and hold the read guard across the
+        // file write: a patch needs the write guard, so no newer settings
+        // can be snapshotted and then overwritten on disk by this older
+        // snapshot landing afterwards.
+        let _save_guard = self.settings_save_lock.lock().await;
         let settings = self.settings.read().await;
         let json = serde_json::to_string_pretty(&*settings)?;
 
-        // Ensure parent directory exists
-        if let Some(parent) = self.settings_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        tokio::fs::write(&self.settings_path, json).await?;
+        write_settings_atomic(&self.settings_path, &json).await?;
         tracing::info!("Settings saved to {:?}", self.settings_path);
         Ok(())
     }
@@ -329,21 +435,196 @@ impl enginefs::TrackerStorage for TrackerStorageBridge {
                     return;
                 }
             };
-            drop(guard);
 
-            // Ensure parent directory exists
-            if let Some(parent) = settings_path.parent()
-                && let Err(e) = tokio::fs::create_dir_all(parent).await
-            {
-                tracing::error!("Failed to create settings directory: {}", e);
-                return;
-            }
-
-            if let Err(e) = tokio::fs::write(&settings_path, json).await {
-                tracing::error!("Failed to save settings after tracker update: {}", e);
-            } else {
-                tracing::debug!("Saved cached trackers to settings");
+            // Same atomic write as `save_settings`: this callback races the
+            // settings route as a second writer of the same file, and a torn
+            // write would make the next load silently fall back to defaults.
+            // The write guard stays held across the write (mirroring
+            // `save_settings` holding its read guard) so this snapshot
+            // cannot land on disk after a newer settings snapshot.
+            match write_settings_atomic(&settings_path, &json).await {
+                Ok(()) => tracing::debug!("Saved cached trackers to settings"),
+                Err(e) => {
+                    tracing::error!("Failed to save settings after tracker update: {}", e);
+                }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+    #[tokio::test]
+    async fn atomic_write_produces_complete_file_without_temp_leftovers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("nested/settings.json");
+
+        write_settings_atomic(&path, "{\"version\":1}")
+            .await
+            .expect("atomic write");
+        assert_eq!(
+            tokio::fs::read_to_string(&path).await.expect("read back"),
+            "{\"version\":1}"
+        );
+
+        let mut entries = Vec::new();
+        let mut read_dir = tokio::fs::read_dir(dir.path().join("nested"))
+            .await
+            .expect("read dir");
+        while let Some(entry) = read_dir.next_entry().await.expect("dir entry") {
+            entries.push(entry.file_name().to_string_lossy().into_owned());
+        }
+        entries.sort();
+        assert_eq!(entries, ["settings.json"], "no temp files left behind");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_atomic_writers_never_tear_the_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let payload_a = format!("{{\"a\":\"{}\"}}", "a".repeat(200_000));
+        let payload_b = format!("{{\"b\":\"{}\"}}", "b".repeat(200_000));
+        write_settings_atomic(&path, &payload_a)
+            .await
+            .expect("seed write");
+
+        let done = Arc::new(AtomicBool::new(false));
+        let reader_path = path.clone();
+        let reader_done = Arc::clone(&done);
+        let first_payload = payload_a.clone();
+        let second_payload = payload_b.clone();
+        let reader = tokio::spawn(async move {
+            while !reader_done.load(AtomicOrdering::Relaxed) {
+                if let Ok(content) = tokio::fs::read_to_string(&reader_path).await {
+                    assert!(
+                        content == first_payload || content == second_payload,
+                        "reader observed a torn settings file ({} bytes)",
+                        content.len()
+                    );
+                }
+            }
+        });
+
+        let mut writers = Vec::new();
+        for payload in [payload_a.clone(), payload_b.clone()] {
+            let writer_path = path.clone();
+            writers.push(tokio::spawn(async move {
+                for _ in 0..25 {
+                    write_settings_atomic(&writer_path, &payload)
+                        .await
+                        .expect("concurrent write");
+                }
+            }));
+        }
+        for writer in writers {
+            writer.await.expect("writer task");
+        }
+        done.store(true, AtomicOrdering::Relaxed);
+        reader.await.expect("reader task");
+
+        let final_content = tokio::fs::read_to_string(&path).await.expect("final read");
+        assert!(
+            final_content == payload_a || final_content == payload_b,
+            "final file is one complete payload"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn atomic_write_preserves_restrictive_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+
+        // A brand-new settings file is created owner-only.
+        write_settings_atomic(&path, "{\"v\":1}")
+            .await
+            .expect("first write");
+        let mode = tokio::fs::metadata(&path)
+            .await
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "new settings file must be 0600");
+
+        // Replacing an existing 0600 file keeps 0600 (the rename must not
+        // loosen it to the temp file's umask default), and a stricter
+        // destination stays stricter.
+        std::fs::write(&path, "seed").expect("seed");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod 0600");
+        write_settings_atomic(&path, "{\"v\":2}")
+            .await
+            .expect("second write");
+        let mode = tokio::fs::metadata(&path)
+            .await
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "existing 0600 must survive the rename");
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400))
+            .expect("chmod 0400");
+        write_settings_atomic(&path, "{\"v\":3}")
+            .await
+            .expect("third write");
+        let mode = tokio::fs::metadata(&path)
+            .await
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o777,
+            0o400,
+            "stricter existing permissions must be preserved"
+        );
+    }
+
+    #[test]
+    fn load_settings_corrupt_file_falls_back_to_defaults() {
+        // Characterization: unparsable settings.json is ignored wholesale
+        // and the runtime defaults win. (A pin, not an endorsement: a torn
+        // write used to be able to trigger this silently — atomic writes
+        // above are what prevent reaching this path in practice.)
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("settings.json"), "{not json").expect("seed corrupt");
+
+        let defaults = ServerSettings {
+            cache_root: "/defaults/cache".to_owned(),
+            ..ServerSettings::default()
+        };
+        let loaded = AppState::load_settings(dir.path(), &defaults);
+        assert_eq!(loaded.cache_root, defaults.cache_root);
+        assert_eq!(loaded.bt_max_connections, defaults.bt_max_connections);
+    }
+
+    #[test]
+    fn load_settings_reads_valid_file_and_repairs_empty_cache_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stored = ServerSettings {
+            cache_root: String::new(),
+            bt_max_connections: 50,
+            ..ServerSettings::default()
+        };
+        std::fs::write(
+            dir.path().join("settings.json"),
+            serde_json::to_string_pretty(&stored).expect("serialize"),
+        )
+        .expect("seed valid");
+
+        let defaults = ServerSettings {
+            cache_root: "/defaults/cache".to_owned(),
+            ..ServerSettings::default()
+        };
+        let loaded = AppState::load_settings(dir.path(), &defaults);
+        assert_eq!(loaded.bt_max_connections, 50, "stored value wins");
+        assert_eq!(
+            loaded.cache_root, defaults.cache_root,
+            "empty cache root is repaired from defaults"
+        );
     }
 }

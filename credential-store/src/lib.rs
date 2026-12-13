@@ -80,8 +80,15 @@ pub enum SecretKind {
 }
 
 /// Secret byte payload that zeroes its backing buffer on drop.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct SecretValue(Vec<u8>);
+
+// Manual `Debug` so a stray `{:?}` log line can never dump token bytes.
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretValue(<redacted>)")
+    }
+}
 
 impl SecretValue {
     /// Wraps raw secret bytes in a [`SecretValue`].
@@ -296,6 +303,21 @@ mod tests {
     }
 
     #[test]
+    fn secret_value_debug_never_prints_secret_bytes() {
+        let secret = SecretValue::new(b"canary-secret-bytes".to_vec());
+        let rendered = format!("{secret:?}");
+        assert!(
+            !rendered.contains("canary"),
+            "Debug output leaked secret bytes: {rendered}"
+        );
+        assert_eq!(rendered, "SecretValue(<redacted>)");
+        // A wrapper around the secret must not leak it either.
+        let rendered_opt = format!("{:?}", Some(secret.clone()));
+        assert!(!rendered_opt.contains("canary"));
+        assert_eq!(secret, SecretValue::new(b"canary-secret-bytes".to_vec()));
+    }
+
+    #[test]
     fn references_reject_path_and_log_injection_characters() {
         assert_eq!(
             CredentialRef::new("provider\nsecret"),
@@ -304,6 +326,117 @@ mod tests {
         assert_eq!(
             CredentialRef::new("../provider?token=x"),
             Err(CredentialError::InvalidReference)
+        );
+    }
+
+    #[test]
+    fn reference_length_and_emptiness_boundaries() {
+        assert!(
+            CredentialRef::new("a".repeat(240)).is_ok(),
+            "240 bytes is the limit"
+        );
+        assert_eq!(
+            CredentialRef::new("a".repeat(241)),
+            Err(CredentialError::InvalidReference),
+            "241 bytes exceeds the limit"
+        );
+        assert_eq!(
+            CredentialRef::new("   "),
+            Err(CredentialError::InvalidReference),
+            "whitespace-only trims to empty"
+        );
+        // Characterization: traversal-shaped references are accepted today.
+        // They are only ever keyring account names (never filesystem paths),
+        // but the test name in this module historically overclaimed this.
+        assert!(CredentialRef::new("..").is_ok());
+        assert!(CredentialRef::new("/abs").is_ok());
+        assert!(CredentialRef::new("a//b").is_ok());
+    }
+
+    #[test]
+    fn legacy_default_profile_aliases_the_account_slot_characterization() {
+        // A legacy profile literally id'd "default" constructs the same
+        // reference as the single-account slot. Harmless today (the
+        // migration reads the legacy slot only when the account slot is
+        // absent) but pinned so a future change here is deliberate.
+        assert_eq!(
+            CredentialRef::stremio_auth("default")
+                .expect("valid reference")
+                .expose_id(),
+            CredentialRef::stremio_auth_account().expose_id()
+        );
+    }
+
+    #[test]
+    fn keyring_error_mapping_distinguishes_locked_from_unavailable() {
+        // Callers retry differently on Locked (vault locked, user-actionable)
+        // vs Unavailable (no backend): swapping these arms must fail here.
+        fn platform_error() -> Box<dyn std::error::Error + Send + Sync> {
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "platform",
+            ))
+        }
+        assert_eq!(
+            map_keyring_error(&keyring::Error::NoEntry),
+            CredentialError::Missing
+        );
+        assert_eq!(
+            map_keyring_error(&keyring::Error::NoStorageAccess(platform_error())),
+            CredentialError::Locked
+        );
+        assert_eq!(
+            map_keyring_error(&keyring::Error::PlatformFailure(platform_error())),
+            CredentialError::Unavailable
+        );
+        assert_eq!(
+            map_keyring_error(&keyring::Error::BadEncoding(vec![0xFF])),
+            CredentialError::OperationFailed
+        );
+        assert_eq!(
+            map_keyring_error(&keyring::Error::NoDefaultStore),
+            CredentialError::OperationFailed
+        );
+    }
+
+    #[tokio::test]
+    async fn forced_errors_leave_existing_entries_untouched_on_every_op() {
+        // `force_error` is the fault-injection hook other crates' tests rely
+        // on; pin that a forced failure never mutates the entry it touches.
+        let store = MemoryCredentialStore::default();
+        let reference = CredentialRef::stremio_auth("owner").expect("valid reference");
+        store
+            .put(
+                &reference,
+                SecretKind::StremioAuth,
+                SecretValue::new(b"original".to_vec()),
+            )
+            .await
+            .expect("seed secret");
+
+        store.force_error(Some(CredentialError::Locked)).await;
+        assert_eq!(
+            store
+                .put(
+                    &reference,
+                    SecretKind::StremioAuth,
+                    SecretValue::new(b"overwrite".to_vec()),
+                )
+                .await,
+            Err(CredentialError::Locked)
+        );
+        assert_eq!(store.get(&reference).await, Err(CredentialError::Locked));
+        assert_eq!(store.delete(&reference).await, Err(CredentialError::Locked));
+
+        store.force_error(None).await;
+        assert_eq!(
+            store
+                .get(&reference)
+                .await
+                .expect("entry survives")
+                .expose(),
+            b"original",
+            "forced put/delete must not have mutated the entry"
         );
     }
 }

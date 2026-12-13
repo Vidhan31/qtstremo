@@ -784,7 +784,7 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/tar", routes::archive::router())
         .nest("/tgz", routes::archive::router())
         .nest("/local-addon", local_addon::get_router())
-        .nest("/proxy", routes::proxy::router())
+        .merge(routes::proxy::router())
         .route("/samples/{filename}", get(routes::system::get_samples))
         .route("/hlsv2/status", get(routes::hls::hls_status))
         .route("/hlsv2/{id}/destroy", get(routes::hls::hls_destroy))

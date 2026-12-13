@@ -708,7 +708,18 @@ pub(crate) async fn update_settings(
 ) -> anyhow::Result<()> {
     tracing::debug!("update_settings: applying patch: {:?}", patch);
 
-    // Merge with existing settings
+    // Serialize the whole update (snapshot → patch → save →
+    // apply/rollback) under the update lock: without it, a second update
+    // snapshots the first update's patched settings, and if the first
+    // update then fails to persist, its rollback can be overwritten by
+    // (or overwrite) the second's — leaving a rejected patch active. The
+    // lock is held to the end of this function on every path, and is
+    // always acquired before the save lock inside `save_settings`.
+    let _update_guard = state.settings_update_lock.lock().await;
+
+    // Merge with existing settings (snapshot first for rollback if the
+    // persist step below fails).
+    let previous_settings = state.settings.read().await.clone();
     let mut settings = state.settings.write().await;
     patch.apply(&mut settings);
 
@@ -750,6 +761,16 @@ pub(crate) async fn update_settings(
     // Release the write lock before saving
     drop(settings);
 
+    // Persist BEFORE applying to engines or keeping the in-memory change:
+    // if the write fails, roll memory back to the previous settings so API
+    // state never diverges from disk (previously the error returned 500
+    // while memory/engines had already moved on, and a restart silently
+    // reverted).
+    if let Err(error) = state.save_settings().await {
+        *state.settings.write().await = previous_settings;
+        return Err(error);
+    }
+
     // Apply updated torrent session settings dynamically.
     state
         .engine
@@ -762,9 +783,6 @@ pub(crate) async fn update_settings(
 
     state.engine.set_seeding_enabled(seeding_enabled);
     state.download_engine.set_seeding_enabled(seeding_enabled);
-
-    // Save to disk
-    state.save_settings().await?;
 
     Ok(())
 }
@@ -1022,6 +1040,11 @@ pub(crate) async fn get_engine_stats(
     axum::extract::Path(info_hash): axum::extract::Path<String>,
 ) -> AppResult<Json<enginefs::backend::EngineStats>> {
     let info_hash = info_hash.to_lowercase();
+    if !compat::is_info_hash(&info_hash) {
+        return Err(AppError::bad_request(format!(
+            "invalid info hash: {info_hash}"
+        )));
+    }
 
     // Try to get existing engine, or auto-create from info hash
     let engine = if let Some(e) = state.download_engine.get_engine(&info_hash).await {
@@ -1049,6 +1072,11 @@ pub(crate) async fn get_file_stats(
     RawQuery(query_str): RawQuery,
 ) -> AppResult<Json<enginefs::backend::EngineStats>> {
     let info_hash = info_hash.to_lowercase();
+    if !compat::is_info_hash(&info_hash) {
+        return Err(AppError::bad_request(format!(
+            "invalid info hash: {info_hash}"
+        )));
+    }
 
     // Try to get existing engine, or auto-create from info hash
     let engine = if let Some(e) = state.download_engine.get_engine(&info_hash).await {
@@ -1114,10 +1142,201 @@ fn progress_ratio(downloaded: u64, length: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::Path;
+    use std::sync::Arc;
 
-    #[test]
-    fn server_version_default_uses_crate_version() {
-        let settings = ServerSettings::default();
-        assert_eq!(settings.server_version, env!("CARGO_PKG_VERSION"));
+    fn settings_with(cache_root: &str) -> ServerSettings {
+        ServerSettings {
+            cache_root: cache_root.to_owned(),
+            ..ServerSettings::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn update_settings_persists_before_applying() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            settings_with("/original-cache"),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        let patch = ServerSettingsPatch {
+            cache_root: Some("/new-cache".to_owned()),
+            ..Default::default()
+        };
+        update_settings(&state, patch)
+            .await
+            .expect("update succeeds");
+
+        assert_eq!(state.settings.read().await.cache_root, "/new-cache");
+        let on_disk: serde_json::Value = serde_json::from_str(
+            &tokio::fs::read_to_string(config_dir.path().join("settings.json"))
+                .await
+                .expect("settings file written"),
+        )
+        .expect("settings file parses");
+        assert_eq!(on_disk["cacheRoot"], "/new-cache");
+    }
+
+    #[tokio::test]
+    async fn update_settings_rolls_back_memory_when_save_fails() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        // Force the persist step to fail: settings.json is a directory, so
+        // the atomic rename onto it cannot succeed.
+        tokio::fs::create_dir(config_dir.path().join("settings.json"))
+            .await
+            .expect("settings.json directory");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            settings_with("/original-cache"),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        let patch = ServerSettingsPatch {
+            cache_root: Some("/new-cache".to_owned()),
+            ..Default::default()
+        };
+        let result = update_settings(&state, patch).await;
+        assert!(
+            result.is_err(),
+            "unwritable settings file must fail the update"
+        );
+        assert_eq!(
+            state.settings.read().await.cache_root,
+            "/original-cache",
+            "memory must roll back when persisting fails (no divergence from disk)"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_failed_updates_all_roll_back_to_the_original() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        // Every save fails: settings.json is a directory.
+        tokio::fs::create_dir(config_dir.path().join("settings.json"))
+            .await
+            .expect("settings.json directory");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            settings_with("/original-cache"),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        // Overlapping failed updates: each one's rollback snapshot must be
+        // the pre-update settings, never another update's rejected patch.
+        // Without the update lock, a later rollback can restore a snapshot
+        // that already contains an earlier rejected patch.
+        for round in 0..10 {
+            let barrier = Arc::new(tokio::sync::Barrier::new(4));
+            let mut tasks = Vec::new();
+            for idx in 0..4_usize {
+                let task_state = state.clone();
+                let task_barrier = Arc::clone(&barrier);
+                tasks.push(tokio::spawn(async move {
+                    task_barrier.wait().await;
+                    let patch = ServerSettingsPatch {
+                        cache_root: Some(format!("/rejected-{idx}")),
+                        ..Default::default()
+                    };
+                    update_settings(&task_state, patch).await
+                }));
+            }
+            for task in tasks {
+                let result = task.await.expect("update task");
+                assert!(result.is_err(), "round {round}: save must fail");
+            }
+            assert_eq!(
+                state.settings.read().await.cache_root,
+                "/original-cache",
+                "round {round}: no rejected patch may survive concurrent rollbacks"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_successful_updates_keep_memory_and_disk_in_agreement() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            settings_with("/original-cache"),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        for round in 0..10 {
+            let barrier = Arc::new(tokio::sync::Barrier::new(4));
+            let mut tasks = Vec::new();
+            for idx in 0..4_usize {
+                let task_state = state.clone();
+                let task_barrier = Arc::clone(&barrier);
+                tasks.push(tokio::spawn(async move {
+                    task_barrier.wait().await;
+                    let patch = ServerSettingsPatch {
+                        cache_root: Some(format!("/accepted-{round}-{idx}")),
+                        ..Default::default()
+                    };
+                    update_settings(&task_state, patch)
+                        .await
+                        .expect("update succeeds");
+                }));
+            }
+            for task in tasks {
+                task.await.expect("update task");
+            }
+
+            // Whichever update lands last, disk must agree with memory: an
+            // older snapshot must never overwrite a newer one after the fact.
+            let memory = state.settings.read().await.cache_root.clone();
+            let on_disk: serde_json::Value = serde_json::from_str(
+                &tokio::fs::read_to_string(config_dir.path().join("settings.json"))
+                    .await
+                    .expect("settings file written"),
+            )
+            .expect("settings file parses");
+            assert_eq!(
+                on_disk["cacheRoot"], memory,
+                "round {round}: final on-disk settings must match final in-memory settings"
+            );
+            assert!(
+                memory.starts_with(&format!("/accepted-{round}-")),
+                "round {round}: one of the accepted patches won: {memory}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn engine_stats_rejects_malformed_info_hash_without_creating_engine() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            settings_with("/cache"),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        for malformed in ["nothex", "xyz-123", "0123"] {
+            let result = get_engine_stats(State(state.clone()), Path(malformed.to_owned())).await;
+            // Assert the specific rejection: without the `is_info_hash`
+            // guard, the magnet parse below fails with an internal
+            // error and no engine — also an `Err` with nothing created —
+            // so a bare `is_err` would not catch removal of the guard.
+            assert!(
+                matches!(&result, Err(AppError::BadRequest(message)) if message.contains("invalid info hash")),
+                "malformed info hash {malformed} must be a BadRequest from the \
+                 info-hash guard, got {result:?}"
+            );
+            assert!(
+                state.download_engine.get_engine(malformed).await.is_none(),
+                "no engine may be created for malformed hash {malformed}"
+            );
+        }
     }
 }

@@ -36,6 +36,11 @@ class Session {
 public:
   lt::session session;
   bool pex_extension_enabled;
+  // Token of this session's memory_disk_io instance (0 for disk-backed
+  // sessions). Assigned right after construction in
+  // create_session_memory_only, once libtorrent has called the disk-I/O
+  // constructor and recorded the instance token in the binding slot.
+  uint64_t memory_token = 0;
   Session(lt::session_params params, bool pex_enabled)
       : session(std::move(params)), pex_extension_enabled(pex_enabled) {}
 };
@@ -43,7 +48,11 @@ public:
 class TorrentHandle {
 public:
   lt::torrent_handle handle;
-  TorrentHandle(lt::torrent_handle h) : handle(std::move(h)) {}
+  // Owning session's memory_token (0 for disk-backed), copied from the
+  // Session at creation so handles can scope direct memory reads.
+  uint64_t memory_token = 0;
+  TorrentHandle(lt::torrent_handle h, uint64_t token = 0)
+      : handle(std::move(h)), memory_token(token) {}
 };
 
 // ============================================================================
@@ -112,6 +121,7 @@ bool handle_is_valid(TorrentHandle const &handle);
 rust::String handle_get_info_hash(TorrentHandle const &handle);
 std::unique_ptr<TorrentHandle> handle_clone(TorrentHandle const &handle);
 rust::String handle_get_info_hash_v2(TorrentHandle const &handle);
+bool handle_has_v1_info_hash(TorrentHandle const &handle);
 rust::String handle_get_name(TorrentHandle const &handle);
 TorrentStatus handle_get_status(TorrentHandle const &handle);
 
@@ -200,10 +210,14 @@ int32_t get_torrent_resumed_alert_type();
 int32_t get_file_error_alert_type();
 int32_t get_performance_alert_type();
 
-// Direct memory piece read — bypasses libtorrent's read_piece()
-rust::Vec<uint8_t> memory_read_piece_direct(rust::Str info_hash, int32_t piece);
-void memory_label_last_unlabeled_storage(rust::Str info_hash);
-void memory_clear_torrent(rust::Str info_hash);
+uint64_t session_memory_token(Session const &session);
+uint64_t handle_memory_session_token(TorrentHandle const &handle);
+
+// Direct memory piece read — bypasses libtorrent's read_piece().
+// All three are scoped to the session identified by `token`.
+rust::Vec<uint8_t> memory_read_piece_direct(uint64_t token, rust::Str info_hash, int32_t piece);
+void memory_label_last_unlabeled_storage(uint64_t token, rust::Str info_hash);
+void memory_clear_torrent(uint64_t token, rust::Str info_hash);
 MemoryStorageStats memory_storage_stats();
 
 } // namespace libtorrent_wrapper

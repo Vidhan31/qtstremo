@@ -109,6 +109,11 @@ pub(crate) fn make_client() -> Result<reqwest::Client, UpdateError> {
             "stream-server-updater/{}",
             env!("CARGO_PKG_VERSION")
         ))
+        // Bounded connect and total request time: the operation mutex is
+        // held across check/download/install, so an indefinitely hung
+        // connection would wedge every updater action behind it.
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(600))
         .build()
         .map_err(UpdateError::from)
 }
@@ -159,7 +164,36 @@ mod tests {
         let selected = select_latest_candidate(
             &releases,
             UpdateChannel::Stable,
-            &Version::parse("0.1.2").unwrap(),
+            // Production passes normalize_current_version(): 0.1.2
+            // encoded in release-tag space (patch * 10000).
+            &Version::new(0, 1, 20_000),
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(selected.version, "0.1.3");
+    }
+
+    fn broken_release(tag: &str) -> GitHubRelease {
+        let mut release = release(tag, false);
+        release
+            .assets
+            .retain(|asset| asset.name != UPDATER_WINDOWS_ASSET_NAME);
+        release
+    }
+
+    #[test]
+    fn older_valid_release_wins_when_newer_is_missing_assets() {
+        // A newest release with missing assets must not block updates forever:
+        // selection falls back to the newest release that actually
+        // carries every required asset.
+        let releases = vec![broken_release("v0.2.0"), release("v0.1.3", false)];
+        let selected = select_latest_candidate(
+            &releases,
+            UpdateChannel::Stable,
+            // Production passes normalize_current_version(): 0.1.2
+            // encoded in release-tag space (patch * 10000).
+            &Version::new(0, 1, 20_000),
         )
         .unwrap()
         .unwrap();
@@ -168,12 +202,99 @@ mod tests {
     }
 
     #[test]
+    fn only_broken_newer_release_is_an_error_not_silence() {
+        let releases = vec![broken_release("v0.2.0")];
+        let err = select_latest_candidate(
+            &releases,
+            UpdateChannel::Stable,
+            // Production passes normalize_current_version(): 0.1.2
+            // encoded in release-tag space (patch * 10000).
+            &Version::new(0, 1, 20_000),
+        )
+        .expect_err("newer release without required assets must surface");
+
+        assert!(err.to_string().contains("missing required assets"), "{err}");
+        assert!(
+            err.to_string().contains(UPDATER_WINDOWS_ASSET_NAME),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn drafts_and_older_releases_are_skipped() {
+        let mut draft = release("v9.9.9", false);
+        draft.draft = true;
+        let releases = vec![draft, release("v0.1.1", false), release("v0.1.3", false)];
+        let selected = select_latest_candidate(
+            &releases,
+            UpdateChannel::Stable,
+            // Production passes normalize_current_version(): 0.1.2
+            // encoded in release-tag space (patch * 10000).
+            &Version::new(0, 1, 20_000),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected.version, "0.1.3");
+
+        let older_only = vec![release("v0.1.1", false)];
+        let none = select_latest_candidate(
+            &older_only,
+            UpdateChannel::Stable,
+            // Production passes normalize_current_version(): 0.1.2
+            // encoded in release-tag space (patch * 10000).
+            &Version::new(0, 1, 20_000),
+        )
+        .unwrap();
+        assert!(none.is_none());
+    }
+
+    #[test]
+    fn equal_version_duplicate_keeps_the_first_listing() {
+        // GitHub returns releases newest-first; for two tags that
+        // parse to the same version the first listing wins.
+        let releases = vec![release("v0.1.3", false), release("0.1.3", false)];
+        let selected = select_latest_candidate(
+            &releases,
+            UpdateChannel::Stable,
+            // Production passes normalize_current_version(): 0.1.2
+            // encoded in release-tag space (patch * 10000).
+            &Version::new(0, 1, 20_000),
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(selected.tag, "v0.1.3");
+        assert_eq!(selected.version, "0.1.3");
+        assert!(selected.release_url.ends_with("/v0.1.3"));
+    }
+
+    #[test]
+    fn prerelease_candidate_keeps_its_tag_and_flag() {
+        let releases = vec![release("v0.2.0-beta.1", true)];
+        let selected = select_latest_candidate(
+            &releases,
+            UpdateChannel::Prerelease,
+            // Production passes normalize_current_version(): 0.1.2
+            // encoded in release-tag space (patch * 10000).
+            &Version::new(0, 1, 20_000),
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!(selected.prerelease);
+        assert_eq!(selected.tag, "v0.2.0-beta.1");
+        assert_eq!(selected.version, "0.2.0-beta.1");
+    }
+
+    #[test]
     fn prerelease_channel_includes_beta_tags() {
         let releases = vec![release("v0.2.0-beta.1", true), release("v0.1.3", false)];
         let selected = select_latest_candidate(
             &releases,
             UpdateChannel::Prerelease,
-            &Version::parse("0.1.2").unwrap(),
+            // Production passes normalize_current_version(): 0.1.2
+            // encoded in release-tag space (patch * 10000).
+            &Version::new(0, 1, 20_000),
         )
         .unwrap()
         .unwrap();

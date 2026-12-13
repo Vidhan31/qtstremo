@@ -23,6 +23,9 @@ tower = { workspace = true, features = ["util"], optional = true }
 turso.workspace = true
 credential-store = { path = "../credential-store" }
 
+[dev-dependencies]
+async-trait.workspace = true
+
 [features]
 default = ["stremio-core/env-future-send"]
 in-process = ["dep:stream-server", "dep:axum", "dep:tower"]

@@ -682,6 +682,7 @@ fn is_navigation_root(value: &str) -> bool {
 mod tests {
     use super::{DeepLink, LibraryMode, parse_command};
     use crate::single_instance::AppCommand;
+    use stremio_core::types::resource::StreamSource;
 
     #[test]
     fn parses_official_details_link() {
@@ -720,6 +721,60 @@ mod tests {
             link,
             DeepLink::Library(_, LibraryMode::ContinueWatching)
         ));
+    }
+
+    #[test]
+    fn magnet_accepts_uppercase_base32_info_hash() {
+        // Older clients emit base32 info hashes in uppercase; the
+        // RFC 4648 alphabet is case-insensitive on read. 32 'A's decode
+        // to twenty zero bytes.
+        let link = parse_command(AppCommand::Open(format!(
+            "magnet:?xt=urn:btih:{}",
+            "A".repeat(32)
+        )))
+        .expect("uppercase base32 magnet hash");
+        let DeepLink::Player(player) = link else {
+            panic!("expected player link");
+        };
+        let StreamSource::Torrent { info_hash, .. } = player.selected.stream.source else {
+            panic!("expected torrent stream");
+        };
+        assert_eq!(info_hash, [0u8; 20]);
+    }
+
+    #[test]
+    fn magnet_skips_invalid_xt_and_keeps_trackers_and_file_index() {
+        // Real-world magnets sometimes carry a bogus first xt (or an
+        // unsupported btmh) next to the usable btih; the usable hash,
+        // trackers and file index must still come through.
+        let link = parse_command(AppCommand::Open(
+            "magnet:?xt=urn:btih:not-a-hash\
+             &xt=urn:btih:0123456789abcdef0123456789abcdef01234567\
+             &tr=udp%3A%2F%2Ftracker.example%3A1337%2Fannounce&so=3"
+                .to_owned(),
+        ))
+        .expect("magnet with one bad xt");
+        let DeepLink::Player(player) = link else {
+            panic!("expected player link");
+        };
+        let StreamSource::Torrent {
+            info_hash,
+            file_idx,
+            announce,
+            ..
+        } = player.selected.stream.source
+        else {
+            panic!("expected torrent stream");
+        };
+        assert_eq!(
+            hex::encode(info_hash),
+            "0123456789abcdef0123456789abcdef01234567"
+        );
+        assert_eq!(file_idx, Some(3));
+        assert_eq!(
+            announce,
+            vec!["udp://tracker.example:1337/announce".to_owned()]
+        );
     }
 
     #[test]

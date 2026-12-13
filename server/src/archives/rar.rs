@@ -67,6 +67,9 @@ impl ArchiveReader for RarHandler {
                 let mut stream = archive.stream_entry(path_string).await?;
 
                 while let Some(chunk) = stream.recv().await {
+                    // Mid-stream extraction errors (corrupt data, wrong
+                    // password) arrive as Err items, not a clean EOF.
+                    let chunk = chunk?;
                     writer.write_all(&chunk).await?;
                 }
                 Ok::<_, anyhow::Error>(())

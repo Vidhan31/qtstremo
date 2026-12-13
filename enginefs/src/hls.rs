@@ -395,6 +395,10 @@ impl HlsEngine {
 
     /// Splits `duration` (in seconds) into `(start, segment_duration)` pairs.
     pub fn get_segments(duration: f64) -> Vec<(f64, f64)> {
+        // Absurd durations (corrupt probe metadata) must not turn into an
+        // unbounded allocation: cap the segment count at roughly eleven
+        // days of media, far beyond any real recording.
+        const MAX_SEGMENTS: u32 = 250_000;
         // Longer segments (4.0s) reduce overhead and improve stability
         // Matched HLS V2 implementation
         let segment_duration = 4.0;
@@ -406,7 +410,7 @@ impl HlsEngine {
                 reason = "Media duration segment count fits in u32"
             )]
             let n = (duration / segment_duration).ceil() as u32;
-            n
+            n.min(MAX_SEGMENTS)
         } else {
             0
         };
@@ -462,13 +466,21 @@ impl HlsEngine {
             .filter(|s| s.codec_type == "audio")
             .collect();
 
+        // Exactly one audio alternative may carry DEFAULT=YES: the first
+        // stream the probe flagged default, or the first stream when none
+        // is flagged.
+        let default_audio_index = audio_streams
+            .iter()
+            .position(|stream| stream.is_default)
+            .unwrap_or(0);
+
         for (i, audio) in audio_streams.iter().enumerate() {
             let lang = audio.lang.as_deref().unwrap_or("und");
             let name = audio
                 .lang
                 .clone()
                 .unwrap_or_else(|| format!("Audio {}", i + 1));
-            let is_default = i == 0 || audio.is_default;
+            let is_default = i == default_audio_index;
 
             // Use global stream index (audio.index) in URL for robustness
             alternatives.push(m3u8_rs::AlternativeMedia {
@@ -1054,6 +1066,99 @@ mod tests {
         );
     }
 
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "Test fixture builder mirrors the VideoStream fields it sets"
+    )]
+    fn audio_stream(index: usize, lang: &str, is_default: bool) -> VideoStream {
+        VideoStream {
+            index,
+            codec_type: "audio".to_string(),
+            codec_name: "aac".to_string(),
+            width: None,
+            height: None,
+            channels: Some(2),
+            bitrate: Some(128_000),
+            fps: None,
+            lang: Some(lang.to_string()),
+            is_default,
+            profile: None,
+            pix_fmt: None,
+        }
+    }
+
+    #[test]
+    fn master_playlist_marks_exactly_one_audio_as_default() {
+        use m3u8_rs::AlternativeMediaType;
+
+        let audio_defaults = |probe: &ProbeResult| {
+            let m3u8 = HlsEngine::get_master_playlist(
+                probe,
+                "abc123",
+                0,
+                "http://127.0.0.1:11470",
+                "",
+                &[],
+            );
+            let parsed =
+                m3u8_rs::parse_master_playlist_res(m3u8.as_bytes()).expect("playlist parses");
+            parsed
+                .alternatives
+                .iter()
+                .filter(|alt| alt.media_type == AlternativeMediaType::Audio)
+                .map(|alt| (alt.name.clone(), alt.default))
+                .collect::<Vec<_>>()
+        };
+
+        // Second stream flagged default: it must be the only DEFAULT, not
+        // both (the old first-or-flagged rule emitted two).
+        let flagged_second = ProbeResult {
+            duration: 120.0,
+            container: "matroska".to_string(),
+            streams: vec![
+                video_stream(Some("High"), Some("yuv420p")),
+                audio_stream(1, "eng", false),
+                audio_stream(2, "fra", true),
+            ],
+        };
+        assert_eq!(
+            audio_defaults(&flagged_second),
+            [("eng".to_owned(), false), ("fra".to_owned(), true)]
+        );
+
+        // Nothing flagged: the first audio stream is the sole default.
+        let unflagged = ProbeResult {
+            duration: 120.0,
+            container: "matroska".to_string(),
+            streams: vec![
+                video_stream(Some("High"), Some("yuv420p")),
+                audio_stream(1, "eng", false),
+                audio_stream(2, "fra", false),
+            ],
+        };
+        assert_eq!(
+            audio_defaults(&unflagged),
+            [("eng".to_owned(), true), ("fra".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn get_segments_is_bounded_and_exact_for_normal_durations() {
+        assert_eq!(HlsEngine::get_segments(f64::NAN), Vec::<(f64, f64)>::new());
+        assert_eq!(
+            HlsEngine::get_segments(f64::INFINITY),
+            Vec::<(f64, f64)>::new()
+        );
+        assert_eq!(HlsEngine::get_segments(-30.0), Vec::<(f64, f64)>::new());
+        assert_eq!(HlsEngine::get_segments(8.0), [(0.0, 4.0), (4.0, 4.0)]);
+        assert_eq!(HlsEngine::get_segments(10.0).last(), Some(&(8.0, 2.0)));
+        assert_eq!(
+            HlsEngine::get_segments(1.0e12).len(),
+            250_000,
+            "absurd probe durations are capped instead of allocating unboundedly"
+        );
+    }
+
     #[test]
     fn generates_valid_stream_playlist() {
         let probe = ProbeResult {
@@ -1081,5 +1186,123 @@ mod tests {
             .expect("empty reloadable media playlist must parse");
         assert!(!parsed_empty.end_list);
         assert_eq!(parsed_empty.target_duration, 2);
+    }
+
+    /// Installs a fake `ffmpeg` script at the front of PATH for the scope of
+    /// this test and restores PATH on drop. The script ignores SIGPIPE and
+    /// writes zeros forever, so only an explicit kill can stop it — dropping
+    /// the transcode handle must do exactly that.
+    #[cfg(unix)]
+    struct FakeFfmpegPathGuard {
+        previous: Option<String>,
+    }
+
+    #[cfg(unix)]
+    impl FakeFfmpegPathGuard {
+        fn install(script: &str) -> Self {
+            let previous = std::env::var("PATH").ok();
+            let dir = script.rsplit_once('/').expect("script path").0;
+            let new_path = match &previous {
+                Some(old) if !old.is_empty() => format!("{dir}:{old}"),
+                _ => dir.to_owned(),
+            };
+            // SAFETY: this test binary's other tests never spawn processes
+            // by bare name while this guard is alive (any PATH-sensitive
+            // test is this one), and the value is restored on drop.
+            unsafe {
+                std::env::set_var("PATH", new_path);
+            }
+            Self { previous }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for FakeFfmpegPathGuard {
+        fn drop(&mut self) {
+            let value = self.previous.clone().unwrap_or_default();
+            // SAFETY: see install().
+            unsafe {
+                std::env::set_var("PATH", value);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn write_fake_ffmpeg(dir: &std::path::Path, log: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$*\" >> \"{}\"\n\
+             trap '' PIPE\n\
+             while :; do head -c 65536 /dev/zero || true; done\n",
+            log.display()
+        );
+        let path = dir.join("ffmpeg");
+        std::fs::write(&path, script).expect("write fake ffmpeg");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake ffmpeg");
+        path
+    }
+
+    /// `/proc` only exists on Linux; other Unix systems answer liveness
+    /// with signal 0 instead.
+    #[cfg(all(unix, target_os = "linux"))]
+    fn pid_alive(pid: u32) -> bool {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    fn pid_alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transcode_drop_kills_ffmpeg_and_slow_reader_blocks() {
+        use tokio::io::AsyncReadExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let fake_bin = dir.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).expect("fake bin dir");
+        let script_path = write_fake_ffmpeg(&fake_bin, &dir.path().join("argv.log"));
+        let _guard = FakeFfmpegPathGuard::install(script_path.to_str().expect("script path utf8"));
+
+        let config = TranscodeConfig::browser();
+        let process = HlsEngine::transcode_video_segment("input.mkv", 0.0, 4.0, &config)
+            .expect("spawn fake ffmpeg");
+        let pid = process.inner.id().expect("child pid");
+
+        let mut stream = TranscodeStream::new(process).expect("stdout");
+
+        // Slow reader: generate output faster than we consume it. The
+        // writer blocks on the full pipe but must stay alive (not spin,
+        // not exit) until the handle is dropped.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            pid_alive(pid),
+            "blocked ffmpeg writer must still be alive while the reader is slow"
+        );
+
+        let mut buf = [0_u8; 8192];
+        let read = stream.read(&mut buf).await.expect("read some output");
+        assert!(read > 0, "fake ffmpeg produced output");
+
+        drop(stream);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while pid_alive(pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "ffmpeg pid {pid} survived dropping the transcode handle"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 }

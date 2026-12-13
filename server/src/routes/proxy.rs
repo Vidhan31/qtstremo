@@ -2,8 +2,8 @@ use crate::state::AppState;
 use axum::{
     Router,
     body::Body,
-    extract::{Path, Query, State},
-    http::{HeaderMap, HeaderName, StatusCode, header},
+    extract::{Query, State},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::any,
 };
@@ -79,7 +79,14 @@ impl ProxyTarget {
             }
 
             if target_url_str.is_empty() {
-                target_url_str = rest.to_string();
+                // Bare-URL fallback (`/proxy/https%3A%2F%2F…`): `rest` is
+                // still percent-encoded because the handler reads the raw
+                // path (encoded slashes must survive the query-segment
+                // split above). Decode before parsing, as axum's
+                // `Path<String>` capture used to.
+                target_url_str = urlencoding::decode(rest)
+                    .map_err(|_| "Invalid target URL")?
+                    .into_owned();
             } else if !path_seg.is_empty() {
                 if !target_url_str.ends_with('/') {
                     target_url_str.push('/');
@@ -89,6 +96,9 @@ impl ProxyTarget {
         }
 
         let mut url = Url::parse(&target_url_str).map_err(|_| "Invalid target URL")?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err("Invalid target URL");
+        }
 
         if is_path_format && let Some(q) = raw_query {
             url.set_query(Some(q));
@@ -103,17 +113,85 @@ impl ProxyTarget {
 }
 
 pub(crate) fn router() -> Router<AppState> {
-    Router::new().route("/{*rest}", any(proxy_handler))
+    // Two shapes exist: path format `/proxy/d=…&h=…/segment/path` (what
+    // upstream's playlist rewriter emits) and query format
+    // `/proxy/?d=…` (what our own rewriter at `rewrite_url` emits). The
+    // wildcard alone does not match the bare `/proxy/` path, which used
+    // to 404 every rewritten playlist URL.
+    // Mounted via `merge` (not `nest`): under `nest` the inner "/" route
+    // matched `/proxy` but not `/proxy/`, and the empty route is rejected.
+    // Explicit absolute patterns cover both root spellings.
+    Router::new()
+        .route("/proxy", any(proxy_root_handler))
+        .route("/proxy/", any(proxy_root_handler))
+        .route("/proxy/{*rest}", any(proxy_handler))
+}
+
+/// Validate a user-supplied custom header before handing it to reqwest /
+/// axum builders, whose `header()` calls panic on invalid names/values
+/// (spaces, controls, CRLF) instead of returning an error.
+fn validated_header(name: &str, value: &str) -> Option<(HeaderName, HeaderValue)> {
+    Some((
+        HeaderName::from_bytes(name.as_bytes()).ok()?,
+        HeaderValue::from_bytes(value.as_bytes()).ok()?,
+    ))
+}
+
+/// Raw (still percent-encoded) remainder after the `/proxy` prefix. The
+/// path-format parser splits the query segment from the appended pathname
+/// at the first literal `/`, which only works while encoded slashes
+/// (`%2F` inside the target URL) stay encoded — axum's `Path<String>`
+/// capture decodes them and destroys that boundary.
+fn rest_from_path(path: &str) -> String {
+    path.strip_prefix("/proxy/")
+        .or_else(|| path.strip_prefix("/proxy"))
+        .unwrap_or(path)
+        .to_owned()
 }
 
 pub(crate) async fn proxy_handler(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
+    uri: axum::http::Uri,
     axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     method: Method,
-) -> impl IntoResponse {
+) -> Response {
+    let rest = rest_from_path(uri.path());
+    proxy_inner(state, rest, raw_query, params, headers, method).await
+}
+
+async fn proxy_root_handler(
+    State(state): State<AppState>,
+    uri: axum::http::Uri,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    method: Method,
+) -> Response {
+    let rest = rest_from_path(uri.path());
+    proxy_inner(state, rest, raw_query, params, headers, method).await
+}
+
+async fn proxy_inner(
+    state: AppState,
+    rest: String,
+    raw_query: Option<String>,
+    params: HashMap<String, String>,
+    headers: HeaderMap,
+    method: Method,
+) -> Response {
+    // The proxy is an opt-in fetch-anything surface (the web client needs
+    // it for addon streams, including loopback ones, when explicitly
+    // enabled). When disabled it must not fetch at all.
+    if !state.settings.read().await.proxy_streams_enabled {
+        return (
+            StatusCode::FORBIDDEN,
+            "stream proxying is disabled (proxyStreamsEnabled)",
+        )
+            .into_response();
+    }
+
     let target = match ProxyTarget::parse(&rest, raw_query.as_deref(), &params) {
         Ok(t) => t,
         Err(err) => return (StatusCode::BAD_REQUEST, err).into_response(),
@@ -130,7 +208,12 @@ pub(crate) async fn proxy_handler(
     }
 
     for (name, value) in &target.custom_headers {
-        req_builder = req_builder.header(name, value);
+        match validated_header(name, value) {
+            Some((header_name, header_value)) => {
+                req_builder = req_builder.header(header_name, header_value);
+            }
+            None => return (StatusCode::BAD_REQUEST, "Invalid custom header").into_response(),
+        }
     }
 
     let upstream_response = match req_builder.send().await {
@@ -173,7 +256,14 @@ async fn proxy_response(
     }
 
     for (name, value) in &target.custom_response_headers {
-        reply_builder = reply_builder.header(name, value);
+        match validated_header(name, value) {
+            Some((header_name, header_value)) => {
+                reply_builder = reply_builder.header(header_name, header_value);
+            }
+            None => {
+                return (StatusCode::BAD_REQUEST, "Invalid custom response header").into_response();
+            }
+        }
     }
 
     reply_builder = reply_builder
@@ -478,5 +568,217 @@ mod tests {
         let response = proxy_response(upstream, Method::GET, &test_target("playlist.m3u8")).await;
 
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn m3u_extension_and_mpegurl_content_type_both_trigger_rewrite() {
+        // Legacy .m3u playlists carry no mpegurl content type, and
+        // some CDNs serve .txt/.bin URLs with the playlist content
+        // type. Either signal alone must trigger rewriting.
+        for (path, _content_type) in [
+            ("playlist.m3u", "text/plain"),
+            ("playlist.txt", "application/vnd.apple.mpegurl"),
+        ] {
+            let upstream = upstream_response(
+                Method::GET,
+                match path {
+                    "playlist.m3u" => "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 30\r\nConnection: close\r\n\r\n#EXTM3U\n#EXTINF:4,\nsegment.ts\n",
+                    _ => "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: 30\r\nConnection: close\r\n\r\n#EXTM3U\n#EXTINF:4,\nsegment.ts\n",
+                },
+            )
+            .await;
+
+            let response = proxy_response(upstream, Method::GET, &test_target(path)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let rewritten = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("read response body");
+
+            assert!(
+                rewritten
+                    .windows(b"/proxy/?d=http%3A%2F%2Fexample.test%2Fsegment.ts".len())
+                    .any(|window| window == b"/proxy/?d=http%3A%2F%2Fexample.test%2Fsegment.ts"),
+                "expected rewritten segment URIs for {path}, got: {}",
+                String::from_utf8_lossy(&rewritten)
+            );
+        }
+    }
+
+    #[test]
+    fn rewrite_playlist_rewrites_session_key_and_session_data_uris() {
+        let base = Url::parse("https://cdn.example.com/media/master.m3u8").unwrap();
+        let master = "#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"keys/session.bin\"\n#EXT-X-SESSION-DATA:DATA-ID=\"title\",URI=\"data/title.json\"\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nvideo.m3u8\n";
+        let rewritten = rewrite_playlist(master, &base);
+
+        assert!(
+            rewritten
+                .contains("/proxy/?d=https%3A%2F%2Fcdn.example.com%2Fmedia%2Fkeys%2Fsession.bin"),
+            "session key URI must be rewritten: {rewritten}"
+        );
+        assert!(
+            rewritten
+                .contains("/proxy/?d=https%3A%2F%2Fcdn.example.com%2Fmedia%2Fdata%2Ftitle.json"),
+            "session data URI must be rewritten: {rewritten}"
+        );
+    }
+
+    #[test]
+    fn rewrite_playlist_returns_invalid_body_unchanged() {
+        let base = Url::parse("https://cdn.example.com/media/playlist.m3u8").unwrap();
+        let body = "this is not a playlist\nsecond line\n";
+        assert_eq!(rewrite_playlist(body, &base), body);
+    }
+
+    #[test]
+    fn rewrite_playlist_handles_protocol_relative_absolute_and_query_uris() {
+        let base = Url::parse("https://cdn.example.com/media/playlist.m3u8").unwrap();
+        let media = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\n//cdn2.example.com/seg1.ts\n#EXTINF:6.0,\nhttps://other.example.com/seg2.ts\n#EXTINF:6.0,\nseg3.ts?token=abc\n#EXT-X-ENDLIST\n";
+        let rewritten = rewrite_playlist(media, &base);
+
+        assert!(
+            rewritten.contains("/proxy/?d=https%3A%2F%2Fcdn2.example.com%2Fseg1.ts"),
+            "protocol-relative URI inherits the base scheme: {rewritten}"
+        );
+        assert!(
+            rewritten.contains("/proxy/?d=https%3A%2F%2Fother.example.com%2Fseg2.ts"),
+            "absolute URI is proxied as-is: {rewritten}"
+        );
+        assert!(
+            rewritten.contains(
+                "/proxy/?d=https%3A%2F%2Fcdn.example.com%2Fmedia%2Fseg3.ts%3Ftoken%3Dabc"
+            ),
+            "relative URI keeps its query inside the encoded target: {rewritten}"
+        );
+    }
+
+    #[test]
+    fn proxy_target_path_format_falls_back_to_the_rest_of_the_path() {
+        // No d= anywhere: the whole rest is the target URL.
+        let params = HashMap::new();
+        let target = ProxyTarget::parse("https://example.com/video.mp4", None, &params)
+            .expect("bare URL path target");
+        assert_eq!(target.url.as_str(), "https://example.com/video.mp4");
+    }
+
+    #[test]
+    fn proxy_target_bare_encoded_url_fallback_is_decoded() {
+        // `/proxy/https%3A%2F%2F…` reaches the handler with the raw path
+        // still encoded; the bare-URL fallback must percent-decode it
+        // before `Url::parse` (the encoded form has no scheme separator).
+        let params = HashMap::new();
+        let target = ProxyTarget::parse(
+            "https%3A%2F%2Fexample.com%2Fvideo.mp4%3Ftoken%3Dabc",
+            None,
+            &params,
+        )
+        .expect("encoded bare URL target");
+        assert_eq!(
+            target.url.as_str(),
+            "https://example.com/video.mp4?token=abc"
+        );
+    }
+
+    #[tokio::test]
+    async fn encoded_bare_proxy_url_reaches_upstream() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local upstream");
+        let address = listener.local_addr().expect("local upstream address");
+        let upstream = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept local request");
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+                )
+                .await
+                .expect("write local response");
+            stream.shutdown().await.expect("close local response");
+        });
+
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let settings = crate::routes::system::ServerSettings {
+            proxy_streams_enabled: true,
+            ..crate::routes::system::ServerSettings::default()
+        };
+        let state = crate::state::AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            settings,
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        let encoded_target = format!("http%3A%2F%2F{address}%2Fhello.txt");
+        let uri: axum::http::Uri = format!("/proxy/{encoded_target}")
+            .parse()
+            .expect("valid request URI");
+        let response = proxy_handler(
+            State(state),
+            uri,
+            axum::extract::RawQuery(None),
+            Query(HashMap::new()),
+            HeaderMap::new(),
+            Method::GET,
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "encoded bare URL must reach the upstream handler, not 400"
+        );
+        assert_eq!(
+            to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("read response body"),
+            "hello"
+        );
+        upstream.await.expect("upstream task");
+    }
+
+    #[test]
+    fn proxy_target_rejects_empty_and_relative_targets() {
+        for d in ["", "/relative/path.mp4", "not a url"] {
+            let mut params = HashMap::new();
+            params.insert("d".to_string(), d.to_string());
+            assert!(
+                ProxyTarget::parse("", None, &params).is_err(),
+                "target {d:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn proxy_target_standard_format_ignores_the_raw_query() {
+        // In standard format the target (including its signature
+        // query) is fully inside d=; the outer raw query must not
+        // overwrite it.
+        let mut params = HashMap::new();
+        params.insert(
+            "d".to_string(),
+            "https://example.com/video.mp4?sig=1".to_string(),
+        );
+        let target =
+            ProxyTarget::parse("", Some("sig=2&other=3"), &params).expect("valid standard target");
+        assert_eq!(target.url.query(), Some("sig=1"));
+    }
+
+    #[test]
+    fn proxy_target_header_values_keep_their_colons() {
+        // Header values are URLs themselves (Referer chains); only
+        // the first colon separates name from value.
+        let params = HashMap::new();
+        let target = ProxyTarget::parse(
+            "d=https%3A%2F%2Fexample.com&h=Referer:https%3A%2F%2Fcdn.example%2Fref/page",
+            None,
+            &params,
+        )
+        .expect("valid path target");
+
+        assert_eq!(
+            target.custom_headers.get("Referer"),
+            Some(&"https://cdn.example/ref".to_string())
+        );
     }
 }

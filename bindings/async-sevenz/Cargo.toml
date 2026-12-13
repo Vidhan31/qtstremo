@@ -14,7 +14,7 @@ autocxx-build = "0.31"
 cc = "1.2"
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "fs"] }
 
 
 
