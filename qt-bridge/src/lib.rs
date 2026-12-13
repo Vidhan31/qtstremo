@@ -1941,7 +1941,11 @@ mod bridge_impl {
                     Ok(session)
                 }
                 Err(error) => {
-                    let mut message = error.to_string();
+                    // The splash screen tells the user to check the log
+                    // file, so the full cause chain must land there: the
+                    // UI only ever shows a sanitized summary.
+                    tracing::error!(error = %format!("{error:#}"), "application session startup failed");
+                    let mut message = format!("{error:#}");
                     if let Err(checkpoint_error) = client_core::db::close_and_checkpoint_db().await
                     {
                         message = format!(

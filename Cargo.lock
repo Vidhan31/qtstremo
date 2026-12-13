@@ -4263,6 +4263,7 @@ dependencies = [
  "client-core",
  "cxx",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

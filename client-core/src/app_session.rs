@@ -656,7 +656,7 @@ impl AppSession {
         let server_handle = server_task
             .await
             .map_err(|error| anyhow::anyhow!("stream-server startup task failed: {error}"))?
-            .map_err(|error| anyhow::anyhow!("failed to start stream-server: {error}"))?;
+            .map_err(|error| anyhow::anyhow!("failed to start stream-server: {error:#}"))?;
         let mut startup_storage = storage_task
             .await
             .map_err(|error| anyhow::anyhow!("storage startup task failed: {error}"))?;

@@ -65,6 +65,11 @@ pub struct ServerConfig {
     pub init_logging: bool,
     /// Configure process-wide globals (e.g., panic hooks/state).
     pub manage_process_globals: bool,
+    /// Bind an ephemeral port when `http_addr` is already in use instead
+    /// of failing startup. Only safe for embedded hosts, which propagate
+    /// the bound address to clients; the standalone binary keeps its
+    /// fixed, well-known port and fails loudly on conflict.
+    pub allow_ephemeral_port_fallback: bool,
     /// Probe/prepare `ffmpeg` binaries on startup.
     pub setup_ffmpeg: bool,
     /// Listen for `Ctrl-C` to trigger graceful shutdown.
@@ -106,6 +111,7 @@ impl ServerConfig {
             cache_dir: None,
             init_logging: false,
             manage_process_globals: false,
+            allow_ephemeral_port_fallback: true,
             setup_ffmpeg: false,
             listen_for_ctrl_c: false,
             print_startup: false,
@@ -130,6 +136,7 @@ impl ServerConfig {
             cache_dir: None,
             init_logging: true,
             manage_process_globals: true,
+            allow_ephemeral_port_fallback: false,
             setup_ffmpeg: true,
             listen_for_ctrl_c: true,
             print_startup: true,
@@ -259,9 +266,33 @@ async fn run_inner(
     mut external_shutdown_rx: tokio::sync::mpsc::Receiver<()>,
     ready_tx: Option<tokio::sync::oneshot::Sender<SocketAddr>>,
 ) -> anyhow::Result<Option<ShutdownSource>> {
-    let listener = tokio::net::TcpListener::bind(cfg.http_addr)
-        .await
-        .with_context(|| format!("failed to bind HTTP listener on {}", cfg.http_addr))?;
+    let listener = match tokio::net::TcpListener::bind(cfg.http_addr).await {
+        Ok(listener) => listener,
+        Err(error)
+            if cfg.allow_ephemeral_port_fallback
+                && error.kind() == std::io::ErrorKind::AddrInUse
+                && cfg.http_addr.port() != 0 =>
+        {
+            // Another instance (e.g. the official Stremio desktop, whose
+            // server.js holds the same default port) is already
+            // listening. Embedded hosts learn the bound address from the
+            // ready signal, so falling back to a free ephemeral port
+            // keeps the session working instead of aborting startup.
+            tracing::warn!(
+                requested_addr = %cfg.http_addr,
+                %error,
+                "HTTP address already in use; falling back to an ephemeral port"
+            );
+            let fallback_addr = SocketAddr::new(cfg.http_addr.ip(), 0);
+            tokio::net::TcpListener::bind(fallback_addr)
+                .await
+                .with_context(|| format!("failed to bind HTTP listener on {fallback_addr}"))?
+        }
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("failed to bind HTTP listener on {}", cfg.http_addr));
+        }
+    };
     let bound_http_addr = listener.local_addr()?;
     let public_http_addr = connectable_addr(bound_http_addr);
     let base_url = cfg

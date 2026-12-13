@@ -40,6 +40,8 @@ class BridgeClient final : public QObject {
     Q_PROPERTY(QString sessionError READ sessionError NOTIFY sessionStateChanged FINAL)
     Q_PROPERTY(bool sessionErrorIsDataFolderFailure READ sessionErrorIsDataFolderFailure NOTIFY
                sessionStateChanged FINAL)
+    Q_PROPERTY(bool sessionErrorIsStreamingServerBindFailure READ
+               sessionErrorIsStreamingServerBindFailure NOTIFY sessionStateChanged FINAL)
     Q_PROPERTY(QString globalError READ globalError NOTIFY globalErrorChanged FINAL)
     Q_PROPERTY(QString serverUrl READ serverUrl NOTIFY serverStatusChanged FINAL)
     Q_PROPERTY(QString serverStatus READ serverStatus NOTIFY serverStatusChanged FINAL)
@@ -59,6 +61,7 @@ public:
     QString sessionStatus() const;
     QString sessionError() const;
     bool sessionErrorIsDataFolderFailure() const;
+    bool sessionErrorIsStreamingServerBindFailure() const;
     QString globalError() const;
     QString serverUrl() const;
     QString serverStatus() const;

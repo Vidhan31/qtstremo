@@ -580,6 +580,15 @@ bool BridgeClient::sessionErrorIsDataFolderFailure() const {
            m_sessionError.contains(QStringLiteral("failed to create"));
 }
 
+bool BridgeClient::sessionErrorIsStreamingServerBindFailure() const {
+    // The server crate prefixes listener failures with "failed to bind
+    // HTTP listener on <addr>", followed by the OS cause. The splash
+    // screen turns this into recovery advice (another Stremio instance
+    // — e.g. the official desktop app — holding the port) instead of
+    // showing the raw error.
+    return m_sessionError.contains(QStringLiteral("failed to bind HTTP listener"));
+}
+
 QString BridgeClient::globalError() const {
     return m_globalError;
 }
