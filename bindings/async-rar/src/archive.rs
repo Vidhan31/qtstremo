@@ -292,10 +292,10 @@ impl RarArchive {
         }
 
         let mut fresh = self.reopen()?;
-        fresh.extract_loop(&c_dest, dest.as_ref())
+        fresh.extract_loop(&c_dest)
     }
 
-    fn extract_loop(&mut self, c_dest: &std::ffi::CStr, dest: &Path) -> Result<()> {
+    fn extract_loop(&mut self, c_dest: &std::ffi::CStr) -> Result<()> {
         loop {
             // SAFETY: RARHeaderDataEx_Wrapper is a C struct valid when zeroed.
             let mut header = unsafe { std::mem::zeroed::<ffi::RARHeaderDataEx_Wrapper>() };
@@ -323,14 +323,12 @@ impl RarArchive {
             };
 
             if extract_result != autocxx::c_int(ffi::RAR_SUCCESS) {
-                // Remove the failed entry's partial output so a failed
-                // extraction never leaves a truncated file that looks
-                // complete. Names were validated in extract_all before
-                // extraction began; re-check before joining anyway.
-                let name = header_file_name(&header);
-                if validate_entry_name(&name).is_ok() {
-                    let _ = std::fs::remove_file(dest.join(&name));
-                }
+                // No destination cleanup here: UnRAR's File ownership
+                // already deletes a newly created broken file on exactly
+                // this failure path (~File -> Delete when NewFile), and
+                // removing by header name from Rust could delete a
+                // pre-existing destination file when extraction failed
+                // before ever creating/opening the entry.
                 return Err(RarError::from_code(extract_result.into()));
             }
         }

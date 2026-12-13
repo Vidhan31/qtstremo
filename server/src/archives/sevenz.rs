@@ -136,6 +136,18 @@ impl ArchiveReader for SevenZHandler {
             let cache_dir = self.cache_config.get_dir_or_temp();
             let (cache, writer) = ProgressiveCache::new_in_dir(&cache_dir, Some(file_size)).await?;
 
+            // Create both sync writers before spawning so the task can
+            // report every failure mode — including archive-open errors
+            // (e.g. corrupt local headers) that happen before extract
+            // is reached — through the cache state instead of leaving
+            // the reader pending forever.
+            let extract_writer = writer
+                .try_clone_sync()
+                .map_err(|e| anyhow!("Clone failed: {e}"))?;
+            let controller = writer
+                .try_clone_sync()
+                .map_err(|e| anyhow!("Clone failed: {e}"))?;
+
             // Spawn extraction task
             tokio::spawn(async move {
                 let res: Result<()> = async {
@@ -145,25 +157,19 @@ impl ArchiveReader for SevenZHandler {
                         .await
                         .map_err(|e| anyhow!("Failed to open 7z: {e}"))?;
 
-                    let extract_writer = writer
-                        .try_clone_sync()
-                        .map_err(|e| anyhow!("Clone failed: {e}"))?;
-                    let controller = writer
-                        .try_clone_sync()
-                        .map_err(|e| anyhow!("Clone failed: {e}"))?;
-
-                    if let Err(e) = archive.extract(idx, extract_writer).await {
-                        controller.set_error(e.to_string());
-                    } else {
-                        controller.finish();
-                    }
-
-                    Ok(())
+                    archive
+                        .extract(idx, extract_writer)
+                        .await
+                        .map_err(|e| anyhow!("Failed to extract file: {e}"))
                 }
                 .await;
 
-                if let Err(e) = res {
-                    tracing::error!("7z extraction failed: {}", e);
+                match res {
+                    Ok(()) => controller.finish(),
+                    Err(e) => {
+                        tracing::error!("7z extraction failed: {}", e);
+                        controller.set_error(e.to_string());
+                    }
                 }
             });
 

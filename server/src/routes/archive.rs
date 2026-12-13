@@ -687,6 +687,18 @@ async fn stream_file(
     // exist. Nonempty entries and parsed ranges keep the usual math
     // (parse_range already returns None for size 0).
     let len = if file_size == 0 { 0 } else { end - start + 1 };
+    if len == 0 {
+        // An empty response must not mask a failed extraction: probe
+        // one byte so a recorded reader error (e.g. corrupt local
+        // headers failing in the extraction task) surfaces as 500,
+        // and an in-flight extraction is waited out. A complete empty
+        // entry answers Ok(0) here.
+        let mut probe = [0_u8; 1];
+        reader
+            .read(&mut probe)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
 
     // Limit reader
     let limited_reader = reader.take(len);

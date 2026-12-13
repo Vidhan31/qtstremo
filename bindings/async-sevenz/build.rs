@@ -389,6 +389,7 @@ fn main() {
     // depend on Z7_ST, so a mismatch is an ODR violation across TUs.
     b.define("Z7_ST", None);
     b.define("_7ZIP_ST", None);
+    b.define("Z7_EXTRACT_ONLY", None);
     // Suppress warnings from 7zip vendor code (macros expand without 'override')
     b.flag_if_supported("-Wno-inconsistent-missing-override");
 
