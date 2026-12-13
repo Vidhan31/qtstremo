@@ -559,11 +559,17 @@ mod ffi {
         fn get_file_error_alert_type() -> i32;
         fn get_performance_alert_type() -> i32;
 
+        /// Token of a session's memory-storage instance (0 for disk-backed
+        /// sessions). Scopes the memory_* functions below to one session.
+        fn session_memory_token(session: &Session) -> u64;
+        fn handle_memory_session_token(handle: &TorrentHandle) -> u64;
+
         /// Read piece data directly from memory storage, bypassing libtorrent's
         /// internal read_piece() which fails with custom disk interfaces.
-        fn memory_read_piece_direct(info_hash: &str, piece: i32) -> Vec<u8>;
-        fn memory_label_last_unlabeled_storage(info_hash: &str);
-        fn memory_clear_torrent(info_hash: &str);
+        /// Scoped to the session identified by `token` (0 returns empty).
+        fn memory_read_piece_direct(token: u64, info_hash: &str, piece: i32) -> Vec<u8>;
+        fn memory_label_last_unlabeled_storage(token: u64, info_hash: &str);
+        fn memory_clear_torrent(token: u64, info_hash: &str);
         fn memory_storage_stats() -> MemoryStorageStats;
     }
 }
@@ -577,6 +583,9 @@ pub use ffi::*;
 /// High-level wrapper around the FFI session
 pub struct LibtorrentSession {
     inner: cxx::UniquePtr<ffi::Session>,
+    /// Token of this session's memory-storage instance (0 = disk-backed).
+    /// Scopes direct memory reads/labels/clears to this session.
+    memory_token: u64,
 }
 
 impl std::fmt::Debug for LibtorrentSession {
@@ -592,20 +601,39 @@ impl LibtorrentSession {
     /// Create a new libtorrent session with the given settings
     pub fn new(settings: SessionSettings) -> Result<Self, cxx::Exception> {
         let inner = ffi::create_session(&settings)?;
-        Ok(Self { inner })
+        let memory_token = ffi::session_memory_token(&inner);
+        Ok(Self {
+            inner,
+            memory_token,
+        })
     }
 
     /// Create a new session with memory-only storage (no disk writes)
     /// Use this when `cache_size` = 0 to avoid any disk I/O
     pub fn new_memory_only(settings: SessionSettings) -> Result<Self, cxx::Exception> {
         let inner = ffi::create_session_memory_only(&settings)?;
-        Ok(Self { inner })
+        let memory_token = ffi::session_memory_token(&inner);
+        Ok(Self {
+            inner,
+            memory_token,
+        })
     }
 
     /// Create a new session with normal filesystem-backed storage.
     pub fn new_disk_backed(settings: SessionSettings) -> Result<Self, cxx::Exception> {
         let inner = ffi::create_session_disk_backed(&settings)?;
-        Ok(Self { inner })
+        let memory_token = ffi::session_memory_token(&inner);
+        Ok(Self {
+            inner,
+            memory_token,
+        })
+    }
+
+    /// Token of this session's memory-storage instance (0 = disk-backed).
+    /// Pass to `memory_read_piece_direct` / label / clear free functions so
+    /// they only touch this session's storage.
+    pub fn memory_session_token(&self) -> u64 {
+        self.memory_token
     }
 
     /// Add a torrent using full params
@@ -756,6 +784,12 @@ impl LibtorrentHandle {
     /// Get info hash (v1)
     pub fn info_hash(&self) -> String {
         ffi::handle_get_info_hash(&self.inner)
+    }
+
+    /// Token of the owning session's memory-storage instance (0 =
+    /// disk-backed). Scopes direct memory reads for this handle's torrent.
+    pub fn memory_session_token(&self) -> u64 {
+        ffi::handle_memory_session_token(&self.inner)
     }
 
     /// Get name
@@ -1276,6 +1310,10 @@ mod tests {
     /// to become the single global disk-I/O pointer, so direct reads for
     /// A's torrent searched B's (empty) storage and returned nothing, and
     /// label-by-guess could attribute pieces to the wrong info-hash.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "One scenario drives two clients, a duplicate third session, and cross-session removal checks"
+    )]
     #[test]
     fn memory_sessions_do_not_hijack_each_others_pieces() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1320,8 +1358,8 @@ mod tests {
             let _ = client_a.pop_alerts();
             let _ = client_b.pop_alerts();
             let _ = seeder.pop_alerts();
-            read_one = ffi::memory_read_piece_direct(&hash_one, 0);
-            read_two = ffi::memory_read_piece_direct(&hash_two, 0);
+            read_one = ffi::memory_read_piece_direct(client_a.memory_session_token(), &hash_one, 0);
+            read_two = ffi::memory_read_piece_direct(client_b.memory_session_token(), &hash_two, 0);
             if read_one == content_one && read_two == content_two {
                 break;
             }
@@ -1335,17 +1373,23 @@ mod tests {
         assert_eq!(read_one, content_one, "client A must read its own piece");
         assert_eq!(read_two, content_two, "client B must read its own piece");
         assert!(
-            ffi::memory_read_piece_direct(&"0".repeat(64), 0).is_empty(),
+            ffi::memory_read_piece_direct(client_a.memory_session_token(), &"0".repeat(64), 0)
+                .is_empty(),
             "unknown hash returns nothing rather than another torrent's bytes"
+        );
+        assert!(
+            ffi::memory_read_piece_direct(0, &hash_one, 0).is_empty(),
+            "token 0 (no memory session) returns nothing"
         );
 
         // Duplicate complete copy: a third memory session downloads the
-        // same torrent as client A. Direct reads (which cannot be scoped
-        // per session) must still return the complete piece, now with
-        // two complete copies live. A partial copy in a third session
-        // cannot be simulated through the public API — writes only land
-        // via libtorrent's verified-piece flow — so this pins the
-        // complete-copy path of the completeness check only.
+        // same torrent as client A. Token-scoped direct reads must return
+        // each session's own piece, and removing the torrent from C must
+        // not disturb A's or B's storage. A partial copy in a third
+        // session cannot be simulated through the public API — writes
+        // only land via libtorrent's verified-piece flow — so the
+        // cross-session partial-read shape is pinned by the scoping
+        // itself (a read for A's token never consults C's instance).
         let mut client_c =
             LibtorrentSession::new_memory_only(loopback_settings(0)).expect("client c");
         let mut handle_c = client_c
@@ -1367,9 +1411,34 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(
-            ffi::memory_read_piece_direct(&hash_one, 0),
+            ffi::memory_read_piece_direct(client_a.memory_session_token(), &hash_one, 0),
             content_one,
-            "duplicate complete copies must still read correctly"
+            "session A reads its own copy with a duplicate live in C"
+        );
+        assert_eq!(
+            ffi::memory_read_piece_direct(client_c.memory_session_token(), &hash_one, 0),
+            content_one,
+            "session C reads its own copy"
+        );
+        // Removing the torrent from C must clear only C's storage: A and B
+        // keep theirs and stay readable (regression: the old global clear
+        // erased every live session's storage for the hash).
+        client_c
+            .remove_torrent(&handle_c, false)
+            .expect("client c remove torrent");
+        assert!(
+            ffi::memory_read_piece_direct(client_c.memory_session_token(), &hash_one, 0).is_empty(),
+            "removed session's storage is cleared"
+        );
+        assert_eq!(
+            ffi::memory_read_piece_direct(client_a.memory_session_token(), &hash_one, 0),
+            content_one,
+            "session A's storage survives C's removal"
+        );
+        assert_eq!(
+            ffi::memory_read_piece_direct(client_b.memory_session_token(), &hash_two, 0),
+            content_two,
+            "session B's storage survives C's removal"
         );
     }
 
@@ -1450,12 +1519,12 @@ mod tests {
         // the v2 hash, which is also how the storage gets labeled.
         let best_truncated = &v2_hash[..40];
         assert_eq!(
-            ffi::memory_read_piece_direct(best_truncated, 0),
+            ffi::memory_read_piece_direct(client.memory_session_token(), best_truncated, 0),
             content[..65_536],
             "memory piece 0 bytes"
         );
         assert_eq!(
-            ffi::memory_read_piece_direct(best_truncated, 1),
+            ffi::memory_read_piece_direct(client.memory_session_token(), best_truncated, 1),
             content[65_536..],
             "memory piece 1 bytes"
         );

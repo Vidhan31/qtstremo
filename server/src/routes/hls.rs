@@ -1392,10 +1392,15 @@ mod tests {
     /// Fake `ffmpeg` on PATH for spawn-fallback tests. `body` runs when the
     /// argv does not contain the bogus hardware encoder (which always
     /// exits 1, simulating a hardware encoder that crashes on startup).
+    /// The fake is a POSIX shell script, so the guard and every test using
+    /// it are Unix-only; gating them keeps the test build working on
+    /// Windows (where `PermissionsExt` does not exist).
+    #[cfg(unix)]
     struct FakeFfmpegGuard {
         previous: Option<String>,
     }
 
+    #[cfg(unix)]
     impl FakeFfmpegGuard {
         fn install(dir: &std::path::Path, log: &std::path::Path, body: &str) -> Self {
             use std::os::unix::fs::PermissionsExt;
@@ -1427,6 +1432,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for FakeFfmpegGuard {
         fn drop(&mut self) {
             let value = self.previous.clone().unwrap_or_default();
@@ -1448,6 +1454,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn argv_log(path: &std::path::Path) -> Vec<String> {
         std::fs::read_to_string(path)
             .unwrap_or_default()
@@ -1456,6 +1463,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn hw_startup_crash_falls_back_to_software_encoder() {
         let _ffmpeg_lock = fake_ffmpeg_test_lock().await;
@@ -1497,6 +1505,7 @@ mod tests {
         drop(child);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn empty_ffmpeg_output_is_an_error_not_a_segment() {
         let _ffmpeg_lock = fake_ffmpeg_test_lock().await;
@@ -1532,6 +1541,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn slow_first_output_beyond_five_seconds_is_not_a_failure() {
         let _ffmpeg_lock = fake_ffmpeg_test_lock().await;

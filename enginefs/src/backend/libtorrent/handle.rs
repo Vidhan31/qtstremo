@@ -26,6 +26,9 @@ const DISK_READINESS_REASSERT_MS: u64 = 250;
 #[derive(Clone)]
 pub struct LibtorrentTorrentHandle {
     pub(crate) session: Arc<RwLock<LibtorrentSession>>,
+    /// Token of the owning session's memory-storage instance (0 =
+    /// disk-backed); scopes direct memory reads/labels to this session.
+    pub(crate) memory_token: u64,
     pub(crate) info_hash: String,
     pub(crate) save_path: PathBuf,
     pub(crate) config: crate::backend::BackendConfig,
@@ -43,7 +46,7 @@ pub struct LibtorrentTorrentHandle {
 impl LibtorrentTorrentHandle {
     fn label_memory_storage(&self) {
         if matches!(self.storage_mode, LibtorrentStorageMode::MemoryOnly) {
-            libtorrent_sys::memory_label_last_unlabeled_storage(&self.info_hash);
+            libtorrent_sys::memory_label_last_unlabeled_storage(self.memory_token, &self.info_hash);
         }
     }
 
@@ -784,8 +787,11 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
                         continue;
                     }
                     if memory_pieces_to_cache.contains(&ready_piece) {
-                        let piece_data =
-                            libtorrent_sys::memory_read_piece_direct(&self.info_hash, ready_piece);
+                        let piece_data = libtorrent_sys::memory_read_piece_direct(
+                            self.memory_token,
+                            &self.info_hash,
+                            ready_piece,
+                        );
                         if piece_data.is_empty() {
                             break;
                         }

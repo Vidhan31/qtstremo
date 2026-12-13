@@ -396,6 +396,10 @@ impl LibtorrentBackend {
                     let mut session = alert_session.write().await;
                     session.pop_alerts()
                 };
+                // Scope direct memory reads/labels to this session: the
+                // same torrent may live in another memory session whose
+                // copy must never satisfy this session's alerts.
+                let memory_token = alert_session.read().await.memory_session_token();
 
                 for mut alert in alerts {
                     // Wake priority, pause, and piece-byte waiters before doing
@@ -437,10 +441,12 @@ impl LibtorrentBackend {
                         if matches!(alert_storage_mode, LibtorrentStorageMode::MemoryOnly) {
                             if !alert.info_hash.is_empty() {
                                 libtorrent_sys::memory_label_last_unlabeled_storage(
+                                    memory_token,
                                     &alert.info_hash,
                                 );
                             }
                             let piece_data = libtorrent_sys::memory_read_piece_direct(
+                                memory_token,
                                 &alert.info_hash,
                                 alert.piece_index,
                             );
@@ -734,6 +740,7 @@ impl TorrentBackend for LibtorrentBackend {
         self.playback.register_torrent(&info_hash).await;
         Ok(LibtorrentTorrentHandle {
             session: self.session.clone(),
+            memory_token: handle.memory_session_token(),
             info_hash,
             save_path: self.save_path.clone(),
             config: self.config.clone(),
@@ -751,6 +758,7 @@ impl TorrentBackend for LibtorrentBackend {
         match session.find_torrent(info_hash) {
             Ok(_) => Some(LibtorrentTorrentHandle {
                 session: self.session.clone(),
+                memory_token: session.memory_session_token(),
                 info_hash: info_hash.to_string(),
                 save_path: self.save_path.clone(),
                 config: self.config.clone(),
@@ -779,7 +787,9 @@ impl TorrentBackend for LibtorrentBackend {
 
         self.piece_cache.clear_torrent(info_hash);
         self.piece_waiter.clear_torrent(info_hash);
-        libtorrent_sys::memory_clear_torrent(info_hash);
+        // Native memory storage is cleared inside session_remove_torrent,
+        // scoped to this session's token, so another session holding the
+        // same torrent is not disturbed.
         Ok(())
     }
     async fn list_torrents(&self) -> Vec<String> {

@@ -119,8 +119,15 @@ public:
     void label_last_unlabeled_storage(std::string const& info_hash);
     void clear_torrent(std::string const& info_hash);
 
+    // Unique token identifying the session that owns this instance.
+    // Direct reads / labels / clears are scoped by token so two live
+    // memory sessions holding the same torrent cannot be confused with
+    // each other. Token 0 means "no memory session" (disk-backed).
+    uint64_t session_token() const { return m_token; }
+
     lt::io_context& m_ioc;
     lt::counters& m_counters;
+    uint64_t const m_token;
 
     std::map<lt::storage_index_t, std::shared_ptr<memory_torrent_storage>> m_torrents;
     std::mutex m_mutex;
@@ -137,10 +144,36 @@ std::unique_ptr<lt::disk_interface> memory_disk_io_constructor(
     lt::settings_interface const& settings,
     lt::counters& counters);
 
+// Shared slot through which a session learns the token of the
+// memory_disk_io instance libtorrent constructs for it. The factory
+// handed to session_params captures one binding per session; when
+// libtorrent calls it, the created instance's token is recorded here.
+struct memory_session_binding {
+    std::mutex mutex;
+    uint64_t token = 0;
+};
+
+using memory_session_binding_ptr = std::shared_ptr<memory_session_binding>;
+
+// disk_io_constructor variant that records the created instance's token
+// into `binding` (used via a capturing lambda in session_params).
+std::unique_ptr<lt::disk_interface> memory_disk_io_constructor_for_binding(
+    lt::io_context& ioc,
+    lt::settings_interface const& settings,
+    lt::counters& counters,
+    memory_session_binding_ptr const& binding);
+
+// Token-scoped helpers for wrapper.cpp session operations. Each finds
+// the instance owning `token` (0 = disk-backed, no-op) and operates only
+// on that session's storages.
+void memory_label_storage_for_token(uint64_t token, std::string const& info_hash);
+void memory_clear_torrent_for_token(uint64_t token, std::string const& info_hash);
+
 // Direct memory piece read — bypasses libtorrent's read_piece() which
-// fails with custom disk interfaces due to slot list validation.
-rust::Vec<uint8_t> memory_read_piece_direct(rust::Str info_hash, int32_t piece);
-void memory_label_last_unlabeled_storage(rust::Str info_hash);
-void memory_clear_torrent(rust::Str info_hash);
+// fails with custom disk interfaces due to slot list validation. Scoped
+// to the session identified by `token`; token 0 returns empty.
+rust::Vec<uint8_t> memory_read_piece_direct(uint64_t token, rust::Str info_hash, int32_t piece);
+void memory_label_last_unlabeled_storage(uint64_t token, rust::Str info_hash);
+void memory_clear_torrent(uint64_t token, rust::Str info_hash);
 
 } // namespace libtorrent_wrapper

@@ -268,7 +268,13 @@ impl RarArchive {
         let dest_str = dest.as_ref().to_str().ok_or(RarError::InvalidPath)?;
         let c_dest = CString::new(dest_str).map_err(|_| RarError::InvalidPath)?;
 
-        let entries = self.list_entries()?;
+        // Reopen before listing for the safety checks: a prior
+        // `list_entries()` consumed this handle to EOF, so listing it
+        // here would return no entries and silently skip the size/path
+        // validation below while extraction (on a fresh handle) wrote
+        // the whole archive.
+        let mut checked = self.reopen()?;
+        let entries = checked.list_entries()?;
         let mut total_unpacked: u64 = 0;
         for entry in &entries {
             if entry.is_directory {
@@ -625,6 +631,38 @@ mod tests {
             matches!(error, RarError::ArchiveTooLarge(_)),
             "expected ArchiveTooLarge, got {error:?}"
         );
+    }
+
+    #[test]
+    fn list_then_oversized_archive_is_refused_and_nothing_extracted() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let archive_path = write_archive(
+            dir.path(),
+            &make_rar(vec![file_entry(
+                "huge.bin",
+                b"x",
+                false,
+                Some(MAX_EXTRACT_TOTAL_BYTES + 1),
+                None,
+            )]),
+        );
+
+        let mut archive = RarArchive::open(&archive_path, OpenMode::Extract).expect("open");
+        // Listing first consumes the original handle; the size check in
+        // `extract_all` must still see the entry (regression: it listed
+        // the exhausted handle, saw nothing, and extracted everything).
+        let entries = archive.list_entries().expect("list");
+        assert_eq!(entries.len(), 1);
+
+        let dest = dir.path().join("out");
+        let error = archive
+            .extract_all(&dest)
+            .expect_err("oversized archive must be refused after a prior list");
+        assert!(
+            matches!(error, RarError::ArchiveTooLarge(_)),
+            "expected ArchiveTooLarge, got {error:?}"
+        );
+        assert!(!dest.join("huge.bin").exists(), "nothing may be extracted");
     }
 
     #[tokio::test]

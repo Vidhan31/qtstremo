@@ -10,6 +10,7 @@
 
 #include <cstring>
 #include <algorithm>
+#include <atomic>
 #include <unordered_set>
 
 #include "rust/cxx.h"
@@ -26,6 +27,19 @@ namespace libtorrent_wrapper {
 // an instance cannot be destroyed mid-lookup.
 static std::unordered_set<memory_disk_io*> g_memory_disk_ios;
 static std::mutex g_dio_mutex;
+// Monotonic source of per-session tokens. Starts at 1 so token 0 can
+// mean "no memory session" (disk-backed sessions never mint one).
+static std::atomic<uint64_t> g_next_session_token{1};
+
+// Caller must hold g_dio_mutex (which also pins instances against
+// destruction for the duration of the lookup/use).
+static memory_disk_io* find_instance_for_token(uint64_t token) {
+  if (token == 0) return nullptr;
+  for (auto* instance : g_memory_disk_ios) {
+    if (instance->session_token() == token) return instance;
+  }
+  return nullptr;
+}
 
 namespace {
 
@@ -74,7 +88,8 @@ std::size_t expected_piece_size(memory_torrent_storage const& st, int32_t piece)
 // ============================================================================
 
 memory_disk_io::memory_disk_io(lt::io_context &ioc, lt::counters &cnt)
-    : m_ioc(ioc), m_counters(cnt) {
+    : m_ioc(ioc), m_counters(cnt),
+      m_token(g_next_session_token.fetch_add(1, std::memory_order_relaxed)) {
   std::lock_guard<std::mutex> lock(g_dio_mutex);
   g_memory_disk_ios.insert(this);
 }
@@ -545,95 +560,88 @@ memory_disk_io_constructor(lt::io_context &ioc,
   return std::make_unique<memory_disk_io>(ioc, counters);
 }
 
-rust::Vec<uint8_t> memory_read_piece_direct(rust::Str info_hash, int32_t piece) {
+std::unique_ptr<lt::disk_interface>
+memory_disk_io_constructor_for_binding(
+    lt::io_context &ioc,
+    lt::settings_interface const & /* settings */,
+    lt::counters &counters,
+    memory_session_binding_ptr const &binding) {
+  auto io = std::make_unique<memory_disk_io>(ioc, counters);
+  if (binding) {
+    std::lock_guard<std::mutex> lock(binding->mutex);
+    binding->token = io->session_token();
+  }
+  return io;
+}
+
+void memory_label_storage_for_token(uint64_t token,
+                                    std::string const &info_hash) {
+  std::lock_guard<std::mutex> lock(g_dio_mutex);
+  if (auto* instance = find_instance_for_token(token)) {
+    instance->label_last_unlabeled_storage(info_hash);
+  }
+}
+
+void memory_clear_torrent_for_token(uint64_t token,
+                                    std::string const &info_hash) {
+  std::lock_guard<std::mutex> lock(g_dio_mutex);
+  if (auto* instance = find_instance_for_token(token)) {
+    instance->clear_torrent(info_hash);
+  }
+}
+
+rust::Vec<uint8_t> memory_read_piece_direct(uint64_t token,
+                                            rust::Str info_hash, int32_t piece) {
   rust::Vec<uint8_t> result;
   std::string requested_hash(info_hash.data(), info_hash.size());
   std::lock_guard<std::mutex> lock(g_dio_mutex);
-  for (auto* instance : g_memory_disk_ios) {
-    for (auto& st : instance->get_all_storages()) {
-      if (!st || st->info_hash != requested_hash) continue;
-      // The FFI carries only the info-hash, so a read cannot be scoped to
-      // the requesting session. Returning the first piece found in ANY
-      // session would let a partial/unfinished copy in session B satisfy
-      // a read driven by session A's verified-piece alert. Only a
-      // complete piece (stored size equals the expected piece size) is
-      // returned; incomplete copies are skipped in favour of a complete
-      // copy in another session, and none complete yields empty. This
-      // bounds the cross-session confusion but cannot eliminate it: two
-      // sessions holding complete copies of the same piece are
-      // assumed to hold identical bytes for the same torrent.
-      auto const expected = expected_piece_size(*st, piece);
-      if (expected == 0) continue;
-      std::lock_guard<std::mutex> slock(st->mutex);
-      auto it = st->pieces.find(lt::piece_index_t(piece));
-      if (it != st->pieces.end() && it->second.size() == expected) {
-        auto const& data = it->second;
-        result.reserve(data.size());
-        // Bulk copy using heap buffer to avoid stack issues with 8MB+ pieces
-        auto* buf = new uint8_t[data.size()];
-        std::memcpy(buf, data.data(), data.size());
-        for (size_t i = 0; i < data.size(); i++) {
-          result.push_back(buf[i]);
-        }
-        delete[] buf;
-        return result;
+  // Scope the read to the caller's own session instance. Searching every
+  // live session by hash alone let session A's verified-piece alert be
+  // served another session's copy — which may be partial, unverified, or
+  // hash-failed bytes for the same torrent. Token 0 (disk-backed) and
+  // unknown tokens return empty.
+  auto* instance = find_instance_for_token(token);
+  if (instance == nullptr) return result;
+  for (auto& st : instance->get_all_storages()) {
+    if (!st || st->info_hash != requested_hash) continue;
+    // Within the owning session, only a complete piece (stored size
+    // equals the expected piece size) is returned; anything else is
+    // still downloading or was cleared.
+    auto const expected = expected_piece_size(*st, piece);
+    if (expected == 0) continue;
+    std::lock_guard<std::mutex> slock(st->mutex);
+    auto it = st->pieces.find(lt::piece_index_t(piece));
+    if (it != st->pieces.end() && it->second.size() == expected) {
+      auto const& data = it->second;
+      result.reserve(data.size());
+      for (char const c : data) {
+        result.push_back(static_cast<uint8_t>(c));
       }
+      return result;
     }
   }
   return result;
 }
 
-void memory_label_last_unlabeled_storage(rust::Str info_hash) {
+void memory_label_last_unlabeled_storage(uint64_t token, rust::Str info_hash) {
   std::string hash(info_hash.data(), info_hash.size());
-  std::lock_guard<std::mutex> lock(g_dio_mutex);
   // Legacy fallback for v1-less (v2-only) torrents whose storage could not
-  // be labeled at creation. Only provably safe in the single-storage
-  // case: exactly one storage exists across all live instances and it is
-  // unlabeled. With any other storage present, the sole unlabeled one
-  // could belong to an older session's torrent rather than the caller's,
-  // so do nothing instead of guessing.
-  memory_disk_io* target = nullptr;
-  std::size_t unlabeled = 0;
-  std::size_t total = 0;
-  for (auto* instance : g_memory_disk_ios) {
-    for (auto& st : instance->get_all_storages()) {
-      if (!st) continue;
-      ++total;
-      if (st->info_hash.empty()) {
-        target = instance;
-        ++unlabeled;
-      }
-    }
-  }
-  if (unlabeled == 1 && total == 1 && target != nullptr) {
-    target->label_last_unlabeled_storage(hash);
-  }
+  // be labeled at creation (storage_params carries no usable SHA-1 for
+  // them). Scoped to the caller's session instance: the newest unlabeled
+  // storage *in that session* belongs to the torrent just added there.
+  // Token 0 (disk-backed) is a no-op. Guessing across sessions (the old
+  // global version) could assign one session's hash to another session's
+  // unlabeled storage, after which global reads returned the wrong
+  // torrent's bytes.
+  memory_label_storage_for_token(token, hash);
 }
 
-void memory_clear_torrent(rust::Str info_hash) {
+void memory_clear_torrent(uint64_t token, rust::Str info_hash) {
   std::string hash(info_hash.data(), info_hash.size());
-  std::lock_guard<std::mutex> lock(g_dio_mutex);
-  // The FFI carries no session token, so clear cannot be scoped to the
-  // requesting session. Erasing on every live instance would destroy a
-  // second session's storage for the same torrent. Only erase when
-  // exactly one matching storage exists across all live instances (the
-  // common single-session case, which still frees memory); with
-  // duplicates, leave the storage alone — it leaks until its session
-  // ends, but stays correct rather than breaking the other session.
-  std::size_t matching = 0;
-  for (auto* instance : g_memory_disk_ios) {
-    for (auto& st : instance->get_all_storages()) {
-      if (st && st->info_hash == hash) {
-        ++matching;
-      }
-    }
-  }
-  if (matching != 1) {
-    return;
-  }
-  for (auto* instance : g_memory_disk_ios) {
-    instance->clear_torrent(hash);
-  }
+  // Scoped to the owning session instance: removing a torrent from
+  // session A must not erase session B's storage for the same hash
+  // (B's later reads/writes would fail against a missing storage index).
+  memory_clear_torrent_for_token(token, hash);
 }
 
 MemoryStorageStats memory_storage_stats() {

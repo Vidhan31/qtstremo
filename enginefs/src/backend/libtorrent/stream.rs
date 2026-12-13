@@ -428,7 +428,10 @@ impl tokio::io::AsyncRead for LibtorrentFileStream {
             .map_or(-1, |piece| piece as i32);
 
         if piece >= 0 {
-            libtorrent_sys::memory_label_last_unlabeled_storage(&self.info_hash);
+            libtorrent_sys::memory_label_last_unlabeled_storage(
+                self.handle.memory_session_token(),
+                &self.info_hash,
+            );
         }
 
         // MEMORY-FIRST READING: Check if we have this piece in our local cache
@@ -547,6 +550,7 @@ impl tokio::io::AsyncRead for LibtorrentFileStream {
                             }
                             // Read directly from memory storage (no libtorrent read_piece)
                             let data = libtorrent_sys::memory_read_piece_direct(
+                                prefetch_handle.memory_session_token(),
                                 &prefetch_info_hash,
                                 next_piece,
                             );
@@ -651,7 +655,11 @@ impl tokio::io::AsyncRead for LibtorrentFileStream {
 
         // Piece is downloaded but not in cache — read directly from memory storage
         if piece >= 0 && !self.requested_piece_via_api.contains_key(&piece) {
-            let piece_data = libtorrent_sys::memory_read_piece_direct(&self.info_hash, piece);
+            let piece_data = libtorrent_sys::memory_read_piece_direct(
+                self.handle.memory_session_token(),
+                &self.info_hash,
+                piece,
+            );
             if !piece_data.is_empty() {
                 // Got data directly! Cache it and serve immediately on next poll.
                 self.requested_piece_via_api.insert(piece, Instant::now());
@@ -697,7 +705,11 @@ impl tokio::io::AsyncRead for LibtorrentFileStream {
                     "poll_read: piece {} still missing from cache after 250ms, re-reading from memory",
                     piece
                 );
-                let piece_data = libtorrent_sys::memory_read_piece_direct(&self.info_hash, piece);
+                let piece_data = libtorrent_sys::memory_read_piece_direct(
+                    self.handle.memory_session_token(),
+                    &self.info_hash,
+                    piece,
+                );
                 if !piece_data.is_empty() {
                     self.piece_cache
                         .put_piece_now(&self.info_hash, piece, piece_data);
