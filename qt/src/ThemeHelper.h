@@ -16,6 +16,7 @@ class ThemeHelper final : public QObject {
     Q_PROPERTY(bool systemReducedMotion READ systemReducedMotion NOTIFY systemReducedMotionChanged FINAL)
     Q_PROPERTY(bool systemHighContrast READ systemHighContrast NOTIFY systemHighContrastChanged FINAL)
     Q_PROPERTY(bool systemRightToLeft READ systemRightToLeft NOTIFY systemRightToLeftChanged FINAL)
+    Q_PROPERTY(int avatarPresetCount READ avatarPresetCount CONSTANT FINAL)
 
 public:
     explicit ThemeHelper(QObject* parent = nullptr);
@@ -30,6 +31,15 @@ public:
 
     Q_INVOKABLE QUrl iconUrl(const QString& name, const QColor& tintColor) const;
     Q_INVOKABLE QUrl mediaImageUrl(const QString& rawUrl) const;
+
+    int avatarPresetCount() const;
+    /// Upstream-hosted preset picture URL for `index`
+    /// (0..avatarPresetCount-1), or empty when out of range.
+    Q_INVOKABLE QString avatarPresetUrl(int index) const;
+    /// Encoded image source for a cloud profile picture: the Gravatar
+    /// URL when one is set, otherwise the preset picture for
+    /// `avatarIndex`, otherwise empty (callers fall back to a letter).
+    Q_INVOKABLE QString profileAvatarSource(const QString& gravatar, int avatarIndex) const;
 
     /// Logical `sourceSize` for an `image://` source of `logicalSize`
     /// layout pixels. Qt multiplies `sourceSize` by the device pixel
@@ -52,5 +62,16 @@ private:
 };
 
 QString encodeMediaImageUrl(const QString& rawUrl);
+
+/// Number of upstream cloud-profile avatar presets (indices 0..11).
+inline constexpr int kAvatarPresetCount = 12;
+
+/// Upstream-hosted preset picture URL for `index`, or empty when the
+/// index is outside 0..kAvatarPresetCount-1.
+QString avatarPresetImageUrl(int index);
+
+/// Encoded image source for a cloud profile picture: `gravatar` when
+/// set, otherwise the preset for `avatarIndex`, otherwise empty.
+QString profileAvatarImageSource(const QString& gravatar, int avatarIndex);
 
 } // namespace stremio::qt

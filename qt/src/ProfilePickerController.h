@@ -34,7 +34,8 @@ class ProfilePickerController final : public QObject {
     Q_PROPERTY(QString selectedProfileId READ selectedProfileId NOTIFY profilesChanged FINAL)
     Q_PROPERTY(QString selectedProfileName READ selectedProfileName NOTIFY profilesChanged FINAL)
     Q_PROPERTY(QString activeProfileName READ activeProfileName NOTIFY profilesChanged FINAL)
-    Q_PROPERTY(QString activeProfileGravatar READ activeProfileGravatar NOTIFY profilesChanged FINAL)
+    Q_PROPERTY(QString activeProfileAvatarSource READ activeProfileAvatarSource NOTIFY profilesChanged FINAL)
+    Q_PROPERTY(QString activeProfileAvatarLetter READ activeProfileAvatarLetter NOTIFY profilesChanged FINAL)
     Q_PROPERTY(bool loading READ loading NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool isMasterAccount READ isMasterAccount NOTIFY profilesChanged FINAL)
     Q_PROPERTY(bool canManageProfiles READ canManageProfiles NOTIFY profilesChanged FINAL)
@@ -66,7 +67,8 @@ public:
     QString selectedProfileId() const;
     QString selectedProfileName() const;
     QString activeProfileName() const;
-    QString activeProfileGravatar() const;
+    QString activeProfileAvatarSource() const;
+    QString activeProfileAvatarLetter() const;
     bool loading() const;
     bool isMasterAccount() const;
     bool canManageProfiles() const;
@@ -87,9 +89,9 @@ public:
     Q_INVOKABLE void selectProfile(const QString& profileId, const QString& pin);
     Q_INVOKABLE void selectProfileForEdit(const QString& profileId);
     Q_INVOKABLE void createProfile(const QString& name, bool cloneAddons, const QString& pin, bool canManageAddons,
-                                   int avatar, const QString& gravatarHash);
+                                   int avatar, const QString& gravatarEmail);
     Q_INVOKABLE void updateProfile(const QString& profileId, const QString& name, const QString& pin, bool removePin,
-                                   bool canManageAddons, int avatar, const QString& gravatarHash);
+                                   bool canManageAddons, int avatar, const QString& gravatarEmail, bool removeGravatar);
     Q_INVOKABLE void deleteProfile(const QString& profileId);
     Q_INVOKABLE void clearError();
     Q_INVOKABLE void clearManagerMessage();
@@ -127,7 +129,8 @@ private:
     ProfileListModel* m_profilesModel = nullptr;
     QString m_selectedProfileId;
     QString m_selectedProfileName;
-    QString m_activeProfileGravatar;
+    QString m_activeProfileAvatarSource;
+    QString m_activeProfileAvatarLetter;
     bool m_isMasterAccount = false;
     bool m_canManageProfiles = false;
     quint32 m_maxProfiles = 0;

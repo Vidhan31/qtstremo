@@ -43,12 +43,15 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QtTest/QTest>
 
+#include <algorithm>
 #include <climits>
 #include <clocale>
 #include <cstdio>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <thread>
@@ -65,6 +68,15 @@ QQuickWindow* createMainWindow(QQmlEngine& engine, QScopedPointer<QObject>& owne
     }
     owner.reset(component.create());
     return qobject_cast<QQuickWindow*>(owner.data());
+}
+
+// Decodes an `image://stremio/b64/...` source back to the URL it
+// wraps, so tests can assert which picture was chosen without
+// re-deriving the encoding.
+QString decodedMediaImageSource(const QString& source) {
+    const QString encoded = source.section(QStringLiteral("/b64/"), 1);
+    return QString::fromUtf8(
+        QByteArray::fromBase64(encoded.toLatin1(), QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
 }
 
 } // namespace
@@ -664,6 +676,39 @@ private slots:
 
         const QUrl mediaUrl = helper.mediaImageUrl(QStringLiteral("https://example.com/poster.jpg"));
         QVERIFY(mediaUrl.toString().startsWith(QStringLiteral("image://stremio/b64/")));
+
+        // Cloud-profile pictures: upstream preset indices 0..11 map to
+        // the hosted preset images, a Gravatar wins over the preset,
+        // and out-of-range indices yield no source (letter fallback).
+        QCOMPARE(helper.avatarPresetCount(), 12);
+        QCOMPARE(helper.avatarPresetUrl(0), QStringLiteral("https://www.stremio.com/images/avatars/avatar-0.png"));
+        QCOMPARE(helper.avatarPresetUrl(11), QStringLiteral("https://www.stremio.com/images/avatars/avatar-11.png"));
+        QVERIFY(helper.avatarPresetUrl(12).isEmpty());
+        QVERIFY(helper.avatarPresetUrl(-1).isEmpty());
+        const QUrl gravatarUrl(
+            decodedMediaImageSource(helper.profileAvatarSource(QStringLiteral("https://gravatar.com/avatar/abc"), 3)));
+        QCOMPARE(gravatarUrl.scheme(), QStringLiteral("https"));
+        QCOMPARE(gravatarUrl.host(), QStringLiteral("gravatar.com"));
+        QCOMPARE(gravatarUrl.path(), QStringLiteral("/avatar/abc"));
+        // The preset is the Gravatar default picture, so an email with
+        // no Gravatar still shows the preset instead of a letter.
+        QCOMPARE(QUrlQuery(gravatarUrl).queryItemValue(QStringLiteral("d")),
+                 QStringLiteral("https://www.stremio.com/images/avatars/avatar-3.png"));
+        QCOMPARE(decodedMediaImageSource(helper.profileAvatarSource(QString(), 3)),
+                 QStringLiteral("https://www.stremio.com/images/avatars/avatar-3.png"));
+        QVERIFY(helper.profileAvatarSource(QString(), 12).isEmpty());
+
+        stremio::qt::ProfileEntry entry;
+        entry.id = QStringLiteral("sub-9");
+        entry.name = QStringLiteral("Kids");
+        entry.avatar = 9;
+        stremio::qt::ProfileListModel profileModel;
+        profileModel.setProfiles({entry});
+        QVERIFY(profileModel.roleNames().values().contains(QByteArray("avatarSource")));
+        QCOMPARE(
+            decodedMediaImageSource(
+                profileModel.data(profileModel.index(0), stremio::qt::ProfileListModel::AvatarSourceRole).toString()),
+            QStringLiteral("https://www.stremio.com/images/avatars/avatar-9.png"));
 
         const auto roles = board.continueWatchingModel()->roleNames().values();
         QVERIFY(roles.contains(QByteArray("mediaId")));
@@ -2394,12 +2439,15 @@ private slots:
         owner.isMaster = true;
         owner.selected = true;
         owner.hasPin = false;
+        owner.avatar = 9;
 
         stremio::qt::ProfileEntry kids;
         kids.id = QStringLiteral("sub-2");
         kids.name = QStringLiteral("Kids");
         kids.hasPin = true;
         kids.canManageAddons = false;
+        kids.avatar = 3;
+        kids.gravatar = QStringLiteral("https://gravatar.com/avatar/kidshash");
 
         stremio::qt::CloudProfilesState cloudState;
         cloudState.profiles = {owner, kids};
@@ -2417,6 +2465,21 @@ private slots:
         QVERIFY(picker.canManageProfiles());
         QCOMPARE(picker.maxProfiles(), quint32 {5});
         QCOMPARE(picker.activeProfileId(), owner.id);
+        // No Gravatar on the active profile: its preset picture (index
+        // 9, beyond the old 0..7 swatches) is the avatar source, and
+        // the fallback letter comes from the profile name.
+        QCOMPARE(decodedMediaImageSource(picker.activeProfileAvatarSource()),
+                 QStringLiteral("https://www.stremio.com/images/avatars/avatar-9.png"));
+        QCOMPARE(picker.activeProfileAvatarLetter(), QStringLiteral("M"));
+
+        // Switching to a profile with a Gravatar makes the Gravatar win.
+        cloudState.activeProfileId = kids.id;
+        emit bridge.cloudProfilesUpdated(cloudState);
+        QVERIFY(decodedMediaImageSource(picker.activeProfileAvatarSource())
+                    .startsWith(QStringLiteral("https://gravatar.com/avatar/kidshash")));
+        QCOMPARE(picker.activeProfileAvatarLetter(), QStringLiteral("K"));
+        cloudState.activeProfileId = owner.id;
+        emit bridge.cloudProfilesUpdated(cloudState);
 
         emit bridge.profilePickerStateUpdated(true, false, QString());
         QVERIFY(picker.open());
@@ -2434,13 +2497,15 @@ private slots:
 
         // PIN policy is enforced upstream: an invalid PIN is submitted
         // without any local validation message.
-        picker.updateProfile(kids.id, kids.name, QStringLiteral("12a"), false, true, 0, QString());
+        picker.updateProfile(kids.id, kids.name, QStringLiteral("12a"), false, true, 0, QString(), false);
         QVERIFY(picker.managerMessage().isEmpty());
         QVERIFY(!picker.loading());
 
         // Logout closes the picker cleanly.
         emit bridge.loggedOut();
         QVERIFY(!picker.open());
+        QVERIFY(picker.activeProfileAvatarSource().isEmpty());
+        QVERIFY(picker.activeProfileAvatarLetter().isEmpty());
 
         emit bridge.dataExportSynced(false, 3, QString());
         QVERIFY(!auth.dataExportLoading());
@@ -2565,7 +2630,8 @@ private slots:
 
         // The pending operation was settled, so a retry is accepted and
         // stays pending until its failure surfaces the same way.
-        picker.updateProfile(QStringLiteral("sub-2"), QStringLiteral("Kids"), QString(), true, true, 0, QString());
+        picker.updateProfile(QStringLiteral("sub-2"), QStringLiteral("Kids"), QString(), true, true, 0, QString(),
+                             false);
         QVERIFY(picker.loading());
         const quint64 updateOperationId = picker.lastSubmittedOperationId();
         QVERIFY(updateOperationId != 0);
@@ -2601,12 +2667,96 @@ private slots:
 
         // Closing the picker retires the pending operation too,
         // mirroring the Rust claim consumed by close_profiles_manager.
-        picker.updateProfile(QStringLiteral("sub-2"), QStringLiteral("Kids"), QString(), false, true, 0, QString());
+        picker.updateProfile(QStringLiteral("sub-2"), QStringLiteral("Kids"), QString(), false, true, 0, QString(),
+                             false);
         QVERIFY(picker.loading());
         QVERIFY(picker.lastSubmittedOperationId() != 0);
         picker.closePicker();
         QVERIFY(!picker.loading());
         QCOMPARE(picker.lastSubmittedOperationId(), quint64 {0});
+    }
+
+    void profileAvatarSwatchesLoadOnlyWhenTheirFormIsShown() {
+        // Startup regression: the hidden create/edit forms exist from
+        // app start, before the session image provider is ready. Their
+        // preset swatches must not request a source then, or the log
+        // fills with "Session runtime not started" and the swatches
+        // stay blank. A source appears only once the form is shown.
+        QQmlEngine engine;
+        stremio::qt::registerStremioImageProviders(engine);
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/ProfilePickerView.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QQuickItem> view(qobject_cast<QQuickItem*>(component.create(engine.rootContext())));
+        QVERIFY(view != nullptr);
+        // Repeater delegates are only incubated once the view enters a
+        // scene, as in the running app.
+        QQuickWindow window;
+        window.resize(800, 600);
+        view->setParentItem(window.contentItem());
+        view->setWidth(800);
+        view->setHeight(600);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        const auto swatchSource = [](const QQuickItem* swatch) { return swatch->property("source").value<QUrl>(); };
+        // Repeater delegates are visual children, not QObject children,
+        // so walk the item tree rather than using findChildren().
+        const auto findSwatches = [&view](const char* objectName) {
+            QList<QQuickItem*> found;
+            const std::function<void(QQuickItem*)> visit = [&found, &visit, objectName](QQuickItem* item) {
+                for (QQuickItem* child : item->childItems()) {
+                    if (child->objectName() == QString::fromLatin1(objectName)) {
+                        found.append(child);
+                    }
+                    visit(child);
+                }
+            };
+            visit(view.data());
+            return found;
+        };
+        // While both forms are hidden no swatch may carry a source.
+        // (Delegates may not even be incubated yet in this harness;
+        // the per-mode assertions below cover the other hidden form.)
+        for (const QQuickItem* swatch : findSwatches("createAvatarPresetImage")) {
+            QVERIFY2(swatchSource(swatch).isEmpty(), "create swatch requested an image while its form was hidden");
+        }
+        for (const QQuickItem* swatch : findSwatches("editAvatarPresetImage")) {
+            QVERIFY2(swatchSource(swatch).isEmpty(), "edit swatch requested an image while its form was hidden");
+        }
+
+        const auto allEncoded = [&swatchSource](const QList<QQuickItem*>& swatches) {
+            return std::all_of(swatches.cbegin(), swatches.cend(), [&swatchSource](const QQuickItem* swatch) {
+                return swatchSource(swatch).toString().startsWith(QStringLiteral("image://stremio/b64/"));
+            });
+        };
+        const auto allEmpty = [&swatchSource](const QList<QQuickItem*>& swatches) {
+            return std::all_of(swatches.cbegin(), swatches.cend(),
+                               [&swatchSource](const QQuickItem* swatch) { return swatchSource(swatch).isEmpty(); });
+        };
+
+        // Open the picker the way the app does; only then is the view
+        // visible enough for repeater delegates to be incubated.
+        auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(QStringLiteral("Stremio"),
+                                                                            QStringLiteral("BridgeClient"));
+        QVERIFY(bridge != nullptr);
+        emit bridge->authUpdated(stremio::qt::AuthState {
+            .authenticated = true,
+            .guest = false,
+            .email = QStringLiteral("viewer@example.com"),
+            .avatarLetter = QStringLiteral("V"),
+            .avatarUrl = QString(),
+        });
+        emit bridge->profilePickerStateUpdated(true, false, QString());
+
+        view->setProperty("mode", QStringLiteral("create"));
+        QTRY_VERIFY_WITH_TIMEOUT(findSwatches("createAvatarPresetImage").size() == 12, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(allEncoded(findSwatches("createAvatarPresetImage")), 5000);
+        QVERIFY(allEmpty(findSwatches("editAvatarPresetImage")));
+
+        view->setProperty("mode", QStringLiteral("edit"));
+        QTRY_VERIFY_WITH_TIMEOUT(findSwatches("editAvatarPresetImage").size() == 12, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(allEncoded(findSwatches("editAvatarPresetImage")), 5000);
+        QVERIFY(allEmpty(findSwatches("createAvatarPresetImage")));
     }
 
     void settingsPageSwitchesDriveControllerProperties() {

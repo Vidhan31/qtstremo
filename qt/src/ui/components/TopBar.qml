@@ -305,9 +305,10 @@ Rectangle {
                     spacing: Theme.spaceXs
 
                     AppAvatar {
-                        avatarSource: ProfilePickerController.activeProfileGravatar.length > 0
-                                      ? ProfilePickerController.activeProfileGravatar : AuthController.avatarSource
-                        avatarLetter: AuthController.avatarLetter
+                        avatarSource: ProfilePickerController.activeProfileAvatarSource.length > 0
+                                      ? ProfilePickerController.activeProfileAvatarSource : AuthController.avatarSource
+                        avatarLetter: ProfilePickerController.activeProfileAvatarLetter.length > 0
+                                      ? ProfilePickerController.activeProfileAvatarLetter : AuthController.avatarLetter
                         guest: AuthController.guest
                         avatarSize: 32
                     }

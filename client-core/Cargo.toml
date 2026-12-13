@@ -37,6 +37,7 @@ crash-handler.workspace = true
 minidumper.workspace = true
 arboard = { version = "3.7", default-features = false }
 hex = "0.4.3"
+sha2 = "0.11.0"
 open = "5.4.5"
 percent-encoding.workspace = true
 uuid = { version = "1.29.3", features = ["v4"] }

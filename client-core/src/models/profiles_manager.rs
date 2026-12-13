@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use core_env::DesktopEnv;
+use sha2::{Digest, Sha256};
 use stremio_core::{
     models::ctx::Ctx,
     runtime::{
@@ -240,6 +241,9 @@ impl ProfilesManagerController {
     }
 
     /// Creates a cloud profile on the signed-in master account.
+    /// `gravatar_email` is the email linked to the profile's Gravatar
+    /// picture; it is hashed here because the upstream API takes the
+    /// hash, not the address. Blank leaves the profile Gravatar-free.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "clone_addons and can_manage_addons are independent creation options"
@@ -251,9 +255,15 @@ impl ProfilesManagerController {
         pin: &str,
         can_manage_addons: bool,
         avatar: i32,
-        gravatar_hash: &str,
+        gravatar_email: &str,
     ) {
         if self.ui_state.profile_picker_locked() {
+            return;
+        }
+        if !gravatar_email.trim().is_empty() && !is_valid_gravatar_email(gravatar_email) {
+            self.ui.emit(UiEvent::ProfileManagerError(
+                "Enter a valid email address for the Gravatar picture.".to_owned(),
+            ));
             return;
         }
         self.ui_state.begin_profile_manager_operation();
@@ -266,7 +276,7 @@ impl ProfilesManagerController {
                 pin: optional_text(pin),
                 can_manage_addons: Some(can_manage_addons),
                 avatar: Some(avatar),
-                gravatar_hash: optional_text(gravatar_hash),
+                gravatar_hash: gravatar_hash_from_email(gravatar_email),
             }),
         });
     }
@@ -274,13 +284,16 @@ impl ProfilesManagerController {
     /// Updates a cloud profile's name, PIN, add-on permission, and avatar.
     /// `remove_pin` clears the existing PIN instead of keeping it (empty
     /// `pin` without `remove_pin`) or replacing it (non-empty `pin`).
+    /// `remove_gravatar` likewise clears the Gravatar picture; otherwise
+    /// a non-empty `gravatar_email` replaces it (hashed here, as on
+    /// create) and a blank one keeps the existing picture.
     #[expect(
         clippy::fn_params_excessive_bools,
-        reason = "can_manage_addons and remove_pin are independent update options"
+        reason = "can_manage_addons, remove_pin and remove_gravatar are independent update options"
     )]
     #[expect(
         clippy::too_many_arguments,
-        reason = "mirrors the upstream UpdateProfile fields plus the explicit remove_pin option"
+        reason = "mirrors the upstream UpdateProfile fields plus the explicit remove_pin/remove_gravatar options"
     )]
     pub fn update_profile(
         &self,
@@ -290,7 +303,8 @@ impl ProfilesManagerController {
         remove_pin: bool,
         can_manage_addons: bool,
         avatar: i32,
-        gravatar_hash: &str,
+        gravatar_email: &str,
+        remove_gravatar: bool,
     ) {
         if self.ui_state.profile_picker_locked() {
             return;
@@ -300,6 +314,15 @@ impl ProfilesManagerController {
                 .emit(UiEvent::ProfileManagerError("Invalid profile".to_owned()));
             return;
         };
+        if !remove_gravatar
+            && !gravatar_email.trim().is_empty()
+            && !is_valid_gravatar_email(gravatar_email)
+        {
+            self.ui.emit(UiEvent::ProfileManagerError(
+                "Enter a valid email address for the Gravatar picture.".to_owned(),
+            ));
+            return;
+        }
         self.ui_state.begin_profile_manager_operation();
         self.ui.emit(UiEvent::ProfileManagerError(String::new()));
         self.runtime.dispatch(RuntimeAction {
@@ -310,7 +333,7 @@ impl ProfilesManagerController {
                 pin: update_pin_value(pin, remove_pin),
                 can_manage_addons: Some(can_manage_addons),
                 avatar: Some(avatar),
-                gravatar_hash: optional_text(gravatar_hash),
+                gravatar_hash: update_gravatar_value(gravatar_email, remove_gravatar),
             }),
         });
     }
@@ -366,6 +389,50 @@ fn update_pin_value(pin: &str, remove_pin: bool) -> Option<String> {
         Some(String::new())
     } else {
         optional_text(pin)
+    }
+}
+
+/// Maps the edit form's Gravatar fields to the upstream `UpdateProfile`
+/// value, mirroring [`update_pin_value`]: `None` keeps the existing
+/// picture, a hash replaces it, and explicit removal sends `Some("")`,
+/// the empty-string clear value upstream uses for string fields.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "mirrors update_pin_value: remove_gravatar selects between keeping/replacing and clearing the Gravatar"
+)]
+fn update_gravatar_value(gravatar_email: &str, remove_gravatar: bool) -> Option<String> {
+    if remove_gravatar {
+        Some(String::new())
+    } else {
+        gravatar_hash_from_email(gravatar_email)
+    }
+}
+
+/// Hashes a Gravatar email the way Gravatar (and upstream's web client)
+/// expect: trimmed, lower-cased, SHA-256, hex-encoded. Blank input has
+/// no picture and yields `None`. Callers reject malformed non-blank
+/// input with [`is_valid_gravatar_email`] before hashing.
+fn gravatar_hash_from_email(gravatar_email: &str) -> Option<String> {
+    let normalized = gravatar_email.trim().to_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    Some(hex::encode(Sha256::digest(normalized.as_bytes())))
+}
+
+/// Minimal shape check for a Gravatar email: exactly one `@` with
+/// non-empty sides and no whitespace anywhere. Existence of a Gravatar
+/// for the address is Gravatar's business; a missing one simply falls
+/// back to the preset picture at render time.
+fn is_valid_gravatar_email(gravatar_email: &str) -> bool {
+    let trimmed = gravatar_email.trim();
+    if trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let mut parts = trimmed.split('@');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(local), Some(domain), None) => !local.is_empty() && !domain.is_empty(),
+        _ => false,
     }
 }
 
@@ -854,6 +921,68 @@ mod tests {
             Some(String::new()),
             "removal wins over a typed PIN"
         );
+    }
+
+    #[test]
+    fn gravatar_hash_trims_lowercases_and_hashes_email() {
+        // Expected digests are the plain SHA-256 of the normalized
+        // address, worked out independently of this code.
+        assert_eq!(
+            gravatar_hash_from_email("  User@Example.COM "),
+            Some("b4c9a289323b21a01c3e940f150eb9b8c542587f1abfd8f0e1cc1ffc5e475514".to_owned())
+        );
+        assert_eq!(
+            gravatar_hash_from_email("myemailaddress@example.com"),
+            Some("84059b07d4be67b806386c0aad8070a23f18836bbaae342275dc0a83414c32ee".to_owned())
+        );
+        assert_eq!(gravatar_hash_from_email(""), None, "blank means no picture");
+        assert_eq!(
+            gravatar_hash_from_email("   "),
+            None,
+            "whitespace-only means no picture"
+        );
+    }
+
+    #[test]
+    fn update_gravatar_value_distinguishes_keep_replace_and_remove() {
+        assert_eq!(
+            update_gravatar_value("", false),
+            None,
+            "blank keeps the existing picture"
+        );
+        assert_eq!(
+            update_gravatar_value("user@example.com", false),
+            Some("b4c9a289323b21a01c3e940f150eb9b8c542587f1abfd8f0e1cc1ffc5e475514".to_owned()),
+            "a new email replaces the picture with its hash"
+        );
+        assert_eq!(
+            update_gravatar_value("", true),
+            Some(String::new()),
+            "removal sends the explicit empty-string clear value"
+        );
+        assert_eq!(
+            update_gravatar_value("user@example.com", true),
+            Some(String::new()),
+            "removal wins over a typed email"
+        );
+    }
+
+    #[test]
+    fn gravatar_email_validation_rejects_malformed_addresses() {
+        assert!(is_valid_gravatar_email("user@example.com"));
+        assert!(is_valid_gravatar_email("  user@example.com "));
+        assert!(!is_valid_gravatar_email("userexample.com"), "missing @");
+        assert!(!is_valid_gravatar_email("user@"), "empty domain");
+        assert!(!is_valid_gravatar_email("@example.com"), "empty local part");
+        assert!(
+            !is_valid_gravatar_email("a@b@example.com"),
+            "more than one @"
+        );
+        assert!(
+            !is_valid_gravatar_email("a b@example.com"),
+            "whitespace inside the address"
+        );
+        assert!(!is_valid_gravatar_email(""), "empty is not a valid email");
     }
 
     #[test]

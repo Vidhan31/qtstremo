@@ -652,7 +652,7 @@ mod bridge_impl {
                 pin: &str,
                 can_manage_addons: bool,
                 avatar: i32,
-                gravatar_hash: &str,
+                gravatar_email: &str,
             ) -> Result<()>;
             fn update_profile(
                 &self,
@@ -662,7 +662,8 @@ mod bridge_impl {
                 remove_pin: bool,
                 can_manage_addons: bool,
                 avatar: i32,
-                gravatar_hash: &str,
+                gravatar_email: &str,
+                remove_gravatar: bool,
             ) -> Result<()>;
             fn delete_profile(&self, profile_id: &str) -> Result<()>;
 
@@ -1084,7 +1085,7 @@ mod bridge_impl {
             pin: &str,
             can_manage_addons: bool,
             avatar: i32,
-            gravatar_hash: &str,
+            gravatar_email: &str,
         ) -> Result<(), String> {
             self.with_controllers(|c| {
                 c.profiles.create_profile(
@@ -1093,7 +1094,7 @@ mod bridge_impl {
                     pin,
                     can_manage_addons,
                     avatar,
-                    gravatar_hash,
+                    gravatar_email,
                 );
             })
         }
@@ -1106,7 +1107,8 @@ mod bridge_impl {
             remove_pin: bool,
             can_manage_addons: bool,
             avatar: i32,
-            gravatar_hash: &str,
+            gravatar_email: &str,
+            remove_gravatar: bool,
         ) -> Result<(), String> {
             self.with_controllers(|c| {
                 c.profiles.update_profile(
@@ -1116,7 +1118,8 @@ mod bridge_impl {
                     remove_pin,
                     can_manage_addons,
                     avatar,
-                    gravatar_hash,
+                    gravatar_email,
+                    remove_gravatar,
                 );
             })
         }
