@@ -443,6 +443,7 @@ if(BUILD_TESTING)
     set_tests_properties(BridgeSmokeTest PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 60
+        RESOURCE_LOCK bridge_session
     )
 
     # Own process: boots a real session twice in one process and probes
@@ -453,6 +454,7 @@ if(BUILD_TESTING)
     set_tests_properties(BridgeRestartTest PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 120
+        RESOURCE_LOCK bridge_session
     )
 
     if(UNIX AND NOT APPLE)

@@ -453,9 +453,15 @@ Item {
 
                             AppButton {
                                 variant: addonCard.isInstalled ? "secondary" : "primary"
-                                enabled: (!addonCard.isInstalled && addonCard.configurationRequired) || (
-                                             AddonsController.canMutateAddons && (!addonCard.isInstalled ||
-                                                                                  !addonCard.protectedAddon))
+                                enabled: addonCard.isInstalled ? (AddonsController.canMutateAddons &&
+                                                                  !addonCard.protectedAddon) : (
+                                                                     addonCard.configurationRequired
+                                                                     ? addonCard.configurationUrl.length > 0 :
+                                                                       AddonsController.canMutateAddons)
+                                Accessible.description: !addonCard.isInstalled && addonCard.configurationRequired
+                                                        && addonCard.configurationUrl.length === 0 ? qsTr(
+                                                                                                         "Configuration is required, but this addon's configuration URL is missing or untrusted, so it cannot be configured or installed.") :
+                                                                                                     ""
                                 Accessible.name: addonCard.isInstalled ? qsTr("Uninstall %1").arg(addonCard.name) : (
                                                                              addonCard.configurationRequired ? qsTr(
                                                                                                                    "Configure %1").arg(

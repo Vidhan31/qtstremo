@@ -33,6 +33,12 @@ struct memory_torrent_storage {
     int piece_length = 0;
     int num_pieces = 0;
     std::string info_hash;
+    // True when the torrent has no v1 hashes. In padded (hybrid/v1)
+    // layouts a piece buffer is stored at logical piece size; v2-only
+    // pieces are file-aligned, so a verified piece may legitimately be
+    // stored at its file-bounded size (piece_size2) with no virtual
+    // padding after the file data.
+    bool v2_only = false;
 
     // Map: piece_index -> piece_data (full piece buffer)
     std::map<lt::piece_index_t, std::vector<char>> pieces;

@@ -384,6 +384,11 @@ fn main() {
         .expect("autocxx failed");
 
     b.flag_if_supported("-std=c++17");
+    // Same SDK macro configuration as the cc-built vendor TUs above:
+    // stream.cpp includes headers whose class layouts (e.g. CDecoder)
+    // depend on Z7_ST, so a mismatch is an ODR violation across TUs.
+    b.define("Z7_ST", None);
+    b.define("_7ZIP_ST", None);
     // Suppress warnings from 7zip vendor code (macros expand without 'override')
     b.flag_if_supported("-Wno-inconsistent-missing-override");
 

@@ -128,6 +128,10 @@ impl UpdateManager {
             {
                 inner.status.state = UpdateOperationState::Staged;
                 inner.status.staged_version = Some(candidate.version.clone());
+                // A previously staged copy is a success surface: drop any
+                // stale failure/blocker left by an earlier attempt.
+                inner.status.error = None;
+                inner.status.install_blocked_by.clear();
                 return Ok(inner.status.clone());
             }
         }

@@ -54,8 +54,11 @@ impl PieceCacheConfig {
 pub struct PieceCacheManager {
     cache: PieceCache,
     config: PieceCacheConfig,
-    /// Track which pieces have been written to disk
-    disk_written: Arc<RwLock<HashSet<(String, i32)>>>,
+    /// Track which pieces have been written to disk, tagged with the
+    /// generation they were written under. A background write that
+    /// completes after `clear_torrent` invalidated its generation must
+    /// not make `has_piece` claim the piece again.
+    disk_written: Arc<RwLock<HashSet<(String, i32, u64)>>>,
     /// Track in-flight `read_piece` requests to avoid duplicates
     pending_requests: RwLock<HashSet<(String, i32)>>,
     /// Per-torrent disk generation. Pieces live under `gen-<n>` so clearing a
@@ -241,6 +244,7 @@ impl PieceCacheManager {
                     let disk_written = Arc::clone(&self.disk_written);
                     let data_clone = data;
                     let key_clone = key;
+                    let generation = self.current_generation(&key_clone.0);
 
                     tokio::spawn(async move {
                         if let Some(parent) = piece_path.parent()
@@ -259,7 +263,7 @@ impl PieceCacheManager {
                         match write_result {
                             Ok(()) => {
                                 let mut written = disk_written.write();
-                                written.insert(key_clone);
+                                written.insert((key_clone.0, key_clone.1, generation));
                                 debug!("PieceCache: Background disk write: {:?}", piece_path);
                             }
                             Err(e) => {
@@ -321,9 +325,13 @@ impl PieceCacheManager {
             return true;
         }
 
-        // Check disk written set (fast check without I/O)
+        // Check disk written set (fast check without I/O). Only markers
+        // from the torrent's current generation count: a marker landing
+        // after clear_torrent invalidated its generation describes a
+        // piece in a directory that is being removed.
+        let generation = self.current_generation(&key.0);
         let disk_written = self.disk_written.read();
-        disk_written.contains(&key)
+        disk_written.contains(&(key.0, key.1, generation))
     }
 
     /// Mark a piece as pending (returns false if already pending)
@@ -363,7 +371,7 @@ impl PieceCacheManager {
 
         // Clear from disk tracking
         let mut disk_written = self.disk_written.write();
-        disk_written.retain(|(ih, _)| ih != &info_hash_lower);
+        disk_written.retain(|(ih, _, _)| ih != &info_hash_lower);
         let mut pending = self.pending_requests.write();
         pending.retain(|(ih, _)| ih != &info_hash_lower);
 
@@ -586,10 +594,51 @@ mod tests {
     #[test]
     fn has_piece_sees_disk_written_tracking_without_memory() {
         let cache = PieceCacheManager::new(PieceCacheConfig::default());
-        cache.disk_written.write().insert(("hasha".to_string(), 1));
+        let generation = cache.current_generation("hasha");
+        cache
+            .disk_written
+            .write()
+            .insert(("hasha".to_string(), 1, generation));
 
         assert!(cache.has_piece("HASHa", 1));
         assert!(!cache.has_piece("hasha", 2));
+    }
+
+    #[tokio::test]
+    async fn disk_written_marker_from_invalidated_generation_is_rejected() {
+        let root = disk_cache_root("stale-gen");
+        let cache = disk_enabled_cache(root.clone());
+        let stale_generation = cache.current_generation("hasha");
+        cache
+            .disk_written
+            .write()
+            .insert(("hasha".to_string(), 1, stale_generation));
+        assert!(cache.has_piece("hasha", 1));
+
+        // Clearing invalidates the generation (and drops its markers);
+        // a late background write then re-inserts the stale marker.
+        cache.clear_torrent("hasha");
+        cache
+            .disk_written
+            .write()
+            .insert(("hasha".to_string(), 1, stale_generation));
+        assert!(
+            !cache.has_piece("hasha", 1),
+            "stale-generation marker must not satisfy has_piece"
+        );
+
+        let current_generation = cache.current_generation("hasha");
+        assert_ne!(current_generation, stale_generation);
+        cache
+            .disk_written
+            .write()
+            .insert(("hasha".to_string(), 1, current_generation));
+        assert!(
+            cache.has_piece("hasha", 1),
+            "current-generation marker must satisfy has_piece"
+        );
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
     }
 
     fn disk_enabled_cache(root: PathBuf) -> PieceCacheManager {
@@ -724,8 +773,12 @@ mod tests {
 
     #[tokio::test]
     async fn traversal_info_hash_never_writes_or_deletes_outside_root() {
-        let root = disk_cache_root("traversal");
-        let sentinel_dir = root.parent().expect("temp parent").join("escape");
+        // Both roots live inside one unique TempDir: the sibling escape
+        // target must not be a fixed path concurrent runs can share or
+        // delete from under each other. Cleanup is the TempDir's job.
+        let parent = tempfile::tempdir().expect("temp parent");
+        let root = parent.path().join("cache");
+        let sentinel_dir = parent.path().join("escape");
         let sentinel = sentinel_dir.join("keep.txt");
         tokio::fs::create_dir_all(&sentinel_dir)
             .await
@@ -744,8 +797,5 @@ mod tests {
             tokio::fs::read(&sentinel).await.expect("sentinel readable"),
             b"keep"
         );
-
-        let _ = tokio::fs::remove_dir_all(&sentinel_dir).await;
-        let _ = tokio::fs::remove_dir_all(&root).await;
     }
 }

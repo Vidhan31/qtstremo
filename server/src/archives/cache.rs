@@ -109,6 +109,11 @@ impl ProgressiveCache {
             _video_file_size: total_size,
             reader_wakers: Arc::clone(&reader_wakers),
             path: temp_path.clone(),
+            // Writers keep the temp file alive: sync writers are opened
+            // by path from spawned extraction tasks, which may not run
+            // until after the owning ProgressiveCache (and any reader
+            // handed out) has been dropped.
+            _temp_file_handle: Arc::clone(&handle),
         };
 
         Ok((
@@ -124,6 +129,10 @@ impl ProgressiveCache {
         ))
     }
 
+    #[expect(
+        clippy::used_underscore_binding,
+        reason = "_temp_file_handle is cloned precisely so the reader keeps the temp file alive"
+    )]
     pub(crate) async fn reader(&self) -> io::Result<ProgressiveReader> {
         let file = File::open(&self.temp_path).await?;
         let reader_id = self.next_reader_id.fetch_add(1, Ordering::SeqCst);
@@ -134,6 +143,9 @@ impl ProgressiveCache {
             total_size: self.total_size,
             reader_wakers: Arc::clone(&self.reader_wakers),
             reader_id,
+            // The reader keeps the temp file alive for exactly as long
+            // as the reader itself can be polled.
+            _temp_file_handle: Arc::clone(&self._temp_file_handle),
         })
     }
 }
@@ -144,6 +156,7 @@ pub(crate) struct CacheWriter {
     _video_file_size: Option<u64>,
     reader_wakers: ReaderWakers,
     path: PathBuf, // kept for sync writer creation
+    _temp_file_handle: Arc<NamedTempFile>,
 }
 
 impl AsyncWrite for CacheWriter {
@@ -191,6 +204,10 @@ impl CacheWriter {
 
     /// Create a synchronous writer that shares the same state.
     /// Useful for legacy/sync libraries like 7z or unrar.
+    #[expect(
+        clippy::used_underscore_binding,
+        reason = "_temp_file_handle is cloned precisely so the sync writer keeps the temp file alive"
+    )]
     pub(crate) fn try_clone_sync(&self) -> io::Result<SyncCacheWriter> {
         let file = std::fs::OpenOptions::new().write(true).open(&self.path)?;
 
@@ -198,6 +215,7 @@ impl CacheWriter {
             state_tx: self.state_tx.clone(),
             file,
             reader_wakers: Arc::clone(&self.reader_wakers),
+            _temp_file_handle: Arc::clone(&self._temp_file_handle),
         })
     }
 }
@@ -207,6 +225,7 @@ pub(crate) struct SyncCacheWriter {
     state_tx: watch::Sender<StateSnapshot>,
     file: std::fs::File,
     reader_wakers: ReaderWakers,
+    _temp_file_handle: Arc<NamedTempFile>,
 }
 
 impl SyncCacheWriter {
@@ -250,6 +269,7 @@ pub(crate) struct ProgressiveReader {
     total_size: Option<u64>,
     reader_wakers: ReaderWakers,
     reader_id: u64,
+    _temp_file_handle: Arc<NamedTempFile>,
 }
 
 impl Drop for ProgressiveReader {

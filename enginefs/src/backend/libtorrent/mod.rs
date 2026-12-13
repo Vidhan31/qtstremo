@@ -628,8 +628,20 @@ impl TorrentBackend for LibtorrentBackend {
         let mut handle = match source {
             TorrentSource::Url(url) => {
                 // Instant Loading Part 1: Check Metadata Cache
-                if let Ok(params) = libtorrent_sys::parse_magnet(&url) {
-                    let info_hash = params.info_hash.to_lowercase();
+                if let Ok(mut params) = libtorrent_sys::parse_magnet(&url) {
+                    // The metadata writer keys its cache file by
+                    // handle.info_hash() — get_best() truncated to a
+                    // SHA-1-sized hex string: the v2 hash prefix when a
+                    // v2 hash is present (v2-only and hybrid), else the
+                    // v1 hash. params.info_hash stays v1-only, so key by
+                    // the truncated v2 hash here or the lookup can never
+                    // match what the writer saved.
+                    let info_hash = if params.info_hash_v2.is_empty() {
+                        std::mem::take(&mut params.info_hash)
+                    } else {
+                        params.info_hash_v2.chars().take(40).collect::<String>()
+                    }
+                    .to_lowercase();
                     let cache_file = self.metadata_path.join(format!("{}.torrent", info_hash));
 
                     if cache_file.exists() {

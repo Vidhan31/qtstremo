@@ -1324,11 +1324,14 @@ mod tests {
         assert!(ran.load(std::sync::atomic::Ordering::SeqCst));
     }
 
-    static TEST_RUNTIME_LOCK: Mutex<()> = Mutex::new(());
-
+    // Runtime-lifecycle tests share DATABASE_TEST_LOCK with the async
+    // database/cache tests: both groups install and replace the global
+    // runtime/database, so running them concurrently can cancel work
+    // another test still requires. These tests are synchronous, hence
+    // blocking_lock on the same tokio mutex the async tests .await.
     #[test]
     fn clear_runtime_handle_cancels_in_flight_and_queued_effects_and_joins_worker() {
-        let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+        let _guard = DATABASE_TEST_LOCK.blocking_lock();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1382,7 +1385,7 @@ mod tests {
 
     #[test]
     fn flush_sequential_executor_runs_after_queued_effects() {
-        let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+        let _guard = DATABASE_TEST_LOCK.blocking_lock();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1415,7 +1418,7 @@ mod tests {
 
     #[test]
     fn install_runtime_handle_stops_previous_worker_before_starting_next() {
-        let _guard = TEST_RUNTIME_LOCK.lock().unwrap();
+        let _guard = DATABASE_TEST_LOCK.blocking_lock();
         let first_runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

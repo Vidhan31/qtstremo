@@ -803,16 +803,19 @@ mod tests {
 
     #[test]
     fn quality_mode_orders_by_height_descending_with_unknown_last() {
+        // original_index deliberately conflicts with quality order (and
+        // the unknown-quality stream sits at index 0) so a sort that
+        // fell back to input order could not pass this accidentally.
         let ids = ranked_ids(
             vec![
-                bare(2, "720p WEB-DL"),
-                bare(0, "2160p BluRay"),
-                bare(3, "Some Stream"),
+                bare(3, "720p WEB-DL"),
+                bare(2, "2160p BluRay"),
+                bare(0, "Some Stream"),
                 bare(1, "1080p WEB-DL"),
             ],
             RankingMode::Quality,
         );
-        assert_eq!(ids, ["0", "1", "2", "3"]);
+        assert_eq!(ids, ["2", "1", "3", "0"]);
     }
 
     #[test]

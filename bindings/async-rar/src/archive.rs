@@ -182,8 +182,10 @@ impl RarArchive {
     ///
     /// Returns [`RarError::InvalidPath`] if `password` contains interior NUL bytes.
     pub fn set_password(&mut self, password: &str) -> Result<()> {
-        self.password = Some(password.to_owned());
+        // Validate first: on failure the previously set password must
+        // survive (reopen() replays self.password).
         let c_password = CString::new(password).map_err(|_| RarError::InvalidPath)?;
+        self.password = Some(password.to_owned());
         // SAFETY: self.handle is a valid UnRAR handle and c_password is a valid null-terminated C string.
         unsafe {
             ffi::RARSetPassword(self.handle.cast(), c_password.as_ptr().cast_mut());
@@ -290,10 +292,10 @@ impl RarArchive {
         }
 
         let mut fresh = self.reopen()?;
-        fresh.extract_loop(&c_dest)
+        fresh.extract_loop(&c_dest, dest.as_ref())
     }
 
-    fn extract_loop(&mut self, c_dest: &std::ffi::CStr) -> Result<()> {
+    fn extract_loop(&mut self, c_dest: &std::ffi::CStr, dest: &Path) -> Result<()> {
         loop {
             // SAFETY: RARHeaderDataEx_Wrapper is a C struct valid when zeroed.
             let mut header = unsafe { std::mem::zeroed::<ffi::RARHeaderDataEx_Wrapper>() };
@@ -321,6 +323,14 @@ impl RarArchive {
             };
 
             if extract_result != autocxx::c_int(ffi::RAR_SUCCESS) {
+                // Remove the failed entry's partial output so a failed
+                // extraction never leaves a truncated file that looks
+                // complete. Names were validated in extract_all before
+                // extraction began; re-check before joining anyway.
+                let name = header_file_name(&header);
+                if validate_entry_name(&name).is_ok() {
+                    let _ = std::fs::remove_file(dest.join(&name));
+                }
                 return Err(RarError::from_code(extract_result.into()));
             }
         }
@@ -630,6 +640,67 @@ mod tests {
         assert!(
             matches!(error, RarError::ArchiveTooLarge(_)),
             "expected ArchiveTooLarge, got {error:?}"
+        );
+    }
+
+    #[test]
+    fn failed_password_validation_preserves_previous_password() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let archive_path = write_archive(
+            dir.path(),
+            &make_rar(vec![file_entry(
+                "hello.txt",
+                b"hello rar",
+                false,
+                None,
+                None,
+            )]),
+        );
+        let mut archive = RarArchive::open(&archive_path, OpenMode::Extract).expect("open");
+        archive
+            .set_password("good")
+            .expect("valid password applies");
+        assert_eq!(archive.password.as_deref(), Some("good"));
+
+        archive
+            .set_password("bad\0pw")
+            .expect_err("interior NUL must be rejected");
+        assert_eq!(
+            archive.password.as_deref(),
+            Some("good"),
+            "rejected password must not replace the previous one (reopen replays it)"
+        );
+
+        archive
+            .set_password("better")
+            .expect("valid replacement applies");
+        assert_eq!(archive.password.as_deref(), Some("better"));
+    }
+
+    #[test]
+    fn failed_entry_extraction_removes_partial_output() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let wrong_crc = crc32(b"corrupt data") ^ 0xFFFF_FFFF;
+        let archive_path = write_archive(
+            dir.path(),
+            &make_rar(vec![
+                file_entry("good.txt", b"good", false, None, None),
+                file_entry("bad.txt", b"corrupt data", false, None, Some(wrong_crc)),
+            ]),
+        );
+
+        let mut archive = RarArchive::open(&archive_path, OpenMode::Extract).expect("open");
+        let dest = dir.path().join("out");
+        archive
+            .extract_all(&dest)
+            .expect_err("CRC-corrupt entry must fail extraction");
+        assert!(
+            !dest.join("bad.txt").exists(),
+            "partial output of the failed entry must be removed"
+        );
+        assert_eq!(
+            std::fs::read(dest.join("good.txt")).expect("good entry extracted"),
+            b"good"
         );
     }
 

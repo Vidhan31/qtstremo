@@ -105,6 +105,10 @@ async fn write_settings_atomic(path: &Path, contents: &str) -> anyhow::Result<()
         let mut file = options.open(&temp_path).await?;
         file.write_all(contents.as_bytes()).await?;
         file.flush().await?;
+        // Durable before the rename commits it: a crash after rename
+        // must not resurrect a zero-filled destination. A failure here
+        // is still pre-commit, so the caller may safely roll back.
+        file.sync_all().await?;
         Ok::<(), std::io::Error>(())
     }
     .await;
@@ -114,7 +118,24 @@ async fn write_settings_atomic(path: &Path, contents: &str) -> anyhow::Result<()
     }
 
     match tokio::fs::rename(&temp_path, path).await {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            // The rename has committed the new contents; syncing the
+            // parent directory only hardens crash durability of the
+            // rename itself. A failure here must NOT surface as an
+            // error — callers treat Err as "destination unchanged" and
+            // would roll in-memory state back past the committed write.
+            #[cfg(unix)]
+            if let Some(parent) = path.parent()
+                && let Ok(dir) = tokio::fs::File::open(parent).await
+                && let Err(err) = dir.sync_all().await
+            {
+                tracing::warn!(
+                    "settings: parent directory sync after rename failed for {}: {err}",
+                    path.display()
+                );
+            }
+            Ok(())
+        }
         Err(err) => {
             let _ = tokio::fs::remove_file(&temp_path).await;
             Err(err.into())

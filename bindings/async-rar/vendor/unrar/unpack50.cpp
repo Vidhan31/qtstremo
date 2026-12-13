@@ -356,10 +356,14 @@ void Unpack::UnpWriteBuf()
           Filters[I].Type=FILTER_NONE;
 
           if (OutMem!=NULL)
-            UnpIO->UnpWrite(OutMem,BlockLength);
+            // Route through UnpWriteData so filter output is clamped to
+            // the entry's remaining declared size, exactly like the
+            // unfiltered path. Writing BlockLength unclamped let a
+            // crafted filter block emit far more than DestUnpSize.
+            // UnpWriteData also does the WrittenFileSize accounting.
+            UnpWriteData(OutMem,BlockLength);
 
           UnpSomeRead=true;
-          WrittenFileSize+=BlockLength;
           WrittenBorder=BlockEnd;
           WriteSizeLeft=WrapDown(UnpPtr-WrittenBorder);
         }

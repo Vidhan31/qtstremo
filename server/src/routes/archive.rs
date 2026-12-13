@@ -682,7 +682,11 @@ async fn stream_file(
         .seek(tokio::io::SeekFrom::Start(start))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let len = end - start + 1;
+    // Zero-size entry without a Range: end saturates to 0, so the
+    // inclusive-range arithmetic would claim one byte that does not
+    // exist. Nonempty entries and parsed ranges keep the usual math
+    // (parse_range already returns None for size 0).
+    let len = if file_size == 0 { 0 } else { end - start + 1 };
 
     // Limit reader
     let limited_reader = reader.take(len);

@@ -362,9 +362,16 @@ T.Popup {
                 variant: AddonsController.detailsIsInstalled ? "danger" : "primary"
                 Accessible.defaultButton: true
                 KeyNavigation.tab: closeAddonButton
-                enabled: (AddonsController.detailsConfigurationRequired && !AddonsController.detailsIsInstalled) || (
-                             AddonsController.canMutateAddons && (!AddonsController.detailsIsInstalled ||
-                                                                  !AddonsController.detailsProtectedAddon))
+                enabled: AddonsController.detailsIsInstalled ? (AddonsController.canMutateAddons &&
+                                                                !AddonsController.detailsProtectedAddon) : (
+                                                                   AddonsController.detailsConfigurationRequired
+                                                                   ? AddonsController.detailsConfigurationUrl.length
+                                                                     > 0 : AddonsController.canMutateAddons)
+                Accessible.description: !AddonsController.detailsIsInstalled
+                                        && AddonsController.detailsConfigurationRequired
+                                        && AddonsController.detailsConfigurationUrl.length === 0 ? qsTr(
+                                                                                                       "Configuration is required, but this addon's configuration URL is missing or untrusted, so it cannot be configured or installed.") :
+                                                                                                   ""
                 text: AddonsController.detailsIsInstalled ? qsTr("Uninstall") : (
                                                                 AddonsController.detailsConfigurationRequired ? qsTr(
                                                                                                                     "Configure") :

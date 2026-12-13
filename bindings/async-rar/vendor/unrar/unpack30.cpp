@@ -594,9 +594,11 @@ void Unpack::UnpWriteBuf30()
           delete PrgStack[I];
           PrgStack[I]=nullptr;
         }
-        UnpIO->UnpWrite(FilteredData,FilteredDataSize);
+        // Clamp to the entry's remaining declared size via
+        // UnpWriteData (which also does the accounting), as in the
+        // RAR5 filter path; see unpack50.cpp.
+        UnpWriteData(FilteredData,FilteredDataSize);
         UnpSomeRead=true;
-        WrittenFileSize+=FilteredDataSize;
         WrittenBorder=BlockEnd;
         WriteSize=uint((UnpPtr-WrittenBorder)&MaxWinMask);
       }

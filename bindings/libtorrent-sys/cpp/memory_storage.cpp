@@ -56,6 +56,17 @@ std::string sha1_hex(lt::sha1_hash const& hash) {
   return out;
 }
 
+// File-bounded size of a v2 piece: bytes of the piece that belong to
+// its file, excluding alignment padding (libtorrent's piece_size2
+// semantics). Returns 0 for an out-of-range piece.
+std::size_t v2_file_extent(memory_torrent_storage const& st, int32_t piece) {
+  if (piece < 0 || st.num_pieces <= 0 || piece >= st.num_pieces) {
+    return 0;
+  }
+  auto const size2 = st.files.piece_size2(lt::piece_index_t(piece));
+  return size2 > 0 ? static_cast<std::size_t>(size2) : 0;
+}
+
 // Expected stored size of a complete piece: the full piece length for
 // every piece except the last, whose size is the remaining total size.
 // Returns 0 for an out-of-range piece or a storage without piece
@@ -140,6 +151,7 @@ memory_disk_io::new_torrent(lt::storage_params const &p,
   // including for magnets before metadata) — recover the same get_best()
   // label the wrapper/Rust use. No later guessing needed; the
   // unambiguous-only fallback below is just a safety net.
+  storage->v2_only = p.v2 && !p.v1;
   if (p.v1) {
     storage->info_hash = sha1_hex(p.info_hash);
   } else if (torrent) {
@@ -382,12 +394,25 @@ void memory_disk_io::async_hash(
     // the last piece) are the merkle zero hash, matching how complete
     // per-piece trees are padded; a partial final block hashes only its
     // actual bytes.
+    //
+    // Each block input is additionally bounded by the piece's v2 file
+    // extent (piece_size2): in padded layouts (hybrid multi-file) the
+    // stored buffer is full-size and contains alignment padding after
+    // the file data, but the merkle tree covers only file bytes —
+    // hashing the padding zeros would never match. Blocks at or past
+    // the extent are the merkle zero hash. The SHA-1 above deliberately
+    // stays over the full logical piece buffer.
+    auto const extent = [&]() -> std::size_t {
+      auto const file_extent = v2_file_extent(*st, static_cast<int32_t>(piece));
+      return file_extent == 0 ? piece_data.size()
+                               : std::min(piece_data.size(), file_extent);
+    }();
     for (int i = 0; i < v2.size(); ++i) {
       auto const offset =
           static_cast<std::size_t>(i) * static_cast<std::size_t>(lt::default_block_size);
       lt::sha256_hash block_hash;
-      if (offset < piece_data.size()) {
-        auto const len = std::min(piece_data.size() - offset,
+      if (offset < extent) {
+        auto const len = std::min(extent - offset,
                                   static_cast<std::size_t>(lt::default_block_size));
         unsigned char sha256_result[32];
         SHA256(reinterpret_cast<const unsigned char *>(piece_data.data() + offset),
@@ -424,14 +449,23 @@ void memory_disk_io::async_hash2(
       auto const& piece_data = it->second;
       auto const begin =
           static_cast<size_t>(offset > 0 ? offset : 0);
+      // Bound by the v2 file extent as in async_hash: blocks in the
+      // alignment padding after the file data are merkle zero hashes,
+      // not hashes of the stored padding bytes. A begin past the
+      // stored buffer is still "not found".
+      auto const file_extent = v2_file_extent(*st, static_cast<int32_t>(piece));
+      auto const extent = file_extent == 0
+          ? piece_data.size()
+          : std::min(piece_data.size(), file_extent);
       if (begin <= piece_data.size()) {
-        size_t const available = piece_data.size() - begin;
-        size_t const block_len = std::min(
-            available, static_cast<size_t>(lt::default_block_size));
-        unsigned char sha256_result[32];
-        SHA256(reinterpret_cast<const unsigned char*>(piece_data.data() + begin),
-               block_len, sha256_result);
-        std::memcpy(hash.data(), sha256_result, 32);
+        if (begin < extent) {
+          size_t const block_len = std::min(
+              extent - begin, static_cast<size_t>(lt::default_block_size));
+          unsigned char sha256_result[32];
+          SHA256(reinterpret_cast<const unsigned char*>(piece_data.data() + begin),
+                 block_len, sha256_result);
+          std::memcpy(hash.data(), sha256_result, 32);
+        }
         found = true;
       }
     }
@@ -629,14 +663,22 @@ rust::Vec<uint8_t> memory_read_piece_direct(uint64_t token,
   if (instance == nullptr) return result;
   for (auto& st : instance->get_all_storages()) {
     if (!st || st->info_hash != requested_hash) continue;
-    // Within the owning session, only a complete piece (stored size
-    // equals the expected piece size) is returned; anything else is
-    // still downloading or was cleared.
+    // Within the owning session, only a complete piece is returned;
+    // anything else is still downloading or was cleared. Complete
+    // means stored size equals the logical expected piece size — or,
+    // for v2-only storage, the file-bounded piece size: v2 pieces are
+    // file-aligned, so a verified piece may be stored with only its
+    // file bytes and no virtual alignment padding. v1/hybrid buffers
+    // are padded to logical size and keep the strict requirement.
     auto const expected = expected_piece_size(*st, piece);
     if (expected == 0) continue;
+    auto const v2_expected =
+        st->v2_only ? v2_file_extent(*st, piece) : 0;
     std::lock_guard<std::mutex> slock(st->mutex);
     auto it = st->pieces.find(lt::piece_index_t(piece));
-    if (it != st->pieces.end() && it->second.size() == expected) {
+    if (it != st->pieces.end() &&
+        (it->second.size() == expected ||
+         (v2_expected != 0 && it->second.size() == v2_expected))) {
       auto const& data = it->second;
       result.reserve(data.size());
       for (char const c : data) {
