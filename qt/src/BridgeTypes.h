@@ -84,9 +84,30 @@ struct BoardSectionEntry {
     QString posterShape;
 };
 
+struct SpotlightItemEntry {
+    QString mediaId;
+    QString mediaType;
+    QString videoId;
+    QString title;
+    QString logoUrl;
+    QString backgroundUrl;
+    QString posterUrl;
+    QString description;
+    QString releaseInfo;
+    QString runtime;
+    QString imdbRating;
+    QStringList genres;
+    bool inLibrary = false;
+    bool watched = false;
+    bool hasTrailer = false;
+};
+
 struct BoardSyncState {
     bool firstSyncComplete = false;
     bool showServerWarning = false;
+    bool spotlightEnabled = false;
+    bool spotlightLoading = false;
+    QVector<SpotlightItemEntry> spotlight;
     QVector<MediaCardEntry> continueWatching;
     QVector<BoardSectionEntry> sections;
 };
@@ -234,6 +255,7 @@ struct SettingsSyncState {
     bool quitOnClose = false;
     bool escExitFullscreen = true;
     bool boardSpotlightEnabled = false;
+    bool boardSpotlightShowCatalogRows = true;
     int interfaceScale = 100;
     QString userId;
     bool traktAuthenticated = false;
@@ -377,6 +399,37 @@ struct ContentSettingsSyncState {
     int searchVisible = 0;
     int streamsTotal = 0;
     int streamsVisible = 0;
+};
+
+struct BoardCatalogEntry {
+    QString catalogId;
+    QString name;
+    QString catalogType;
+    QString addonName;
+    QString addonBase;
+    QString title;
+    bool selected = false;
+    int selectedIndex = -1;
+    bool isDefault = false;
+    bool loading = false;
+    QString errorMessage;
+    QString previewBackgroundUrl;
+    QString previewLogoUrl;
+    QString previewName;
+    int previewCount = 0;
+};
+
+struct BoardCatalogsSyncState {
+    bool loaded = false;
+    bool loadedAll = false;
+    int maxCatalogs = 3;
+    bool showCatalogRows = true;
+    bool hasCustomCatalogs = false;
+    QString previewBackgroundUrl;
+    QString previewLogoUrl;
+    QString previewName;
+    int previewCount = 0;
+    QVector<BoardCatalogEntry> catalogs;
 };
 
 } // namespace stremio::qt

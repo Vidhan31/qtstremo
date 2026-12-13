@@ -2,6 +2,7 @@
 
 #include "BridgeClient.h"
 #include "ControllerUtils.h"
+#include "ThemeHelper.h"
 #include "qt_bridge_cxx/lib.h"
 
 #include <QByteArray>
@@ -33,9 +34,11 @@ bool dispatchBool(BridgeClient* bridge, bool enabled, const auto& call) {
 
 SettingsController::SettingsController(BridgeClient* bridge, QObject* parent)
     : QObject(parent)
-    , m_bridge(bridge) {
+    , m_bridge(bridge)
+    , m_boardCatalogsModel(new BoardCatalogListModel(this)) {
     if (m_bridge != nullptr) {
         connect(m_bridge, &BridgeClient::settingsSynced, this, &SettingsController::handleSettingsSynced);
+        connect(m_bridge, &BridgeClient::boardCatalogsSynced, this, &SettingsController::handleBoardCatalogsSynced);
         connect(m_bridge, &BridgeClient::settingsBootstrapped, this, &SettingsController::handleSettingsBootstrapped);
         connect(m_bridge, &BridgeClient::streamingServerConfigUpdated, this,
                 &SettingsController::handleStreamingServerConfigUpdated);
@@ -45,6 +48,7 @@ SettingsController::SettingsController(BridgeClient* bridge, QObject* parent)
         connect(m_bridge, &BridgeClient::profileSwitchedCleanup, this, &SettingsController::handleProfileReset);
         connect(m_bridge, &BridgeClient::loggedOut, this, &SettingsController::handleProfileReset);
         m_bridge->replaySettingsState();
+        m_bridge->replayBoardCatalogsState();
     }
 }
 
@@ -102,6 +106,54 @@ bool SettingsController::escExitFullscreen() const {
 
 bool SettingsController::boardSpotlightEnabled() const {
     return m_boardSpotlightEnabled;
+}
+
+bool SettingsController::boardSpotlightShowCatalogRows() const {
+    return m_boardSpotlightShowCatalogRows;
+}
+
+bool SettingsController::boardCatalogsLoaded() const {
+    return m_boardCatalogsLoaded;
+}
+
+bool SettingsController::boardCatalogsLoadedAll() const {
+    return m_boardCatalogsLoadedAll;
+}
+
+int SettingsController::boardSpotlightMaxCatalogs() const {
+    return m_boardSpotlightMaxCatalogs;
+}
+
+int SettingsController::boardSpotlightSelectedCount() const {
+    return m_boardSpotlightSelectedCount;
+}
+
+bool SettingsController::boardSpotlightHasCustomCatalogs() const {
+    return m_boardSpotlightHasCustomCatalogs;
+}
+
+QString SettingsController::boardSpotlightCatalogsSummary() const {
+    return m_boardSpotlightCatalogsSummary;
+}
+
+QString SettingsController::boardSpotlightPreviewBackgroundSource() const {
+    return encodeMediaImageUrl(m_boardSpotlightPreviewBackgroundUrl);
+}
+
+QString SettingsController::boardSpotlightPreviewLogoSource() const {
+    return encodeMediaImageUrl(m_boardSpotlightPreviewLogoUrl);
+}
+
+QString SettingsController::boardSpotlightPreviewName() const {
+    return m_boardSpotlightPreviewName;
+}
+
+int SettingsController::boardSpotlightPreviewCount() const {
+    return m_boardSpotlightPreviewCount;
+}
+
+BoardCatalogListModel* SettingsController::boardCatalogsModel() const {
+    return m_boardCatalogsModel;
 }
 
 int SettingsController::interfaceScale() const {
@@ -419,6 +471,50 @@ void SettingsController::setBoardSpotlightEnabled(bool enabled) {
         m_boardSpotlightEnabled = enabled;
         emit settingsChanged();
     }
+}
+
+void SettingsController::setBoardSpotlightShowCatalogRows(bool show) {
+    if (dispatchBool(
+            m_bridge.data(), show,
+            [](const auto& session, bool val) { session.settings_change_board_spotlight_show_catalog_rows(val); }) &&
+        m_boardSpotlightShowCatalogRows != show) {
+        m_boardSpotlightShowCatalogRows = show;
+        emit settingsChanged();
+    }
+}
+
+void SettingsController::loadBoardCatalogs(bool loadAll) {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    m_bridge->withActiveSession([loadAll](const auto& session) { session.settings_load_board_catalogs(loadAll); });
+}
+
+void SettingsController::unloadBoardCatalogs() {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    m_bridge->withActiveSession([](const auto& session) { session.settings_unload_board_catalogs(); });
+}
+
+void SettingsController::toggleBoardSpotlightCatalog(const QString& addonBase, const QString& catalogType,
+                                                     const QString& catalogId) {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    const QByteArray baseUtf8 = addonBase.toUtf8();
+    const QByteArray typeUtf8 = catalogType.toUtf8();
+    const QByteArray idUtf8 = catalogId.toUtf8();
+    m_bridge->withActiveSession([&baseUtf8, &typeUtf8, &idUtf8](const auto& session) {
+        session.settings_toggle_board_spotlight_catalog(toRustStr(baseUtf8), toRustStr(typeUtf8), toRustStr(idUtf8));
+    });
+}
+
+void SettingsController::resetBoardSpotlightCatalogs() {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    m_bridge->withActiveSession([](const auto& session) { session.settings_reset_board_spotlight_catalogs(); });
 }
 
 void SettingsController::changeInterfaceScale(int scale) {
@@ -874,6 +970,7 @@ void SettingsController::handleSettingsSynced(const SettingsSyncState& state) {
     m_quitOnClose = state.quitOnClose;
     m_escExitFullscreen = state.escExitFullscreen;
     m_boardSpotlightEnabled = state.boardSpotlightEnabled;
+    m_boardSpotlightShowCatalogRows = state.boardSpotlightShowCatalogRows;
     m_interfaceScale = state.interfaceScale > 0 ? state.interfaceScale : 100;
     m_userId = state.userId;
     m_traktAuthenticated = state.traktAuthenticated;
@@ -890,6 +987,47 @@ void SettingsController::handleSettingsSynced(const SettingsSyncState& state) {
                                              : state.streamingTranscodeProfileOptions;
     m_streamingRemoteUrl = state.streamingRemoteUrl;
     emit settingsChanged();
+}
+
+void SettingsController::handleBoardCatalogsSynced(const BoardCatalogsSyncState& state) {
+    m_boardCatalogsLoaded = state.loaded;
+    m_boardCatalogsLoadedAll = state.loadedAll;
+    m_boardSpotlightMaxCatalogs = state.maxCatalogs > 0 ? state.maxCatalogs : 3;
+    m_boardSpotlightHasCustomCatalogs = state.hasCustomCatalogs;
+    m_boardSpotlightPreviewBackgroundUrl = state.previewBackgroundUrl;
+    m_boardSpotlightPreviewLogoUrl = state.previewLogoUrl;
+    m_boardSpotlightPreviewName = state.previewName;
+    m_boardSpotlightPreviewCount = state.previewCount;
+
+    QVector<BoardCatalogEntry> selectedEntries;
+    for (const auto& entry : state.catalogs) {
+        if (entry.selected) {
+            selectedEntries.append(entry);
+        }
+    }
+    std::sort(selectedEntries.begin(), selectedEntries.end(),
+              [](const BoardCatalogEntry& a, const BoardCatalogEntry& b) { return a.selectedIndex < b.selectedIndex; });
+    m_boardSpotlightSelectedCount = static_cast<int>(selectedEntries.size());
+
+    if (selectedEntries.isEmpty()) {
+        m_boardSpotlightCatalogsSummary = tr("Default");
+    } else {
+        QStringList labels;
+        labels.reserve(selectedEntries.size());
+        for (const auto& entry : selectedEntries) {
+            QString mediaType = entry.catalogType;
+            if (!mediaType.isEmpty()) {
+                mediaType[0] = mediaType[0].toUpper();
+            }
+            const QString displayTitle = entry.title.isEmpty() ? entry.name : entry.title;
+            labels.append(mediaType.isEmpty() ? displayTitle : QStringLiteral("%1 (%2)").arg(displayTitle, mediaType));
+        }
+        const QString joined = labels.join(QStringLiteral(", "));
+        m_boardSpotlightCatalogsSummary = state.hasCustomCatalogs ? joined : tr("Default: %1").arg(joined);
+    }
+
+    m_boardCatalogsModel->setCatalogs(state.catalogs);
+    emit boardCatalogsChanged();
 }
 
 void SettingsController::handleSettingsBootstrapped(const SettingsBootstrapState& state) {
@@ -964,6 +1102,18 @@ void SettingsController::handleProfileReset() {
     m_quitOnClose = true;
     m_escExitFullscreen = true;
     m_boardSpotlightEnabled = false;
+    m_boardSpotlightShowCatalogRows = true;
+    m_boardCatalogsLoaded = false;
+    m_boardCatalogsLoadedAll = false;
+    m_boardSpotlightMaxCatalogs = 3;
+    m_boardSpotlightSelectedCount = 0;
+    m_boardSpotlightHasCustomCatalogs = false;
+    m_boardSpotlightCatalogsSummary.clear();
+    m_boardSpotlightPreviewBackgroundUrl.clear();
+    m_boardSpotlightPreviewLogoUrl.clear();
+    m_boardSpotlightPreviewName.clear();
+    m_boardSpotlightPreviewCount = 0;
+    m_boardCatalogsModel->clear();
     m_interfaceScale = 100;
     m_userId.clear();
     m_traktAuthenticated = false;
@@ -980,6 +1130,7 @@ void SettingsController::handleProfileReset() {
     // profile switch, so keep them instead of blanking the page
     // until restart.
     emit settingsChanged();
+    emit boardCatalogsChanged();
     emit bootstrapChanged();
     emit streamingChanged();
 }

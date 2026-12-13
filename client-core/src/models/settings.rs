@@ -15,13 +15,22 @@ pub enum SpatialAudioMode {
     SurroundMatrix,
 }
 use stremio_core::{
-    models::{common::Loadable, data_export::DataExport},
+    models::{
+        board_catalogs::BoardCatalogs,
+        common::{
+            Loadable, SPOTLIGHT_CATALOGS_COUNT, board_plan, default_spotlight_requests,
+            spotlight_items, spotlight_requests_from_plan,
+        },
+        data_export::DataExport,
+    },
     runtime::{
         Runtime, RuntimeAction,
         msg::{Action, ActionCtx, ActionLoad, ActionStreamingServer},
     },
     types::{
-        profile::Settings as ProfileSettings, server_urls::ServerUrlsBucket,
+        content_settings::{ContentSettingsBucket, ContentSettingsGroup},
+        profile::{Profile, Settings as ProfileSettings},
+        server_urls::ServerUrlsBucket,
         streaming_server::Settings as StreamingServerSettings,
     },
 };
@@ -29,7 +38,10 @@ use stremio_core::{
 use crate::{
     app_model::{AppModel, AppModelField},
     config::{AppConfig, RgbaColor, parse_rgba_hex},
-    ui::{DataExportSyncView, SettingsSyncView, UiEvent, UiHandle},
+    ui::{
+        BoardCatalogEntryView, BoardCatalogsSyncView, DataExportSyncView, SettingsSyncView,
+        UiEvent, UiHandle,
+    },
 };
 
 const SPATIAL_AUDIO_MODE_SETTING: &str = "spatial_audio_mode";
@@ -1240,6 +1252,103 @@ impl SettingsController {
         });
     }
 
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_board_spotlight_show_catalog_rows(&self, value: bool) {
+        update_profile_settings(&self.runtime, |settings| {
+            settings.board_spotlight.show_catalog_rows = value;
+        });
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "mirrors upstream BoardCatalogs Selected::all"
+    )]
+    pub fn load_board_catalogs(&self, load_all: bool) {
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::BoardCatalogs),
+            action: Action::Load(ActionLoad::BoardCatalogs(
+                stremio_core::models::board_catalogs::Selected { all: load_all },
+            )),
+        });
+    }
+
+    pub fn unload_board_catalogs(&self) {
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::BoardCatalogs),
+            action: Action::Unload,
+        });
+    }
+
+    pub fn toggle_board_spotlight_catalog(
+        &self,
+        addon_base: &str,
+        catalog_type: &str,
+        catalog_id: &str,
+    ) {
+        let Ok(model) = self.runtime.model() else {
+            return;
+        };
+        let plan_requests = board_plan(&model.ctx.profile, &model.ctx.content_settings)
+            .into_iter()
+            .map(|(_, _, request)| request)
+            .collect::<Vec<_>>();
+        let Some(target_request) = plan_requests
+            .iter()
+            .find(|request| {
+                request.base.as_str() == addon_base
+                    && request.path.r#type == catalog_type
+                    && request.path.id == catalog_id
+            })
+            .cloned()
+        else {
+            return;
+        };
+
+        let mut settings = model.ctx.profile.settings.clone();
+        let in_plan_picks_count = settings
+            .board_spotlight
+            .catalogs
+            .iter()
+            .filter(|catalog| plan_requests.contains(catalog))
+            .count();
+
+        let mut next_catalogs = if in_plan_picks_count == 0 {
+            let plan = board_plan(&model.ctx.profile, &model.ctx.content_settings);
+            default_spotlight_requests(&plan)
+        } else {
+            settings.board_spotlight.catalogs.clone()
+        };
+        drop(model);
+
+        if let Some(pos) = next_catalogs.iter().position(|req| *req == target_request) {
+            next_catalogs.remove(pos);
+        } else {
+            let active_count = next_catalogs
+                .iter()
+                .filter(|catalog| plan_requests.contains(catalog))
+                .count();
+            if active_count >= SPOTLIGHT_CATALOGS_COUNT {
+                return;
+            }
+            next_catalogs.push(target_request);
+        }
+
+        settings.board_spotlight.catalogs = next_catalogs;
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Ctx),
+            action: Action::Ctx(ActionCtx::UpdateSettings(settings)),
+        });
+    }
+
+    pub fn reset_board_spotlight_catalogs(&self) {
+        update_profile_settings(&self.runtime, |settings| {
+            settings.board_spotlight.catalogs.clear();
+        });
+    }
+
     pub fn change_interface_scale(&self, value: u8) {
         update_profile_settings(&self.runtime, move |settings| {
             settings.interface_scale = value;
@@ -1807,6 +1916,7 @@ pub fn build_sync(
         quit_on_close: settings.quit_on_close,
         esc_exit_fullscreen: settings.esc_exit_fullscreen,
         board_spotlight_enabled: settings.board_spotlight.enabled,
+        board_spotlight_show_catalog_rows: settings.board_spotlight.show_catalog_rows,
         interface_scale: settings.interface_scale,
         player_seek_step_seconds: seek_millis_to_seconds(settings.seek_time_duration),
         player_subtitle_size_percent: f32::from(settings.subtitles_size),
@@ -1858,6 +1968,204 @@ pub fn sync(
         streaming_remote_url,
     );
     ui.emit(UiEvent::SettingsSynced(view));
+}
+
+static LAST_BOARD_CATALOGS_SYNC_STATE: std::sync::OnceLock<
+    std::sync::Mutex<Option<crate::models::SyncFingerprint>>,
+> = std::sync::OnceLock::new();
+
+pub fn clear_board_catalogs_sync_state() {
+    crate::models::clear_sync_fingerprint(&LAST_BOARD_CATALOGS_SYNC_STATE);
+}
+
+#[must_use]
+pub fn build_board_catalogs_sync(
+    board_catalogs: &BoardCatalogs,
+    profile: &Profile,
+    content_settings: &ContentSettingsBucket,
+) -> Option<BoardCatalogsSyncView> {
+    let view = project_board_catalogs_sync(board_catalogs, profile, content_settings);
+    let mut fingerprint = crate::models::Fingerprint::new();
+    fingerprint.bool(view.loaded);
+    fingerprint.bool(view.loaded_all);
+    fingerprint.i64(i64::from(view.max_catalogs));
+    fingerprint.bool(view.show_catalog_rows);
+    fingerprint.bool(view.has_custom_catalogs);
+    fingerprint.str(&view.preview_background_url);
+    fingerprint.str(&view.preview_logo_url);
+    fingerprint.str(&view.preview_name);
+    fingerprint.i64(i64::from(view.preview_count));
+    fingerprint.usize(view.catalogs.len());
+    for entry in &view.catalogs {
+        fingerprint.str(&entry.id);
+        fingerprint.str(&entry.name);
+        fingerprint.str(&entry.catalog_type);
+        fingerprint.str(&entry.addon_name);
+        fingerprint.str(&entry.addon_base);
+        fingerprint.str(&entry.title);
+        fingerprint.bool(entry.selected);
+        fingerprint.i64(i64::from(entry.selected_index));
+        fingerprint.bool(entry.is_default);
+        fingerprint.bool(entry.loading);
+        fingerprint.str(&entry.error_message);
+        fingerprint.str(&entry.preview_background_url);
+        fingerprint.str(&entry.preview_logo_url);
+        fingerprint.str(&entry.preview_name);
+        fingerprint.i64(i64::from(entry.preview_count));
+    }
+    if !crate::models::sync_fingerprint_changed(
+        &LAST_BOARD_CATALOGS_SYNC_STATE,
+        fingerprint.finish(),
+    ) {
+        return None;
+    }
+    Some(view)
+}
+
+#[must_use]
+pub fn project_board_catalogs_sync(
+    board_catalogs: &BoardCatalogs,
+    profile: &Profile,
+    content_settings: &ContentSettingsBucket,
+) -> BoardCatalogsSyncView {
+    let plan = board_plan(profile, content_settings);
+    let spotlight_requests = spotlight_requests_from_plan(profile, &plan);
+    let default_requests = default_spotlight_requests(&plan);
+    let effective_titles = crate::models::catalog_effective_titles(
+        &profile.addons,
+        content_settings,
+        &ContentSettingsGroup::Board,
+    );
+
+    let active_pages = spotlight_requests
+        .iter()
+        .filter_map(|req| board_catalogs.catalogs.iter().find(|p| p.request == *req));
+    let (preview_background_url, preview_logo_url, preview_name, preview_count) =
+        summarize_spotlight_preview(active_pages);
+
+    let catalogs = plan
+        .into_iter()
+        .map(|(addon, catalog, request)| {
+            project_board_catalog_entry(
+                addon,
+                catalog,
+                &request,
+                board_catalogs,
+                &spotlight_requests,
+                &default_requests,
+                &effective_titles,
+            )
+        })
+        .collect();
+
+    BoardCatalogsSyncView {
+        loaded: board_catalogs.selected.is_some(),
+        loaded_all: board_catalogs.selected.as_ref().is_some_and(|s| s.all),
+        max_catalogs: i32::try_from(SPOTLIGHT_CATALOGS_COUNT).unwrap_or(3),
+        show_catalog_rows: profile.settings.board_spotlight.show_catalog_rows,
+        has_custom_catalogs: !profile.settings.board_spotlight.catalogs.is_empty(),
+        preview_background_url,
+        preview_logo_url,
+        preview_name,
+        preview_count,
+        catalogs,
+    }
+}
+
+fn summarize_spotlight_preview<'a>(
+    pages: impl Iterator<
+        Item = &'a stremio_core::models::common::CatalogPage<
+            stremio_core::types::resource::MetaItemPreview,
+        >,
+    >,
+) -> (String, String, String, i32) {
+    let items = spotlight_items(pages);
+    items.first().map_or(
+        (String::new(), String::new(), String::new(), 0),
+        |(_, item)| {
+            (
+                item.background
+                    .as_ref()
+                    .map(url::Url::to_string)
+                    .unwrap_or_default(),
+                item.logo
+                    .as_ref()
+                    .map(url::Url::to_string)
+                    .unwrap_or_default(),
+                item.name.clone(),
+                i32::try_from(items.len()).unwrap_or(i32::MAX),
+            )
+        },
+    )
+}
+
+fn project_board_catalog_entry(
+    addon: &stremio_core::types::addon::Descriptor,
+    catalog: &stremio_core::types::addon::ManifestCatalog,
+    request: &stremio_core::types::addon::ResourceRequest,
+    board_catalogs: &BoardCatalogs,
+    spotlight_requests: &[stremio_core::types::addon::ResourceRequest],
+    default_requests: &[stremio_core::types::addon::ResourceRequest],
+    effective_titles: &std::collections::HashMap<(String, String, String), String>,
+) -> BoardCatalogEntryView {
+    let page = board_catalogs
+        .catalogs
+        .iter()
+        .find(|page| page.request == *request);
+    let selected_index = spotlight_requests
+        .iter()
+        .position(|req| *req == *request)
+        .map_or(-1, |idx| i32::try_from(idx).unwrap_or(i32::MAX));
+    let selected = selected_index >= 0;
+    let is_default = default_requests.contains(request);
+    let loading = page.is_some_and(|p| matches!(p.content, Some(Loadable::Loading)));
+    let error_message = page
+        .and_then(|p| match &p.content {
+            Some(Loadable::Err(err)) => Some(err.to_string()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let (entry_bg, entry_logo, entry_name, entry_count) = page.map_or_else(
+        || (String::new(), String::new(), String::new(), 0),
+        |p| summarize_spotlight_preview(std::iter::once(p)),
+    );
+    let title = effective_titles
+        .get(&(
+            addon.transport_url.to_string(),
+            catalog.id.clone(),
+            catalog.r#type.clone(),
+        ))
+        .cloned()
+        .unwrap_or_else(|| catalog.name.clone().unwrap_or_else(|| catalog.id.clone()));
+
+    BoardCatalogEntryView {
+        id: catalog.id.clone(),
+        name: catalog.name.clone().unwrap_or_else(|| catalog.id.clone()),
+        catalog_type: catalog.r#type.clone(),
+        addon_name: addon.manifest.name.clone(),
+        addon_base: request.base.to_string(),
+        title,
+        selected,
+        selected_index,
+        is_default,
+        loading,
+        error_message,
+        preview_background_url: entry_bg,
+        preview_logo_url: entry_logo,
+        preview_name: entry_name,
+        preview_count: entry_count,
+    }
+}
+
+pub fn sync_board_catalogs(
+    ui: &UiHandle,
+    board_catalogs: &BoardCatalogs,
+    profile: &Profile,
+    content_settings: &ContentSettingsBucket,
+) {
+    if let Some(view) = build_board_catalogs_sync(board_catalogs, profile, content_settings) {
+        ui.emit(UiEvent::BoardCatalogsSynced(view));
+    }
 }
 
 /// Builds a [`DataExportSyncView`] and triggers browser export + unload when ready.
@@ -2120,6 +2428,7 @@ mod tests {
         assert!(view.quit_on_close);
         assert!(view.esc_exit_fullscreen);
         assert!(!view.board_spotlight_enabled);
+        assert!(view.board_spotlight_show_catalog_rows);
         assert_eq!(view.interface_scale, 100);
         assert_eq!(view.player_seek_step_seconds, 10.0);
         assert_eq!(view.player_subtitle_size_percent, 100.0);
@@ -2166,6 +2475,7 @@ mod tests {
             profile_lock_timeout: Some(45_000),
             board_spotlight: stremio_core::types::profile::BoardSpotlight {
                 enabled: true,
+                show_catalog_rows: false,
                 ..Default::default()
             },
             ..Default::default()
@@ -2292,6 +2602,7 @@ mod tests {
         assert!(!view.quit_on_close);
         assert!(!view.esc_exit_fullscreen);
         assert!(view.board_spotlight_enabled);
+        assert!(!view.board_spotlight_show_catalog_rows);
         assert_eq!(view.interface_scale, 137);
         assert_eq!(view.player_seek_step_seconds, 20.0);
         assert_eq!(view.player_subtitle_size_percent, 133.0);
@@ -3864,5 +4175,154 @@ mod tests {
             })
         })
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn board_spotlight_catalog_toggle_caps_at_three_and_reset_clears() {
+        let mut profile = stremio_core::types::profile::Profile::default();
+        profile.addons.clear();
+        profile.addons.push(crate::models::fixture_addon(
+            "https://addon-a.example/manifest.json",
+            "Addon A",
+            serde_json::json!([
+                {"id": "top", "type": "movie", "name": "Top Movies"},
+                {"id": "top", "type": "series", "name": "Top Series"},
+                {"id": "anime", "type": "anime", "name": "Top Anime"},
+                {"id": "indie", "type": "movie", "name": "Indie Movies"}
+            ]),
+        ));
+        let runtime = runtime_for_profile(profile);
+        let (ui, _events) = recording_ui();
+        let (controller, _applied) =
+            fake_connector_controller(&runtime, ui, FakeConnector::new("{}"));
+
+        // Starting from empty (defaults: movie/top + series/top), toggling anime adds it as the 3rd pick.
+        controller.toggle_board_spotlight_catalog(
+            "https://addon-a.example/manifest.json",
+            "anime",
+            "anime",
+        );
+        let settings = wait_for_settings(&runtime, |s| s.board_spotlight.catalogs.len() == 3).await;
+        assert_eq!(settings.board_spotlight.catalogs[0].path.r#type, "movie");
+        assert_eq!(settings.board_spotlight.catalogs[1].path.r#type, "series");
+        assert_eq!(settings.board_spotlight.catalogs[2].path.id, "anime");
+
+        // Attempting to add a 4th pick is rejected (max 3).
+        controller.toggle_board_spotlight_catalog(
+            "https://addon-a.example/manifest.json",
+            "movie",
+            "indie",
+        );
+        settle().await;
+        {
+            let model = runtime.model().expect("model");
+            assert_eq!(model.ctx.profile.settings.board_spotlight.catalogs.len(), 3);
+        }
+
+        // Toggling an existing pick removes it.
+        controller.toggle_board_spotlight_catalog(
+            "https://addon-a.example/manifest.json",
+            "series",
+            "top",
+        );
+        let settings = wait_for_settings(&runtime, |s| s.board_spotlight.catalogs.len() == 2).await;
+        assert!(
+            settings
+                .board_spotlight
+                .catalogs
+                .iter()
+                .all(|req| req.path.r#type != "series")
+        );
+
+        // Reset clears custom picks back to empty.
+        controller.reset_board_spotlight_catalogs();
+        wait_for_settings(&runtime, |s| s.board_spotlight.catalogs.is_empty()).await;
+
+        // Show catalog rows setter updates profile settings.
+        controller.change_board_spotlight_show_catalog_rows(false);
+        wait_for_settings(&runtime, |s| !s.board_spotlight.show_catalog_rows).await;
+    }
+
+    #[test]
+    fn board_catalogs_projection_marks_defaults_previews_and_dedupes() {
+        use stremio_core::{
+            models::{
+                board_catalogs::{BoardCatalogs, Selected},
+                common::{Loadable, ResourceLoadable},
+            },
+            types::{
+                addon::{ResourcePath, ResourceRequest},
+                content_settings::ContentSettingsBucket,
+                profile::Profile,
+                resource::MetaItemPreview,
+            },
+        };
+
+        let mut profile = Profile::default();
+        profile.addons.clear();
+        let addon = crate::models::fixture_addon(
+            "https://addon-bc.example/manifest.json",
+            "Addon BC",
+            serde_json::json!([
+                {"id": "top", "type": "movie", "name": "Top Movies"},
+                {"id": "top", "type": "series", "name": "Top Series"}
+            ]),
+        );
+        profile.addons.push(addon.clone());
+        let movie_req = ResourceRequest {
+            base: addon.transport_url,
+            path: ResourcePath {
+                resource: "catalog".to_owned(),
+                r#type: "movie".to_owned(),
+                id: "top".to_owned(),
+                extra: vec![],
+            },
+        };
+        let item: MetaItemPreview = serde_json::from_value(serde_json::json!({
+            "id": "tt99",
+            "type": "movie",
+            "name": "Hero Title",
+            "background": "https://img.example/hero-bg.jpg",
+            "logo": "https://img.example/hero-logo.png"
+        }))
+        .expect("meta");
+        let board_catalogs = BoardCatalogs {
+            selected: Some(Selected { all: false }),
+            catalogs: vec![ResourceLoadable {
+                request: movie_req,
+                content: Some(Loadable::Ready(vec![item])),
+            }],
+        };
+        let content_settings = ContentSettingsBucket::new(None);
+
+        clear_board_catalogs_sync_state();
+        let view = build_board_catalogs_sync(&board_catalogs, &profile, &content_settings)
+            .expect("first projection emits");
+        assert!(view.loaded);
+        assert!(!view.loaded_all);
+        assert_eq!(view.max_catalogs, 3);
+        assert!(!view.has_custom_catalogs);
+        assert_eq!(
+            view.preview_background_url,
+            "https://img.example/hero-bg.jpg"
+        );
+        assert_eq!(view.preview_logo_url, "https://img.example/hero-logo.png");
+        assert_eq!(view.preview_name, "Hero Title");
+        assert_eq!(view.preview_count, 1);
+
+        let movie_entry = view
+            .catalogs
+            .iter()
+            .find(|c| c.catalog_type == "movie")
+            .expect("movie entry");
+        assert!(movie_entry.selected);
+        assert_eq!(movie_entry.selected_index, 0);
+        assert!(movie_entry.is_default);
+        assert_eq!(movie_entry.preview_count, 1);
+
+        assert!(
+            build_board_catalogs_sync(&board_catalogs, &profile, &content_settings).is_none(),
+            "identical projection is deduplicated"
+        );
     }
 }

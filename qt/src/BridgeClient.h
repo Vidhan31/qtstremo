@@ -106,6 +106,7 @@ public:
     void replayAddonsState() const;
     void replayContentSettingsState() const;
     void replaySettingsState() const;
+    void replayBoardCatalogsState() const;
 
 signals:
     void lastPongChanged();
@@ -167,6 +168,7 @@ signals:
     void contentSettingsSyncError(const QString& message);
 
     void settingsSynced(const stremio::qt::SettingsSyncState& state);
+    void boardCatalogsSynced(const stremio::qt::BoardCatalogsSyncState& state);
     void settingsBootstrapped(const stremio::qt::SettingsBootstrapState& state);
     void streamingServerConfigUpdated(const stremio::qt::StreamingServerConfigState& state);
     void tidbSettingsUpdated(const stremio::qt::TidbSettingsState& state);
@@ -230,6 +232,7 @@ private:
     void handleRustContentSettingsSynced(const ContentSettingsSyncState& state);
     void handleRustContentSettingsSyncError(const QString& message);
     void handleRustSettingsSynced(const SettingsSyncState& state);
+    void handleRustBoardCatalogsSynced(const BoardCatalogsSyncState& state);
     void handleRustSettingsBootstrapped(const SettingsBootstrapState& state);
     void handleRustStreamingServerConfigUpdated(const StreamingServerConfigState& state);
     void handleRustTidbSettingsUpdated(const TidbSettingsState& state);

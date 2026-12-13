@@ -2,6 +2,7 @@ use stremio_core::{
     Model,
     models::{
         addon_details::AddonDetails,
+        board_catalogs::BoardCatalogs,
         calendar::Calendar,
         catalog_with_filters::CatalogWithFilters,
         catalogs_with_extra::CatalogsWithExtra,
@@ -30,6 +31,7 @@ pub struct AppModel {
     pub data_export: DataExport,
     pub continue_watching_preview: ContinueWatchingPreview,
     pub board: CatalogsWithExtra,
+    pub board_catalogs: BoardCatalogs,
     pub discover: CatalogWithFilters<MetaItemPreview>,
     pub library: LibraryWithFilters<NotRemovedFilter>,
     pub continue_watching: LibraryWithFilters<ContinueWatchingFilter>,
@@ -88,6 +90,7 @@ pub(crate) fn test_model_with_effects(
         data_export: DataExport::default(),
         continue_watching_preview: ContinueWatchingPreview::default(),
         board: CatalogsWithExtra::default(),
+        board_catalogs: BoardCatalogs::default(),
         discover: CatalogWithFilters::default(),
         library: LibraryWithFilters::default(),
         continue_watching: LibraryWithFilters::default(),

@@ -209,6 +209,8 @@ set(STREMIO_QML_FILES
     src/ui/components/SettingsCard.qml
     src/ui/components/SettingsRow.qml
     src/ui/components/ShareDialog.qml
+    src/ui/components/SpotlightCatalogsDialog.qml
+    src/ui/components/SpotlightHero.qml
     src/ui/components/TopBar.qml
     src/ui/pages/AddonsPage.qml
     src/ui/pages/AuthPage.qml
@@ -261,6 +263,8 @@ qt_add_qml_module(stremio_qt_ui
         src/AuthController.h
         src/BoardController.cpp
         src/BoardController.h
+        src/BoardCatalogListModel.cpp
+        src/BoardCatalogListModel.h
         src/BoardSectionModel.cpp
         src/BoardSectionModel.h
         src/BridgeCallbacks.h
@@ -300,6 +304,8 @@ qt_add_qml_module(stremio_qt_ui
         src/SearchController.h
         src/SettingsController.cpp
         src/SettingsController.h
+        src/SpotlightListModel.cpp
+        src/SpotlightListModel.h
         src/SearchSuggestionModel.cpp
         src/SearchSuggestionModel.h
         src/StreamListModel.cpp

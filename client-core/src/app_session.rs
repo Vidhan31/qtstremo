@@ -713,6 +713,7 @@ impl AppSession {
             data_export: stremio_core::models::data_export::DataExport::default(),
             continue_watching_preview,
             board: CatalogsWithExtra::default(),
+            board_catalogs: stremio_core::models::board_catalogs::BoardCatalogs::default(),
             discover: discover_model,
             library: library_model,
             continue_watching: continue_watching_model,
@@ -1190,6 +1191,9 @@ pub fn sync_tab_from_model(
                         .remote_url
                         .as_ref()
                         .map(ToString::to_string),
+                    model.board_catalogs.clone(),
+                    model.ctx.profile.clone(),
+                    model.ctx.content_settings.clone(),
                 )
             });
             if let Some((
@@ -1202,6 +1206,9 @@ pub fn sync_tab_from_model(
                 network_info,
                 device_info,
                 streaming_remote_url,
+                board_catalogs,
+                profile,
+                content_settings,
             )) = snapshot
             {
                 models::settings::sync(
@@ -1215,6 +1222,21 @@ pub fn sync_tab_from_model(
                     network_info.as_ref(),
                     device_info.as_ref(),
                     streaming_remote_url.as_deref(),
+                );
+                if board_catalogs.selected.is_none() {
+                    runtime.dispatch(RuntimeAction {
+                        field: Some(AppModelField::BoardCatalogs),
+                        action: Action::Load(ActionLoad::BoardCatalogs(
+                            stremio_core::models::board_catalogs::Selected { all: false },
+                        )),
+                    });
+                }
+                models::settings::clear_board_catalogs_sync_state();
+                models::settings::sync_board_catalogs(
+                    ui,
+                    &board_catalogs,
+                    &profile,
+                    &content_settings,
                 );
             }
         }

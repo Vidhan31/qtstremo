@@ -158,13 +158,71 @@ mod bridge_impl {
             poster_shape: String,
         }
 
+        /// Board Spotlight hero item projected for Qt.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct SpotlightItemData {
+            id: String,
+            media_type: String,
+            video_id: String,
+            title: String,
+            logo_url: String,
+            background_url: String,
+            poster_url: String,
+            description: String,
+            release_info: String,
+            runtime: String,
+            imdb_rating: String,
+            genres: Vec<String>,
+            in_library: bool,
+            watched: bool,
+            has_trailer: bool,
+        }
+
         /// Full Board state snapshot.
         #[derive(Debug, Clone, PartialEq)]
         struct BoardSyncData {
             first_sync_complete: bool,
             show_server_warning: bool,
+            spotlight_enabled: bool,
+            spotlight_loading: bool,
+            spotlight: Vec<SpotlightItemData>,
             continue_watching: Vec<MediaCardData>,
             sections: Vec<BoardSectionData>,
+        }
+
+        /// Board Spotlight catalog picker entry projected for Qt.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct BoardCatalogEntryData {
+            id: String,
+            name: String,
+            catalog_type: String,
+            addon_name: String,
+            addon_base: String,
+            title: String,
+            selected: bool,
+            selected_index: i32,
+            is_default: bool,
+            loading: bool,
+            error_message: String,
+            preview_background_url: String,
+            preview_logo_url: String,
+            preview_name: String,
+            preview_count: i32,
+        }
+
+        /// Full Board Spotlight catalog picker & preview snapshot.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct BoardCatalogsSyncData {
+            loaded: bool,
+            loaded_all: bool,
+            max_catalogs: i32,
+            show_catalog_rows: bool,
+            has_custom_catalogs: bool,
+            preview_background_url: String,
+            preview_logo_url: String,
+            preview_name: String,
+            preview_count: i32,
+            catalogs: Vec<BoardCatalogEntryData>,
         }
 
         /// Extra catalog filter pill option on Discover.
@@ -340,6 +398,7 @@ mod bridge_impl {
             quit_on_close: bool,
             esc_exit_fullscreen: bool,
             board_spotlight_enabled: bool,
+            board_spotlight_show_catalog_rows: bool,
             interface_scale: u8,
             user_id: String,
             trakt_authenticated: bool,
@@ -593,6 +652,7 @@ mod bridge_impl {
             fn on_content_settings_synced(receiver: usize, data: &BridgeContentSettingsSync);
             fn on_content_settings_sync_error(receiver: usize, message: &str);
             fn on_settings_synced(receiver: usize, data: &SettingsSyncData);
+            fn on_board_catalogs_synced(receiver: usize, data: &BoardCatalogsSyncData);
             fn on_settings_bootstrapped(receiver: usize, data: &SettingsBootstrapData);
             fn on_streaming_server_config_updated(
                 receiver: usize,
@@ -706,6 +766,16 @@ mod bridge_impl {
             fn settings_change_quit_on_close(&self, enabled: bool) -> Result<()>;
             fn settings_change_esc_exit_fullscreen(&self, enabled: bool) -> Result<()>;
             fn settings_change_board_spotlight_enabled(&self, enabled: bool) -> Result<()>;
+            fn settings_change_board_spotlight_show_catalog_rows(&self, show: bool) -> Result<()>;
+            fn settings_load_board_catalogs(&self, load_all: bool) -> Result<()>;
+            fn settings_unload_board_catalogs(&self) -> Result<()>;
+            fn settings_toggle_board_spotlight_catalog(
+                &self,
+                addon_base: &str,
+                catalog_type: &str,
+                catalog_id: &str,
+            ) -> Result<()>;
+            fn settings_reset_board_spotlight_catalogs(&self) -> Result<()>;
             fn settings_change_interface_scale(&self, scale: u8) -> Result<()>;
             fn settings_clear_search_history(&self) -> Result<()>;
             fn settings_toggle_trakt(&self) -> Result<()>;
@@ -777,6 +847,8 @@ mod bridge_impl {
             fn board_dismiss_server_warning(&self) -> Result<()>;
             fn board_dismiss_server_warning_on_reload(&self) -> Result<()>;
             fn board_dismiss_server_warning_on_open_settings(&self) -> Result<()>;
+            fn board_toggle_spotlight_library(&self, id: &str) -> Result<()>;
+            fn board_play_spotlight_trailer(&self, id: &str) -> Result<()>;
 
             // Discover
             fn discover_load_next_page(&self) -> Result<()>;
@@ -1277,6 +1349,37 @@ mod bridge_impl {
             self.with_controllers(|c| c.settings.change_board_spotlight_enabled(enabled))
         }
 
+        fn settings_change_board_spotlight_show_catalog_rows(
+            &self,
+            show: bool,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_board_spotlight_show_catalog_rows(show))
+        }
+
+        fn settings_load_board_catalogs(&self, load_all: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.load_board_catalogs(load_all))
+        }
+
+        fn settings_unload_board_catalogs(&self) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.unload_board_catalogs())
+        }
+
+        fn settings_toggle_board_spotlight_catalog(
+            &self,
+            addon_base: &str,
+            catalog_type: &str,
+            catalog_id: &str,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.settings
+                    .toggle_board_spotlight_catalog(addon_base, catalog_type, catalog_id);
+            })
+        }
+
+        fn settings_reset_board_spotlight_catalogs(&self) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.reset_board_spotlight_catalogs())
+        }
+
         fn settings_change_interface_scale(&self, scale: u8) -> Result<(), String> {
             self.with_controllers(|c| c.settings.change_interface_scale(scale))
         }
@@ -1533,6 +1636,14 @@ mod bridge_impl {
 
         fn board_dismiss_server_warning_on_open_settings(&self) -> Result<(), String> {
             self.with_controllers(|c| c.board.dismiss_server_warning_on_open_settings())
+        }
+
+        fn board_toggle_spotlight_library(&self, id: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.board.toggle_spotlight_library(id.to_owned()))
+        }
+
+        fn board_play_spotlight_trailer(&self, id: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.board.play_spotlight_trailer(id))
         }
 
         fn discover_load_next_page(&self) -> Result<(), String> {

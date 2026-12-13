@@ -3,11 +3,12 @@ use std::sync::{Arc, Mutex, Weak};
 use client_core::{
     navigation::{DetailsPresentation, NavigationSnapshot, Route},
     ui::{
-        AddonDetailsSyncView, AddonItemView, BoardSectionView, BoardSyncView, CalendarCellView,
-        CalendarMediaItemView, CalendarRowView, CalendarSyncView, ContentSettingsItemView,
-        ContentSettingsSyncView, DetailsSyncView, DetailsUserRatingView, DiscoverSyncView,
-        EpisodeItemView, LibrarySyncView, MediaCardView, PlayerOpeningView, SearchResultsSyncView,
-        SearchSuggestionView, SettingsSyncView, StreamLinkView, UiEvent,
+        AddonDetailsSyncView, AddonItemView, BoardCatalogEntryView, BoardCatalogsSyncView,
+        BoardSectionView, BoardSyncView, CalendarCellView, CalendarMediaItemView, CalendarRowView,
+        CalendarSyncView, ContentSettingsItemView, ContentSettingsSyncView, DetailsSyncView,
+        DetailsUserRatingView, DiscoverSyncView, EpisodeItemView, LibrarySyncView, MediaCardView,
+        PlayerOpeningView, SearchResultsSyncView, SearchSuggestionView, SettingsSyncView,
+        SpotlightItemView, StreamLinkView, UiEvent,
     },
     ui_state::AppUiState,
 };
@@ -86,12 +87,70 @@ pub(crate) fn to_board_section(section: &BoardSectionView) -> ffi::BoardSectionD
     }
 }
 
+pub(crate) fn to_spotlight_item(item: &SpotlightItemView) -> ffi::SpotlightItemData {
+    ffi::SpotlightItemData {
+        id: item.id.clone(),
+        media_type: item.media_type.clone(),
+        video_id: item.video_id.clone(),
+        title: item.title.clone(),
+        logo_url: item.logo_url.clone(),
+        background_url: item.background_url.clone(),
+        poster_url: item.poster_url.clone(),
+        description: item.description.clone(),
+        release_info: item.release_info.clone(),
+        runtime: item.runtime.clone(),
+        imdb_rating: item.imdb_rating.clone(),
+        genres: item.genres.clone(),
+        in_library: item.in_library,
+        watched: item.watched,
+        has_trailer: item.has_trailer,
+    }
+}
+
 pub(crate) fn to_board_sync(view: &BoardSyncView) -> ffi::BoardSyncData {
     ffi::BoardSyncData {
         first_sync_complete: view.first_sync_complete,
         show_server_warning: view.show_server_warning,
+        spotlight_enabled: view.spotlight_enabled,
+        spotlight_loading: view.spotlight_loading,
+        spotlight: view.spotlight.iter().map(to_spotlight_item).collect(),
         continue_watching: view.continue_watching.iter().map(to_media_card).collect(),
         sections: view.sections.iter().map(to_board_section).collect(),
+    }
+}
+
+pub(crate) fn to_board_catalog_entry(entry: &BoardCatalogEntryView) -> ffi::BoardCatalogEntryData {
+    ffi::BoardCatalogEntryData {
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        catalog_type: entry.catalog_type.clone(),
+        addon_name: entry.addon_name.clone(),
+        addon_base: entry.addon_base.clone(),
+        title: entry.title.clone(),
+        selected: entry.selected,
+        selected_index: entry.selected_index,
+        is_default: entry.is_default,
+        loading: entry.loading,
+        error_message: entry.error_message.clone(),
+        preview_background_url: entry.preview_background_url.clone(),
+        preview_logo_url: entry.preview_logo_url.clone(),
+        preview_name: entry.preview_name.clone(),
+        preview_count: entry.preview_count,
+    }
+}
+
+pub(crate) fn to_board_catalogs_sync(view: &BoardCatalogsSyncView) -> ffi::BoardCatalogsSyncData {
+    ffi::BoardCatalogsSyncData {
+        loaded: view.loaded,
+        loaded_all: view.loaded_all,
+        max_catalogs: view.max_catalogs,
+        show_catalog_rows: view.show_catalog_rows,
+        has_custom_catalogs: view.has_custom_catalogs,
+        preview_background_url: view.preview_background_url.clone(),
+        preview_logo_url: view.preview_logo_url.clone(),
+        preview_name: view.preview_name.clone(),
+        preview_count: view.preview_count,
+        catalogs: view.catalogs.iter().map(to_board_catalog_entry).collect(),
     }
 }
 
@@ -329,6 +388,7 @@ pub(crate) fn to_settings_sync(view: &SettingsSyncView) -> ffi::SettingsSyncData
         quit_on_close: view.quit_on_close,
         esc_exit_fullscreen: view.esc_exit_fullscreen,
         board_spotlight_enabled: view.board_spotlight_enabled,
+        board_spotlight_show_catalog_rows: view.board_spotlight_show_catalog_rows,
         interface_scale: view.interface_scale,
         user_id: view.user_id.clone(),
         trakt_authenticated: view.trakt_authenticated,
@@ -740,6 +800,10 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
             let data = to_settings_sync(view);
             ffi::on_settings_synced(receiver, &data);
         }
+        UiEvent::BoardCatalogsSynced(view) => {
+            let data = to_board_catalogs_sync(view);
+            ffi::on_board_catalogs_synced(receiver, &data);
+        }
         UiEvent::SettingsBootstrapped(view) => {
             let data = to_settings_bootstrap(view);
             ffi::on_settings_bootstrapped(receiver, &data);
@@ -974,21 +1038,22 @@ mod tests {
     use client_core::{
         navigation::{DetailsPresentation, NavigationSnapshot, Route, Tab},
         ui::{
-            AddonDetailsSyncView, AddonItemView, BoardSectionView, BoardSyncView, CalendarCellView,
-            CalendarMediaItemView, CalendarRowView, CalendarSyncView, ContentSettingsItemView,
-            ContentSettingsSyncView, DetailsSyncView, DetailsUserRatingView,
-            DiscoverFilterOptionView, DiscoverSyncView, EpisodeItemView, LibrarySyncView,
-            MediaCardView, PlayerOpeningView, SearchResultsSyncView, SearchSuggestionView,
-            SettingsSyncView, StreamLinkView, UiEvent, UiHandle,
+            AddonDetailsSyncView, AddonItemView, BoardCatalogEntryView, BoardCatalogsSyncView,
+            BoardSectionView, BoardSyncView, CalendarCellView, CalendarMediaItemView,
+            CalendarRowView, CalendarSyncView, ContentSettingsItemView, ContentSettingsSyncView,
+            DetailsSyncView, DetailsUserRatingView, DiscoverFilterOptionView, DiscoverSyncView,
+            EpisodeItemView, LibrarySyncView, MediaCardView, PlayerOpeningView,
+            SearchResultsSyncView, SearchSuggestionView, SettingsSyncView, SpotlightItemView,
+            StreamLinkView, UiEvent, UiHandle,
         },
     };
 
     use super::{
-        AuthPresence, to_addon_details_sync, to_addons_sync, to_auth_state, to_board_sync,
-        to_calendar_sync, to_content_settings_sync, to_details_sync, to_details_user_rating,
-        to_discover_sync, to_library_sync, to_navigation_state, to_player_opening,
-        to_search_results, to_search_suggestion, to_settings_bootstrap, to_settings_sync,
-        to_stream_link, to_streaming_server_config, to_tidb_settings,
+        AuthPresence, to_addon_details_sync, to_addons_sync, to_auth_state, to_board_catalogs_sync,
+        to_board_sync, to_calendar_sync, to_content_settings_sync, to_details_sync,
+        to_details_user_rating, to_discover_sync, to_library_sync, to_navigation_state,
+        to_player_opening, to_search_results, to_search_suggestion, to_settings_bootstrap,
+        to_settings_sync, to_stream_link, to_streaming_server_config, to_tidb_settings,
     };
     use crate::bridge_impl::{QtUiSink, ping};
 
@@ -1139,6 +1204,7 @@ mod tests {
             streaming_remote_url: String::new(),
             pause_on_minimize: false,
             board_spotlight_enabled: false,
+            board_spotlight_show_catalog_rows: true,
             quit_on_close: true,
             esc_exit_fullscreen: true,
             interface_scale: 125,
@@ -1167,6 +1233,7 @@ mod tests {
         assert!(!data.play_in_background);
         assert!(data.esc_exit_fullscreen);
         assert!(!data.board_spotlight_enabled);
+        assert!(data.board_spotlight_show_catalog_rows);
         assert_eq!(data.interface_scale, 125);
         assert_eq!(data.user_id, "user-1");
         assert_eq!(data.streaming_server_url, "https://server.example");
@@ -1317,6 +1384,25 @@ mod tests {
         let board = to_board_sync(&BoardSyncView {
             first_sync_complete: true,
             show_server_warning: false,
+            spotlight_enabled: true,
+            spotlight_loading: false,
+            spotlight: vec![SpotlightItemView {
+                id: "tt1".to_owned(),
+                media_type: "movie".to_owned(),
+                video_id: "tt1:1".to_owned(),
+                title: "Spotlight Title".to_owned(),
+                logo_url: "https://img.example/logo.png".to_owned(),
+                background_url: "https://img.example/bg.jpg".to_owned(),
+                poster_url: "https://img.example/poster.jpg".to_owned(),
+                description: "Desc".to_owned(),
+                release_info: "2025".to_owned(),
+                runtime: "110 min".to_owned(),
+                imdb_rating: "7.8".to_owned(),
+                genres: vec!["Drama".to_owned(), "Thriller".to_owned()],
+                in_library: true,
+                watched: false,
+                has_trailer: true,
+            }],
             continue_watching: vec![card.clone()],
             sections: vec![BoardSectionView {
                 title: "Popular".to_owned(),
@@ -1331,6 +1417,12 @@ mod tests {
                 poster_shape: "poster".to_owned(),
             }],
         });
+        assert!(board.spotlight_enabled);
+        assert_eq!(board.spotlight.len(), 1);
+        assert_eq!(board.spotlight[0].title, "Spotlight Title");
+        assert_eq!(board.spotlight[0].genres, vec!["Drama", "Thriller"]);
+        assert!(board.spotlight[0].in_library);
+        assert!(board.spotlight[0].has_trailer);
         assert_eq!(board.continue_watching.len(), 1);
         assert_eq!(board.sections[0].items[0].title, "Odyssey");
 
@@ -1573,5 +1665,47 @@ mod tests {
         assert!(!details_sync.loading);
         assert!(details_sync.has_addon);
         assert_eq!(details_sync.addon.name, "Cinemeta");
+    }
+
+    #[test]
+    fn maps_board_catalogs_projection() {
+        let board_catalogs = to_board_catalogs_sync(&BoardCatalogsSyncView {
+            loaded: true,
+            loaded_all: true,
+            max_catalogs: 3,
+            show_catalog_rows: false,
+            has_custom_catalogs: true,
+            preview_background_url: "https://img.example/bg.jpg".to_owned(),
+            preview_logo_url: "https://img.example/logo.png".to_owned(),
+            preview_name: "Preview".to_owned(),
+            preview_count: 6,
+            catalogs: vec![BoardCatalogEntryView {
+                id: "top".to_owned(),
+                name: "Top".to_owned(),
+                catalog_type: "movie".to_owned(),
+                addon_name: "Cinemeta".to_owned(),
+                addon_base: "https://cinemeta.example".to_owned(),
+                title: "Top Movies".to_owned(),
+                selected: true,
+                selected_index: 0,
+                is_default: true,
+                loading: false,
+                error_message: String::new(),
+                preview_background_url: "https://img.example/bg.jpg".to_owned(),
+                preview_logo_url: "https://img.example/logo.png".to_owned(),
+                preview_name: "Preview".to_owned(),
+                preview_count: 6,
+            }],
+        });
+        assert!(board_catalogs.loaded && board_catalogs.loaded_all);
+        assert!(!board_catalogs.show_catalog_rows);
+        assert!(board_catalogs.has_custom_catalogs);
+        assert_eq!(board_catalogs.max_catalogs, 3);
+        assert_eq!(board_catalogs.preview_name, "Preview");
+        assert_eq!(board_catalogs.preview_count, 6);
+        assert_eq!(board_catalogs.catalogs.len(), 1);
+        assert_eq!(board_catalogs.catalogs[0].title, "Top Movies");
+        assert!(board_catalogs.catalogs[0].selected);
+        assert!(board_catalogs.catalogs[0].is_default);
     }
 }

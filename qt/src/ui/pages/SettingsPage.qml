@@ -13,6 +13,12 @@ Item {
     property bool showAdvancedTorrent: false
     readonly property bool compactLayout: width < 840
 
+    onVisibleChanged: {
+        if (visible && BridgeClient.sessionReady && !SettingsController.boardCatalogsLoaded) {
+            SettingsController.loadBoardCatalogs(false);
+        }
+    }
+
     function sectionTitle(index: int): string {
         switch (index) {
         case 0:
@@ -623,7 +629,25 @@ Item {
                                 }
 
                                 SettingsRow {
-                                    title: qsTr("Board spotlight")
+                                    title: qsTr("Quit on close")
+                                    description: qsTr("Exit the application completely when closing the window.")
+                                    showDivider: false
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchQuitOnClose"
+                                        checked: SettingsController.quitOnClose
+                                        Accessible.name: qsTr("Quit on close")
+                                        onToggled: SettingsController.setQuitOnClose(checked)
+                                    }
+                                }
+                            }
+
+                            SettingsCard {
+                                Layout.fillWidth: true
+                                title: qsTr("Board spotlight")
+
+                                SettingsRow {
+                                    title: qsTr("Enable Board spotlight")
                                     description: qsTr("Show featured spotlight hero on the home board.")
 
                                     AppSwitch {
@@ -635,15 +659,36 @@ Item {
                                 }
 
                                 SettingsRow {
-                                    title: qsTr("Quit on close")
-                                    description: qsTr("Exit the application completely when closing the window.")
-                                    showDivider: false
+                                    title: qsTr("Show spotlight catalog rows")
+                                    description: qsTr(
+                                                     "Keep catalogs featured in the spotlight visible as rows on the board.")
 
                                     AppSwitch {
-                                        objectName: "settingsSwitchQuitOnClose"
-                                        checked: SettingsController.quitOnClose
-                                        Accessible.name: qsTr("Quit on close")
-                                        onToggled: SettingsController.setQuitOnClose(checked)
+                                        objectName: "settingsSwitchBoardSpotlightShowCatalogRows"
+                                        checked: SettingsController.boardSpotlightShowCatalogRows
+                                        Accessible.name: qsTr("Show spotlight catalog rows")
+                                        onToggled: SettingsController.setBoardSpotlightShowCatalogRows(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Spotlight catalogs")
+                                    description: SettingsController.boardSpotlightCatalogsSummary
+                                    showDivider: false
+
+                                    AppButton {
+                                        objectName: "settingsButtonResetSpotlightCatalogs"
+                                        variant: "ghost"
+                                        visible: SettingsController.boardSpotlightHasCustomCatalogs
+                                        text: qsTr("Reset")
+                                        onClicked: SettingsController.resetBoardSpotlightCatalogs()
+                                    }
+
+                                    AppButton {
+                                        objectName: "settingsButtonChooseSpotlightCatalogs"
+                                        variant: "secondary"
+                                        text: qsTr("Choose catalogs")
+                                        onClicked: spotlightCatalogsDialog.open()
                                     }
                                 }
                             }
@@ -1780,6 +1825,10 @@ Item {
 
     DeleteAccountDialog {
         id: deleteAccountDialog
+    }
+
+    SpotlightCatalogsDialog {
+        id: spotlightCatalogsDialog
     }
 
     FolderDialog {

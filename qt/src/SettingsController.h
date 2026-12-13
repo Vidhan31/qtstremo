@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BoardCatalogListModel.h"
 #include "BridgeTypes.h"
 
 #include <QObject>
@@ -34,6 +35,24 @@ class SettingsController final : public QObject {
     Q_PROPERTY(bool quitOnClose READ quitOnClose NOTIFY settingsChanged FINAL)
     Q_PROPERTY(bool escExitFullscreen READ escExitFullscreen NOTIFY settingsChanged FINAL)
     Q_PROPERTY(bool boardSpotlightEnabled READ boardSpotlightEnabled NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(
+        bool boardSpotlightShowCatalogRows READ boardSpotlightShowCatalogRows NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(bool boardCatalogsLoaded READ boardCatalogsLoaded NOTIFY boardCatalogsChanged FINAL)
+    Q_PROPERTY(bool boardCatalogsLoadedAll READ boardCatalogsLoadedAll NOTIFY boardCatalogsChanged FINAL)
+    Q_PROPERTY(int boardSpotlightMaxCatalogs READ boardSpotlightMaxCatalogs NOTIFY boardCatalogsChanged FINAL)
+    Q_PROPERTY(int boardSpotlightSelectedCount READ boardSpotlightSelectedCount NOTIFY boardCatalogsChanged FINAL)
+    Q_PROPERTY(
+        bool boardSpotlightHasCustomCatalogs READ boardSpotlightHasCustomCatalogs NOTIFY boardCatalogsChanged FINAL)
+    Q_PROPERTY(
+        QString boardSpotlightCatalogsSummary READ boardSpotlightCatalogsSummary NOTIFY boardCatalogsChanged FINAL)
+    Q_PROPERTY(
+        QString boardSpotlightPreviewBackgroundSource READ boardSpotlightPreviewBackgroundSource NOTIFY
+            boardCatalogsChanged FINAL)
+    Q_PROPERTY(
+        QString boardSpotlightPreviewLogoSource READ boardSpotlightPreviewLogoSource NOTIFY boardCatalogsChanged FINAL)
+    Q_PROPERTY(QString boardSpotlightPreviewName READ boardSpotlightPreviewName NOTIFY boardCatalogsChanged FINAL)
+    Q_PROPERTY(int boardSpotlightPreviewCount READ boardSpotlightPreviewCount NOTIFY boardCatalogsChanged FINAL)
+    Q_PROPERTY(stremio::qt::BoardCatalogListModel* boardCatalogsModel READ boardCatalogsModel CONSTANT FINAL)
     Q_PROPERTY(int interfaceScale READ interfaceScale NOTIFY settingsChanged FINAL)
     Q_PROPERTY(QList<int> interfaceScaleOptions READ interfaceScaleOptions CONSTANT FINAL)
     Q_PROPERTY(QString userId READ userId NOTIFY settingsChanged FINAL)
@@ -102,6 +121,18 @@ public:
     bool quitOnClose() const;
     bool escExitFullscreen() const;
     bool boardSpotlightEnabled() const;
+    bool boardSpotlightShowCatalogRows() const;
+    bool boardCatalogsLoaded() const;
+    bool boardCatalogsLoadedAll() const;
+    int boardSpotlightMaxCatalogs() const;
+    int boardSpotlightSelectedCount() const;
+    bool boardSpotlightHasCustomCatalogs() const;
+    QString boardSpotlightCatalogsSummary() const;
+    QString boardSpotlightPreviewBackgroundSource() const;
+    QString boardSpotlightPreviewLogoSource() const;
+    QString boardSpotlightPreviewName() const;
+    int boardSpotlightPreviewCount() const;
+    BoardCatalogListModel* boardCatalogsModel() const;
     int interfaceScale() const;
     QList<int> interfaceScaleOptions() const;
     QString userId() const;
@@ -165,6 +196,12 @@ public:
     Q_INVOKABLE void setQuitOnClose(bool enabled);
     Q_INVOKABLE void setEscExitFullscreen(bool enabled);
     Q_INVOKABLE void setBoardSpotlightEnabled(bool enabled);
+    Q_INVOKABLE void setBoardSpotlightShowCatalogRows(bool show);
+    Q_INVOKABLE void loadBoardCatalogs(bool loadAll);
+    Q_INVOKABLE void unloadBoardCatalogs();
+    Q_INVOKABLE void toggleBoardSpotlightCatalog(const QString& addonBase, const QString& catalogType,
+                                                 const QString& catalogId);
+    Q_INVOKABLE void resetBoardSpotlightCatalogs();
     Q_INVOKABLE void changeInterfaceScale(int scale);
     Q_INVOKABLE void stepInterfaceScale(int delta);
     Q_INVOKABLE void setSeedingEnabled(bool enabled);
@@ -217,12 +254,14 @@ public:
 
 signals:
     void settingsChanged();
+    void boardCatalogsChanged();
     void bootstrapChanged();
     void streamingChanged();
     void tidbChanged();
 
 private:
     void handleSettingsSynced(const SettingsSyncState& state);
+    void handleBoardCatalogsSynced(const BoardCatalogsSyncState& state);
     void handleSettingsBootstrapped(const SettingsBootstrapState& state);
     void handleStreamingServerConfigUpdated(const StreamingServerConfigState& state);
     void handleTidbSettingsUpdated(const TidbSettingsState& state);
@@ -231,6 +270,7 @@ private:
     void handleProfileReset();
 
     QPointer<BridgeClient> m_bridge;
+    BoardCatalogListModel* m_boardCatalogsModel = nullptr;
     QString m_interfaceLanguage;
     QString m_subtitlesLanguage;
     QString m_audioLanguage;
@@ -244,6 +284,17 @@ private:
     bool m_quitOnClose = true;
     bool m_escExitFullscreen = true;
     bool m_boardSpotlightEnabled = false;
+    bool m_boardSpotlightShowCatalogRows = true;
+    bool m_boardCatalogsLoaded = false;
+    bool m_boardCatalogsLoadedAll = false;
+    int m_boardSpotlightMaxCatalogs = 3;
+    int m_boardSpotlightSelectedCount = 0;
+    bool m_boardSpotlightHasCustomCatalogs = false;
+    QString m_boardSpotlightCatalogsSummary;
+    QString m_boardSpotlightPreviewBackgroundUrl;
+    QString m_boardSpotlightPreviewLogoUrl;
+    QString m_boardSpotlightPreviewName;
+    int m_boardSpotlightPreviewCount = 0;
     int m_interfaceScale = 100;
     QList<int> m_interfaceScaleOptions = {75, 100, 125, 150, 175};
     QString m_userId;

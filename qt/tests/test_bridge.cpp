@@ -1,6 +1,7 @@
 #include "AddonListModel.h"
 #include "AddonsController.h"
 #include "AuthController.h"
+#include "BoardCatalogListModel.h"
 #include "BoardController.h"
 #include "BoardSectionModel.h"
 #include "BridgeClient.h"
@@ -15,6 +16,7 @@
 #include "ProfilePickerController.h"
 #include "SearchController.h"
 #include "SettingsController.h"
+#include "SpotlightListModel.h"
 #include "StremioIconProvider.h"
 #include "StremioImageProvider.h"
 #include "ThemeHelper.h"
@@ -1795,12 +1797,14 @@ private slots:
         QVERIFY(!settings.escExitFullscreen());
         settings.setBoardSpotlightEnabled(true);
         QVERIFY(settings.boardSpotlightEnabled());
-        QCOMPARE(settingsSpy.count(), 10);
+        settings.setBoardSpotlightShowCatalogRows(false);
+        QVERIFY(!settings.boardSpotlightShowCatalogRows());
+        QCOMPARE(settingsSpy.count(), 11);
 
         // Re-setting the current value is not a change: no signal.
         settings.setHideSpoilers(true);
         settings.setBingeWatching(false);
-        QCOMPARE(settingsSpy.count(), 10);
+        QCOMPARE(settingsSpy.count(), 11);
 
         // Streaming-server toggles start from a seeded server config.
         stremio::qt::StreamingServerConfigState config;
@@ -2048,6 +2052,7 @@ private slots:
         sync.quitOnClose = false;
         sync.escExitFullscreen = false;
         sync.boardSpotlightEnabled = true;
+        sync.boardSpotlightShowCatalogRows = false;
         sync.interfaceScale = 150;
         sync.userId = QStringLiteral("user-1");
         sync.traktAuthenticated = true;
@@ -2074,6 +2079,7 @@ private slots:
         QVERIFY(settings.quitOnClose());
         QVERIFY(settings.escExitFullscreen());
         QVERIFY(!settings.boardSpotlightEnabled());
+        QVERIFY(settings.boardSpotlightShowCatalogRows());
         QCOMPARE(settings.interfaceScale(), 100);
         QVERIFY(settings.userId().isEmpty());
         QVERIFY(!settings.traktAuthenticated());
@@ -2315,9 +2321,30 @@ private slots:
         section.is_continue_watching = false;
         section.poster_shape = rust::String("poster");
 
+        stremio::bridge::SpotlightItemData spotlightItem;
+        spotlightItem.id = rust::String("tt900");
+        spotlightItem.media_type = rust::String("series");
+        spotlightItem.video_id = rust::String("tt900:1:1");
+        spotlightItem.title = rust::String("The Hunting Wives");
+        spotlightItem.logo_url = rust::String("https://example.com/logo.png");
+        spotlightItem.background_url = rust::String("https://example.com/bg.jpg");
+        spotlightItem.poster_url = rust::String("https://example.com/poster.jpg");
+        spotlightItem.description = rust::String("Spotlight description");
+        spotlightItem.release_info = rust::String("2025-");
+        spotlightItem.runtime = rust::String("53 min");
+        spotlightItem.imdb_rating = rust::String("6.8");
+        spotlightItem.genres.push_back(rust::String("Drama"));
+        spotlightItem.genres.push_back(rust::String("Mystery"));
+        spotlightItem.in_library = true;
+        spotlightItem.watched = false;
+        spotlightItem.has_trailer = true;
+
         stremio::bridge::BoardSyncData data;
         data.first_sync_complete = true;
         data.show_server_warning = true;
+        data.spotlight_enabled = true;
+        data.spotlight_loading = false;
+        data.spotlight.push_back(spotlightItem);
         data.continue_watching.push_back(continueCard);
         data.sections.push_back(section);
 
@@ -2325,6 +2352,22 @@ private slots:
         QCoreApplication::processEvents();
 
         QVERIFY(board.showServerWarning());
+        QVERIFY(board.spotlightEnabled());
+        QVERIFY(!board.spotlightLoading());
+        QVERIFY(board.hasSpotlight());
+        auto* spotlight = board.spotlightModel();
+        QCOMPARE(spotlight->count(), 1);
+        const QModelIndex spotIdx = spotlight->index(0);
+        QCOMPARE(spotlight->data(spotIdx, stremio::qt::SpotlightListModel::MediaIdRole).toString(),
+                 QStringLiteral("tt900"));
+        QCOMPARE(spotlight->data(spotIdx, stremio::qt::SpotlightListModel::TitleRole).toString(),
+                 QStringLiteral("The Hunting Wives"));
+        QCOMPARE(spotlight->data(spotIdx, stremio::qt::SpotlightListModel::ImdbRatingRole).toString(),
+                 QStringLiteral("6.8"));
+        QCOMPARE(spotlight->data(spotIdx, stremio::qt::SpotlightListModel::GenresTextRole).toString(),
+                 QStringLiteral("Drama, Mystery"));
+        QVERIFY(spotlight->data(spotIdx, stremio::qt::SpotlightListModel::InLibraryRole).toBool());
+        QVERIFY(spotlight->data(spotIdx, stremio::qt::SpotlightListModel::HasTrailerRole).toBool());
         auto* continueWatching = board.continueWatchingModel();
         QCOMPARE(continueWatching->count(), 1);
         const QModelIndex contIndex = continueWatching->index(0);
@@ -2822,6 +2865,8 @@ private slots:
             {"settingsSwitchPauseOnMinimize", &stremio::qt::SettingsController::pauseOnMinimize, 0},
             {"settingsSwitchEscExitFullscreen", &stremio::qt::SettingsController::escExitFullscreen, 0},
             {"settingsSwitchBoardSpotlightEnabled", &stremio::qt::SettingsController::boardSpotlightEnabled, 0},
+            {"settingsSwitchBoardSpotlightShowCatalogRows",
+             &stremio::qt::SettingsController::boardSpotlightShowCatalogRows, 0},
             {"settingsSwitchQuitOnClose", &stremio::qt::SettingsController::quitOnClose, 0},
             {"settingsSwitchHardwareAcceleration", &stremio::qt::SettingsController::hardwareAcceleration, 1},
             {"settingsSwitchBingeWatching", &stremio::qt::SettingsController::bingeWatching, 1},
@@ -3113,6 +3158,230 @@ private slots:
         clickItem(cancelButton);
         QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("opened").toBool(), 5000);
         QCOMPARE(passwordInput->property("text").toString(), QString());
+    }
+
+    void boardCatalogsBridgeSyncUpdatesModelSummaryAndResetsOnProfileSwitch() {
+        stremio::qt::BridgeClient bridge;
+        const std::size_t token = bridge.callbackTokenForTest();
+        stremio::qt::SettingsController settings(&bridge);
+        QAbstractItemModelTester modelTester(settings.boardCatalogsModel());
+
+        QSignalSpy spy(&settings, &stremio::qt::SettingsController::boardCatalogsChanged);
+
+        stremio::bridge::BoardCatalogEntryData movieEntry;
+        movieEntry.id = rust::String("top");
+        movieEntry.name = rust::String("Top");
+        movieEntry.catalog_type = rust::String("movie");
+        movieEntry.addon_name = rust::String("Cinemeta");
+        movieEntry.addon_base = rust::String("https://v3-cinemeta.strem.io/manifest.json");
+        movieEntry.title = rust::String("Popular");
+        movieEntry.selected = true;
+        movieEntry.selected_index = 0;
+        movieEntry.is_default = true;
+        movieEntry.loading = false;
+        movieEntry.preview_background_url = rust::String("https://img.example/bg1.jpg");
+        movieEntry.preview_logo_url = rust::String("https://img.example/logo1.png");
+        movieEntry.preview_name = rust::String("First Movie");
+        movieEntry.preview_count = 6;
+
+        stremio::bridge::BoardCatalogsSyncData data;
+        data.loaded = true;
+        data.loaded_all = true;
+        data.max_catalogs = 3;
+        data.show_catalog_rows = false;
+        data.has_custom_catalogs = true;
+        data.preview_background_url = rust::String("https://img.example/bg1.jpg");
+        data.preview_logo_url = rust::String("https://img.example/logo1.png");
+        data.preview_name = rust::String("First Movie");
+        data.preview_count = 6;
+        data.catalogs.push_back(movieEntry);
+
+        stremio::bridge::on_board_catalogs_synced(token, data);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(settings.boardCatalogsLoaded());
+        QVERIFY(settings.boardCatalogsLoadedAll());
+        QVERIFY(settings.boardSpotlightHasCustomCatalogs());
+        QCOMPARE(settings.boardSpotlightSelectedCount(), 1);
+        QCOMPARE(settings.boardSpotlightMaxCatalogs(), 3);
+        QCOMPARE(settings.boardSpotlightPreviewCount(), 6);
+        QCOMPARE(settings.boardSpotlightPreviewName(), QStringLiteral("First Movie"));
+        QVERIFY(!settings.boardSpotlightPreviewBackgroundSource().isEmpty());
+        QCOMPARE(settings.boardSpotlightCatalogsSummary(), QStringLiteral("Popular (Movie)"));
+        QCOMPARE(settings.boardCatalogsModel()->count(), 1);
+
+        const QModelIndex idx = settings.boardCatalogsModel()->index(0);
+        QCOMPARE(settings.boardCatalogsModel()->data(idx, stremio::qt::BoardCatalogListModel::TitleRole).toString(),
+                 QStringLiteral("Popular"));
+        QVERIFY(settings.boardCatalogsModel()->data(idx, stremio::qt::BoardCatalogListModel::SelectedRole).toBool());
+
+        stremio::bridge::on_profile_switched_cleanup(token);
+        QCoreApplication::processEvents();
+        QVERIFY(!settings.boardCatalogsLoaded());
+        QCOMPARE(settings.boardCatalogsModel()->count(), 0);
+        QCOMPARE(settings.boardSpotlightSelectedCount(), 0);
+    }
+
+    void boardPageSpotlightHeroCyclesSlidesAndTogglesPause() {
+        QQmlEngine engine;
+        stremio::qt::registerStremioImageProviders(engine);
+        auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(QStringLiteral("Stremio"),
+                                                                            QStringLiteral("BridgeClient"));
+        auto* board = engine.singletonInstance<stremio::qt::BoardController*>(QStringLiteral("Stremio"),
+                                                                              QStringLiteral("BoardController"));
+        QVERIFY(bridge != nullptr);
+        QVERIFY(board != nullptr);
+
+        stremio::qt::SpotlightItemEntry slide1;
+        slide1.mediaId = QStringLiteral("tt1");
+        slide1.mediaType = QStringLiteral("movie");
+        slide1.title = QStringLiteral("First Spotlight");
+        slide1.backgroundUrl = QStringLiteral("https://img.example/bg1.jpg");
+        slide1.imdbRating = QStringLiteral("7.5");
+        slide1.genres = {QStringLiteral("Action")};
+        slide1.hasTrailer = true;
+
+        stremio::qt::SpotlightItemEntry slide2;
+        slide2.mediaId = QStringLiteral("tt2");
+        slide2.mediaType = QStringLiteral("series");
+        slide2.title = QStringLiteral("Second Spotlight");
+        slide2.backgroundUrl = QStringLiteral("https://img.example/bg2.jpg");
+
+        stremio::qt::MediaCardEntry cwCard;
+        cwCard.mediaId = QStringLiteral("tt_cw1");
+        cwCard.mediaType = QStringLiteral("movie");
+        cwCard.title = QStringLiteral("Continue Movie");
+
+        stremio::qt::BoardSyncState boardState;
+        boardState.firstSyncComplete = true;
+        boardState.spotlightEnabled = true;
+        boardState.spotlight = {slide1, slide2};
+        boardState.continueWatching = {cwCard};
+        emit bridge->boardSynced(boardState);
+
+        QQuickWindow window;
+        window.resize(1280, 800);
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/BoardPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        auto* page = qobject_cast<QQuickItem*>(component.create(engine.rootContext()));
+        QVERIFY(page != nullptr);
+        page->setParentItem(window.contentItem());
+        page->setWidth(1280);
+        page->setHeight(800);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto* nextBtn = page->findChild<QQuickItem*>(QStringLiteral("spotlightNextButton"));
+        auto* prevBtn = page->findChild<QQuickItem*>(QStringLiteral("spotlightPrevButton"));
+        auto* pauseBtn = page->findChild<QQuickItem*>(QStringLiteral("spotlightPauseButton"));
+        auto* hero = nextBtn != nullptr ? nextBtn->parentItem()->parentItem() : nullptr;
+        QVERIFY(nextBtn != nullptr);
+        QVERIFY(prevBtn != nullptr);
+        QVERIFY(pauseBtn != nullptr);
+        QVERIFY(hero != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(nextBtn->width() > 0 && nextBtn->height() > 0, 5000);
+
+        const auto clickItem = [&window](QQuickItem* item) {
+            const QPointF center = item->mapToItem(window.contentItem(), item->boundingRect().center());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+        };
+
+        QCOMPARE(hero->property("currentIndex").toInt(), 0);
+        clickItem(nextBtn);
+        QTRY_COMPARE_WITH_TIMEOUT(hero->property("currentIndex").toInt(), 1, 5000);
+        clickItem(prevBtn);
+        QTRY_COMPARE_WITH_TIMEOUT(hero->property("currentIndex").toInt(), 0, 5000);
+
+        QVERIFY(!hero->property("paused").toBool());
+        clickItem(pauseBtn);
+        QTRY_VERIFY_WITH_TIMEOUT(hero->property("paused").toBool(), 5000);
+
+        const auto findVisualChild = [](QQuickItem* root, const QString& name) -> QQuickItem* {
+            QVector<QQuickItem*> stack {root};
+            while (!stack.isEmpty()) {
+                QQuickItem* current = stack.takeLast();
+                if (current->objectName() == name) {
+                    return current;
+                }
+                const auto children = current->childItems();
+                for (QQuickItem* child : children) {
+                    stack.append(child);
+                }
+            }
+            return nullptr;
+        };
+
+        auto* backdrop = findVisualChild(hero, QStringLiteral("spotlightBackdropImage"));
+        QVERIFY(backdrop != nullptr);
+        QCOMPARE(backdrop->property("verticalAlignment").toInt(), int(Qt::AlignTop));
+
+        auto* seeAllBtn = findVisualChild(page, QStringLiteral("catalogSeeAllButton"));
+        QVERIFY(seeAllBtn != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(seeAllBtn->width() > 40.0, 5000);
+
+        // Windowed 1280x800 uses compact 60% ratio (~480px); fullscreen / maximized / 1080p uses
+        // the expanded 72% hero height (~778px at 1080p) while keeping See All inside the right margin.
+        QTRY_VERIFY_WITH_TIMEOUT(hero->height() >= 460.0 && hero->height() <= 510.0, 5000);
+        window.resize(1920, 1080);
+        page->setWidth(1920);
+        page->setHeight(1080);
+        QTRY_VERIFY_WITH_TIMEOUT(hero->height() >= 750.0 && hero->height() <= 800.0, 5000);
+        const qreal seeAllRight = seeAllBtn->mapToItem(page, QPointF(seeAllBtn->width(), 0)).x();
+        QVERIFY2(
+            seeAllRight <= page->width() - 20.0,
+            qPrintable(QStringLiteral("See All overflowed right edge: %1 > %2").arg(seeAllRight).arg(page->width())));
+    }
+
+    void spotlightCatalogsDialogRendersCatalogsAndResets() {
+        QQmlEngine engine;
+        stremio::qt::registerStremioImageProviders(engine);
+        auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(QStringLiteral("Stremio"),
+                                                                            QStringLiteral("BridgeClient"));
+        auto* settings = engine.singletonInstance<stremio::qt::SettingsController*>(
+            QStringLiteral("Stremio"), QStringLiteral("SettingsController"));
+        QVERIFY(bridge != nullptr);
+        QVERIFY(settings != nullptr);
+        bridge->setForcedDispatchResultForTest(true);
+
+        stremio::qt::BoardCatalogEntry entry;
+        entry.catalogId = QStringLiteral("top");
+        entry.name = QStringLiteral("Top");
+        entry.catalogType = QStringLiteral("movie");
+        entry.addonName = QStringLiteral("Cinemeta");
+        entry.addonBase = QStringLiteral("https://v3-cinemeta.strem.io/manifest.json");
+        entry.title = QStringLiteral("Popular");
+        entry.selected = true;
+        entry.selectedIndex = 0;
+        entry.isDefault = true;
+        entry.previewCount = 6;
+
+        stremio::qt::BoardCatalogsSyncState syncState;
+        syncState.loaded = true;
+        syncState.loadedAll = true;
+        syncState.maxCatalogs = 3;
+        syncState.hasCustomCatalogs = true;
+        syncState.previewName = QStringLiteral("Featured");
+        syncState.previewCount = 6;
+        syncState.catalogs = {entry};
+        emit bridge->boardCatalogsSynced(syncState);
+
+        QQuickWindow window;
+        window.resize(1000, 720);
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/SpotlightCatalogsDialog.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QObject* dialog = component.create();
+        QVERIFY(dialog != nullptr);
+        dialog->setProperty("parent", QVariant::fromValue<QQuickItem*>(window.contentItem()));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), 5000);
+
+        auto* resetBtn = dialog->findChild<QQuickItem*>(QStringLiteral("spotlightResetCatalogsButton"));
+        QVERIFY(resetBtn != nullptr);
+        QVERIFY(resetBtn->isEnabled());
     }
 };
 

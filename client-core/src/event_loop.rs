@@ -365,6 +365,7 @@ pub fn start_event_loop(
                         || fields.contains(&AppModelField::ContinueWatching)
                         || fields.contains(&AppModelField::ContinueWatchingPreview)
                         || fields.contains(&AppModelField::Board)
+                        || fields.contains(&AppModelField::Ctx)
                         || profile_catalogs_changed
                         || content_settings_changed)
                         && active_tab == 0;
@@ -460,6 +461,10 @@ pub fn start_event_loop(
                         || ((fields.contains(&AppModelField::Ctx)
                             || fields.contains(&AppModelField::StreamingServer))
                             && active_tab == 4);
+                    let board_catalogs_sync_needed = (first_render
+                        || fields.contains(&AppModelField::BoardCatalogs)
+                        || fields.contains(&AppModelField::Ctx))
+                        && active_tab == 4;
                     let data_export_sync_needed = fields.contains(&AppModelField::DataExport);
                     let calendar_fingerprint_changed = if active_tab == 5
                         && (first_render
@@ -544,6 +549,13 @@ pub fn start_event_loop(
                                 .remote_url
                                 .as_ref()
                                 .map(ToString::to_string),
+                        )
+                    });
+                    let board_catalogs_cloned = board_catalogs_sync_needed.then(|| {
+                        (
+                            model.board_catalogs.clone(),
+                            model.ctx.profile.clone(),
+                            model.ctx.content_settings.clone(),
                         )
                     });
                     let data_export_cloned =
@@ -977,6 +989,17 @@ pub fn start_event_loop(
                             streaming_remote_url.as_deref(),
                         );
                     }
+                    if board_catalogs_sync_needed
+                        && let Some((board_catalogs, profile, content_settings)) =
+                            &board_catalogs_cloned
+                    {
+                        models::settings::sync_board_catalogs(
+                            &ui,
+                            board_catalogs,
+                            profile,
+                            content_settings,
+                        );
+                    }
                     if data_export_sync_needed && let Some(data_export) = &data_export_cloned {
                         models::settings::sync_data_export(&ui, data_export, &runtime);
                     }
@@ -1216,6 +1239,7 @@ fn handle_core_event(
             community_addons.reset_for_profile_switch();
             models::calendar::clear_sync_state();
             models::board::clear_sync_state();
+            models::settings::clear_board_catalogs_sync_state();
             reset_content_settings_sync(ui, ui_state);
             models::details::clear_user_rating_sync_state();
             ui_state.set_guest_mode(false);
@@ -1323,6 +1347,7 @@ fn handle_core_event(
             // by core without a completion; release its claim.
             ui_state.invalidate_inflight_refresh_user_pull();
             community_addons.reset_for_logout();
+            models::settings::clear_board_catalogs_sync_state();
             reset_content_settings_sync(ui, ui_state);
             models::details::clear_user_rating_sync_state();
             // Desktop credential settings follow the now-signed-out
@@ -1390,6 +1415,7 @@ fn handle_core_event(
             ui_state.set_profile_picker_open(false);
             models::profiles_manager::clear_profile_lock_activity(runtime, ui_state);
             community_addons.reset_for_logout();
+            models::settings::clear_board_catalogs_sync_state();
             reset_content_settings_sync(ui, ui_state);
             spawn_secure_settings_rebind(ui, live_profile_scope(runtime));
             ui.emit(UiEvent::Loading(false));
@@ -1646,6 +1672,7 @@ mod tests {
             continue_watching_preview:
                 stremio_core::models::continue_watching_preview::ContinueWatchingPreview::default(),
             board,
+            board_catalogs: stremio_core::models::board_catalogs::BoardCatalogs::default(),
             discover:
                 stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
             library:

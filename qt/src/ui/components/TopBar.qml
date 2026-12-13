@@ -10,6 +10,7 @@ Rectangle {
 
     property bool showSearchBar: true
     property bool isFullscreen: false
+    property bool scrimActive: false
 
     signal fullscreenToggleRequested
     signal quitRequested
@@ -32,7 +33,14 @@ Rectangle {
     }
 
     implicitHeight: Theme.topBarHeight
-    color: "transparent"
+    color: topBarRoot.scrimActive ? Theme.panelScrim : "transparent"
+
+    Behavior on color {
+        enabled: !Theme.reducedMotion
+        ColorAnimation {
+            duration: Theme.animFast
+        }
+    }
 
     RowLayout {
         anchors.fill: parent

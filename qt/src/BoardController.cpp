@@ -11,6 +11,7 @@ namespace stremio::qt {
 BoardController::BoardController(BridgeClient* bridge, QObject* parent)
     : QObject(parent)
     , m_bridge(bridge)
+    , m_spotlightModel(new SpotlightListModel(this))
     , m_continueWatchingModel(new MediaCardListModel(this))
     , m_sectionsModel(new BoardSectionModel(this)) {
     if (m_bridge != nullptr) {
@@ -31,6 +32,18 @@ bool BoardController::showServerWarning() const {
     return m_showServerWarning;
 }
 
+bool BoardController::spotlightEnabled() const {
+    return m_spotlightEnabled;
+}
+
+bool BoardController::spotlightLoading() const {
+    return m_spotlightLoading;
+}
+
+bool BoardController::hasSpotlight() const {
+    return m_spotlightEnabled && m_spotlightModel->count() > 0;
+}
+
 bool BoardController::hasContinueWatching() const {
     return m_continueWatchingModel->count() > 0;
 }
@@ -45,6 +58,10 @@ bool BoardController::hasHiddenCatalogs() const {
 
 bool BoardController::firstSyncComplete() const {
     return m_firstSyncComplete;
+}
+
+SpotlightListModel* BoardController::spotlightModel() const {
+    return m_spotlightModel;
 }
 
 MediaCardListModel* BoardController::continueWatchingModel() const {
@@ -126,9 +143,30 @@ void BoardController::dismissServerWarningOnOpenSettings() {
     m_bridge->withActiveSession([](const auto& session) { session.board_dismiss_server_warning_on_open_settings(); });
 }
 
+void BoardController::toggleSpotlightLibrary(const QString& mediaId) {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    const QByteArray idUtf8 = mediaId.toUtf8();
+    m_bridge->withActiveSession(
+        [&idUtf8](const auto& session) { session.board_toggle_spotlight_library(toRustStr(idUtf8)); });
+}
+
+void BoardController::playSpotlightTrailer(const QString& mediaId) {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    const QByteArray idUtf8 = mediaId.toUtf8();
+    m_bridge->withActiveSession(
+        [&idUtf8](const auto& session) { session.board_play_spotlight_trailer(toRustStr(idUtf8)); });
+}
+
 void BoardController::handleBoardSynced(const BoardSyncState& state) {
     m_firstSyncComplete = state.firstSyncComplete;
     m_showServerWarning = state.showServerWarning;
+    m_spotlightEnabled = state.spotlightEnabled;
+    m_spotlightLoading = state.spotlightLoading;
+    m_spotlightModel->setItems(state.spotlight);
     m_continueWatchingModel->setCards(state.continueWatching);
 
     QVector<BoardSectionEntry> catalogSections;
@@ -154,6 +192,9 @@ void BoardController::handleContentSettingsSynced(const ContentSettingsSyncState
 void BoardController::handleProfileSwitchedCleanup() {
     m_firstSyncComplete = false;
     m_showServerWarning = false;
+    m_spotlightEnabled = false;
+    m_spotlightLoading = false;
+    m_spotlightModel->clear();
     m_continueWatchingModel->clear();
     m_sectionsModel->clear();
     resetContentSettingsCounts();

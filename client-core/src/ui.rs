@@ -42,13 +42,79 @@ pub struct BoardSectionView {
     pub poster_shape: String,
 }
 
+/// UI-agnostic Board Spotlight hero item view model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpotlightItemView {
+    pub id: String,
+    pub media_type: String,
+    pub video_id: String,
+    pub title: String,
+    pub logo_url: String,
+    pub background_url: String,
+    pub poster_url: String,
+    pub description: String,
+    pub release_info: String,
+    pub runtime: String,
+    pub imdb_rating: String,
+    pub genres: Vec<String>,
+    pub in_library: bool,
+    pub watched: bool,
+    pub has_trailer: bool,
+}
+
 /// UI-agnostic Board page projection snapshot.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "sync state and spotlight loading are independent frontend flags"
+)]
 pub struct BoardSyncView {
     pub first_sync_complete: bool,
     pub show_server_warning: bool,
+    pub spotlight_enabled: bool,
+    pub spotlight_loading: bool,
+    pub spotlight: Vec<SpotlightItemView>,
     pub continue_watching: Vec<MediaCardView>,
     pub sections: Vec<BoardSectionView>,
+}
+
+/// UI-agnostic Board Spotlight catalog picker entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoardCatalogEntryView {
+    pub id: String,
+    pub name: String,
+    pub catalog_type: String,
+    pub addon_name: String,
+    pub addon_base: String,
+    pub title: String,
+    pub selected: bool,
+    pub selected_index: i32,
+    pub is_default: bool,
+    pub loading: bool,
+    pub error_message: String,
+    pub preview_background_url: String,
+    pub preview_logo_url: String,
+    pub preview_name: String,
+    pub preview_count: i32,
+}
+
+/// UI-agnostic Board Spotlight catalog picker snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "picker loading and settings preferences are independent frontend flags"
+)]
+pub struct BoardCatalogsSyncView {
+    pub loaded: bool,
+    pub loaded_all: bool,
+    pub max_catalogs: i32,
+    pub show_catalog_rows: bool,
+    pub has_custom_catalogs: bool,
+    pub preview_background_url: String,
+    pub preview_logo_url: String,
+    pub preview_name: String,
+    pub preview_count: i32,
+    pub catalogs: Vec<BoardCatalogEntryView>,
 }
 
 /// UI-agnostic extra filter option on Discover.
@@ -348,6 +414,7 @@ pub struct SettingsSyncView {
     pub quit_on_close: bool,
     pub esc_exit_fullscreen: bool,
     pub board_spotlight_enabled: bool,
+    pub board_spotlight_show_catalog_rows: bool,
     pub interface_scale: u8,
     pub player_seek_step_seconds: f32,
     pub player_subtitle_size_percent: f32,
@@ -828,6 +895,8 @@ pub enum UiEvent {
 
     /// Settings state projected.
     SettingsSynced(SettingsSyncView),
+    /// Board spotlight catalog picker & preview snapshot updated.
+    BoardCatalogsSynced(BoardCatalogsSyncView),
     /// Content-settings (catalog/stream customization) snapshot updated.
     ContentSettingsSynced(ContentSettingsSyncView),
     /// Content-settings cloud/storage sync status; empty clears the error.

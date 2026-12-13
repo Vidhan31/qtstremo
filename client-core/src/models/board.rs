@@ -3,17 +3,19 @@ use std::sync::{Arc, Mutex, OnceLock};
 use core_env::DesktopEnv;
 use stremio_core::{
     models::{
-        catalogs_with_extra::CatalogsWithExtra, common::board_plan,
-        common::board_spotlight_requests, continue_watching_preview::ContinueWatchingPreview,
+        catalogs_with_extra::CatalogsWithExtra,
+        common::{board_plan, board_spotlight_requests, spotlight_items, spotlight_page_answered},
+        continue_watching_preview::ContinueWatchingPreview,
     },
     runtime::{
         Runtime, RuntimeAction,
         msg::{Action, ActionCtx, ActionLoad},
     },
     types::{
-        addon::Descriptor,
+        addon::{Descriptor, ResourcePath, ResourceRequest},
         content_settings::{ContentSettingsBucket, ContentSettingsGroup},
         profile::Profile,
+        resource::MetaItemPreview,
         streams::StreamsItemKey,
     },
 };
@@ -26,8 +28,11 @@ use crate::{
         fingerprint_catalog_projection, library_details_video_id, project_catalog_section,
         queue_visible_catalog, spawn_catalog_visibility_loader, sync_fingerprint_changed,
     },
-    navigation::NavigationController,
-    ui::{BoardSectionView, BoardSyncView, MediaCardView, UiEvent, UiHandle},
+    navigation::{NavigationController, NavigationIntent},
+    ui::{
+        BoardSectionView, BoardSyncView, MediaCardView, PlayerOpeningView, SpotlightItemView,
+        UiEvent, UiHandle,
+    },
     ui_state::AppUiState,
 };
 
@@ -221,6 +226,141 @@ impl BoardController {
             settings.streaming_server_warning_dismissed = Some(dismissed_until);
         });
     }
+
+    pub fn toggle_spotlight_library(&self, id: String) {
+        let Ok(model) = self.runtime.model() else {
+            return;
+        };
+        let is_in_library = model
+            .ctx
+            .library
+            .items
+            .get(&id)
+            .is_some_and(|item| !item.removed);
+        let preview = spotlight_items(model.board.spotlight.iter())
+            .into_iter()
+            .find(|(_, item)| item.id == id)
+            .map(|(_, item)| item.clone());
+        drop(model);
+
+        if is_in_library {
+            self.runtime.dispatch(RuntimeAction {
+                field: None,
+                action: Action::Ctx(ActionCtx::RemoveFromLibrary(id)),
+            });
+        } else if let Some(preview) = preview {
+            self.runtime.dispatch(RuntimeAction {
+                field: None,
+                action: Action::Ctx(ActionCtx::AddToLibrary(preview)),
+            });
+        }
+    }
+
+    pub fn play_spotlight_trailer(&self, id: &str) {
+        let trailer_info = self.runtime.model().ok().and_then(|model| {
+            let (request, meta_item) = spotlight_items(model.board.spotlight.iter())
+                .into_iter()
+                .find(|(_, item)| item.id == id)?;
+            let stream = meta_item.trailer_streams.first().cloned()?;
+            let meta_request = ResourceRequest {
+                base: request.base.clone(),
+                path: ResourcePath {
+                    resource: "meta".to_owned(),
+                    r#type: meta_item.r#type.clone(),
+                    id: meta_item.id.clone(),
+                    extra: vec![],
+                },
+            };
+            Some((
+                meta_item.name.clone(),
+                meta_item.r#type == "series",
+                stremio_core::models::player::Selected {
+                    stream,
+                    stream_request: None,
+                    meta_request: Some(meta_request),
+                    subtitles_path: None,
+                },
+            ))
+        });
+        let Some((title, is_series, selected)) = trailer_info else {
+            return;
+        };
+        self.ui.emit(UiEvent::PlayerOpening(PlayerOpeningView {
+            title,
+            stream_name: "Trailer".to_owned(),
+            is_series,
+            active_video_id: String::new(),
+            clear_menus: true,
+        }));
+        self.ui.emit(UiEvent::PlayerFocusAppShortcuts);
+        let transition = self.navigation.dispatch(NavigationIntent::OpenPlayer);
+        if transition.changed {
+            self.ui.emit(UiEvent::NavigationChanged(transition.after));
+        }
+        self.runtime.dispatch(RuntimeAction {
+            field: None,
+            action: Action::Load(ActionLoad::Player(Box::new(selected))),
+        });
+    }
+}
+
+fn project_spotlight_item(
+    item: &MetaItemPreview,
+    library_item: Option<&stremio_core::types::library::LibraryItem>,
+) -> SpotlightItemView {
+    let in_library = library_item.is_some_and(|i| !i.removed);
+    let watched = library_item.is_some_and(stremio_core::types::library::LibraryItem::watched);
+    let video_id = item
+        .behavior_hints
+        .default_video_id
+        .clone()
+        .or_else(|| {
+            item.behavior_hints
+                .is_live(&item.r#type)
+                .then(|| item.id.clone())
+        })
+        .unwrap_or_default();
+    let release_info = item
+        .release_info
+        .clone()
+        .or_else(|| item.released.map(|date| date.format("%Y").to_string()))
+        .unwrap_or_default();
+    let imdb_rating = item
+        .links
+        .iter()
+        .find(|link| link.category.eq_ignore_ascii_case("imdb"))
+        .map(|link| link.name.clone())
+        .unwrap_or_default();
+    let genres = item
+        .links
+        .iter()
+        .filter(|link| {
+            link.category.eq_ignore_ascii_case("genre")
+                || link.category.eq_ignore_ascii_case("genres")
+        })
+        .map(|link| link.name.clone())
+        .collect();
+    SpotlightItemView {
+        id: item.id.clone(),
+        media_type: item.r#type.clone(),
+        video_id,
+        title: item.name.clone(),
+        logo_url: item.logo.as_ref().map(Url::to_string).unwrap_or_default(),
+        background_url: item
+            .background
+            .as_ref()
+            .map(Url::to_string)
+            .unwrap_or_default(),
+        poster_url: item.poster.as_ref().map(Url::to_string).unwrap_or_default(),
+        description: item.description.clone().unwrap_or_default(),
+        release_info,
+        runtime: item.runtime.clone().unwrap_or_default(),
+        imdb_rating,
+        genres,
+        in_library,
+        watched,
+        has_trailer: !item.trailer_streams.is_empty(),
+    }
 }
 
 #[tracing::instrument(skip_all)]
@@ -237,18 +377,48 @@ pub fn build_sync(
     runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
     ui_state: &AppUiState,
 ) -> Option<BoardSyncView> {
-    let show_server_warning = runtime.model().is_ok_and(|model| {
-        model
-            .ctx
-            .profile
-            .settings
-            .streaming_server_warning_dismissed
-            .is_none_or(|dismissed_until| dismissed_until < chrono::Utc::now())
-            && matches!(
-                &model.streaming_server.settings,
-                stremio_core::models::common::Loadable::Err(_)
-            )
-    });
+    let (show_server_warning, spotlight_enabled, spotlight_library_items) = runtime
+        .model()
+        .ok()
+        .map(|model| {
+            let show_warning = model
+                .ctx
+                .profile
+                .settings
+                .streaming_server_warning_dismissed
+                .is_none_or(|dismissed_until| dismissed_until < chrono::Utc::now())
+                && matches!(
+                    &model.streaming_server.settings,
+                    stremio_core::models::common::Loadable::Err(_)
+                );
+            let enabled = model.ctx.profile.settings.board_spotlight.enabled;
+            let items = spotlight_items(board.spotlight.iter())
+                .into_iter()
+                .filter_map(|(_, item)| {
+                    model
+                        .ctx
+                        .library
+                        .items
+                        .get(&item.id)
+                        .cloned()
+                        .map(|lib| (item.id.clone(), lib))
+                })
+                .collect::<std::collections::HashMap<_, _>>();
+            (show_warning, enabled, items)
+        })
+        .unwrap_or_default();
+
+    let (spotlight_loading, spotlight_views) = if !spotlight_enabled || board.spotlight.is_empty() {
+        (false, Vec::new())
+    } else {
+        let items = spotlight_items(board.spotlight.iter());
+        let loading = items.is_empty() && !board.spotlight.iter().all(spotlight_page_answered);
+        let views = items
+            .into_iter()
+            .map(|(_, item)| project_spotlight_item(item, spotlight_library_items.get(&item.id)))
+            .collect();
+        (loading, views)
+    };
 
     // A consumed add-on pull may finish here only once the board plan
     // reflects the refreshed add-ons: core emits the pull event before
@@ -285,6 +455,29 @@ pub fn build_sync(
     let mut fingerprint = Fingerprint::new();
     fingerprint.bool(first_sync_complete);
     fingerprint.bool(show_server_warning);
+    fingerprint.bool(spotlight_enabled);
+    fingerprint.bool(spotlight_loading);
+    fingerprint.usize(spotlight_views.len());
+    for item in &spotlight_views {
+        fingerprint.str(&item.id);
+        fingerprint.str(&item.media_type);
+        fingerprint.str(&item.video_id);
+        fingerprint.str(&item.title);
+        fingerprint.str(&item.logo_url);
+        fingerprint.str(&item.background_url);
+        fingerprint.str(&item.poster_url);
+        fingerprint.str(&item.description);
+        fingerprint.str(&item.release_info);
+        fingerprint.str(&item.runtime);
+        fingerprint.str(&item.imdb_rating);
+        fingerprint.usize(item.genres.len());
+        for genre in &item.genres {
+            fingerprint.str(genre);
+        }
+        fingerprint.bool(item.in_library);
+        fingerprint.bool(item.watched);
+        fingerprint.bool(item.has_trailer);
+    }
     for item in &continue_watching.items {
         let library_item = &item.library_item;
         fingerprint.str(&library_item.id);
@@ -418,6 +611,9 @@ pub fn build_sync(
     Some(BoardSyncView {
         first_sync_complete,
         show_server_warning,
+        spotlight_enabled,
+        spotlight_loading,
+        spotlight: spotlight_views,
         continue_watching: continue_watching_items,
         sections,
     })
@@ -545,6 +741,9 @@ pub fn emit_cleared_sync(
     ui.emit(UiEvent::BoardSynced(BoardSyncView {
         first_sync_complete,
         show_server_warning: false,
+        spotlight_enabled: false,
+        spotlight_loading: false,
+        spotlight: Vec::new(),
         continue_watching: Vec::new(),
         sections: Vec::new(),
     }));
@@ -689,6 +888,7 @@ mod tests {
             data_export: stremio_core::models::data_export::DataExport::default(),
             continue_watching_preview: ContinueWatchingPreview::default(),
             board: CatalogsWithExtra::default(),
+            board_catalogs: stremio_core::models::board_catalogs::BoardCatalogs::default(),
             discover: stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
             library: stremio_core::models::library_with_filters::LibraryWithFilters::default(),
             continue_watching:
@@ -748,5 +948,258 @@ mod tests {
             .is_none(),
             "identical projection is deduplicated"
         );
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture covers spotlight loading, round-robin projection, metadata extraction, and library toggling"
+    )]
+    async fn spotlight_projection_handles_loading_round_robin_metadata_and_library_toggle() {
+        use std::sync::Arc;
+
+        use stremio_core::{
+            models::{
+                common::{Loadable, ResourceLoadable},
+                continue_watching_preview::ContinueWatchingPreview,
+                ctx::Ctx,
+                streaming_server::StreamingServer,
+            },
+            runtime::Runtime,
+            types::{
+                addon::{ResourcePath, ResourceRequest},
+                content_settings::ContentSettingsBucket,
+                events::DismissedEventsBucket,
+                library::LibraryBucket,
+                notifications::NotificationsBucket,
+                profile::{BoardSpotlight, Profile},
+                resource::MetaItemPreview,
+                search_history::SearchHistoryBucket,
+                server_urls::ServerUrlsBucket,
+                stream_presets::StreamPresetsBucket,
+                streams::StreamsBucket,
+            },
+        };
+
+        use crate::{
+            app_model::AppModel,
+            models::fixture_addon,
+            navigation::NavigationController,
+            ui::{SpotlightItemView, UiEvent, UiHandle},
+        };
+
+        struct RecordingSink(Arc<std::sync::Mutex<Vec<UiEvent>>>);
+        impl crate::ui::UiSink for RecordingSink {
+            fn send(&self, event: UiEvent) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(event);
+            }
+            fn quit(&self) {}
+        }
+
+        let _board_guard = BOARD_SYNC_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let addon = fixture_addon(
+            "https://addon-spotlight.example/manifest.json",
+            "Spotlight Addon",
+            serde_json::json!([
+                {"id": "top", "type": "movie", "name": "Top Movies"},
+                {"id": "top", "type": "series", "name": "Top Series"}
+            ]),
+        );
+        let movie_req = ResourceRequest {
+            base: addon.transport_url.clone(),
+            path: ResourcePath {
+                resource: "catalog".to_owned(),
+                r#type: "movie".to_owned(),
+                id: "top".to_owned(),
+                extra: vec![],
+            },
+        };
+        let series_req = ResourceRequest {
+            base: addon.transport_url.clone(),
+            path: ResourcePath {
+                resource: "catalog".to_owned(),
+                r#type: "series".to_owned(),
+                id: "top".to_owned(),
+                extra: vec![],
+            },
+        };
+
+        let no_bg: MetaItemPreview = serde_json::from_value(serde_json::json!({
+            "id": "tt0",
+            "type": "movie",
+            "name": "No Background"
+        }))
+        .expect("meta without bg");
+        let movie_item: MetaItemPreview = serde_json::from_value(serde_json::json!({
+            "id": "tt1",
+            "type": "movie",
+            "name": "The Hunting Wives",
+            "background": "https://img.example/bg1.jpg",
+            "logo": "https://img.example/logo1.png",
+            "description": "Drama summary",
+            "releaseInfo": "2025-",
+            "runtime": "53 min",
+            "imdbRating": "6.8",
+            "genres": ["Drama", "Mystery"],
+            "trailers": [{"source": "yt123", "type": "Trailer"}]
+        }))
+        .expect("movie meta");
+        let series_item: MetaItemPreview = serde_json::from_value(serde_json::json!({
+            "id": "tt2",
+            "type": "series",
+            "name": "Series One",
+            "background": "https://img.example/bg2.jpg",
+            "released": "2024-06-01T00:00:00Z"
+        }))
+        .expect("series meta");
+
+        let mut profile = Profile::default();
+        profile.settings.board_spotlight = BoardSpotlight {
+            enabled: true,
+            ..Default::default()
+        };
+        let uid = profile.uid();
+        let (streaming_server, _) = StreamingServer::new::<core_env::DesktopEnv>(&profile);
+
+        // First: loading spotlight page emits spotlight_loading = true.
+        let loading_board = CatalogsWithExtra {
+            selected: Some(Selected {
+                r#type: None,
+                extra: vec![],
+            }),
+            spotlight: vec![ResourceLoadable {
+                request: movie_req.clone(),
+                content: Some(Loadable::Loading),
+            }],
+            ..Default::default()
+        };
+        let model = AppModel {
+            ctx: Ctx::new(
+                profile,
+                LibraryBucket::new(uid.clone(), vec![]),
+                StreamsBucket::new(uid.clone()),
+                ContentSettingsBucket::new(uid.clone()),
+                StreamPresetsBucket::new(uid.clone()),
+                ServerUrlsBucket::new::<core_env::DesktopEnv>(uid.clone()),
+                NotificationsBucket::new::<core_env::DesktopEnv>(uid.clone(), vec![]),
+                SearchHistoryBucket::new(uid.clone()),
+                DismissedEventsBucket::new(uid),
+            ),
+            auth_link: stremio_core::models::link::Link::default(),
+            data_export: stremio_core::models::data_export::DataExport::default(),
+            continue_watching_preview: ContinueWatchingPreview::default(),
+            board: loading_board.clone(),
+            board_catalogs: stremio_core::models::board_catalogs::BoardCatalogs::default(),
+            discover: stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
+            library: stremio_core::models::library_with_filters::LibraryWithFilters::default(),
+            continue_watching:
+                stremio_core::models::library_with_filters::LibraryWithFilters::default(),
+            search: CatalogsWithExtra::default(),
+            local_search: stremio_core::models::local_search::LocalSearch::default(),
+            calendar: stremio_core::models::calendar::Calendar::default(),
+            meta_details: stremio_core::models::meta_details::MetaDetails::default(),
+            player: stremio_core::models::player::Player::default(),
+            remote_addons:
+                stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
+            installed_addons:
+                stremio_core::models::installed_addons_with_filters::InstalledAddonsWithFilters::default(),
+            addon_details: stremio_core::models::addon_details::AddonDetails::default(),
+            streaming_server,
+            profiles_manager: stremio_core::models::profiles_manager::ProfilesManager::default(),
+        };
+        let (runtime, rx) = Runtime::<core_env::DesktopEnv, _>::new(model, vec![], 16);
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+        let ui_state = AppUiState::new();
+        let continue_watching = ContinueWatchingPreview::default();
+        let bucket = ContentSettingsBucket::new(None);
+
+        clear_sync_state();
+        let loading_view = build_sync(
+            &continue_watching,
+            &loading_board,
+            std::slice::from_ref(&addon),
+            &bucket,
+            &runtime,
+            &ui_state,
+        )
+        .expect("loading spotlight emits");
+        assert!(loading_view.spotlight_enabled);
+        assert!(loading_view.spotlight_loading);
+        assert_eq!(loading_view.spotlight, Vec::<SpotlightItemView>::new());
+
+        // Ready pages: skips background-less tt0, takes movie_item then series_item round-robin.
+        let ready_board = CatalogsWithExtra {
+            selected: Some(Selected {
+                r#type: None,
+                extra: vec![],
+            }),
+            spotlight: vec![
+                ResourceLoadable {
+                    request: movie_req,
+                    content: Some(Loadable::Ready(vec![no_bg, movie_item.clone()])),
+                },
+                ResourceLoadable {
+                    request: series_req,
+                    content: Some(Loadable::Ready(vec![series_item])),
+                },
+            ],
+            ..Default::default()
+        };
+        let ready_view = build_sync(
+            &continue_watching,
+            &ready_board,
+            std::slice::from_ref(&addon),
+            &bucket,
+            &runtime,
+            &ui_state,
+        )
+        .expect("ready spotlight emits");
+        assert!(ready_view.spotlight_enabled);
+        assert!(!ready_view.spotlight_loading);
+        assert_eq!(ready_view.spotlight.len(), 2);
+
+        let first = &ready_view.spotlight[0];
+        assert_eq!(first.id, "tt1");
+        assert_eq!(first.title, "The Hunting Wives");
+        assert_eq!(first.logo_url, "https://img.example/logo1.png");
+        assert_eq!(first.background_url, "https://img.example/bg1.jpg");
+        assert_eq!(first.release_info, "2025-");
+        assert_eq!(first.runtime, "53 min");
+        assert_eq!(first.imdb_rating, "6.8");
+        assert_eq!(first.genres, vec!["Drama", "Mystery"]);
+        assert!(first.has_trailer);
+        assert!(!first.in_library);
+
+        let second = &ready_view.spotlight[1];
+        assert_eq!(second.id, "tt2");
+        assert_eq!(second.release_info, "2024");
+        assert!(!second.has_trailer);
+
+        // Verify `toggle_spotlight_library` and `play_spotlight_trailer` no-op safely when absent.
+        let events = Arc::new(std::sync::Mutex::new(Vec::<UiEvent>::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let navigation = NavigationController::new(0);
+        let controller = super::BoardController::new(
+            Arc::clone(&runtime),
+            navigation.clone(),
+            ui,
+            Arc::new(ui_state),
+        );
+        controller.toggle_spotlight_library("missing".to_owned());
+        controller.play_spotlight_trailer("missing");
+        assert!(!navigation.snapshot().show_player());
+        assert!(
+            events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        );
+        drop(movie_item);
     }
 }
