@@ -324,9 +324,11 @@ pub(crate) fn to_settings_sync(view: &SettingsSyncView) -> ffi::SettingsSyncData
         discord_rpc_enabled: view.discord_rpc_enabled,
         hide_spoilers: view.hide_spoilers,
         gamepad_support: view.gamepad_support,
+        play_in_background: view.play_in_background,
         pause_on_minimize: view.pause_on_minimize,
         quit_on_close: view.quit_on_close,
         esc_exit_fullscreen: view.esc_exit_fullscreen,
+        board_spotlight_enabled: view.board_spotlight_enabled,
         interface_scale: view.interface_scale,
         user_id: view.user_id.clone(),
         trakt_authenticated: view.trakt_authenticated,
@@ -733,6 +735,9 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
         UiEvent::TorrentCacheSize(cache_size) => {
             ffi::on_torrent_cache_size(receiver, cache_size);
         }
+        UiEvent::StreamingLogsText(logs_text) => {
+            ffi::on_streaming_logs_text(receiver, logs_text);
+        }
         UiEvent::AddonsSynced {
             has_next_page,
             items,
@@ -1053,6 +1058,7 @@ mod tests {
             streaming_transcode_profile_options: vec!["Disabled".to_owned()],
             streaming_remote_url: String::new(),
             pause_on_minimize: false,
+            board_spotlight_enabled: false,
             quit_on_close: true,
             esc_exit_fullscreen: true,
             interface_scale: 125,

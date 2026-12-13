@@ -437,10 +437,10 @@ async fn run_inner(
         clippy::as_conversions,
         reason = "Validated finite non-negative cache size in bytes"
     )]
-    let cache_size_bytes = if settings.cache_size.is_finite() && settings.cache_size >= 0.0 {
-        settings.cache_size as u64
-    } else {
-        0
+    let cache_size_bytes = match settings.cache_size {
+        None => u64::MAX,
+        Some(size) if size.is_finite() && size >= 0.0 => size as u64,
+        Some(_) => 0,
     };
     let backend_config = enginefs::backend::BackendConfig {
         cache: enginefs::backend::priorities::EngineCacheConfig {

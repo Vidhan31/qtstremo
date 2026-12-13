@@ -175,6 +175,7 @@ pub fn start_event_loop(
         let mut first_render = true;
         let mut last_discord_enabled: Option<bool> = None;
         let mut last_profile_catalogs_fingerprint = None;
+        let mut last_trakt_state: Option<(String, bool)> = None;
         let mut last_profile_addons_fingerprint = None;
         let mut last_auth_projection: Option<(String, Option<String>)> = None;
         let mut last_profiles_snapshot: Option<CloudProfilesSnapshot> = None;
@@ -951,6 +952,18 @@ pub fn start_event_loop(
                             streaming_remote_url,
                         )) = &settings_cloned
                     {
+                        if let Some((prev_user_id, prev_trakt)) = &last_trakt_state
+                            && prev_user_id == user_id
+                            && !*prev_trakt
+                            && *trakt_authenticated
+                        {
+                            runtime.dispatch(RuntimeAction {
+                                field: Some(AppModelField::Ctx),
+                                action: Action::Ctx(ActionCtx::InstallTraktAddon),
+                            });
+                        }
+                        last_trakt_state = Some((user_id.clone(), *trakt_authenticated));
+
                         models::settings::sync(
                             &ui,
                             settings,

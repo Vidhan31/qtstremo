@@ -58,18 +58,6 @@ pub struct SettingsBootstrapView {
     pub build_version: String,
 }
 
-const ALLOWED_INTERFACE_SCALES: [u8; 5] = [75, 100, 125, 150, 175];
-
-/// Normalizes an interface zoom percentage to the supported discrete steps, defaulting to `100`.
-#[must_use]
-pub fn normalize_interface_scale(value: u8) -> u8 {
-    if ALLOWED_INTERFACE_SCALES.contains(&value) {
-        value
-    } else {
-        100
-    }
-}
-
 /// Formats a `stremio-core` `Loadable` streaming-server settings state into a UI status badge string.
 #[must_use]
 pub fn streaming_server_status_label<T, E>(loadable: &Loadable<T, E>) -> &'static str {
@@ -502,14 +490,15 @@ pub fn interface_language_options() -> Vec<String> {
 }
 
 #[must_use]
-pub fn format_cache_size(bytes: f64) -> String {
-    if bytes <= 0.0 {
-        "No Caching".to_owned()
-    } else if bytes >= 1024.0 * 1024.0 * 1024.0 * 1024.0 {
-        "Infinite".to_owned()
-    } else {
-        let gb = bytes / 1024.0 / 1024.0 / 1024.0;
-        format!("{gb:.1} GB")
+pub fn format_cache_size(bytes: Option<f64>) -> String {
+    match bytes {
+        None => "Infinite".to_owned(),
+        Some(bytes) if bytes <= 0.0 => "No Caching".to_owned(),
+        Some(bytes) if bytes >= 1024.0 * 1024.0 * 1024.0 * 1024.0 => "Infinite".to_owned(),
+        Some(bytes) => {
+            let gb = bytes / 1024.0 / 1024.0 / 1024.0;
+            format!("{gb:.1} GB")
+        }
     }
 }
 
@@ -520,6 +509,80 @@ pub fn color_to_hex(color: RgbaColor) -> String {
         "#{:02X}{:02X}{:02X}{:02X}",
         color.r, color.g, color.b, color.a
     )
+}
+
+#[derive(Clone, Copy)]
+struct TorrentProfilePreset {
+    label: &'static str,
+    bt_download_speed_hard_limit: f64,
+    bt_download_speed_soft_limit: f64,
+    bt_handshake_timeout: u64,
+    bt_max_connections: u64,
+    bt_min_peers_for_stable: u64,
+    bt_request_timeout: u64,
+}
+
+const TORRENT_PROFILE_PRESETS: &[TorrentProfilePreset] = &[
+    TorrentProfilePreset {
+        label: "Soft",
+        bt_download_speed_hard_limit: 1_677_721.6,
+        bt_download_speed_soft_limit: 1_677_721.6,
+        bt_handshake_timeout: 20_000,
+        bt_max_connections: 35,
+        bt_min_peers_for_stable: 5,
+        bt_request_timeout: 4_000,
+    },
+    TorrentProfilePreset {
+        label: "Default",
+        bt_download_speed_hard_limit: 3_670_016.0,
+        bt_download_speed_soft_limit: 2_621_440.0,
+        bt_handshake_timeout: 20_000,
+        bt_max_connections: 55,
+        bt_min_peers_for_stable: 5,
+        bt_request_timeout: 4_000,
+    },
+    TorrentProfilePreset {
+        label: "Fast",
+        bt_download_speed_hard_limit: 39_321_600.0,
+        bt_download_speed_soft_limit: 4_194_304.0,
+        bt_handshake_timeout: 20_000,
+        bt_max_connections: 200,
+        bt_min_peers_for_stable: 10,
+        bt_request_timeout: 4_000,
+    },
+    TorrentProfilePreset {
+        label: "Ultra Fast",
+        bt_download_speed_hard_limit: 78_643_200.0,
+        bt_download_speed_soft_limit: 8_388_608.0,
+        bt_handshake_timeout: 25_000,
+        bt_max_connections: 400,
+        bt_min_peers_for_stable: 10,
+        bt_request_timeout: 6_000,
+    },
+];
+
+fn find_torrent_profile_preset(profile: &str) -> Option<&'static TorrentProfilePreset> {
+    let normalized = profile.trim().to_ascii_lowercase().replace(' ', "");
+    TORRENT_PROFILE_PRESETS
+        .iter()
+        .find(|preset| preset.label.to_ascii_lowercase().replace(' ', "") == normalized)
+}
+
+fn derive_torrent_profile(settings: &server_connector::SettingsPayload) -> &'static str {
+    TORRENT_PROFILE_PRESETS
+        .iter()
+        .find(|preset| {
+            (settings.bt_download_speed_hard_limit - preset.bt_download_speed_hard_limit).abs()
+                < 1e-6
+                && (settings.bt_download_speed_soft_limit - preset.bt_download_speed_soft_limit)
+                    .abs()
+                    < 1e-6
+                && settings.bt_handshake_timeout == preset.bt_handshake_timeout
+                && settings.bt_max_connections == preset.bt_max_connections
+                && settings.bt_min_peers_for_stable == preset.bt_min_peers_for_stable
+                && settings.bt_request_timeout == preset.bt_request_timeout
+        })
+        .map_or("Custom", |preset| preset.label)
 }
 
 fn update_streaming_server_settings(
@@ -678,28 +741,23 @@ impl SettingsController {
     }
 
     pub fn apply_cache_settings(&self, val_gb: f32) {
-        let conn = self.current_connector();
-        let ui = self.ui.clone();
+        let bytes = if val_gb < 0.0 || val_gb >= 50.0 {
+            None
+        } else if val_gb == 0.0 {
+            Some(0.0)
+        } else {
+            Some(f64::from(val_gb) * 1024.0 * 1024.0 * 1024.0)
+        };
+        update_streaming_server_settings(&self.runtime, move |settings| {
+            settings.cache_size = bytes;
+        });
+        let cache_size_str = format_cache_size(bytes);
+        self.ui
+            .emit(UiEvent::TorrentCacheSize(cache_size_str.clone()));
         tokio::spawn(async move {
-            if let Ok(mut settings) = conn.get_settings().await {
-                let bytes = if val_gb >= 50.0 {
-                    10.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0
-                } else if val_gb <= 0.0 {
-                    0.0
-                } else {
-                    f64::from(val_gb) * 1024.0 * 1024.0 * 1024.0
-                };
-                settings.cache_size = bytes;
-                if conn.apply_settings(settings).await.is_ok() {
-                    let cache_size_str = format_cache_size(bytes);
-                    let _ = crate::db::insert_log(
-                        "INFO",
-                        &format!("Cache size adjusted to: {cache_size_str}"),
-                    )
+            let _ =
+                crate::db::insert_log("INFO", &format!("Cache size adjusted to: {cache_size_str}"))
                     .await;
-                    ui.emit(UiEvent::TorrentCacheSize(cache_size_str));
-                }
-            }
         });
     }
 
@@ -744,52 +802,23 @@ impl SettingsController {
     }
 
     pub fn change_torrent_profile(&self, profile: &str) {
-        let conn = self.current_connector();
-        let profile = profile.trim().to_ascii_lowercase().replace(' ', "");
+        let Some(preset) = find_torrent_profile_preset(profile) else {
+            return;
+        };
+        update_streaming_server_settings(&self.runtime, move |settings| {
+            settings.bt_download_speed_hard_limit = preset.bt_download_speed_hard_limit;
+            settings.bt_download_speed_soft_limit = preset.bt_download_speed_soft_limit;
+            settings.bt_handshake_timeout = preset.bt_handshake_timeout;
+            settings.bt_max_connections = preset.bt_max_connections;
+            settings.bt_min_peers_for_stable = preset.bt_min_peers_for_stable;
+            settings.bt_request_timeout = preset.bt_request_timeout;
+        });
         tokio::spawn(async move {
-            if let Ok(mut settings) = conn.get_settings().await {
-                match profile.as_str() {
-                    "soft" => {
-                        settings.bt_download_speed_hard_limit = 1_677_721.6;
-                        settings.bt_download_speed_soft_limit = 1_677_721.6;
-                        settings.bt_handshake_timeout = 20_000;
-                        settings.bt_max_connections = 35;
-                        settings.bt_min_peers_for_stable = 5;
-                        settings.bt_request_timeout = 4_000;
-                    }
-                    "default" => {
-                        settings.bt_download_speed_hard_limit = 3_670_016.0;
-                        settings.bt_download_speed_soft_limit = 2_621_440.0;
-                        settings.bt_handshake_timeout = 20_000;
-                        settings.bt_max_connections = 55;
-                        settings.bt_min_peers_for_stable = 5;
-                        settings.bt_request_timeout = 4_000;
-                    }
-                    "fast" => {
-                        settings.bt_download_speed_hard_limit = 39_321_600.0;
-                        settings.bt_download_speed_soft_limit = 4_194_304.0;
-                        settings.bt_handshake_timeout = 20_000;
-                        settings.bt_max_connections = 200;
-                        settings.bt_min_peers_for_stable = 10;
-                        settings.bt_request_timeout = 4_000;
-                    }
-                    "ultrafast" => {
-                        settings.bt_download_speed_hard_limit = 78_643_200.0;
-                        settings.bt_download_speed_soft_limit = 8_388_608.0;
-                        settings.bt_handshake_timeout = 25_000;
-                        settings.bt_max_connections = 400;
-                        settings.bt_min_peers_for_stable = 10;
-                        settings.bt_request_timeout = 6_000;
-                    }
-                    _ => {}
-                }
-                let _ = crate::db::insert_log(
-                    "INFO",
-                    &format!("Torrent connections profile set to: {profile}"),
-                )
-                .await;
-                let _ = conn.apply_settings(settings).await;
-            }
+            let _ = crate::db::insert_log(
+                "INFO",
+                &format!("Torrent connections profile set to: {}", preset.label),
+            )
+            .await;
         });
     }
 
@@ -814,29 +843,9 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_hardware_acceleration(&self, enabled: bool) {
-        let mut cfg = self.config.clone();
-        cfg.hardware_acceleration = enabled;
-        crate::config::save_config(&cfg);
-        let rt = Arc::clone(&self.runtime);
-        tokio::spawn(async move {
-            let _ = crate::db::set_setting("hardware_acceleration", &enabled.to_string()).await;
-            let _ =
-                crate::db::insert_log("INFO", &format!("Hardware acceleration toggle: {enabled}"))
-                    .await;
-            if let Ok(model) = rt.model() {
-                let mut settings = model.ctx.profile.settings.clone();
-                settings.hardware_decoding = enabled;
-                drop(model);
-                rt.dispatch(RuntimeAction {
-                    field: None,
-                    action: Action::Ctx(ActionCtx::UpdateSettings(settings)),
-                });
-            }
+        update_profile_settings(&self.runtime, |settings| {
+            settings.hardware_decoding = enabled;
         });
-        tracing::info!(
-            "Hardware acceleration toggled to: {}. Restart required.",
-            enabled
-        );
     }
 
     pub fn export_data(&self) {
@@ -1136,9 +1145,15 @@ impl SettingsController {
 
     pub fn select_streaming_server_url(&self, value: &str) {
         let Ok(url) = url::Url::parse(value.trim()) else {
+            self.ui.emit(UiEvent::CoreError(
+                "Invalid streaming server URL".to_owned(),
+            ));
             return;
         };
         if !matches!(url.scheme(), "http" | "https") {
+            self.ui.emit(UiEvent::CoreError(
+                "Invalid streaming server URL: must use http or https".to_owned(),
+            ));
             return;
         }
         let url_str = url.to_string();
@@ -1176,25 +1191,27 @@ impl SettingsController {
         if trimmed.is_empty() {
             return;
         }
+        let Ok(model) = self.runtime.model() else {
+            return;
+        };
+        let transport_url = model.ctx.profile.settings.streaming_server_url.clone();
+        drop(model);
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::StreamingServer),
+            action: Action::StreamingServer(ActionStreamingServer::UpdateCacheRoot {
+                transport_url,
+                cache_root: trimmed.clone(),
+            }),
+        });
         let conn = self.current_connector();
         let ui = self.ui.clone();
-        let runtime = Arc::clone(&self.runtime);
         tokio::spawn(async move {
             let _ = crate::db::insert_log(
                 "INFO",
                 &format!("Streaming cache directory changed to: {trimmed}"),
             )
             .await;
-            if let Ok(mut settings) = conn.get_settings().await {
-                settings.cache_root = trimmed;
-                if conn.apply_settings(settings).await.is_ok() {
-                    spawn_streaming_server_config_sync(conn, ui);
-                    runtime.dispatch(RuntimeAction {
-                        field: Some(AppModelField::StreamingServer),
-                        action: Action::StreamingServer(ActionStreamingServer::Reload),
-                    });
-                }
-            }
+            spawn_streaming_server_config_sync(conn, ui);
         });
     }
 
@@ -1208,10 +1225,19 @@ impl SettingsController {
         });
     }
 
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_board_spotlight_enabled(&self, value: bool) {
+        update_profile_settings(&self.runtime, |settings| {
+            settings.board_spotlight.enabled = value;
+        });
+    }
+
     pub fn change_interface_scale(&self, value: u8) {
-        let normalized = normalize_interface_scale(value);
         update_profile_settings(&self.runtime, move |settings| {
-            settings.interface_scale = normalized;
+            settings.interface_scale = value;
         });
     }
 
@@ -1395,11 +1421,13 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_proxy_streams_enabled(&self, enabled: bool) {
-        update_connector_settings(
-            &self.connector,
-            format!("Proxy streams changed to: {enabled}"),
-            move |settings| settings.proxy_streams_enabled = enabled,
-        );
+        update_streaming_server_settings(&self.runtime, move |settings| {
+            settings.proxy_streams_enabled = enabled;
+        });
+        tokio::spawn(async move {
+            let _ = crate::db::insert_log("INFO", &format!("Proxy streams changed to: {enabled}"))
+                .await;
+        });
     }
 
     pub fn change_bt_encryption_mode(&self, mode: &str) {
@@ -1569,15 +1597,7 @@ fn spawn_streaming_server_config_sync(conn: Arc<AppServerConnector>, ui: UiHandl
             let settings = snapshot.settings;
             let server_version = snapshot.server_version;
 
-            let torrent_profile = if settings.bt_max_connections >= 400 {
-                "Ultra Fast"
-            } else if settings.bt_max_connections >= 100 {
-                "Fast"
-            } else if settings.bt_max_connections <= 35 {
-                "Soft"
-            } else {
-                "Default"
-            };
+            let torrent_profile = derive_torrent_profile(&settings);
 
             ui.emit(UiEvent::StreamingServerConfigUpdated {
                 cache_size: format_cache_size(settings.cache_size),
@@ -1589,12 +1609,12 @@ fn spawn_streaming_server_config_sync(conn: Arc<AppServerConnector>, ui: UiHandl
                 server_version,
                 torrent_profile: torrent_profile.to_owned(),
                 proxy_streams_enabled: settings.proxy_streams_enabled,
-                bt_encryption_mode: encryption_mode_label(&settings.bt_encryption_mode).to_owned(),
+                bt_encryption_mode: encryption_mode_label(&settings.bt_encryption_mode),
                 bt_anonymous_mode: settings.bt_anonymous_mode,
                 bt_allow_multiple_connections_per_ip: settings.bt_allow_multiple_connections_per_ip,
                 bt_validate_https_trackers: settings.bt_validate_https_trackers,
                 bt_ssrf_mitigation: settings.bt_ssrf_mitigation,
-                bt_proxy_type: proxy_type_label(&settings.bt_proxy_type).to_owned(),
+                bt_proxy_type: proxy_type_label(&settings.bt_proxy_type),
                 bt_proxy_host: settings.bt_proxy_host,
                 bt_proxy_port: settings.bt_proxy_port,
                 bt_proxy_username: settings.bt_proxy_username,
@@ -1627,11 +1647,13 @@ fn update_connector_settings(
     });
 }
 
-fn encryption_mode_label(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "require" | "requireencryption" | "forced" => "Require",
-        "disable" | "disableencryption" | "disabled" => "Disable",
-        _ => "Allow",
+fn encryption_mode_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "allow" | "" => "Allow".to_owned(),
+        "require" | "requireencryption" | "forced" => "Require".to_owned(),
+        "disable" | "disableencryption" | "disabled" => "Disable".to_owned(),
+        _ => trimmed.to_owned(),
     }
 }
 
@@ -1643,16 +1665,20 @@ fn encryption_mode_canonical(label: &str) -> &'static str {
     }
 }
 
-fn proxy_type_label(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "socks4" => "SOCKS4",
-        "socks5" => "SOCKS5",
+fn proxy_type_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "none" | "" => "None".to_owned(),
+        "socks4" => "SOCKS4".to_owned(),
+        "socks5" => "SOCKS5".to_owned(),
         "socks5password" | "socks5_password" | "socks5_pw" | "socks5 (password)" => {
-            "SOCKS5 (Password)"
+            "SOCKS5 (Password)".to_owned()
         }
-        "http" => "HTTP",
-        "httppassword" | "http_password" | "http_pw" | "http (password)" => "HTTP (Password)",
-        _ => "None",
+        "http" => "HTTP".to_owned(),
+        "httppassword" | "http_password" | "http_pw" | "http (password)" => {
+            "HTTP (Password)".to_owned()
+        }
+        _ => trimmed.to_owned(),
     }
 }
 
@@ -1708,12 +1734,16 @@ pub fn build_sync(
     streaming_remote_url: Option<&str>,
 ) -> SettingsSyncView {
     let locale = map_interface_language_to_locale(&settings.interface_language).to_owned();
-    let mut urls = server_urls
-        .items
-        .keys()
-        .map(url::Url::to_string)
+    let mut url_entries = server_urls.items.iter().collect::<Vec<_>>();
+    url_entries.sort_unstable_by(|(url_a, mtime_a), (url_b, mtime_b)| {
+        mtime_b
+            .cmp(mtime_a)
+            .then_with(|| url_a.as_str().cmp(url_b.as_str()))
+    });
+    let urls = url_entries
+        .into_iter()
+        .map(|(url, _)| url.to_string())
         .collect::<Vec<_>>();
-    urls.sort_unstable();
 
     SettingsSyncView {
         locale,
@@ -1771,7 +1801,8 @@ pub fn build_sync(
         pause_on_minimize: settings.pause_on_minimize,
         quit_on_close: settings.quit_on_close,
         esc_exit_fullscreen: settings.esc_exit_fullscreen,
-        interface_scale: normalize_interface_scale(settings.interface_scale),
+        board_spotlight_enabled: settings.board_spotlight.enabled,
+        interface_scale: settings.interface_scale,
         player_seek_step_seconds: seek_millis_to_seconds(settings.seek_time_duration),
         player_subtitle_size_percent: f32::from(settings.subtitles_size),
         player_subtitle_offset_percent: f32::from(settings.subtitles_offset),
@@ -1903,9 +1934,10 @@ mod tests {
 
     #[test]
     fn cache_size_formats_bounds_and_gigabytes() {
-        assert_eq!(format_cache_size(0.0), "No Caching");
-        assert_eq!(format_cache_size(1024.0_f64.powi(4)), "Infinite");
-        assert_eq!(format_cache_size(2.0 * 1024.0_f64.powi(3)), "2.0 GB");
+        assert_eq!(format_cache_size(None), "Infinite");
+        assert_eq!(format_cache_size(Some(0.0)), "No Caching");
+        assert_eq!(format_cache_size(Some(1024.0_f64.powi(4))), "Infinite");
+        assert_eq!(format_cache_size(Some(2.0 * 1024.0_f64.powi(3))), "2.0 GB");
     }
 
     #[test]
@@ -1928,5 +1960,33 @@ mod tests {
             Some(SpatialAudioMode::BinauralHrtf)
         );
         assert_eq!(spatial_audio_mode_from_value("unknown"), None);
+    }
+
+    #[test]
+    fn torrent_profile_derivation_requires_exact_preset_match() {
+        let mut payload: server_connector::SettingsPayload =
+            serde_json::from_str("{}").expect("SettingsPayload deserializes from empty object");
+        assert_eq!(derive_torrent_profile(&payload), "Custom");
+
+        for preset in TORRENT_PROFILE_PRESETS {
+            payload.bt_download_speed_hard_limit = preset.bt_download_speed_hard_limit;
+            payload.bt_download_speed_soft_limit = preset.bt_download_speed_soft_limit;
+            payload.bt_handshake_timeout = preset.bt_handshake_timeout;
+            payload.bt_max_connections = preset.bt_max_connections;
+            payload.bt_min_peers_for_stable = preset.bt_min_peers_for_stable;
+            payload.bt_request_timeout = preset.bt_request_timeout;
+            assert_eq!(derive_torrent_profile(&payload), preset.label);
+        }
+
+        payload.bt_max_connections = 800;
+        assert_eq!(derive_torrent_profile(&payload), "Custom");
+    }
+
+    #[test]
+    fn unknown_bt_labels_preserve_raw_value() {
+        assert_eq!(encryption_mode_label("customMode"), "customMode");
+        assert_eq!(encryption_mode_label(""), "Allow");
+        assert_eq!(proxy_type_label("wireguard"), "wireguard");
+        assert_eq!(proxy_type_label(""), "None");
     }
 }

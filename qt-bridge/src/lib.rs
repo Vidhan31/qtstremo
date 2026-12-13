@@ -335,9 +335,11 @@ mod bridge_impl {
             discord_rpc_enabled: bool,
             hide_spoilers: bool,
             gamepad_support: bool,
+            play_in_background: bool,
             pause_on_minimize: bool,
             quit_on_close: bool,
             esc_exit_fullscreen: bool,
+            board_spotlight_enabled: bool,
             interface_scale: u8,
             user_id: String,
             trakt_authenticated: bool,
@@ -598,6 +600,7 @@ mod bridge_impl {
             );
             fn on_tidb_settings_updated(receiver: usize, data: &TidbSettingsData);
             fn on_torrent_cache_size(receiver: usize, cache_size: &str);
+            fn on_streaming_logs_text(receiver: usize, logs_text: &str);
 
             fn on_addons_synced(receiver: usize, data: &AddonsSyncData);
             fn on_addon_details_synced(receiver: usize, data: &AddonDetailsSyncData);
@@ -697,9 +700,11 @@ mod bridge_impl {
             fn settings_change_discord_rpc_enabled(&self, enabled: bool) -> Result<()>;
             fn settings_change_hide_spoilers(&self, enabled: bool) -> Result<()>;
             fn settings_change_gamepad_support(&self, enabled: bool) -> Result<()>;
+            fn settings_change_play_in_background(&self, enabled: bool) -> Result<()>;
             fn settings_change_pause_on_minimize(&self, enabled: bool) -> Result<()>;
             fn settings_change_quit_on_close(&self, enabled: bool) -> Result<()>;
             fn settings_change_esc_exit_fullscreen(&self, enabled: bool) -> Result<()>;
+            fn settings_change_board_spotlight_enabled(&self, enabled: bool) -> Result<()>;
             fn settings_change_interface_scale(&self, scale: u8) -> Result<()>;
             fn settings_clear_search_history(&self) -> Result<()>;
             fn settings_toggle_trakt(&self) -> Result<()>;
@@ -717,6 +722,7 @@ mod bridge_impl {
             fn settings_change_lsd_enabled(&self, enabled: bool) -> Result<()>;
             fn settings_apply_cache_settings(&self, gb: f32) -> Result<()>;
             fn settings_copy_remote_url(&self, value: &str) -> Result<()>;
+            fn settings_refresh_logs(&self) -> Result<()>;
             fn settings_open_logs_folder(&self) -> Result<()>;
             fn settings_change_tidb_api_key(&self, value: &str) -> Result<()>;
             fn settings_change_tidb_show_intro(&self, enabled: bool) -> Result<()>;
@@ -1248,6 +1254,10 @@ mod bridge_impl {
             self.with_controllers(|c| c.settings.change_gamepad_support(enabled))
         }
 
+        fn settings_change_play_in_background(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_play_in_background(enabled))
+        }
+
         fn settings_change_pause_on_minimize(&self, enabled: bool) -> Result<(), String> {
             self.with_controllers(|c| c.settings.change_pause_on_minimize(enabled))
         }
@@ -1258,6 +1268,10 @@ mod bridge_impl {
 
         fn settings_change_esc_exit_fullscreen(&self, enabled: bool) -> Result<(), String> {
             self.with_controllers(|c| c.settings.change_esc_exit_fullscreen(enabled))
+        }
+
+        fn settings_change_board_spotlight_enabled(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_board_spotlight_enabled(enabled))
         }
 
         fn settings_change_interface_scale(&self, scale: u8) -> Result<(), String> {
@@ -1326,6 +1340,10 @@ mod bridge_impl {
 
         fn settings_copy_remote_url(&self, value: &str) -> Result<(), String> {
             self.with_controllers(|c| c.settings.copy_remote_url(value))
+        }
+
+        fn settings_refresh_logs(&self) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.refresh_logs())
         }
 
         fn settings_open_logs_folder(&self) -> Result<(), String> {

@@ -29,9 +29,11 @@ class SettingsController final : public QObject {
     Q_PROPERTY(bool discordRpcEnabled READ discordRpcEnabled NOTIFY settingsChanged FINAL)
     Q_PROPERTY(bool hideSpoilers READ hideSpoilers NOTIFY settingsChanged FINAL)
     Q_PROPERTY(bool gamepadSupport READ gamepadSupport NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(bool playInBackground READ playInBackground NOTIFY settingsChanged FINAL)
     Q_PROPERTY(bool pauseOnMinimize READ pauseOnMinimize NOTIFY settingsChanged FINAL)
     Q_PROPERTY(bool quitOnClose READ quitOnClose NOTIFY settingsChanged FINAL)
     Q_PROPERTY(bool escExitFullscreen READ escExitFullscreen NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(bool boardSpotlightEnabled READ boardSpotlightEnabled NOTIFY settingsChanged FINAL)
     Q_PROPERTY(int interfaceScale READ interfaceScale NOTIFY settingsChanged FINAL)
     Q_PROPERTY(QList<int> interfaceScaleOptions READ interfaceScaleOptions CONSTANT FINAL)
     Q_PROPERTY(QString userId READ userId NOTIFY settingsChanged FINAL)
@@ -46,7 +48,7 @@ class SettingsController final : public QObject {
         QStringList streamingTranscodeProfileOptions READ streamingTranscodeProfileOptions NOTIFY settingsChanged FINAL)
     Q_PROPERTY(QStringList interfaceLanguageOptions READ interfaceLanguageOptions NOTIFY bootstrapChanged FINAL)
     Q_PROPERTY(QString cacheSize READ cacheSize NOTIFY streamingChanged FINAL)
-    Q_PROPERTY(QStringList cacheSizeOptions READ cacheSizeOptions CONSTANT FINAL)
+    Q_PROPERTY(QStringList cacheSizeOptions READ cacheSizeOptions NOTIFY streamingChanged FINAL)
     Q_PROPERTY(QString cacheRoot READ cacheRoot NOTIFY streamingChanged FINAL)
     Q_PROPERTY(bool seedingEnabled READ seedingEnabled NOTIFY streamingChanged FINAL)
     Q_PROPERTY(bool dhtEnabled READ dhtEnabled NOTIFY streamingChanged FINAL)
@@ -56,6 +58,7 @@ class SettingsController final : public QObject {
     Q_PROPERTY(QString torrentProfile READ torrentProfile NOTIFY streamingChanged FINAL)
     Q_PROPERTY(QStringList torrentProfileOptions READ torrentProfileOptions CONSTANT FINAL)
     Q_PROPERTY(QString streamingRemoteUrl READ streamingRemoteUrl NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(QString streamingLogsText READ streamingLogsText NOTIFY streamingChanged FINAL)
     Q_PROPERTY(bool proxyStreamsEnabled READ proxyStreamsEnabled NOTIFY streamingChanged FINAL)
     Q_PROPERTY(QString btEncryptionMode READ btEncryptionMode NOTIFY streamingChanged FINAL)
     Q_PROPERTY(QStringList btEncryptionModeOptions READ btEncryptionModeOptions CONSTANT FINAL)
@@ -94,9 +97,11 @@ public:
     bool discordRpcEnabled() const;
     bool hideSpoilers() const;
     bool gamepadSupport() const;
+    bool playInBackground() const;
     bool pauseOnMinimize() const;
     bool quitOnClose() const;
     bool escExitFullscreen() const;
+    bool boardSpotlightEnabled() const;
     int interfaceScale() const;
     QList<int> interfaceScaleOptions() const;
     QString userId() const;
@@ -120,6 +125,7 @@ public:
     QString torrentProfile() const;
     QStringList torrentProfileOptions() const;
     QString streamingRemoteUrl() const;
+    QString streamingLogsText() const;
     bool proxyStreamsEnabled() const;
     QString btEncryptionMode() const;
     QStringList btEncryptionModeOptions() const;
@@ -154,9 +160,11 @@ public:
     Q_INVOKABLE void setDiscordRpcEnabled(bool enabled);
     Q_INVOKABLE void setHideSpoilers(bool enabled);
     Q_INVOKABLE void setGamepadSupport(bool enabled);
+    Q_INVOKABLE void setPlayInBackground(bool enabled);
     Q_INVOKABLE void setPauseOnMinimize(bool enabled);
     Q_INVOKABLE void setQuitOnClose(bool enabled);
     Q_INVOKABLE void setEscExitFullscreen(bool enabled);
+    Q_INVOKABLE void setBoardSpotlightEnabled(bool enabled);
     Q_INVOKABLE void changeInterfaceScale(int scale);
     Q_INVOKABLE void stepInterfaceScale(int delta);
     Q_INVOKABLE void setSeedingEnabled(bool enabled);
@@ -166,6 +174,7 @@ public:
     Q_INVOKABLE void clearSearchHistory();
     Q_INVOKABLE void toggleTrakt();
     Q_INVOKABLE void subscribeCalendar();
+    Q_INVOKABLE void openChangePassword(const QString& email);
     Q_INVOKABLE void copyText(const QString& text);
     Q_INVOKABLE void copyVersionDetails();
     Q_INVOKABLE void exportData();
@@ -173,6 +182,7 @@ public:
     Q_INVOKABLE void selectStreamingServerUrl(const QString& value);
     Q_INVOKABLE void reloadStreamingServer();
     Q_INVOKABLE void deleteStreamingServerUrl(const QString& value);
+    Q_INVOKABLE bool isDefaultStreamingServerUrl(const QString& value) const;
     Q_INVOKABLE void changeCacheRoot(const QString& path);
     Q_INVOKABLE void changeCacheRootUrl(const QUrl& url);
     Q_INVOKABLE void changeStreamingHttpsEndpoint(const QString& value);
@@ -181,6 +191,7 @@ public:
     Q_INVOKABLE void applyCacheSettingsText(const QString& text);
     Q_INVOKABLE void changeCacheSize(const QString& option);
     Q_INVOKABLE void copyRemoteUrl();
+    Q_INVOKABLE void refreshLogs();
     Q_INVOKABLE void openLogsFolder();
     Q_INVOKABLE void changeTidbApiKey(const QString& value);
     Q_INVOKABLE void setTidbShowIntro(bool enabled);
@@ -216,20 +227,23 @@ private:
     void handleStreamingServerConfigUpdated(const StreamingServerConfigState& state);
     void handleTidbSettingsUpdated(const TidbSettingsState& state);
     void handleTorrentCacheSize(const QString& cacheSize);
+    void handleStreamingLogsText(const QString& logsText);
     void handleProfileReset();
 
     QPointer<BridgeClient> m_bridge;
     QString m_interfaceLanguage;
     QString m_subtitlesLanguage;
     QString m_audioLanguage;
-    bool m_hardwareAcceleration = false;
-    bool m_bingeWatching = false;
+    bool m_hardwareAcceleration = true;
+    bool m_bingeWatching = true;
     bool m_discordRpcEnabled = false;
     bool m_hideSpoilers = false;
     bool m_gamepadSupport = false;
+    bool m_playInBackground = true;
     bool m_pauseOnMinimize = false;
-    bool m_quitOnClose = false;
+    bool m_quitOnClose = true;
     bool m_escExitFullscreen = true;
+    bool m_boardSpotlightEnabled = false;
     int m_interfaceScale = 100;
     QList<int> m_interfaceScaleOptions = {75, 100, 125, 150, 175};
     QString m_userId;
@@ -253,8 +267,9 @@ private:
     QString m_serverVersion;
     QString m_torrentProfile;
     QStringList m_torrentProfileOptions = {QStringLiteral("Default"), QStringLiteral("Soft"), QStringLiteral("Fast"),
-                                           QStringLiteral("Ultra Fast")};
+                                           QStringLiteral("Ultra Fast"), QStringLiteral("Custom")};
     QString m_streamingRemoteUrl;
+    QString m_streamingLogsText;
     bool m_proxyStreamsEnabled = false;
     QString m_btEncryptionMode = QStringLiteral("Allow");
     QStringList m_btEncryptionModeOptions = {QStringLiteral("Allow"), QStringLiteral("Require"),

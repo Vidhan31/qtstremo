@@ -49,6 +49,8 @@ T.Popup {
         deleteAccountDialogRoot.validationError = "";
         passwordInput.text = "";
         passwordInput.forceInputFocus();
+        passwordInput.setInputKeyNavigationTab(cancelButton);
+        passwordInput.setInputKeyNavigationBacktab(deleteButton);
     }
 
     onClosed: {
@@ -88,6 +90,7 @@ T.Popup {
             Layout.fillWidth: true
             message: deleteAccountDialogRoot.validationError
             severity: "error"
+            dismissible: false
             visible: message.length > 0
         }
 
@@ -96,7 +99,9 @@ T.Popup {
 
             Layout.fillWidth: true
             isPassword: true
+            hasError: deleteAccountDialogRoot.validationError.length > 0
             placeholderText: qsTr("Account password")
+            onTextEditedByUser: deleteAccountDialogRoot.validationError = ""
             onSubmitted: deleteAccountDialogRoot.submitDelete()
         }
 
@@ -109,14 +114,20 @@ T.Popup {
             }
 
             AppButton {
+                id: cancelButton
+
                 variant: "secondary"
                 text: qsTr("Cancel")
+                KeyNavigation.tab: deleteButton
                 onClicked: deleteAccountDialogRoot.close()
             }
 
             AppButton {
+                id: deleteButton
+
                 variant: "danger"
                 text: qsTr("Delete Account")
+                KeyNavigation.backtab: cancelButton
                 onClicked: deleteAccountDialogRoot.submitDelete()
             }
         }

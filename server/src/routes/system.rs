@@ -147,7 +147,7 @@ pub struct ServerSettings {
     #[serde(rename = "cacheRoot")]
     pub cache_root: String,
     #[serde(rename = "cacheSize")]
-    pub cache_size: f64,
+    pub cache_size: Option<f64>,
     #[serde(rename = "proxyStreamsEnabled")]
     pub proxy_streams_enabled: bool,
     #[serde(rename = "btMaxConnections")]
@@ -405,7 +405,7 @@ impl Default for ServerSettings {
             ),
             server_version: env!("CARGO_PKG_VERSION").to_string(),
             cache_root,
-            cache_size: 10.0 * 1024.0 * 1024.0 * 1024.0, // 10GB
+            cache_size: Some(10.0 * 1024.0 * 1024.0 * 1024.0), // 10GB
             proxy_streams_enabled: false,
             bt_max_connections: enginefs::backend::DEFAULT_BT_MAX_CONNECTIONS,
             bt_handshake_timeout: 20000,
@@ -560,9 +560,9 @@ impl ServerSettingsPatch {
         }
         if let Some(v) = self.cache_size.take() {
             if v.is_null() {
-                settings.cache_size = 0.0;
+                settings.cache_size = None;
             } else if let Some(n) = v.as_f64() {
-                settings.cache_size = n;
+                settings.cache_size = Some(n);
             }
         }
         if let Some(s) = self.cache_root.take() {

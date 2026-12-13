@@ -347,6 +347,7 @@ pub struct SettingsSyncView {
     pub pause_on_minimize: bool,
     pub quit_on_close: bool,
     pub esc_exit_fullscreen: bool,
+    pub board_spotlight_enabled: bool,
     pub interface_scale: u8,
     pub player_seek_step_seconds: f32,
     pub player_subtitle_size_percent: f32,

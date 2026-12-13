@@ -183,6 +183,7 @@ void AuthController::deleteAccount(const QString& password) {
     if (m_bridge.isNull()) {
         return;
     }
+    clearError();
     const QByteArray passwordUtf8 = password.toUtf8();
     m_bridge->withActiveSession(
         [&passwordUtf8](const auto& session) { session.auth_delete_account(toRustStr(passwordUtf8)); });

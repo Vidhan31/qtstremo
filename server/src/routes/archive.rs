@@ -291,7 +291,7 @@ fn archive_cache_config(
 ) -> crate::archives::CacheConfig {
     crate::archives::CacheConfig {
         cache_dir: Some(std::path::PathBuf::from(&settings.cache_root)),
-        _cache_size: settings.cache_size.max(0.0) as u64,
+        _cache_size: settings.cache_size.map_or(u64::MAX, |s| s.max(0.0) as u64),
     }
 }
 

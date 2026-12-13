@@ -229,9 +229,11 @@ struct SettingsSyncState {
     bool discordRpcEnabled = false;
     bool hideSpoilers = false;
     bool gamepadSupport = false;
+    bool playInBackground = true;
     bool pauseOnMinimize = false;
     bool quitOnClose = false;
     bool escExitFullscreen = true;
+    bool boardSpotlightEnabled = false;
     int interfaceScale = 100;
     QString userId;
     bool traktAuthenticated = false;

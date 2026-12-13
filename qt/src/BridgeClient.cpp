@@ -424,6 +424,10 @@ struct CallbackAccess {
         postToReceiver(receiver, [cacheSize](BridgeClient* client) { client->handleRustTorrentCacheSize(cacheSize); });
     }
 
+    static void onStreamingLogsText(std::size_t receiver, const QString& logsText) {
+        postToReceiver(receiver, [logsText](BridgeClient* client) { client->handleRustStreamingLogsText(logsText); });
+    }
+
     static void onAddonsSynced(std::size_t receiver, const AddonsSyncState& state) {
         postToReceiver(receiver, [state](BridgeClient* client) { client->handleRustAddonsSynced(state); });
     }
@@ -1293,6 +1297,10 @@ void BridgeClient::handleRustTorrentCacheSize(const QString& cacheSize) {
     emit torrentCacheSizeUpdated(cacheSize);
 }
 
+void BridgeClient::handleRustStreamingLogsText(const QString& logsText) {
+    emit streamingLogsTextUpdated(logsText);
+}
+
 void BridgeClient::handleRustAddonsSynced(const AddonsSyncState& state) {
     m_impl->lastAddons = state;
     emit addonsSynced(state);
@@ -1809,9 +1817,11 @@ void on_settings_synced(std::size_t receiver, const SettingsSyncData& data) {
             .discordRpcEnabled = data.discord_rpc_enabled,
             .hideSpoilers = data.hide_spoilers,
             .gamepadSupport = data.gamepad_support,
+            .playInBackground = data.play_in_background,
             .pauseOnMinimize = data.pause_on_minimize,
             .quitOnClose = data.quit_on_close,
             .escExitFullscreen = data.esc_exit_fullscreen,
+            .boardSpotlightEnabled = data.board_spotlight_enabled,
             .interfaceScale = static_cast<int>(data.interface_scale),
             .userId = stremio::qt::toQString(data.user_id),
             .traktAuthenticated = data.trakt_authenticated,
@@ -1880,6 +1890,10 @@ void on_tidb_settings_updated(std::size_t receiver, const TidbSettingsData& data
 
 void on_torrent_cache_size(std::size_t receiver, rust::Str cache_size) {
     stremio::qt::CallbackAccess::onTorrentCacheSize(receiver, stremio::qt::toQString(cache_size));
+}
+
+void on_streaming_logs_text(std::size_t receiver, rust::Str logs_text) {
+    stremio::qt::CallbackAccess::onStreamingLogsText(receiver, stremio::qt::toQString(logs_text));
 }
 
 void on_addons_synced(std::size_t receiver, const AddonsSyncData& data) {

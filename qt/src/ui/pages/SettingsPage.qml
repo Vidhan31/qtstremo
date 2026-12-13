@@ -582,6 +582,17 @@ Item {
                                 }
 
                                 SettingsRow {
+                                    title: qsTr("Play in background")
+                                    description: qsTr("Keep audio playback active when the app is in the background.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.playInBackground
+                                        Accessible.name: qsTr("Play in background")
+                                        onToggled: SettingsController.setPlayInBackground(checked)
+                                    }
+                                }
+
+                                SettingsRow {
                                     title: qsTr("Pause on minimize")
                                     description: qsTr("Automatically pause playback when the window is minimized.")
 
@@ -600,6 +611,17 @@ Item {
                                         checked: SettingsController.escExitFullscreen
                                         Accessible.name: qsTr("Escape key exits full screen")
                                         onToggled: SettingsController.setEscExitFullscreen(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Board spotlight")
+                                    description: qsTr("Show featured spotlight hero on the home board.")
+
+                                    AppSwitch {
+                                        checked: SettingsController.boardSpotlightEnabled
+                                        Accessible.name: qsTr("Board spotlight")
+                                        onToggled: SettingsController.setBoardSpotlightEnabled(checked)
                                     }
                                 }
 
@@ -842,6 +864,19 @@ Item {
 
                                 SettingsRow {
                                     visible: AuthController.authenticated && !AuthController.guest
+                                             && AuthController.email.length > 0
+                                    title: qsTr("Change password")
+                                    description: qsTr("Open the Stremio password reset page for your account.")
+
+                                    AppButton {
+                                        variant: "secondary"
+                                        text: qsTr("Change password")
+                                        onClicked: SettingsController.openChangePassword(AuthController.email)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: AuthController.authenticated && !AuthController.guest
                                     title: qsTr("Delete account")
                                     description: qsTr("Permanently delete your Stremio account and synced data.")
                                     showDivider: AuthController.dataExportMessage.length > 0
@@ -908,10 +943,8 @@ Item {
                                             required property string modelData
                                             readonly property bool isSelected: serverUrlRow.modelData
                                                                                === SettingsController.streamingServerUrl
-                                            readonly property bool isDefaultUrl: serverUrlRow.modelData
-                                                                                 === "http://127.0.0.1:11470/"
-                                                                                 || serverUrlRow.modelData
-                                                                                 === "http://127.0.0.1:11470"
+                                            readonly property bool isDefaultUrl:
+                                                SettingsController.isDefaultStreamingServerUrl(serverUrlRow.modelData)
 
                                             Layout.fillWidth: true
                                             implicitHeight: 46
@@ -1017,7 +1050,6 @@ Item {
                                                     tooltipText: qsTr("Remove server URL")
                                                     accessibleName: qsTr("Remove %1").arg(serverUrlRow.modelData)
                                                     enabled: !serverUrlRow.isDefaultUrl
-                                                             && SettingsController.streamingServerUrls.length > 1
                                                     onClicked: SettingsController.deleteStreamingServerUrl(
                                                                    serverUrlRow.modelData)
                                                 }
@@ -1184,13 +1216,51 @@ Item {
 
                                 SettingsRow {
                                     title: qsTr("Server logs")
-                                    description: qsTr("Open the directory containing streaming server log files.")
-                                    showDivider: false
+                                    description: qsTr(
+                                                     "Inspect recent application and streaming server logs or open the log folder.")
+                                    showDivider: SettingsController.streamingLogsText.length > 0
 
-                                    AppButton {
-                                        variant: "secondary"
-                                        text: qsTr("Open logs folder")
-                                        onClicked: SettingsController.openLogsFolder()
+                                    RowLayout {
+                                        spacing: Theme.spaceSm
+
+                                        AppButton {
+                                            variant: "secondary"
+                                            text: qsTr("Refresh logs")
+                                            onClicked: SettingsController.refreshLogs()
+                                        }
+
+                                        AppButton {
+                                            variant: "secondary"
+                                            text: qsTr("Open logs folder")
+                                            onClicked: SettingsController.openLogsFolder()
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: SettingsController.streamingLogsText.length > 0
+                                    Layout.fillWidth: true
+                                    implicitHeight: 200
+                                    radius: Theme.radiusMd
+                                    color: Theme.controlBackground
+                                    border.color: Theme.borderSubtle
+                                    border.width: Theme.borderWidth
+                                    clip: true
+
+                                    T.ScrollView {
+                                        anchors.fill: parent
+                                        anchors.margins: Theme.spaceSm
+
+                                        TextEdit {
+                                            width: parent.width
+                                            readOnly: true
+                                            selectByMouse: true
+                                            wrapMode: TextEdit.WrapAnywhere
+                                            text: SettingsController.streamingLogsText
+                                            color: Theme.textSecondary
+                                            font.family: "monospace"
+                                            font.pixelSize: Theme.fontCaption
+                                        }
                                     }
                                 }
                             }

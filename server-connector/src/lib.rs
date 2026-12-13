@@ -16,9 +16,9 @@ pub struct SettingsPayload {
     /// Root directory for torrent and archive cache storage.
     #[serde(rename = "cacheRoot", default)]
     pub cache_root: String,
-    /// Maximum cache size in bytes.
+    /// Maximum cache size in bytes (`None` means unlimited / Infinite).
     #[serde(rename = "cacheSize", default)]
-    pub cache_size: f64,
+    pub cache_size: Option<f64>,
     /// Whether HTTP stream proxying is enabled.
     #[serde(rename = "proxyStreamsEnabled", default)]
     pub proxy_streams_enabled: bool,
@@ -626,7 +626,7 @@ mod tests {
         .expect("flat settings parse");
         assert_eq!(snapshot.server_version, "1.0.0");
         assert_eq!(snapshot.settings.cache_root, "/data/cache");
-        assert_eq!(snapshot.settings.cache_size, 1_073_741_824.0);
+        assert_eq!(snapshot.settings.cache_size, Some(1_073_741_824.0));
         assert_eq!(snapshot.settings.bt_max_connections, 42);
     }
 
@@ -639,7 +639,7 @@ mod tests {
         .expect("nested settings parse");
         assert_eq!(snapshot.server_version, "1.2.3");
         assert_eq!(snapshot.settings.cache_root, "/library/cache");
-        assert_eq!(snapshot.settings.cache_size, 2_147_483_648.0);
+        assert_eq!(snapshot.settings.cache_size, Some(2_147_483_648.0));
         assert_eq!(snapshot.settings.bt_max_connections, 800);
     }
 

@@ -92,6 +92,7 @@ void on_settings_bootstrapped(std::size_t receiver, const SettingsBootstrapData&
 void on_streaming_server_config_updated(std::size_t receiver, const StreamingServerConfigData& data);
 void on_tidb_settings_updated(std::size_t receiver, const TidbSettingsData& data);
 void on_torrent_cache_size(std::size_t receiver, rust::Str cache_size);
+void on_streaming_logs_text(std::size_t receiver, rust::Str logs_text);
 
 void on_addons_synced(std::size_t receiver, const AddonsSyncData& data);
 void on_addon_details_synced(std::size_t receiver, const AddonDetailsSyncData& data);

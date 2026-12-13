@@ -6,6 +6,7 @@
 
 #include <QByteArray>
 #include <QClipboard>
+#include <QDesktopServices>
 #include <QGuiApplication>
 #include <QUrl>
 
@@ -40,6 +41,7 @@ SettingsController::SettingsController(BridgeClient* bridge, QObject* parent)
                 &SettingsController::handleStreamingServerConfigUpdated);
         connect(m_bridge, &BridgeClient::tidbSettingsUpdated, this, &SettingsController::handleTidbSettingsUpdated);
         connect(m_bridge, &BridgeClient::torrentCacheSizeUpdated, this, &SettingsController::handleTorrentCacheSize);
+        connect(m_bridge, &BridgeClient::streamingLogsTextUpdated, this, &SettingsController::handleStreamingLogsText);
         connect(m_bridge, &BridgeClient::profileSwitchedCleanup, this, &SettingsController::handleProfileReset);
         connect(m_bridge, &BridgeClient::loggedOut, this, &SettingsController::handleProfileReset);
         m_bridge->replaySettingsState();
@@ -82,6 +84,10 @@ bool SettingsController::gamepadSupport() const {
     return m_gamepadSupport;
 }
 
+bool SettingsController::playInBackground() const {
+    return m_playInBackground;
+}
+
 bool SettingsController::pauseOnMinimize() const {
     return m_pauseOnMinimize;
 }
@@ -92,6 +98,10 @@ bool SettingsController::quitOnClose() const {
 
 bool SettingsController::escExitFullscreen() const {
     return m_escExitFullscreen;
+}
+
+bool SettingsController::boardSpotlightEnabled() const {
+    return m_boardSpotlightEnabled;
 }
 
 int SettingsController::interfaceScale() const {
@@ -147,6 +157,11 @@ QString SettingsController::cacheSize() const {
 }
 
 QStringList SettingsController::cacheSizeOptions() const {
+    if (!m_cacheSize.isEmpty() && !m_cacheSizeOptions.contains(m_cacheSize)) {
+        QStringList options = m_cacheSizeOptions;
+        options.append(m_cacheSize);
+        return options;
+    }
     return m_cacheSizeOptions;
 }
 
@@ -184,6 +199,10 @@ QStringList SettingsController::torrentProfileOptions() const {
 
 QString SettingsController::streamingRemoteUrl() const {
     return m_streamingRemoteUrl;
+}
+
+QString SettingsController::streamingLogsText() const {
+    return m_streamingLogsText;
 }
 
 bool SettingsController::proxyStreamsEnabled() const {
@@ -298,6 +317,9 @@ void SettingsController::changeAudioLanguage(const QString& lang) {
 }
 
 void SettingsController::changeTorrentProfile(const QString& profile) {
+    if (profile.trimmed().compare(QStringLiteral("Custom"), Qt::CaseInsensitive) == 0) {
+        return;
+    }
     dispatchString(m_bridge.data(), profile,
                    [](const auto& session, rust::Str value) { session.settings_change_torrent_profile(value); });
 }
@@ -352,6 +374,15 @@ void SettingsController::setGamepadSupport(bool enabled) {
     }
 }
 
+void SettingsController::setPlayInBackground(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_play_in_background(val); }) &&
+        m_playInBackground != enabled) {
+        m_playInBackground = enabled;
+        emit settingsChanged();
+    }
+}
+
 void SettingsController::setPauseOnMinimize(bool enabled) {
     if (!m_bridge.isNull() && m_bridge->withActiveSession([enabled](const auto& session) {
             session.settings_change_pause_on_minimize(enabled);
@@ -377,6 +408,15 @@ void SettingsController::setEscExitFullscreen(bool enabled) {
                      [](const auto& session, bool val) { session.settings_change_esc_exit_fullscreen(val); }) &&
         m_escExitFullscreen != enabled) {
         m_escExitFullscreen = enabled;
+        emit settingsChanged();
+    }
+}
+
+void SettingsController::setBoardSpotlightEnabled(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_board_spotlight_enabled(val); }) &&
+        m_boardSpotlightEnabled != enabled) {
+        m_boardSpotlightEnabled = enabled;
         emit settingsChanged();
     }
 }
@@ -461,6 +501,15 @@ void SettingsController::subscribeCalendar() {
     }
 }
 
+void SettingsController::openChangePassword(const QString& email) {
+    const QString trimmed = email.trimmed();
+    if (trimmed.isEmpty()) {
+        return;
+    }
+    const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(trimmed));
+    QDesktopServices::openUrl(QUrl(QStringLiteral("https://www.strem.io/reset-password/") + encoded));
+}
+
 void SettingsController::copyText(const QString& text) {
     if (QClipboard* clipboard = QGuiApplication::clipboard(); clipboard != nullptr && !text.isEmpty()) {
         clipboard->setText(text);
@@ -490,10 +539,13 @@ void SettingsController::addStreamingServerUrl(const QString& value) {
 }
 
 void SettingsController::selectStreamingServerUrl(const QString& value) {
+    const QUrl parsed(value.trimmed());
+    const bool validScheme =
+        parsed.isValid() && (parsed.scheme() == QLatin1String("http") || parsed.scheme() == QLatin1String("https"));
     if (dispatchString(m_bridge.data(), value,
                        [](const auto& session, rust::Str url) { session.settings_select_streaming_server_url(url); }) &&
-        m_streamingServerUrl != value) {
-        m_streamingServerUrl = value;
+        validScheme && m_streamingServerUrl != parsed.toString()) {
+        m_streamingServerUrl = parsed.toString();
         m_streamingServerStatus = QStringLiteral("Loading");
         emit settingsChanged();
     }
@@ -510,6 +562,11 @@ void SettingsController::reloadStreamingServer() {
 void SettingsController::deleteStreamingServerUrl(const QString& value) {
     dispatchString(m_bridge.data(), value,
                    [](const auto& session, rust::Str url) { session.settings_delete_streaming_server_url(url); });
+}
+
+bool SettingsController::isDefaultStreamingServerUrl(const QString& value) const {
+    const QUrl parsed(value.trimmed());
+    return parsed.isValid() && parsed == QUrl(QStringLiteral("http://127.0.0.1:11470/"));
 }
 
 void SettingsController::changeCacheRoot(const QString& path) {
@@ -575,7 +632,7 @@ void SettingsController::changeCacheSize(const QString& option) {
         return;
     }
     if (trimmed.compare(QStringLiteral("Infinite"), Qt::CaseInsensitive) == 0) {
-        applyCacheSettings(50.0);
+        applyCacheSettings(-1.0);
         return;
     }
     const QStringList parts = trimmed.split(QLatin1Char(' '), Qt::SkipEmptyParts);
@@ -587,6 +644,12 @@ void SettingsController::changeCacheSize(const QString& option) {
 void SettingsController::copyRemoteUrl() {
     dispatchString(m_bridge.data(), m_streamingRemoteUrl,
                    [](const auto& session, rust::Str value) { session.settings_copy_remote_url(value); });
+}
+
+void SettingsController::refreshLogs() {
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([](const auto& session) { session.settings_refresh_logs(); });
+    }
 }
 
 void SettingsController::openLogsFolder() {
@@ -798,10 +861,12 @@ void SettingsController::handleSettingsSynced(const SettingsSyncState& state) {
     m_discordRpcEnabled = state.discordRpcEnabled;
     m_hideSpoilers = state.hideSpoilers;
     m_gamepadSupport = state.gamepadSupport;
+    m_playInBackground = state.playInBackground;
     m_pauseOnMinimize = state.pauseOnMinimize;
     m_quitOnClose = state.quitOnClose;
     m_escExitFullscreen = state.escExitFullscreen;
-    m_interfaceScale = m_interfaceScaleOptions.contains(state.interfaceScale) ? state.interfaceScale : 100;
+    m_boardSpotlightEnabled = state.boardSpotlightEnabled;
+    m_interfaceScale = state.interfaceScale > 0 ? state.interfaceScale : 100;
     m_userId = state.userId;
     m_traktAuthenticated = state.traktAuthenticated;
     m_streamingServerUrl = state.streamingServerUrl;
@@ -872,18 +937,25 @@ void SettingsController::handleTorrentCacheSize(const QString& cacheSize) {
     emit streamingChanged();
 }
 
+void SettingsController::handleStreamingLogsText(const QString& logsText) {
+    m_streamingLogsText = logsText;
+    emit streamingChanged();
+}
+
 void SettingsController::handleProfileReset() {
     m_interfaceLanguage.clear();
     m_subtitlesLanguage.clear();
     m_audioLanguage.clear();
-    m_hardwareAcceleration = false;
-    m_bingeWatching = false;
+    m_hardwareAcceleration = true;
+    m_bingeWatching = true;
     m_discordRpcEnabled = false;
     m_hideSpoilers = false;
     m_gamepadSupport = false;
+    m_playInBackground = true;
     m_pauseOnMinimize = false;
-    m_quitOnClose = false;
+    m_quitOnClose = true;
     m_escExitFullscreen = true;
+    m_boardSpotlightEnabled = false;
     m_interfaceScale = 100;
     m_userId.clear();
     m_traktAuthenticated = false;
