@@ -439,12 +439,11 @@ impl LibtorrentBackend {
                         alert_playback.observe_piece_verified(&alert.info_hash, alert.piece_index);
 
                         if matches!(alert_storage_mode, LibtorrentStorageMode::MemoryOnly) {
-                            if !alert.info_hash.is_empty() {
-                                libtorrent_sys::memory_label_last_unlabeled_storage(
-                                    memory_token,
-                                    &alert.info_hash,
-                                );
-                            }
+                            // No labeling here: an alert carries only a hash,
+                            // so labeling by guess could claim another
+                            // torrent's unlabeled storage in this session.
+                            // Storages are labeled exactly at creation; the
+                            // v2-only fallback runs on the handle side.
                             let piece_data = libtorrent_sys::memory_read_piece_direct(
                                 memory_token,
                                 &alert.info_hash,

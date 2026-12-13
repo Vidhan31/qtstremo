@@ -121,6 +121,7 @@ bool handle_is_valid(TorrentHandle const &handle);
 rust::String handle_get_info_hash(TorrentHandle const &handle);
 std::unique_ptr<TorrentHandle> handle_clone(TorrentHandle const &handle);
 rust::String handle_get_info_hash_v2(TorrentHandle const &handle);
+bool handle_has_v1_info_hash(TorrentHandle const &handle);
 rust::String handle_get_name(TorrentHandle const &handle);
 TorrentStatus handle_get_status(TorrentHandle const &handle);
 

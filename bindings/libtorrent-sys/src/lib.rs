@@ -454,6 +454,7 @@ mod ffi {
         fn handle_clone(handle: &TorrentHandle) -> UniquePtr<TorrentHandle>;
         fn handle_get_info_hash(handle: &TorrentHandle) -> String;
         fn handle_get_info_hash_v2(handle: &TorrentHandle) -> String;
+        fn handle_has_v1_info_hash(handle: &TorrentHandle) -> bool;
         fn handle_get_name(handle: &TorrentHandle) -> String;
         fn handle_get_status(handle: &TorrentHandle) -> TorrentStatus;
 
@@ -790,6 +791,13 @@ impl LibtorrentHandle {
     /// disk-backed). Scopes direct memory reads for this handle's torrent.
     pub fn memory_session_token(&self) -> u64 {
         ffi::handle_memory_session_token(&self.inner)
+    }
+
+    /// Whether this torrent has a v1 (SHA-1) info-hash. v1/hybrid memory
+    /// storages are labeled exactly at creation; the unlabeled-storage
+    /// fallback must only ever run for v2-only torrents.
+    pub fn has_v1_info_hash(&self) -> bool {
+        ffi::handle_has_v1_info_hash(&self.inner)
     }
 
     /// Get name
@@ -1194,6 +1202,17 @@ mod tests {
     /// info-hash (SHA-1 of the info dict) and the v2 info-hash
     /// (SHA-256 of the info dict), both hex.
     fn hybrid_torrent_for(name: &str, content: &[u8]) -> (Vec<u8>, String, String) {
+        bt52_torrent_for(name, content, true)
+    }
+
+    /// Same layout without the v1 `pieces` field: a v2-only (BEP 52)
+    /// torrent. The returned v1 hash slot is the SHA-1 of the info dict
+    /// and carries no meaning for it.
+    fn v2_only_torrent_for(name: &str, content: &[u8]) -> (Vec<u8>, String, String) {
+        bt52_torrent_for(name, content, false)
+    }
+
+    fn bt52_torrent_for(name: &str, content: &[u8], include_v1: bool) -> (Vec<u8>, String, String) {
         use sha1::{Digest, Sha1};
         use sha2::Sha256;
 
@@ -1249,11 +1268,13 @@ mod tests {
         info.push(b'd');
         benc_str(&mut info, b"file tree");
         info.extend_from_slice(&file_tree);
-        benc_str(&mut info, b"length");
-        benc_int(
-            &mut info,
-            i64::try_from(content.len()).expect("content len fits i64"),
-        );
+        if include_v1 {
+            benc_str(&mut info, b"length");
+            benc_int(
+                &mut info,
+                i64::try_from(content.len()).expect("content len fits i64"),
+            );
+        }
         benc_str(&mut info, b"meta version");
         benc_int(&mut info, 2);
         benc_str(&mut info, b"name");
@@ -1263,8 +1284,10 @@ mod tests {
             &mut info,
             i64::try_from(PIECE_LEN).expect("piece len fits i64"),
         );
-        benc_str(&mut info, b"pieces");
-        benc_str(&mut info, &v1_pieces);
+        if include_v1 {
+            benc_str(&mut info, b"pieces");
+            benc_str(&mut info, &v1_pieces);
+        }
         info.push(b'e');
 
         let v1_hash = hex::encode(Sha1::digest(&info));
@@ -1527,6 +1550,83 @@ mod tests {
             ffi::memory_read_piece_direct(client.memory_session_token(), best_truncated, 1),
             content[65_536..],
             "memory piece 1 bytes"
+        );
+    }
+
+    /// Two v2-only torrents in ONE memory session must be labeled
+    /// exactly (at storage creation, from the torrent object), not by
+    /// guessing which unlabeled storage a later label call means: both
+    /// are added before either downloads, then read back by their own
+    /// (truncated) v2 hashes.
+    #[test]
+    fn v2_only_torrents_label_exactly_in_memory_session() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let content_a: Vec<u8> = (0..85_536_u32)
+            .map(|i| u8::try_from((i * 17 + 3) % 251).unwrap_or_default())
+            .collect();
+        let content_b: Vec<u8> = (0..70_000_u32)
+            .map(|i| u8::try_from((i * 29 + 11) % 251).unwrap_or_default())
+            .collect();
+        std::fs::write(dir.path().join("a.bin"), &content_a).expect("write a");
+        std::fs::write(dir.path().join("b.bin"), &content_b).expect("write b");
+        let (torrent_a, _v1_a, v2_a) = v2_only_torrent_for("a.bin", &content_a);
+        let (torrent_b, _v1_b, v2_b) = v2_only_torrent_for("b.bin", &content_b);
+
+        let seeder_port = free_loopback_port();
+        let mut seeder =
+            LibtorrentSession::new_disk_backed(loopback_settings(seeder_port)).expect("seeder");
+        seeder
+            .add_torrent(&add_params(torrent_a.clone(), dir.path(), "a.bin"))
+            .expect("seeder add a");
+        seeder
+            .add_torrent(&add_params(torrent_b.clone(), dir.path(), "b.bin"))
+            .expect("seeder add b");
+
+        let mut client =
+            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("memory client");
+        let mut handle_a = client
+            .add_torrent(&add_params(torrent_a, dir.path(), "a.bin"))
+            .expect("client add a");
+        let mut handle_b = client
+            .add_torrent(&add_params(torrent_b, dir.path(), "b.bin"))
+            .expect("client add b");
+        assert!(!handle_a.has_v1_info_hash(), "a is v2-only");
+        assert!(!handle_b.has_v1_info_hash(), "b is v2-only");
+        assert_eq!(
+            ffi::handle_get_info_hash_v2(&handle_a.inner),
+            v2_a,
+            "a parsed as v2-only"
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let _ = handle_a.connect_peer("127.0.0.1", seeder_port);
+            let _ = handle_b.connect_peer("127.0.0.1", seeder_port);
+            client.wait_for_alert(50);
+            let _ = client.pop_alerts();
+            let _ = seeder.pop_alerts();
+            if handle_a.have_piece(0) && handle_b.have_piece(0) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for v2-only pieces: have_a={} have_b={}",
+                handle_a.have_piece(0),
+                handle_b.have_piece(0)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let token = client.memory_session_token();
+        assert_eq!(
+            ffi::memory_read_piece_direct(token, &v2_a[..40], 0),
+            content_a[..65_536],
+            "torrent A's bytes read under A's hash"
+        );
+        assert_eq!(
+            ffi::memory_read_piece_direct(token, &v2_b[..40], 0),
+            content_b[..65_536],
+            "torrent B's bytes read under B's hash"
         );
     }
 }

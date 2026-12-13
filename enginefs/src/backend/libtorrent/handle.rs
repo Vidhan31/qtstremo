@@ -44,8 +44,14 @@ pub struct LibtorrentTorrentHandle {
 }
 
 impl LibtorrentTorrentHandle {
-    fn label_memory_storage(&self) {
-        if matches!(self.storage_mode, LibtorrentStorageMode::MemoryOnly) {
+    /// Safety-net labeling for v2-only torrents whose storage was not
+    /// labeled exactly at creation. v1/hybrid storages are labeled at
+    /// creation, so a label call for them must never run — it could
+    /// claim an unrelated unlabeled storage in this session.
+    fn label_memory_storage(&self, handle: &libtorrent_sys::LibtorrentHandle) {
+        if matches!(self.storage_mode, LibtorrentStorageMode::MemoryOnly)
+            && !handle.has_v1_info_hash()
+        {
             libtorrent_sys::memory_label_last_unlabeled_storage(self.memory_token, &self.info_hash);
         }
     }
@@ -169,7 +175,7 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
         let mut handle = session
             .find_torrent(&self.info_hash)
             .map_err(|e| anyhow!("Torrent not found: {}", e))?;
-        self.label_memory_storage();
+        self.label_memory_storage(&handle);
 
         // Add trackers with tier based on position (faster trackers first get lower tier = higher priority)
         for (idx, tracker) in trackers.iter().enumerate() {
@@ -279,7 +285,7 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
         let handle = session
             .find_torrent(&self.info_hash)
             .map_err(|e| anyhow!("Torrent not found: {}", e))?;
-        self.label_memory_storage();
+        self.label_memory_storage(&handle);
 
         let first_piece = file_info.first_piece;
         let last_piece = file_info.last_piece;
@@ -541,7 +547,7 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
             let mut handle = session
                 .find_torrent(&self.info_hash)
                 .map_err(|e| anyhow!("Torrent not found: {}", e))?;
-            self.label_memory_storage();
+            self.label_memory_storage(&handle);
             let files = handle.files();
             let file_info = files
                 .get(file_idx)

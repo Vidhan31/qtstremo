@@ -116,7 +116,7 @@ private:
 
 public:
     std::vector<std::shared_ptr<memory_torrent_storage>> get_all_storages();
-    void label_last_unlabeled_storage(std::string const& info_hash);
+    void label_unlabeled_storage_if_unambiguous(std::string const& info_hash);
     void clear_torrent(std::string const& info_hash);
 
     // Unique token identifying the session that owns this instance.

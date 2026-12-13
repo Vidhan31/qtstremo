@@ -4,6 +4,7 @@
 #include "memory_storage.hpp"
 
 #include <boost/asio/post.hpp>
+#include <libtorrent/aux_/torrent.hpp>
 #include <libtorrent/error_code.hpp>
 #include <libtorrent/session_stats.hpp>
 #include <openssl/sha.h>
@@ -126,19 +127,30 @@ char *memory_disk_io::allocate_buffer() {
 
 lt::storage_holder
 memory_disk_io::new_torrent(lt::storage_params const &p,
-                            std::shared_ptr<void> const & /* torrent */) {
+                            std::shared_ptr<void> const &torrent) {
   auto storage = std::make_shared<memory_torrent_storage>();
   storage->files = p.files;
   storage->piece_length = p.files.piece_length();
   storage->num_pieces = p.files.num_pieces();
-  // Label from the authoritative params at creation time. The previous
-  // scheme left storages unlabeled and guessed later ("label the last
-  // unlabeled one"), which misattributes pieces when adds from two
-  // torrents/sessions interleave. v2-only torrents have a zero SHA-1
-  // info-hash here; they keep the legacy label-by-guess fallback below
-  // (which only fires when exactly one unlabeled storage exists).
+  // Label exactly, at creation time, from the torrent this storage
+  // belongs to. v1/hybrid torrents carry their SHA-1 in the params.
+  // v2-only torrents have a zero SHA-1 there, but libtorrent passes the
+  // internal torrent object (disk_interface contract: the shared_ptr
+  // holds the internal torrent object, which knows its info-hashes,
+  // including for magnets before metadata) — recover the same get_best()
+  // label the wrapper/Rust use. No later guessing needed; the
+  // unambiguous-only fallback below is just a safety net.
   if (p.v1) {
     storage->info_hash = sha1_hex(p.info_hash);
+  } else if (torrent) {
+    auto const t = std::static_pointer_cast<lt::aux::torrent>(torrent);
+    auto const ih = t->info_hash();
+    // Guard against stamping a zero hash (torrent object not yet
+    // associated with any info-hash); leaving it unlabeled lets the
+    // unambiguous fallback label it later.
+    if (ih.has_v1() || ih.has_v2()) {
+      storage->info_hash = sha1_hex(ih.get_best());
+    }
   }
 
   std::lock_guard<std::mutex> lock(m_mutex);
@@ -171,13 +183,26 @@ memory_disk_io::get_all_storages() {
   return result;
 }
 
-void memory_disk_io::label_last_unlabeled_storage(std::string const& info_hash) {
+void memory_disk_io::label_unlabeled_storage_if_unambiguous(
+    std::string const& info_hash) {
+  // Safety-net fallback only (creation-time labeling is exact): label
+  // solely when exactly one unlabeled storage exists in this instance,
+  // so the candidate is unambiguous. With zero or several unlabeled
+  // storages, do nothing instead of guessing which torrent the caller's
+  // hash belongs to. Callers must additionally gate on the torrent being
+  // v2-only (v1/hybrid storages are labeled at creation), so a v1
+  // torrent's label call can never claim another torrent's storage.
   std::lock_guard<std::mutex> lock(m_mutex);
-  for (auto it = m_torrents.rbegin(); it != m_torrents.rend(); ++it) {
-    if (it->second && it->second->info_hash.empty()) {
-      it->second->info_hash = info_hash;
-      return;
+  memory_torrent_storage* sole = nullptr;
+  for (auto& [idx, st] : m_torrents) {
+    (void)idx;
+    if (st && st->info_hash.empty()) {
+      if (sole != nullptr) return;
+      sole = st.get();
     }
+  }
+  if (sole != nullptr) {
+    sole->info_hash = info_hash;
   }
 }
 
@@ -578,7 +603,7 @@ void memory_label_storage_for_token(uint64_t token,
                                     std::string const &info_hash) {
   std::lock_guard<std::mutex> lock(g_dio_mutex);
   if (auto* instance = find_instance_for_token(token)) {
-    instance->label_last_unlabeled_storage(info_hash);
+    instance->label_unlabeled_storage_if_unambiguous(info_hash);
   }
 }
 
@@ -625,14 +650,12 @@ rust::Vec<uint8_t> memory_read_piece_direct(uint64_t token,
 
 void memory_label_last_unlabeled_storage(uint64_t token, rust::Str info_hash) {
   std::string hash(info_hash.data(), info_hash.size());
-  // Legacy fallback for v1-less (v2-only) torrents whose storage could not
-  // be labeled at creation (storage_params carries no usable SHA-1 for
-  // them). Scoped to the caller's session instance: the newest unlabeled
-  // storage *in that session* belongs to the torrent just added there.
-  // Token 0 (disk-backed) is a no-op. Guessing across sessions (the old
-  // global version) could assign one session's hash to another session's
-  // unlabeled storage, after which global reads returned the wrong
-  // torrent's bytes.
+  // Safety-net fallback for v2-only torrents whose storage somehow was
+  // not labeled exactly at creation. Scoped to the caller's session
+  // instance and applied only when exactly one unlabeled storage exists
+  // there (see label_unlabeled_storage_if_unambiguous); callers gate on
+  // the torrent having no v1 hash. Storage is normally labeled exactly
+  // in new_torrent, so this should rarely fire. Token 0 is a no-op.
   memory_label_storage_for_token(token, hash);
 }
 

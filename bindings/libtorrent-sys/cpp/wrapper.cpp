@@ -532,7 +532,10 @@ session_add_torrent(Session &session, AddTorrentParams const &params) {
     throw std::runtime_error("Failed to add torrent");
   // Label only within this session's instance (its storage was created by
   // the add above); v1/hybrid storages are already labeled at creation.
-  {
+  // v1/hybrid storages are labeled exactly at creation from
+  // storage_params; only v2-only torrents may need the unambiguous
+  // fallback, so never label on behalf of a v1 torrent.
+  if (!h.info_hashes().has_v1()) {
     auto hex = sha1_to_hex(h.info_hashes().get_best());
     memory_label_storage_for_token(session.memory_token,
                                    std::string(hex.data(), hex.size()));
@@ -576,7 +579,10 @@ std::unique_ptr<TorrentHandle> session_add_magnet(Session &session,
   lt::torrent_handle h = session.session.add_torrent(p);
   if (!h.is_valid())
     throw std::runtime_error("Failed to add torrent");
-  {
+  // v1/hybrid storages are labeled exactly at creation from
+  // storage_params; only v2-only torrents may need the unambiguous
+  // fallback, so never label on behalf of a v1 torrent.
+  if (!h.info_hashes().has_v1()) {
     auto hex = sha1_to_hex(h.info_hashes().get_best());
     memory_label_storage_for_token(session.memory_token,
                                    std::string(hex.data(), hex.size()));
@@ -819,6 +825,10 @@ std::unique_ptr<TorrentHandle> handle_clone(TorrentHandle const &handle) {
 rust::String handle_get_info_hash_v2(TorrentHandle const &handle) {
   auto ih = handle.handle.info_hashes();
   return ih.has_v2() ? sha256_to_hex(ih.v2) : rust::String("");
+}
+
+bool handle_has_v1_info_hash(TorrentHandle const &handle) {
+  return handle.handle.info_hashes().has_v1();
 }
 
 rust::String handle_get_name(TorrentHandle const &handle) {

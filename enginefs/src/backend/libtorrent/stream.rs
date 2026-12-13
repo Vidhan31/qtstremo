@@ -427,7 +427,9 @@ impl tokio::io::AsyncRead for LibtorrentFileStream {
             .checked_div(self.piece_length)
             .map_or(-1, |piece| piece as i32);
 
-        if piece >= 0 {
+        // v1/hybrid storages are labeled exactly at creation; only
+        // v2-only torrents may use the unambiguous fallback.
+        if piece >= 0 && !self.handle.has_v1_info_hash() {
             libtorrent_sys::memory_label_last_unlabeled_storage(
                 self.handle.memory_session_token(),
                 &self.info_hash,
