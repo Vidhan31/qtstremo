@@ -129,6 +129,10 @@ bool AddonsController::communityLoading() const {
     return m_communityLoading;
 }
 
+bool AddonsController::communityRequestPending() const {
+    return m_communityRequestPending;
+}
+
 bool AddonsController::communityAvailable() const {
     return m_communityAvailable;
 }
@@ -660,6 +664,7 @@ void AddonsController::triggerCommunityFetch() {
     if (dispatched) {
         m_communityRequestedFilters = filters;
         m_communityRequestPending = true;
+        emit communityStateChanged();
     }
 }
 

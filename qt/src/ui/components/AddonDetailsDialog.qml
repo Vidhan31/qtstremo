@@ -26,6 +26,10 @@ DialogShell {
     // (Load, then Install), or Close when both are disabled, instead of
     // relying on the implicit focus chain. An empty field goes straight
     // to Close, since Clear is not visible then.
+    function uninstallConfirmMessage(): string {
+        return qsTr("Press again to uninstall %1").arg(AddonsController.detailsName);
+    }
+
     function updateManifestInputTab(): void {
         const nextAction = loadManifestButton.enabled ? loadManifestButton : (installManifestButton.enabled
                                                                               ? installManifestButton :
@@ -34,11 +38,17 @@ DialogShell {
                                                                                      nextAction);
         manifestUrlField.clearButtonItem.KeyNavigation.tab = nextAction;
         manifestUrlField.clearButtonItem.KeyNavigation.backtab = manifestUrlField.textInputItem;
+        const showPreview = AddonsController.detailsHasAddon;
+        const afterPreview = configureAddonButton.visible ? configureAddonButton : primaryActionButton;
+        detailsPreviewFlickable.KeyNavigation.backtab = AddonsController.addMode ? installManifestButton :
+                                                                                   closeAddonButton;
+        detailsPreviewFlickable.KeyNavigation.tab = AddonsController.addMode ? closeAddonButton : afterPreview;
         if (AddonsController.addMode) {
+            installManifestButton.KeyNavigation.tab = showPreview ? detailsPreviewFlickable : closeAddonButton;
             closeAddonButton.KeyNavigation.tab = manifestUrlField.textInputItem;
         } else {
-            closeAddonButton.KeyNavigation.tab = configureAddonButton.visible ? configureAddonButton :
-                                                                                primaryActionButton;
+            configureAddonButton.KeyNavigation.tab = primaryActionButton;
+            closeAddonButton.KeyNavigation.tab = showPreview ? detailsPreviewFlickable : afterPreview;
         }
     }
 
@@ -49,7 +59,10 @@ DialogShell {
 
         interval: 5000
         repeat: false
-        onTriggered: addonDetailsDialogRoot.confirmUninstall = false
+        onTriggered: {
+            addonDetailsDialogRoot.confirmUninstall = false;
+            A11y.reset(addonDetailsDialogRoot.uninstallConfirmMessage());
+        }
     }
 
     Connections {
@@ -200,6 +213,8 @@ DialogShell {
 
         // Addon details preview
         Flickable {
+            id: detailsPreviewFlickable
+
             visible: AddonsController.detailsHasAddon
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -424,11 +439,12 @@ DialogShell {
                         if (!addonDetailsDialogRoot.confirmUninstall) {
                             addonDetailsDialogRoot.confirmUninstall = true;
                             uninstallConfirmTimer.restart();
-                            A11y.say(addonDetailsDialogRoot.contentItem, qsTr("Press again to uninstall %1").arg(
-                                         AddonsController.detailsName), false);
+                            A11y.say(addonDetailsDialogRoot.contentItem, addonDetailsDialogRoot.uninstallConfirmMessage(
+                                         ), false);
                         } else {
                             uninstallConfirmTimer.stop();
                             addonDetailsDialogRoot.confirmUninstall = false;
+                            A11y.reset(addonDetailsDialogRoot.uninstallConfirmMessage());
                             AddonsController.uninstallAddon(AddonsController.detailsTransportUrl);
                         }
                     } else if (AddonsController.detailsConfigurationRequired) {

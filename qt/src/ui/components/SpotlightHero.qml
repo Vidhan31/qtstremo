@@ -15,6 +15,7 @@ Item {
     property bool inViewport: true
     property int currentIndex: 0
     property bool paused: false
+    property Item activeSlideActionItem: null
     // True while keyboard focus is on any slide or carousel control.
     // Kept in sync by each control's onActiveFocusChanged handler
     // because slide buttons live inside the Repeater delegate, so a
@@ -136,6 +137,16 @@ Item {
             required property bool hasTrailer
 
             readonly property bool isActive: slideItem.index === spotlightHeroRoot.currentIndex
+            onIsActiveChanged: {
+                if (isActive) {
+                    spotlightHeroRoot.activeSlideActionItem = watchButton;
+                }
+            }
+            Component.onCompleted: {
+                if (isActive) {
+                    spotlightHeroRoot.activeSlideActionItem = watchButton;
+                }
+            }
             readonly property string resolvedBackdrop: slideItem.backgroundSource.length > 0
                                                        ? slideItem.backgroundSource : slideItem.posterSource
 

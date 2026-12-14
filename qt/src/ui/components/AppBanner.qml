@@ -51,6 +51,7 @@ Rectangle {
 
     onVisibleChanged: {
         if (!visible) {
+            A11y.reset(lastAnnouncedMessage);
             lastAnnouncedMessage = "";
         } else {
             announceIfNeeded();
@@ -58,6 +59,7 @@ Rectangle {
     }
     onMessageChanged: {
         if (message.length === 0) {
+            A11y.reset(lastAnnouncedMessage);
             lastAnnouncedMessage = "";
         } else {
             announceIfNeeded();

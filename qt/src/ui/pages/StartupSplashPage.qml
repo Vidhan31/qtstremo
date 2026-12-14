@@ -57,6 +57,7 @@ Rectangle {
             visible: BridgeClient.sessionError.length === 0
             implicitWidth: 28
             implicitHeight: 28
+            accessibleLabel: ""
         }
 
         Text {

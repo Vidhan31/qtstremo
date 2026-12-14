@@ -1343,10 +1343,14 @@ Item {
                                             placeholderText: qsTr("https://server.example:11470")
                                             onSubmitted: {
                                                 if (text.length > 0) {
-                                                    SettingsController.addStreamingServerUrl(text);
-                                                    A11y.say(settingsPageRoot, qsTr("Streaming server URL added"),
-                                                             false);
-                                                    text = "";
+                                                    if (SettingsController.addStreamingServerUrl(text)) {
+                                                        A11y.say(settingsPageRoot, qsTr("Streaming server URL added"),
+                                                                 false);
+                                                        text = "";
+                                                    } else {
+                                                        A11y.say(settingsPageRoot, qsTr("Invalid streaming server URL"),
+                                                                 true);
+                                                    }
                                                 }
                                             }
                                         }
@@ -1357,10 +1361,15 @@ Item {
                                             enabled: newServerUrlField.text.length > 0
                                             onClicked: {
                                                 if (newServerUrlField.text.length > 0) {
-                                                    SettingsController.addStreamingServerUrl(newServerUrlField.text);
-                                                    A11y.say(settingsPageRoot, qsTr("Streaming server URL added"),
-                                                             false);
-                                                    newServerUrlField.text = "";
+                                                    if (SettingsController.addStreamingServerUrl(
+                                                                newServerUrlField.text)) {
+                                                        A11y.say(settingsPageRoot, qsTr("Streaming server URL added"),
+                                                                 false);
+                                                        newServerUrlField.text = "";
+                                                    } else {
+                                                        A11y.say(settingsPageRoot, qsTr("Invalid streaming server URL"),
+                                                                 true);
+                                                    }
                                                 }
                                             }
                                         }
@@ -1470,8 +1479,11 @@ Item {
                                         inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhNoPredictiveText
                                         placeholderText: qsTr("Custom GB")
                                         onSubmitted: {
-                                            SettingsController.applyCacheSettingsText(text);
-                                            A11y.say(settingsPageRoot, qsTr("Custom cache size applied"), false);
+                                            if (SettingsController.applyCacheSettingsText(text)) {
+                                                A11y.say(settingsPageRoot, qsTr("Custom cache size applied"), false);
+                                            } else {
+                                                A11y.say(settingsPageRoot, qsTr("Invalid custom cache size"), true);
+                                            }
                                         }
                                     }
 
@@ -1482,8 +1494,11 @@ Item {
                                         objectName: "settingsCacheSizeCustomApplyButton"
                                         enabled: customCacheSizeField.text.length > 0
                                         onClicked: {
-                                            SettingsController.applyCacheSettingsText(customCacheSizeField.text);
-                                            A11y.say(settingsPageRoot, qsTr("Custom cache size applied"), false);
+                                            if (SettingsController.applyCacheSettingsText(customCacheSizeField.text)) {
+                                                A11y.say(settingsPageRoot, qsTr("Custom cache size applied"), false);
+                                            } else {
+                                                A11y.say(settingsPageRoot, qsTr("Invalid custom cache size"), true);
+                                            }
                                         }
                                     }
                                 }
@@ -1774,8 +1789,11 @@ Item {
                                             inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhNoPredictiveText
                                             placeholderText: qsTr("1080")
                                             onSubmitted: {
-                                                SettingsController.changeBtProxyPortText(text);
-                                                A11y.say(settingsPageRoot, qsTr("Proxy port saved"), false);
+                                                if (SettingsController.changeBtProxyPortText(text)) {
+                                                    A11y.say(settingsPageRoot, qsTr("Proxy port saved"), false);
+                                                } else {
+                                                    A11y.say(settingsPageRoot, qsTr("Invalid proxy port"), true);
+                                                }
                                             }
                                         }
 
@@ -1789,8 +1807,12 @@ Item {
                                                 // field's binding from saved state.
                                                 const host = btProxyHostField.text;
                                                 const portText = btProxyPortField.text;
-                                                SettingsController.changeBtProxyHostPort(host, portText);
-                                                A11y.say(settingsPageRoot, qsTr("Proxy host and port saved"), false);
+                                                if (SettingsController.changeBtProxyHostPort(host, portText)) {
+                                                    A11y.say(settingsPageRoot, qsTr("Proxy host and port saved"),
+                                                             false);
+                                                } else {
+                                                    A11y.say(settingsPageRoot, qsTr("Invalid proxy port"), true);
+                                                }
                                             }
                                         }
                                     }

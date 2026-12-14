@@ -435,15 +435,15 @@ Item {
                         }
                     }
                 }
+            }
 
-                PageState {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    visible: AuthController.authenticated && !CalendarController.loading
-                             && CalendarController.cellsModel.count === 0
-                    iconName: "calendar-outline"
-                    title: qsTr("No calendar days available")
-                }
+            PageState {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: AuthController.authenticated && !CalendarController.loading
+                         && CalendarController.cellsModel.count === 0
+                iconName: "calendar-outline"
+                title: qsTr("No calendar days available")
             }
         }
 

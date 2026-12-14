@@ -8,6 +8,9 @@ import Stremio
 DialogShell {
     id: spotlightDialogRoot
 
+    property bool pendingSelectionAnnouncement: false
+    property int selectedCountBeforeToggle: -1
+
     titleText: qsTr("Spotlight Catalogs")
     firstFocusItem: doneButton
     firstTrapItem: closeSpotlightButton
@@ -25,7 +28,22 @@ DialogShell {
         }
 
         function onClosed(): void {
+            spotlightDialogRoot.pendingSelectionAnnouncement = false;
             SettingsController.loadBoardCatalogs(false);
+        }
+    }
+
+    Connections {
+        target: SettingsController
+
+        function onBoardCatalogsChanged(): void {
+            if (spotlightDialogRoot.pendingSelectionAnnouncement && SettingsController.boardSpotlightSelectedCount
+                    !== spotlightDialogRoot.selectedCountBeforeToggle) {
+                spotlightDialogRoot.pendingSelectionAnnouncement = false;
+                A11y.say(spotlightDialogRoot.contentItem, qsTr("%1 of %2 catalogs selected").arg(
+                             SettingsController.boardSpotlightSelectedCount).arg(
+                             SettingsController.boardSpotlightMaxCatalogs), false);
+            }
         }
     }
 
@@ -286,11 +304,10 @@ DialogShell {
                 Accessible.description: catalogRow.rowAccessibleDescription
                 Accessible.checked: catalogRow.selected
                 onClicked: {
+                    spotlightDialogRoot.selectedCountBeforeToggle = SettingsController.boardSpotlightSelectedCount;
+                    spotlightDialogRoot.pendingSelectionAnnouncement = true;
                     SettingsController.toggleBoardSpotlightCatalog(catalogRow.addonBase, catalogRow.catalogType,
                                                                    catalogRow.catalogId);
-                    A11y.say(spotlightDialogRoot.contentItem, qsTr("%1 of %2 catalogs selected").arg(
-                                 SettingsController.boardSpotlightSelectedCount).arg(
-                                 SettingsController.boardSpotlightMaxCatalogs), false);
                 }
 
                 background: Rectangle {

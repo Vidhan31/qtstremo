@@ -26,6 +26,8 @@ class SearchController final : public QObject {
     Q_PROPERTY(QString query READ query NOTIFY queryChanged FINAL)
     Q_PROPERTY(QString submittedQuery READ submittedQuery NOTIFY submittedQueryChanged FINAL)
     Q_PROPERTY(int catalogCount READ catalogCount NOTIFY resultsChanged FINAL)
+    Q_PROPERTY(int catalogsWithResults READ catalogsWithResults NOTIFY resultsChanged FINAL)
+    Q_PROPERTY(int failedCatalogCount READ failedCatalogCount NOTIFY resultsChanged FINAL)
     Q_PROPERTY(bool loading READ loading NOTIFY resultsChanged FINAL)
     Q_PROPERTY(bool hasSuggestions READ hasSuggestions NOTIFY suggestionsChanged FINAL)
     Q_PROPERTY(stremio::qt::SearchSuggestionModel* suggestionsModel READ suggestionsModel CONSTANT FINAL)
@@ -38,6 +40,8 @@ public:
     QString query() const;
     QString submittedQuery() const;
     int catalogCount() const;
+    int catalogsWithResults() const;
+    int failedCatalogCount() const;
     bool loading() const;
     bool hasSuggestions() const;
     SearchSuggestionModel* suggestionsModel() const;
@@ -67,6 +71,8 @@ private:
     QString m_query;
     QString m_submittedQuery;
     int m_catalogCount = 0;
+    int m_catalogsWithResults = 0;
+    int m_failedCatalogCount = 0;
     bool m_loading = false;
     std::uint64_t m_queryGeneration = 0;
 };

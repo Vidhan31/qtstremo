@@ -59,6 +59,7 @@ Rectangle {
             Layout.alignment: Qt.AlignHCenter
             implicitWidth: 32
             implicitHeight: 32
+            accessibleLabel: ""
         }
 
         Text {
@@ -348,7 +349,10 @@ Rectangle {
                         tooltipText: DetailsController.isWatched ? qsTr("Mark Unwatched") : qsTr("Mark Watched")
                         accessibleName: qsTr("Watched")
                         toggleControl: true
-                        checkable: true
+                        // Not checkable: the button must not toggle itself
+                        // away from the controller (a title with no saved
+                        // library record cannot become watched), so checked
+                        // stays bound to isWatched.
                         checked: DetailsController.isWatched
                         onClicked: DetailsController.toggleWatched()
                     }

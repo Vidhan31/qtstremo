@@ -11,6 +11,7 @@ Item {
     property string lastSyncedSearch: ""
     property string lastAnnouncedAddonFilter: ""
     property bool addonCountAnnounceReady: false
+    property string pendingInstallTransportUrl: ""
 
     function addonFilterKey(): string {
         return AddonsController.activeSource + "|" + AddonsController.activeType + "|"
@@ -21,7 +22,8 @@ Item {
         if (!addonsPageRoot.addonCountAnnounceReady) {
             return;
         }
-        if (AddonsController.activeSource === "Community" && AddonsController.communityLoading) {
+        if (AddonsController.activeSource === "Community" && (AddonsController.communityLoading
+                                                              || AddonsController.communityRequestPending)) {
             return;
         }
         const filterKey = addonsPageRoot.addonFilterKey();
@@ -380,13 +382,25 @@ Item {
                         addonCard.confirmUninstallPending = false;
                         uninstallConfirmTimer.stop();
                     }
+                    onIsInstalledChanged: {
+                        if (addonCard.isInstalled && addonsPageRoot.pendingInstallTransportUrl
+                                === addonCard.transportUrl) {
+                            const installedName = addonCard.name;
+                            addonsPageRoot.pendingInstallTransportUrl = "";
+                            A11y.say(addonCard, qsTr("Installed %1").arg(installedName), false);
+                        }
+                    }
 
                     Timer {
                         id: uninstallConfirmTimer
 
                         interval: 5000
                         repeat: false
-                        onTriggered: addonCard.confirmUninstallPending = false
+                        onTriggered: {
+                            addonCard.confirmUninstallPending = false;
+                            A11y.reset(qsTr("%1 will be uninstalled. Press again within 5 seconds to confirm.").arg(
+                                           addonCard.name));
+                        }
                     }
 
                     Keys.onReturnPressed: AddonsController.openDetails(addonCard.transportUrl)
@@ -592,7 +606,8 @@ Item {
                                                                                                                addonCard.name))
                                 text: {
                                     if (addonCard.isInstalled) {
-                                        return qsTr("Uninstall");
+                                        return addonCard.confirmUninstallPending ? qsTr("Confirm uninstall?") : qsTr(
+                                                                                       "Uninstall");
                                     }
                                     if (addonCard.configurationRequired) {
                                         return qsTr("Configure");
@@ -604,6 +619,9 @@ Item {
                                         if (addonCard.confirmUninstallPending) {
                                             uninstallConfirmTimer.stop();
                                             addonCard.confirmUninstallPending = false;
+                                            A11y.reset(qsTr(
+                                                           "%1 will be uninstalled. Press again within 5 seconds to confirm.").arg(
+                                                           addonCard.name));
                                             AddonsController.uninstallAddon(addonCard.transportUrl);
                                             A11y.say(addonCard, qsTr("Uninstalled %1").arg(addonCard.name), false);
                                         } else {
@@ -616,8 +634,9 @@ Item {
                                     } else if (addonCard.configurationRequired) {
                                         AddonsController.configureAddon(addonCard.configurationUrl);
                                     } else {
+                                        addonsPageRoot.pendingInstallTransportUrl = addonCard.transportUrl;
                                         AddonsController.installAddon(addonCard.transportUrl);
-                                        A11y.say(addonCard, qsTr("Installed %1").arg(addonCard.name), false);
+                                        A11y.say(addonCard, qsTr("Installing %1").arg(addonCard.name), false);
                                     }
                                 }
                             }

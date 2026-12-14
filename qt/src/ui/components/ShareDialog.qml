@@ -38,7 +38,10 @@ DialogShell {
 
         interval: 1800
         repeat: false
-        onTriggered: shareDialogRoot.copied = false
+        onTriggered: {
+            shareDialogRoot.copied = false;
+            A11y.reset(qsTr("Link copied to clipboard"));
+        }
     }
 
     background: Rectangle {

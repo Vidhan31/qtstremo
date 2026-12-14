@@ -69,6 +69,14 @@ T.Button {
     Accessible.selected: mediaCardRoot.selected
 
     onDoubleClicked: mediaCardRoot.activated()
+    Keys.onReturnPressed: event => {
+        mediaCardRoot.activated();
+        event.accepted = true;
+    }
+    Keys.onEnterPressed: event => {
+        mediaCardRoot.activated();
+        event.accepted = true;
+    }
 
     background: Item {}
 

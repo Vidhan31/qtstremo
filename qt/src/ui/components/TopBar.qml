@@ -35,10 +35,12 @@ Rectangle {
     }
 
     function submitSearchOrOpenSuggestion(): void {
-        if (suggestionList.currentIndex >= 0 && topBarRoot.highlightedSuggestionMediaId.length > 0) {
+        if (suggestionPopup.visible && suggestionList.currentIndex >= 0
+                && topBarRoot.highlightedSuggestionMediaId.length > 0) {
+            const mediaId = topBarRoot.highlightedSuggestionMediaId;
+            const mediaType = topBarRoot.highlightedSuggestionMediaType;
             suggestionPopup.close();
-            SearchController.openItem(topBarRoot.highlightedSuggestionMediaId, topBarRoot.highlightedSuggestionMediaType,
-                                      "");
+            SearchController.openItem(mediaId, mediaType, "");
         } else {
             suggestionPopup.close();
             SearchController.submitSearch(searchField.text);
@@ -199,6 +201,13 @@ Rectangle {
                 padding: 8
                 visible: topBarRoot.showSearchBar && searchField.activeFocus && SearchController.hasSuggestions
                 closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutsideParent
+                onVisibleChanged: {
+                    if (!visible) {
+                        suggestionList.currentIndex = -1;
+                        topBarRoot.highlightedSuggestionMediaId = "";
+                        topBarRoot.highlightedSuggestionMediaType = "";
+                    }
+                }
 
                 background: Rectangle {
                     radius: Theme.radiusMd
