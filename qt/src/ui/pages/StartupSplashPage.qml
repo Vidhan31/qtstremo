@@ -9,8 +9,6 @@ Rectangle {
 
     color: Theme.background
 
-    property string lastAnnouncedError: ""
-
     // Application-data directory creation fails in qt-bridge before the
     // logger is initialized, so that failure has no log record to point
     // at; it gets its own path-free recovery instruction. Other startup
@@ -30,12 +28,10 @@ Rectangle {
         target: BridgeClient
 
         function onSessionStateChanged(): void {
-            if (BridgeClient.sessionError.length > 0 && BridgeClient.sessionError
-                    !== startupSplashPageRoot.lastAnnouncedError) {
-                startupSplashPageRoot.lastAnnouncedError = BridgeClient.sessionError;
-                ThemeHelper.announce(startupSplashPageRoot, startupSplashPageRoot.startupErrorMessage, true);
-            } else if (BridgeClient.sessionError.length === 0) {
-                startupSplashPageRoot.lastAnnouncedError = "";
+            if (BridgeClient.sessionError.length > 0) {
+                A11y.say(startupSplashPageRoot, startupSplashPageRoot.startupErrorMessage, true);
+            } else {
+                A11y.resetAll();
             }
         }
     }
@@ -61,6 +57,7 @@ Rectangle {
             visible: BridgeClient.sessionError.length === 0
             implicitWidth: 28
             implicitHeight: 28
+            accessibleLabel: ""
         }
 
         Text {
@@ -72,6 +69,8 @@ Rectangle {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody
             wrapMode: Text.WordWrap
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
         }
 
         AppBanner {

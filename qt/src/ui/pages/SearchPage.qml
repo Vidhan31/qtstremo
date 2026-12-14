@@ -8,26 +8,35 @@ import Stremio
 Item {
     id: searchPageRoot
 
-    property string lastAnnouncedQuery: ""
-    property int lastAnnouncedCount: -1
+    readonly property Item pageHeading: searchHeading
+
+    onVisibleChanged: {
+        if (visible) {
+            A11y.say(searchPageRoot, qsTr("%1 page").arg(qsTr("Search")), false);
+            searchHeading.forceActiveFocus();
+        }
+    }
 
     Connections {
         target: SearchController
 
         function onResultsChanged(): void {
-            if (!SearchController.loading && SearchController.submittedQuery.length > 0 && (
-                        SearchController.submittedQuery !== searchPageRoot.lastAnnouncedQuery
-                        || SearchController.catalogCount !== searchPageRoot.lastAnnouncedCount)) {
-                searchPageRoot.lastAnnouncedQuery = SearchController.submittedQuery;
-                searchPageRoot.lastAnnouncedCount = SearchController.catalogCount;
-                // catalogCount is the number of catalogs searched, not a
-                // count of matching titles.
-                ThemeHelper.announce(searchPageRoot, SearchController.catalogCount === 1 ? qsTr(
-                                                                                               "%1 catalog searched").arg(
-                                                                                               SearchController.catalogCount) :
-                                                                                           qsTr("%1 catalogs searched").arg(
-                                                                                               SearchController.catalogCount),
-                                     false);
+            if (!SearchController.loading && SearchController.submittedQuery.length > 0) {
+                const query = SearchController.submittedQuery;
+                const catalogsWithResults = SearchController.catalogsWithResults;
+                const failedCatalogs = SearchController.failedCatalogCount;
+                let message = catalogsWithResults === 0 ? qsTr("No results for \"%1\"").arg(query) : qsTr(
+                                                              "%1 %2 with results for \"%3\"").arg(
+                                                              catalogsWithResults).arg(catalogsWithResults === 1 ? qsTr(
+                                                                                                                       "catalog") :
+                                                                                                                   qsTr("catalogs")).arg(
+                                                              query);
+                if (failedCatalogs > 0) {
+                    const failedText = failedCatalogs === 1 ? qsTr("%1 catalog failed to load").arg(failedCatalogs) : qsTr(
+                                                                  "%1 catalogs failed to load").arg(failedCatalogs);
+                    message = qsTr("%1. %2").arg(message).arg(failedText);
+                }
+                A11y.say(searchPageRoot, message, false);
             }
         }
     }
@@ -45,49 +54,23 @@ Item {
             spacing: Theme.spaceMd
 
             Text {
+                id: searchHeading
+
                 text: SearchController.submittedQuery.length > 0 ? qsTr("Search results for \"%1\"").arg(
                                                                        SearchController.submittedQuery) : qsTr("Search")
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontH1
                 font.weight: Font.Bold
+                Accessible.role: Accessible.Heading
+                focus: true
             }
 
-            Item {
-                id: searchSpinner
-
+            AppBusyIndicator {
                 visible: SearchController.loading
                 implicitWidth: 20
                 implicitHeight: 20
-
-                Rectangle {
-                    anchors.fill: parent
-                    radius: width / 2
-                    color: "transparent"
-                    border.color: Theme.border
-                    border.width: 2
-                }
-
-                Item {
-                    anchors.fill: parent
-
-                    Rectangle {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.top: parent.top
-                        width: 6
-                        height: 6
-                        radius: 3
-                        color: Theme.accent
-                    }
-
-                    RotationAnimator on rotation {
-                        from: 0
-                        to: 360
-                        duration: 900
-                        loops: Animation.Infinite
-                        running: searchSpinner.visible && !Theme.reducedMotion
-                    }
-                }
+                accessibleLabel: qsTr("Searching")
             }
         }
 
@@ -103,6 +86,8 @@ Item {
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 model: SearchController.resultsModel
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("Search results")
 
                 T.ScrollBar.vertical: AppScrollBar {}
 
@@ -112,6 +97,7 @@ Item {
                     width: searchResultsList.width
                     showSeeAll: false
                     onItemFocused: searchResultsList.positionViewAtIndex(searchShelf.index, ListView.Contain)
+                    onRetryTriggered: SearchController.submitSearch(SearchController.submittedQuery)
                     onVisibleTriggered: idx => SearchController.catalogVisible(idx)
                     onItemSelected: (mediaId, mediaType, videoId) => SearchController.openItem(mediaId, mediaType,
                                                                                                videoId)
@@ -131,7 +117,8 @@ Item {
                 }
 
                 Text {
-                    text: SearchController.submittedQuery.length > 0 ? qsTr("No matching titles found") : qsTr(
+                    text: SearchController.submittedQuery.length > 0 ? qsTr("No matching titles for \"%1\"").arg(
+                                                                           SearchController.submittedQuery) : qsTr(
                                                                            "Type a movie, show, or magnet link above")
                     color: Theme.textSecondary
                     font.family: Theme.fontFamily

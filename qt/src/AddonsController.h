@@ -37,6 +37,7 @@ class AddonsController final : public QObject {
     Q_PROPERTY(bool canManageAddons READ canManageAddons NOTIFY addonsChanged FINAL)
     Q_PROPERTY(bool canMutateAddons READ canMutateAddons NOTIFY addonsChanged FINAL)
     Q_PROPERTY(bool communityLoading READ communityLoading NOTIFY communityStateChanged FINAL)
+    Q_PROPERTY(bool communityRequestPending READ communityRequestPending NOTIFY communityStateChanged FINAL)
     Q_PROPERTY(bool communityAvailable READ communityAvailable NOTIFY communityStateChanged FINAL)
     Q_PROPERTY(QString communityError READ communityError NOTIFY communityStateChanged FINAL)
     Q_PROPERTY(bool communityAdultUnlocked READ communityAdultUnlocked NOTIFY communityStateChanged FINAL)
@@ -76,6 +77,7 @@ public:
     bool canManageAddons() const;
     bool canMutateAddons() const;
     bool communityLoading() const;
+    bool communityRequestPending() const;
     bool communityAvailable() const;
     QString communityError() const;
     bool communityAdultUnlocked() const;

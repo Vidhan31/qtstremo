@@ -25,6 +25,47 @@ T.ApplicationWindow {
     // playback-active flag stays false; wire it to actual playback state
     // when libmpv playback lands, not to the player route.
 
+    function routeAnnouncement(): string {
+        if (NavigationState.showPlayer) {
+            return qsTr("Player page");
+        }
+        if (NavigationState.showDetails) {
+            return qsTr("Details page");
+        }
+        if (NavigationState.activeTab === NavigationState.BoardTab) {
+            return qsTr("Board page");
+        }
+        if (NavigationState.activeTab === NavigationState.DiscoverTab) {
+            return qsTr("Discover page");
+        }
+        if (NavigationState.activeTab === NavigationState.LibraryTab) {
+            return qsTr("Library page");
+        }
+        if (NavigationState.activeTab === NavigationState.CalendarTab) {
+            return qsTr("Calendar page");
+        }
+        if (NavigationState.activeTab === NavigationState.AddonsTab) {
+            return qsTr("Addons page");
+        }
+        if (NavigationState.activeTab === NavigationState.SearchTab) {
+            return qsTr("Search page");
+        }
+        if (NavigationState.activeTab === NavigationState.SettingsTab) {
+            return qsTr("Settings page");
+        }
+        return qsTr("%1 page").arg(window.unportedTabTitle);
+    }
+
+    Connections {
+        target: NavigationState
+
+        function onStateChanged(): void {
+            if (window.workspaceActive) {
+                A11y.say(window.contentItem, window.routeAnnouncement(), false);
+            }
+        }
+    }
+
     Connections {
         target: ProfilePickerController
 
@@ -171,7 +212,6 @@ T.ApplicationWindow {
         NavRail {
             Layout.fillHeight: true
             visible: !window.inDetailsRoute
-            activeFocusOnTab: true
         }
 
         Item {
@@ -246,7 +286,6 @@ T.ApplicationWindow {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 z: 2
-                activeFocusOnTab: true
                 showSearchBar: !window.inDetailsRoute
                 isFullscreen: window.visibility === Window.FullScreen
                 scrimActive: window.boardSpotlightFullBleed && boardPage.scrolledPastHero

@@ -25,19 +25,16 @@ Rectangle {
     // 0..ThemeHelper.avatarPresetCount-1; the stored profile value is
     // just the index, which syncs with the account like the Gravatar.
     readonly property list<int> autoLockPresetValues: [0, 300000, 900000, 1800000, 3600000, 14400000]
-    property bool lockAnnounced: false
+    property bool deleteConfirmArmed: false
 
     Connections {
         target: ProfilePickerController
 
         function onStateChanged(): void {
             if (ProfilePickerController.locked) {
-                if (!profilePickerViewRoot.lockAnnounced) {
-                    profilePickerViewRoot.lockAnnounced = true;
-                    ThemeHelper.announce(profilePickerViewRoot, qsTr("Profile Locked"));
-                }
+                A11y.say(profilePickerViewRoot, qsTr("Profile Locked"), false);
             } else {
-                profilePickerViewRoot.lockAnnounced = false;
+                A11y.reset(qsTr("Profile Locked"));
             }
         }
     }
@@ -51,9 +48,38 @@ Rectangle {
         return presetIndex >= 0 ? presetIndex : profilePickerViewRoot.autoLockPresetValues.length;
     }
 
+    // Spoken tile status, in the same priority order as the visible
+    // status line below (Master, Locked, PIN, add-ons), with the
+    // current profile appended when the tile is the active one.
+    function profileStatusDescription(isMaster: bool, locked: bool, hasPin: bool, canManageAddons: bool, selected: bool):
+    string {
+        let description = "";
+        if (isMaster) {
+            description = qsTr("Master");
+        }
+        if (locked) {
+            description = description.length > 0 ? qsTr("%1, %2").arg(description).arg(qsTr("Locked")) : qsTr("Locked");
+        }
+        if (hasPin) {
+            description = description.length > 0 ? qsTr("%1, %2").arg(description).arg(qsTr("PIN protected")) : qsTr(
+                                                       "PIN protected");
+        }
+        if (!canManageAddons) {
+            description = description.length > 0 ? qsTr("%1, %2").arg(description).arg(qsTr("Add-ons locked")) : qsTr(
+                                                       "Add-ons locked");
+        }
+        if (selected) {
+            description = description.length > 0 ? qsTr("%1, %2").arg(description).arg(qsTr("Current profile")) : qsTr(
+                                                       "Current profile");
+        }
+        return description;
+    }
+
     visible: ProfilePickerController.open && AuthController.authenticated
     color: Theme.scrim
     z: 90
+    Accessible.role: Accessible.Dialog
+    Accessible.name: headingText.text
 
     // Main disables the splash/auth/workspace/player/banner layers while
     // the picker is open, so the tab chain cannot escape behind the
@@ -96,6 +122,11 @@ Rectangle {
     function resetToPick(): void {
         profilePickerViewRoot.mode = "pick";
         profilePickerViewRoot.activeManagerOperationId = 0;
+        if (profilePickerViewRoot.deleteConfirmArmed) {
+            A11y.reset(profilePickerViewRoot.deleteConfirmMessage());
+        }
+        profilePickerViewRoot.deleteConfirmArmed = false;
+        deleteConfirmTimer.stop();
         pinInput.clearInput();
         createNameInput.clearInput();
         createPinInput.clearInput();
@@ -153,6 +184,24 @@ Rectangle {
         }
     }
 
+    function deleteConfirmMessage(): string {
+        return qsTr("Press again to delete profile %1. This cannot be undone.").arg(
+                    profilePickerViewRoot.pendingProfileName);
+    }
+
+    function handleDeleteProfileActivation(): void {
+        if (profilePickerViewRoot.deleteConfirmArmed) {
+            profilePickerViewRoot.deleteConfirmArmed = false;
+            deleteConfirmTimer.stop();
+            A11y.reset(profilePickerViewRoot.deleteConfirmMessage());
+            profilePickerViewRoot.submitDeleteProfile();
+        } else {
+            profilePickerViewRoot.deleteConfirmArmed = true;
+            deleteConfirmTimer.restart();
+            A11y.say(deleteProfileButton, profilePickerViewRoot.deleteConfirmMessage(), true);
+        }
+    }
+
     Timer {
         id: initialFocusTimer
 
@@ -170,6 +219,17 @@ Rectangle {
             if (!profilePickerViewRoot.visible) {
                 profilePickerViewRoot.restorePreviousFocus();
             }
+        }
+    }
+
+    Timer {
+        id: deleteConfirmTimer
+
+        interval: 5000
+        repeat: false
+        onTriggered: {
+            profilePickerViewRoot.deleteConfirmArmed = false;
+            A11y.reset(profilePickerViewRoot.deleteConfirmMessage());
         }
     }
 
@@ -237,7 +297,10 @@ Rectangle {
                     spacing: Theme.spaceXs
 
                     Text {
+                        id: headingText
+
                         Layout.alignment: Qt.AlignHCenter
+                        Accessible.role: Accessible.Heading
                         text: {
                             if (profilePickerViewRoot.mode === "pin") {
                                 return qsTr("Enter PIN for %1").arg(profilePickerViewRoot.pendingProfileName);
@@ -349,7 +412,12 @@ Rectangle {
                         focusPolicy: Qt.StrongFocus
                         Accessible.role: Accessible.Button
                         Accessible.name: profileTile.name
-                        Accessible.description: profileTile.hasPin ? qsTr("PIN protected") : profileTile.name
+                        Accessible.selected: profileTile.selected
+                        Accessible.description: profilePickerViewRoot.profileStatusDescription(profileTile.isMaster,
+                                                                                               profileTile.locked,
+                                                                                               profileTile.hasPin,
+                                                                                               profileTile.canManageAddons,
+                                                                                               profileTile.selected)
                         onClicked: {
                             ProfilePickerController.clearError();
                             ProfilePickerController.clearManagerMessage();
@@ -572,6 +640,7 @@ Rectangle {
                     label: qsTr("Profile PIN")
                     placeholderText: qsTr("Enter PIN")
                     isPassword: true
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhHiddenText | Qt.ImhNoPredictiveText
                     hasError: ProfilePickerController.errorMessage.length > 0
                     onSubmitted: ProfilePickerController.selectProfile(profilePickerViewRoot.pendingProfileId,
                                                                        pinInput.text)
@@ -620,6 +689,7 @@ Rectangle {
                     label: qsTr("Profile PIN (optional)")
                     placeholderText: qsTr("Leave blank for no PIN")
                     isPassword: true
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhHiddenText | Qt.ImhNoPredictiveText
                 }
 
                 AppCheckBox {
@@ -671,7 +741,9 @@ Rectangle {
                                 checkable: true
                                 checked: index === profilePickerViewRoot.createAvatarIndex
                                 focusPolicy: Qt.StrongFocus
-                                Accessible.role: Accessible.Button
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checkable: true
+                                Accessible.checked: createAvatarSwatch.checked
                                 Accessible.name: qsTr("Avatar preset %1").arg(index + 1)
                                 onClicked: profilePickerViewRoot.createAvatarIndex = index
 
@@ -775,6 +847,7 @@ Rectangle {
                     label: qsTr("New PIN (optional)")
                     placeholderText: qsTr("Leave blank to keep existing PIN")
                     isPassword: true
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhHiddenText | Qt.ImhNoPredictiveText
                     enabled: !editRemovePinCheck.checked
                 }
 
@@ -826,7 +899,9 @@ Rectangle {
                                 checkable: true
                                 checked: index === profilePickerViewRoot.editAvatarIndex
                                 focusPolicy: Qt.StrongFocus
-                                Accessible.role: Accessible.Button
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checkable: true
+                                Accessible.checked: editAvatarSwatch.checked
                                 Accessible.name: qsTr("Avatar preset %1").arg(index + 1)
                                 onClicked: profilePickerViewRoot.editAvatarIndex = index
 
@@ -909,12 +984,17 @@ Rectangle {
                     }
 
                     AppButton {
+                        id: deleteProfileButton
+
                         visible: !profilePickerViewRoot.pendingProfileIsMaster
                                  && profilePickerViewRoot.pendingProfileId !== ProfilePickerController.selectedProfileId
                         Layout.fillWidth: true
                         variant: "danger"
-                        text: qsTr("Delete")
-                        onClicked: profilePickerViewRoot.submitDeleteProfile()
+                        text: profilePickerViewRoot.deleteConfirmArmed ? qsTr("Confirm delete") : qsTr("Delete")
+                        accessibleName: profilePickerViewRoot.deleteConfirmArmed ? qsTr("Confirm delete %1?").arg(
+                                                                                       profilePickerViewRoot.pendingProfileName) :
+                                                                                   ""
+                        onClicked: profilePickerViewRoot.handleDeleteProfileActivation()
                     }
 
                     AppButton {

@@ -629,9 +629,16 @@ void SettingsController::exportData() {
     }
 }
 
-void SettingsController::addStreamingServerUrl(const QString& value) {
-    dispatchString(m_bridge.data(), value,
-                   [](const auto& session, rust::Str url) { session.settings_add_streaming_server_url(url); });
+bool SettingsController::addStreamingServerUrl(const QString& value) {
+    const QUrl parsed(value.trimmed());
+    const bool valid = parsed.isValid() &&
+                       (parsed.scheme() == QLatin1String("http") || parsed.scheme() == QLatin1String("https")) &&
+                       !parsed.host().isEmpty();
+    if (!valid) {
+        return false;
+    }
+    return dispatchString(m_bridge.data(), value,
+                          [](const auto& session, rust::Str url) { session.settings_add_streaming_server_url(url); });
 }
 
 void SettingsController::selectStreamingServerUrl(const QString& value) {
@@ -718,14 +725,16 @@ void SettingsController::applyCacheSettings(double gb) {
     }
 }
 
-void SettingsController::applyCacheSettingsText(const QString& text) {
+bool SettingsController::applyCacheSettingsText(const QString& text) {
     bool ok = false;
     const double gb = text.toDouble(&ok);
     // Zero disables caching in the streaming server, so accept it
     // alongside positive sizes; reject negative or non-finite input.
-    if (ok && std::isfinite(gb) && gb >= 0) {
+    if (ok && std::isfinite(gb) && gb >= 0 && !m_bridge.isNull()) {
         applyCacheSettings(gb);
+        return true;
     }
+    return false;
 }
 
 void SettingsController::changeCacheSize(const QString& option) {
@@ -876,28 +885,29 @@ void SettingsController::changeBtProxyHost(const QString& host) {
     }
 }
 
-void SettingsController::changeBtProxyPort(int port) {
+bool SettingsController::changeBtProxyPort(int port) {
     const int clamped = std::clamp(port, 0, 65535);
-    if (!m_bridge.isNull() && m_bridge->withActiveSession([clamped](const auto& session) {
-            session.settings_change_bt_proxy_port(static_cast<std::uint16_t>(clamped));
-        }) &&
-        m_btProxyPort != clamped) {
+    const bool dispatched = !m_bridge.isNull() && m_bridge->withActiveSession([clamped](const auto& session) {
+        session.settings_change_bt_proxy_port(static_cast<std::uint16_t>(clamped));
+    });
+    if (dispatched && m_btProxyPort != clamped) {
         m_btProxyPort = clamped;
         emit streamingChanged();
     }
+    return dispatched;
 }
 
-void SettingsController::changeBtProxyPortText(const QString& portText) {
+bool SettingsController::changeBtProxyPortText(const QString& portText) {
     const QString trimmed = portText.trimmed();
     if (trimmed.isEmpty()) {
-        changeBtProxyPort(0);
-        return;
+        return changeBtProxyPort(0);
     }
     bool ok = false;
     const int parsed = trimmed.toInt(&ok);
-    if (ok) {
-        changeBtProxyPort(parsed);
+    if (!ok || parsed < 0 || parsed > 65535) {
+        return false;
     }
+    return changeBtProxyPort(parsed);
 }
 
 void SettingsController::changeBtProxyUsername(const QString& username) {
@@ -910,28 +920,29 @@ void SettingsController::changeBtProxyUsername(const QString& username) {
     }
 }
 
-void SettingsController::changeBtProxyHostPort(const QString& host, const QString& portText) {
+bool SettingsController::changeBtProxyHostPort(const QString& host, const QString& portText) {
     const QString trimmedHost = host.trimmed();
     const QString trimmedPort = portText.trimmed();
     int port = 0;
     if (!trimmedPort.isEmpty()) {
         bool ok = false;
         port = trimmedPort.toInt(&ok);
-        if (!ok) {
-            return;
+        if (!ok || port < 0 || port > 65535) {
+            return false;
         }
     }
-    const int clamped = std::clamp(port, 0, 65535);
     const QByteArray hostUtf8 = trimmedHost.toUtf8();
-    if (!m_bridge.isNull() && m_bridge->withActiveSession([&hostUtf8, clamped](const auto& session) {
-            session.settings_change_bt_proxy_host_port(toRustStr(hostUtf8), static_cast<std::uint16_t>(clamped));
-        })) {
+    const bool dispatched = !m_bridge.isNull() && m_bridge->withActiveSession([&hostUtf8, port](const auto& session) {
+        session.settings_change_bt_proxy_host_port(toRustStr(hostUtf8), static_cast<std::uint16_t>(port));
+    });
+    if (dispatched) {
         // Update both fields before emitting once, so bound text fields
         // never re-render from a half-saved pair.
         m_btProxyHost = trimmedHost;
-        m_btProxyPort = clamped;
+        m_btProxyPort = port;
         emit streamingChanged();
     }
+    return dispatched;
 }
 
 void SettingsController::changeBtProxyCredentials(const QString& username, const QString& password) {

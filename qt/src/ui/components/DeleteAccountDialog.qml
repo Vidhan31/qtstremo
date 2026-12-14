@@ -5,33 +5,19 @@ import QtQuick.Layouts
 import QtQuick.Templates as T
 import Stremio
 
-T.Popup {
+DialogShell {
     id: deleteAccountDialogRoot
 
     property string validationError: ""
-    property Item previouslyFocusedItem: null
 
-    modal: true
-    focus: true
+    titleText: qsTr("Delete Account")
+    firstFocusItem: passwordInput.textInputItem
+    firstTrapItem: passwordInput.textInputItem
+    lastTrapItem: deleteButton
     anchors.centerIn: T.Overlay.overlay
     width: 420
     implicitHeight: implicitContentHeight + topPadding + bottomPadding
     padding: Theme.spaceXl
-    closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
-
-    function capturePreviousFocus(): void {
-        const focused = Window.window ? Window.window.activeFocusItem : null;
-        deleteAccountDialogRoot.previouslyFocusedItem = (focused !== null && focused !== deleteAccountDialogRoot
-                                                         && focused !== deleteAccountDialogRoot.contentItem) ? focused :
-                                                                                                               null;
-    }
-
-    function restorePreviousFocus(): void {
-        if (deleteAccountDialogRoot.previouslyFocusedItem !== null) {
-            deleteAccountDialogRoot.previouslyFocusedItem.forceActiveFocus();
-            deleteAccountDialogRoot.previouslyFocusedItem = null;
-        }
-    }
 
     function submitDelete(): void {
         if (passwordInput.text.length === 0) {
@@ -44,20 +30,22 @@ T.Popup {
         deleteAccountDialogRoot.close();
     }
 
-    // Record the opener before the popup takes focus into its content.
-    onAboutToShow: deleteAccountDialogRoot.capturePreviousFocus()
-
-    onOpened: {
-        deleteAccountDialogRoot.validationError = "";
-        passwordInput.text = "";
-        passwordInput.forceInputFocus();
+    Component.onCompleted: {
         passwordInput.setInputKeyNavigationTab(cancelButton);
         passwordInput.setInputKeyNavigationBacktab(deleteButton);
     }
 
-    onClosed: {
-        passwordInput.text = "";
-        deleteAccountDialogRoot.restorePreviousFocus();
+    Connections {
+        target: deleteAccountDialogRoot
+
+        function onOpened(): void {
+            deleteAccountDialogRoot.validationError = "";
+            passwordInput.text = "";
+        }
+
+        function onClosed(): void {
+            passwordInput.text = "";
+        }
     }
 
     background: Rectangle {
@@ -68,6 +56,9 @@ T.Popup {
     }
 
     contentItem: ColumnLayout {
+        Accessible.role: Accessible.Dialog
+        Accessible.name: deleteAccountDialogRoot.titleText
+        Accessible.description: qsTr("This permanently deletes your Stremio account, library, and synced settings.")
         spacing: Theme.spaceLg
 
         Text {
@@ -76,6 +67,7 @@ T.Popup {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontH2
             font.weight: Font.Bold
+            Accessible.ignored: true
         }
 
         Text {
@@ -101,9 +93,12 @@ T.Popup {
             objectName: "deleteAccountPasswordInput"
 
             Layout.fillWidth: true
+            label: qsTr("Account password")
             isPassword: true
+            inputMethodHints: Qt.ImhSensitiveData | Qt.ImhHiddenText | Qt.ImhNoPredictiveText
             hasError: deleteAccountDialogRoot.validationError.length > 0
-            placeholderText: qsTr("Account password")
+            errorText: deleteAccountDialogRoot.validationError
+            placeholderText: qsTr("Enter your password")
             onTextEditedByUser: deleteAccountDialogRoot.validationError = ""
             onSubmitted: deleteAccountDialogRoot.submitDelete()
         }
@@ -123,6 +118,7 @@ T.Popup {
                 variant: "secondary"
                 text: qsTr("Cancel")
                 KeyNavigation.tab: deleteButton
+                KeyNavigation.backtab: passwordInput.textInputItem
                 onClicked: deleteAccountDialogRoot.close()
             }
 

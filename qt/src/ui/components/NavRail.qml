@@ -12,6 +12,7 @@ Rectangle {
     color: Theme.railBackground
     border.color: Theme.borderSubtle
     border.width: Theme.borderWidth
+    Accessible.role: Accessible.PageTabList
 
     ColumnLayout {
         anchors.fill: parent
@@ -26,9 +27,10 @@ Rectangle {
             implicitHeight: 44
             Layout.alignment: Qt.AlignHCenter
             Layout.bottomMargin: Theme.spaceMd
-            focusPolicy: Qt.StrongFocus
+            focusPolicy: Qt.NoFocus
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Home")
+            KeyNavigation.down: boardButton
             onClicked: NavigationState.selectTab(NavigationState.BoardTab)
 
             background: Rectangle {
@@ -53,43 +55,63 @@ Rectangle {
         }
 
         NavRailButton {
+            id: boardButton
+
             Layout.alignment: Qt.AlignHCenter
             tabIndex: NavigationState.BoardTab
             activeIcon: "home"
             inactiveIcon: "home-outline"
             label: qsTr("Board")
+            KeyNavigation.up: logoButton
+            KeyNavigation.down: discoverButton
         }
 
         NavRailButton {
+            id: discoverButton
+
             Layout.alignment: Qt.AlignHCenter
             tabIndex: NavigationState.DiscoverTab
             activeIcon: "discover"
             inactiveIcon: "discover-outline"
             label: qsTr("Discover")
+            KeyNavigation.up: boardButton
+            KeyNavigation.down: libraryButton
         }
 
         NavRailButton {
+            id: libraryButton
+
             Layout.alignment: Qt.AlignHCenter
             tabIndex: NavigationState.LibraryTab
             activeIcon: "library"
             inactiveIcon: "library-outline"
             label: qsTr("Library")
+            KeyNavigation.up: discoverButton
+            KeyNavigation.down: calendarButton
         }
 
         NavRailButton {
+            id: calendarButton
+
             Layout.alignment: Qt.AlignHCenter
             tabIndex: NavigationState.CalendarTab
             activeIcon: "calendar"
             inactiveIcon: "calendar-outline"
             label: qsTr("Calendar")
+            KeyNavigation.up: libraryButton
+            KeyNavigation.down: addonsButton
         }
 
         NavRailButton {
+            id: addonsButton
+
             Layout.alignment: Qt.AlignHCenter
             tabIndex: NavigationState.AddonsTab
             activeIcon: "addons"
             inactiveIcon: "addons-outline"
             label: qsTr("Addons")
+            KeyNavigation.up: calendarButton
+            KeyNavigation.down: settingsButton
         }
 
         Item {
@@ -97,11 +119,14 @@ Rectangle {
         }
 
         NavRailButton {
+            id: settingsButton
+
             Layout.alignment: Qt.AlignHCenter
             tabIndex: NavigationState.SettingsTab
             activeIcon: "settings"
             inactiveIcon: "settings-outline"
             label: qsTr("Settings")
+            KeyNavigation.up: addonsButton
         }
     }
 }

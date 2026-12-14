@@ -17,6 +17,9 @@ ColumnLayout {
     required property MediaCardListModel cardsModel
 
     property bool showSeeAll: true
+    // False where the host page has no reload action to offer (yet);
+    // the retry button must never be a dead control.
+    property bool showRetry: true
     property int horizontalInset: 0
     property bool shelfCompleted: false
     // Row index injected by an enclosing ListView when this shelf is a
@@ -26,6 +29,7 @@ ColumnLayout {
     signal visibleTriggered(int index)
     signal itemFocused(int index)
     signal seeAllTriggered
+    signal retryTriggered(int catalogIndex)
     signal itemSelected(string mediaId, string mediaType, string videoId)
     signal itemPlayed(string mediaId)
     signal itemDismissed(string mediaId)
@@ -34,7 +38,10 @@ ColumnLayout {
     readonly property bool isSquare: posterShape === "square"
     readonly property int rowHeight: (isLandscape ? Theme.cardLandscapeHeight : (isSquare ? Theme.cardSquareHeight :
                                                                                             Theme.cardPosterHeight))
-                                     + 44
+                                     + Theme.spaceXs + Math.round(34 * Theme.uiScale) + 4
+
+    Accessible.role: Accessible.Grouping
+    Accessible.name: sectionTitle
 
     function emitVisibleIfNeeded(): void {
         if (catalogShelfRoot.shelfCompleted && catalogShelfRoot.catalogIndex >= 0 && catalogShelfRoot.cardsModel
@@ -68,6 +75,7 @@ ColumnLayout {
 
         Text {
             Layout.fillWidth: true
+            Accessible.role: Accessible.Heading
             text: catalogShelfRoot.sectionTitle
             textFormat: Text.PlainText
             color: Theme.textPrimary
@@ -85,10 +93,10 @@ ColumnLayout {
                      && catalogShelfRoot.cardsModel.count > 0
             text: qsTr("See All")
             implicitWidth: implicitContentWidth + leftPadding + rightPadding
-            implicitHeight: implicitContentHeight + topPadding + bottomPadding
+            implicitHeight: Math.max(36, implicitContentHeight + topPadding + bottomPadding)
             Layout.minimumWidth: seeAllButton.implicitWidth
             focusPolicy: Qt.StrongFocus
-            padding: 4
+            padding: Theme.spaceSm
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("See All %1").arg(catalogShelfRoot.sectionTitle)
             onClicked: catalogShelfRoot.seeAllTriggered()
@@ -125,11 +133,23 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: catalogShelfRoot.horizontalInset
         Layout.rightMargin: catalogShelfRoot.horizontalInset
+        Accessible.role: Accessible.AlertMessage
+        Accessible.name: qsTr("Error loading %1").arg(catalogShelfRoot.sectionTitle)
+        Accessible.description: catalogShelfRoot.errorMessage
         text: catalogShelfRoot.errorMessage
         color: Theme.danger
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontCaption
         wrapMode: Text.WordWrap
+    }
+
+    AppButton {
+        visible: catalogShelfRoot.showRetry && catalogShelfRoot.errorMessage.length > 0 && !catalogShelfRoot.loading
+        Layout.alignment: Qt.AlignLeft
+        Layout.leftMargin: catalogShelfRoot.horizontalInset
+        text: qsTr("Retry")
+        accessibleName: qsTr("Retry loading %1").arg(catalogShelfRoot.sectionTitle)
+        onClicked: catalogShelfRoot.retryTriggered(catalogShelfRoot.catalogIndex)
     }
 
     RowLayout {
@@ -145,6 +165,7 @@ ColumnLayout {
             delegate: Rectangle {
                 required property int index
 
+                Accessible.ignored: true
                 implicitWidth: catalogShelfRoot.isLandscape ? Theme.cardLandscapeWidth : Theme.cardWidth
                 implicitHeight: catalogShelfRoot.isLandscape ? Theme.cardLandscapeHeight : Theme.cardPosterHeight
                 radius: Theme.radiusMd
@@ -169,12 +190,17 @@ ColumnLayout {
         cacheBuffer: 400
         boundsBehavior: Flickable.StopAtBounds
         highlightFollowsCurrentItem: true
+        keyNavigationEnabled: true
+        Accessible.role: Accessible.List
+        Accessible.name: catalogShelfRoot.sectionTitle
         model: catalogShelfRoot.cardsModel
 
         delegate: MediaCard {
             landscape: catalogShelfRoot.isLandscape
             square: catalogShelfRoot.isSquare
             dismissible: catalogShelfRoot.isContinueWatching
+            focusPolicy: ListView.isCurrentItem ? Qt.StrongFocus : Qt.NoFocus
+            selected: ListView.isCurrentItem
             onActiveFocusChanged: {
                 if (activeFocus && ListView.view !== null) {
                     ListView.view.currentIndex = index;

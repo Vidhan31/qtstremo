@@ -9,6 +9,27 @@ Item {
     id: libraryPageRoot
 
     property string lastSyncedSearch: ""
+    readonly property Item pageHeading: libraryHeading
+
+    onVisibleChanged: {
+        if (visible) {
+            A11y.say(libraryPageRoot, qsTr("%1 page").arg(qsTr("Library")), false);
+            libraryHeading.forceActiveFocus();
+        }
+    }
+
+    function announceSearchResults(): void {
+        if (LibraryController.searchQuery.length === 0) {
+            return;
+        }
+        const count = LibraryController.itemsModel.count;
+        if (count === 0) {
+            // The empty PageState announces the zero case itself.
+            return;
+        }
+        const message = count === 1 ? qsTr("%1 item").arg(count) : qsTr("%1 items").arg(count);
+        A11y.say(libraryPageRoot, message, false);
+    }
 
     Timer {
         id: librarySearchDebounce
@@ -34,6 +55,7 @@ Item {
 
         function onLibraryChanged(): void {
             libraryGrid.checkPagination();
+            libraryPageRoot.announceSearchResults();
         }
 
         function onResetScrollRequested(): void {
@@ -48,6 +70,19 @@ Item {
         anchors.topMargin: Theme.spaceSm
         anchors.bottomMargin: Theme.spaceLg
         spacing: Theme.spaceLg
+
+        Text {
+            id: libraryHeading
+
+            Layout.fillWidth: true
+            text: LibraryController.continueWatchingMode ? qsTr("Continue Watching") : qsTr("Library")
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontH1
+            font.weight: Font.Bold
+            Accessible.role: Accessible.Heading
+            focus: true
+        }
 
         // Top filter / sort / search toolbar
         RowLayout {
@@ -66,14 +101,6 @@ Item {
                     iconName: "chevron-back"
                     text: qsTr("All Library")
                     onClicked: LibraryController.exitContinueWatchingMode()
-                }
-
-                Text {
-                    text: qsTr("Continue Watching")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontH2
-                    font.weight: Font.Bold
                 }
             }
 
@@ -177,6 +204,8 @@ Item {
                 highlightFollowsCurrentItem: true
                 model: LibraryController.itemsModel
                 visible: LibraryController.itemsModel.count > 0
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("Library items")
 
                 T.ScrollBar.vertical: AppScrollBar {}
 
@@ -220,39 +249,24 @@ Item {
                 visible: LibraryController.itemsModel.count === 0
                 spacing: Theme.spaceMd
 
-                AppIcon {
+                PageState {
                     Layout.alignment: Qt.AlignHCenter
+                    visible: LibraryController.itemsModel.count === 0
                     iconName: "library-outline"
-                    iconSize: 44
-                    tintColor: Theme.textMuted
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: {
+                    title: {
                         if (!LibraryController.authenticated) {
                             return qsTr("Sign in to sync your library");
                         }
                         if (LibraryController.searchQuery.length > 0) {
-                            return qsTr("No matching items in your library");
+                            return qsTr("No matching items for \"%1\" in your library").arg(
+                                        LibraryController.searchQuery);
                         }
                         if (LibraryController.continueWatchingMode) {
                             return qsTr("Nothing in Continue Watching");
                         }
                         return qsTr("Your library is empty");
                     }
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontH2
-                    font.weight: Font.Bold
-                    wrapMode: Text.WordWrap
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: {
+                    description: {
                         if (!LibraryController.authenticated) {
                             return qsTr("Your movies, series, and watch progress will appear here once you sign in.");
                         }
@@ -264,10 +278,6 @@ Item {
                         }
                         return qsTr("Add movies and series from Discover or Search to build your library.");
                     }
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                    wrapMode: Text.WordWrap
                 }
 
                 RowLayout {

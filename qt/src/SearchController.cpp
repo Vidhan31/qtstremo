@@ -38,6 +38,14 @@ int SearchController::catalogCount() const {
     return m_catalogCount;
 }
 
+int SearchController::catalogsWithResults() const {
+    return m_catalogsWithResults;
+}
+
+int SearchController::failedCatalogCount() const {
+    return m_failedCatalogCount;
+}
+
 bool SearchController::loading() const {
     return m_loading;
 }
@@ -147,6 +155,15 @@ void SearchController::handleSearchSubmitted(const QString& query) {
 
 void SearchController::handleResultsSynced(const SearchResultsSyncState& state) {
     m_catalogCount = state.catalogCount;
+    m_catalogsWithResults = 0;
+    m_failedCatalogCount = 0;
+    for (const auto& section : state.sections) {
+        if (!section.items.isEmpty()) {
+            ++m_catalogsWithResults;
+        } else if (!section.errorMessage.isEmpty()) {
+            ++m_failedCatalogCount;
+        }
+    }
     m_loading = state.loading;
     m_resultsModel->setSections(state.sections);
     emit resultsChanged();
@@ -157,6 +174,8 @@ void SearchController::handleProfileSwitchedCleanup() {
     m_query.clear();
     m_submittedQuery.clear();
     m_catalogCount = 0;
+    m_catalogsWithResults = 0;
+    m_failedCatalogCount = 0;
     m_loading = false;
     m_suggestionsModel->clear();
     m_resultsModel->clear();

@@ -10,6 +10,7 @@ Item {
 
     property real hostHeight: 0
     property bool hostExpanded: false
+    property Item spotlightActionItem: null
 
     readonly property bool spotlightActive: BoardController.hasSpotlight || (BoardController.spotlightEnabled
                                                                              && BoardController.spotlightLoading)
@@ -29,6 +30,20 @@ Item {
     readonly property bool allBoardHidden: !BoardController.hasContinueWatching && !BoardController.hasSections
                                            && ContentSettingsController.boardCount > 0
                                            && ContentSettingsController.boardVisibleCount === 0
+    readonly property Item pageHeading: boardHeading
+
+    onVisibleChanged: {
+        if (visible) {
+            A11y.say(boardPageRoot, qsTr("%1 page").arg(qsTr("Board")), false);
+            if (boardHeading.visible) {
+                boardHeading.forceActiveFocus();
+            } else if (boardPageRoot.spotlightActionItem !== null) {
+                boardPageRoot.spotlightActionItem.forceActiveFocus();
+            } else {
+                boardList.forceActiveFocus();
+            }
+        }
+    }
 
     // Re-request pages for shelves currently in the viewport whose cards
     // have not loaded yet (e.g. after unhiding or reordering catalogs in
@@ -111,6 +126,22 @@ Item {
             onDismissed: BoardController.dismissServerWarningOnReload()
         }
 
+        Text {
+            id: boardHeading
+
+            visible: !boardPageRoot.spotlightActive
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceXl
+            Layout.rightMargin: Theme.spaceXl
+            text: qsTr("Board")
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontH1
+            font.weight: Font.Bold
+            Accessible.role: Accessible.Heading
+            focus: true
+        }
+
         RowLayout {
             visible: !boardPageRoot.spotlightActive && ContentSettingsController.canCustomize
             Layout.fillWidth: true
@@ -143,6 +174,8 @@ Item {
                 cacheBuffer: 600
                 boundsBehavior: Flickable.StopAtBounds
                 model: BoardController.sectionsModel
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("Board catalogs")
 
                 T.ScrollBar.vertical: AppScrollBar {}
 
@@ -155,6 +188,8 @@ Item {
                         width: parent.width
                         height: boardPageRoot.spotlightHeroHeight
                         visible: boardPageRoot.spotlightActive
+                        onActiveSlideActionItemChanged: boardPageRoot.spotlightActionItem = activeSlideActionItem
+                        Component.onCompleted: boardPageRoot.spotlightActionItem = activeSlideActionItem
                         // Intersect the hero's actual bounds, mapped
                         // into the list's content coordinates, with
                         // the list viewport rect. Reading contentX/Y
@@ -212,6 +247,7 @@ Item {
                         CatalogShelf {
                             id: cwShelf
 
+                            showRetry: false
                             index: -1
                             anchors.left: parent.left
                             anchors.right: parent.right
@@ -249,6 +285,7 @@ Item {
                 delegate: CatalogShelf {
                     id: boardShelf
 
+                    showRetry: false
                     width: boardList.width
                     horizontalInset: Theme.spaceXl
                     showSeeAll: true
@@ -261,47 +298,34 @@ Item {
                 }
             }
 
-            ColumnLayout {
+            PageState {
                 anchors.centerIn: parent
                 visible: !boardPageRoot.spotlightActive && !BoardController.hasContinueWatching &&
-                         !BoardController.hasSections
-                spacing: Theme.spaceMd
+                         !BoardController.hasSections && !boardPageRoot.allBoardHidden &&
+                         !BoardController.firstSyncComplete
+                iconName: "home-outline"
+                title: qsTr("Loading your catalogs")
+                announceOnShow: true
+            }
 
-                AppIcon {
-                    Layout.alignment: Qt.AlignHCenter
-                    iconName: "home-outline"
-                    iconSize: 40
-                    tintColor: Theme.textMuted
-                }
+            PageState {
+                anchors.centerIn: parent
+                visible: !boardPageRoot.spotlightActive && !BoardController.hasContinueWatching &&
+                         !BoardController.hasSections && !boardPageRoot.allBoardHidden
+                         && BoardController.firstSyncComplete
+                iconName: "home-outline"
+                title: qsTr("No catalogs found")
+            }
 
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: boardPageRoot.allBoardHidden ? qsTr("All Board catalogs are hidden") : (
-                                                             BoardController.firstSyncComplete ? qsTr(
-                                                                                                     "No catalogs found") :
-                                                                                                 qsTr("Loading your catalogs..."))
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                }
-
-                Text {
-                    visible: boardPageRoot.allBoardHidden
-                    Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("Show or reorder catalogs to bring them back to your home screen.")
-                    color: Theme.textMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontCaption
-                }
-
-                AppButton {
-                    visible: boardPageRoot.allBoardHidden
-                    Layout.alignment: Qt.AlignHCenter
-                    variant: "primary"
-                    iconName: "sort-up-down"
-                    text: qsTr("Customize Catalogs")
-                    onClicked: ContentSettingsController.openForGroup("Board")
-                }
+            PageState {
+                anchors.centerIn: parent
+                visible: !boardPageRoot.spotlightActive && !BoardController.hasContinueWatching &&
+                         !BoardController.hasSections && boardPageRoot.allBoardHidden
+                iconName: "home-outline"
+                title: qsTr("All Board catalogs are hidden")
+                description: qsTr("Show or reorder catalogs to bring them back to your home screen.")
+                actionLabel: qsTr("Customize Catalogs")
+                onActionTriggered: ContentSettingsController.openForGroup("Board")
             }
         }
     }

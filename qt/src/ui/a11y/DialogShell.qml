@@ -1,0 +1,74 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Templates as T
+import Stremio
+
+// Shared modal-dialog shell: initial focus, Tab-loop ends, and focus
+// capture/restore around the popup. Callers set titleText,
+// firstFocusItem (falls back to firstTrapItem), and
+// firstTrapItem/lastTrapItem for the loop ends; middle items are
+// chained by the caller with KeyNavigation (the existing
+// setInputKeyNavigationTab helpers on AppTextField). Content goes in
+// contentItem as usual. Popup is not an Item, so Accessible cannot be
+// set on this root: each dialog puts role Dialog and name titleText
+// on its contentItem root instead.
+T.Popup {
+    id: dialogShellRoot
+
+    property string titleText: ""
+    property Item firstFocusItem: null
+    property Item firstTrapItem: null
+    property Item lastTrapItem: null
+    property Item previouslyFocusedItem: null
+
+    modal: true
+    focus: true
+    closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+
+    function capturePreviousFocus(): void {
+        // Popup is not an Item, so Window.window on this root warns
+        // and yields nothing; read it through the content item.
+        const win = contentItem !== null ? contentItem.Window.window : null;
+        const focused = win !== null ? win.activeFocusItem : null;
+        previouslyFocusedItem = (focused !== null && focused !== dialogShellRoot && focused !== contentItem) ? focused :
+                                                                                                               null;
+    }
+
+    function restorePreviousFocus(): void {
+        if (previouslyFocusedItem !== null) {
+            previouslyFocusedItem.forceActiveFocus();
+            previouslyFocusedItem = null;
+        }
+    }
+
+    function wireTrap(): void {
+        if (firstTrapItem !== null && lastTrapItem !== null) {
+            firstTrapItem.KeyNavigation.backtab = lastTrapItem;
+            lastTrapItem.KeyNavigation.tab = firstTrapItem;
+        }
+    }
+
+    Component.onCompleted: wireTrap()
+    onFirstTrapItemChanged: wireTrap()
+    onLastTrapItemChanged: wireTrap()
+
+    onAboutToShow: capturePreviousFocus()
+    onOpened: {
+        if (firstFocusItem !== null) {
+            firstFocusItem.forceActiveFocus();
+            return;
+        }
+        if (firstTrapItem !== null) {
+            firstTrapItem.forceActiveFocus();
+        }
+    }
+    onClosed: restorePreviousFocus()
+
+    background: Rectangle {
+        radius: Theme.radiusLg
+        color: Theme.modalBackground
+        border.color: Theme.borderStrong
+        border.width: Theme.borderWidth
+    }
+}

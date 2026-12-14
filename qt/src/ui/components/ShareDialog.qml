@@ -5,53 +5,43 @@ import QtQuick.Layouts
 import QtQuick.Templates as T
 import Stremio
 
-T.Popup {
+DialogShell {
     id: shareDialogRoot
 
     property bool copied: false
-    property string titleText: qsTr("Share")
     property string shareUrl: DetailsController.shareUrl
     property bool useCustomHandlers: false
     property bool copySucceeded: false
-    property Item previouslyFocusedItem: null
 
     signal copyRequested
     signal socialShareRequested(string platform)
 
-    function capturePreviousFocus(): void {
-        const focused = Window.window.activeFocusItem;
-        shareDialogRoot.previouslyFocusedItem = (focused !== null && focused !== shareDialogRoot && focused
-                                                 !== shareDialogRoot.contentItem) ? focused : null;
-    }
-
-    function restorePreviousFocus(): void {
-        if (shareDialogRoot.previouslyFocusedItem !== null) {
-            shareDialogRoot.previouslyFocusedItem.forceActiveFocus();
-            shareDialogRoot.previouslyFocusedItem = null;
-        }
-    }
-
-    modal: true
-    focus: true
+    titleText: qsTr("Share")
+    firstFocusItem: facebookShareButton
+    firstTrapItem: closeShareButton
+    lastTrapItem: copyShareButton
     anchors.centerIn: T.Overlay.overlay
     width: 420
     implicitHeight: implicitContentHeight + topPadding + bottomPadding
     padding: Theme.spaceXl
-    closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
 
-    onOpened: {
-        shareDialogRoot.copied = false;
-        shareDialogRoot.capturePreviousFocus();
-        facebookShareButton.forceActiveFocus();
+    Connections {
+        target: shareDialogRoot
+
+        function onOpened(): void {
+            shareDialogRoot.copied = false;
+        }
     }
-    onClosed: shareDialogRoot.restorePreviousFocus()
 
     Timer {
         id: copiedResetTimer
 
         interval: 1800
         repeat: false
-        onTriggered: shareDialogRoot.copied = false
+        onTriggered: {
+            shareDialogRoot.copied = false;
+            A11y.reset(qsTr("Link copied to clipboard"));
+        }
     }
 
     background: Rectangle {
@@ -62,6 +52,8 @@ T.Popup {
     }
 
     contentItem: ColumnLayout {
+        Accessible.role: Accessible.Dialog
+        Accessible.name: shareDialogRoot.titleText
         spacing: Theme.spaceLg
 
         RowLayout {
@@ -74,6 +66,7 @@ T.Popup {
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontH2
                 font.weight: Font.Bold
+                Accessible.ignored: true
             }
 
             AppIconButton {
@@ -83,7 +76,6 @@ T.Popup {
                 iconSize: 16
                 buttonSize: 32
                 tooltipText: qsTr("Close")
-                KeyNavigation.backtab: copyShareButton
                 onClicked: shareDialogRoot.close()
             }
         }
@@ -231,7 +223,6 @@ T.Popup {
                     text: shareDialogRoot.copied ? qsTr("Copied") : qsTr("Copy")
                     implicitHeight: 36
                     Accessible.defaultButton: true
-                    KeyNavigation.tab: closeShareButton
                     onClicked: {
                         shareDialogRoot.copied = false;
                         shareDialogRoot.copySucceeded = false;
@@ -243,7 +234,7 @@ T.Popup {
                         if (shareDialogRoot.copySucceeded) {
                             shareDialogRoot.copied = true;
                             copiedResetTimer.restart();
-                            ThemeHelper.announce(shareDialogRoot, qsTr("Link copied to clipboard"), false);
+                            A11y.say(shareDialogRoot.contentItem, qsTr("Link copied to clipboard"), false);
                         }
                     }
                 }

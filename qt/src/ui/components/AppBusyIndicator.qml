@@ -10,10 +10,13 @@ T.BusyIndicator {
     id: appBusyIndicatorRoot
 
     property color indicatorColor: Theme.accent
+    property string accessibleLabel: qsTr("Loading")
 
     implicitWidth: 32
     implicitHeight: 32
     running: visible && !Theme.reducedMotion
+    Accessible.role: Accessible.ProgressBar
+    Accessible.name: accessibleLabel
 
     contentItem: Item {
         // Faint full track under a single orbiting marker dot.
@@ -47,6 +50,19 @@ T.BusyIndicator {
                 loops: Animation.Infinite
                 running: appBusyIndicatorRoot.running
             }
+        }
+
+        // With reduced motion the ring is frozen and looks finished;
+        // the word keeps the state readable.
+        Text {
+            anchors.centerIn: parent
+            visible: Theme.reducedMotion && appBusyIndicatorRoot.visible && appBusyIndicatorRoot.accessibleLabel.length
+                     > 0
+            text: appBusyIndicatorRoot.accessibleLabel
+            color: appBusyIndicatorRoot.indicatorColor
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontCaption
+            Accessible.ignored: true
         }
     }
 }

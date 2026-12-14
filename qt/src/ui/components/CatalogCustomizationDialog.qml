@@ -5,32 +5,14 @@ import QtQuick.Layouts
 import QtQuick.Templates as T
 import Stremio
 
-T.Popup {
+DialogShell {
     id: customizationDialogRoot
 
-    property Item previouslyFocusedItem: null
-
-    function capturePreviousFocus(): void {
-        const focused = Window.window.activeFocusItem;
-        customizationDialogRoot.previouslyFocusedItem = (focused !== null && focused !== customizationDialogRoot
-                                                         && focused !== customizationDialogRoot.contentItem) ? focused :
-                                                                                                               null;
-    }
-
-    function restorePreviousFocus(): void {
-        if (customizationDialogRoot.previouslyFocusedItem !== null) {
-            customizationDialogRoot.previouslyFocusedItem.forceActiveFocus();
-            customizationDialogRoot.previouslyFocusedItem = null;
-        }
-    }
-
-    modal: true
-    focus: true
+    titleText: qsTr("Customize Catalogs")
     anchors.centerIn: T.Overlay.overlay
     width: Math.min(760, parent ? parent.width - Theme.spaceXl * 2 : 760)
     height: Math.min(680, parent ? parent.height - Theme.spaceXl * 2 : 680)
     padding: Theme.spaceXl
-    closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
 
     Component.onCompleted: {
         if (ContentSettingsController.dialogOpen) {
@@ -38,17 +20,19 @@ T.Popup {
         }
     }
 
-    onOpened: {
-        customizationDialogRoot.capturePreviousFocus();
-        customizationPane.focusSearchField();
-    }
+    Connections {
+        target: customizationDialogRoot
 
-    onClosed: {
-        customizationDialogRoot.restorePreviousFocus();
-        if (ContentSettingsController.dialogOpen) {
-            ContentSettingsController.close();
+        function onOpened(): void {
+            customizationPane.focusSearchField();
         }
-        ContentSettingsController.clearTargetProfile();
+
+        function onClosed(): void {
+            if (ContentSettingsController.dialogOpen) {
+                ContentSettingsController.close();
+            }
+            ContentSettingsController.clearTargetProfile();
+        }
     }
 
     Connections {
@@ -71,6 +55,8 @@ T.Popup {
     }
 
     contentItem: ColumnLayout {
+        Accessible.role: Accessible.Dialog
+        Accessible.name: customizationDialogRoot.titleText
         spacing: Theme.spaceLg
 
         RowLayout {
@@ -85,6 +71,7 @@ T.Popup {
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontH2
                 font.weight: Font.Bold
+                Accessible.ignored: true
             }
 
             AppIconButton {

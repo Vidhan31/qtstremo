@@ -9,26 +9,32 @@ T.CheckBox {
     id: appCheckBoxRoot
 
     property string linkText: ""
+    // Complete-sentence name for screen readers when the visible label
+    // is split into text + linkText fragments (translation-safe).
+    property string fullLabel: ""
+    property string accessibleDescription: ""
 
     signal linkClicked
 
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.CheckBox
-    Accessible.name: linkText.length > 0 ? (text + " " + linkText) : text
+    Accessible.name: fullLabel.length > 0 ? fullLabel : (linkText.length > 0 ? (text + " " + linkText) : text)
+    Accessible.description: accessibleDescription
     Accessible.checkable: true
     Accessible.checked: checked
 
-    implicitHeight: Math.max(implicitIndicatorHeight, implicitContentHeight)
+    implicitHeight: Math.max(36, implicitIndicatorHeight, implicitContentHeight)
     implicitWidth: implicitIndicatorWidth + spacing + implicitContentWidth
     spacing: Theme.spaceSm
     leftPadding: implicitIndicatorWidth + spacing
 
     indicator: Rectangle {
-        implicitWidth: 18
-        implicitHeight: 18
+        implicitWidth: Math.max(18, Math.round(20 * Theme.uiScale))
+        implicitHeight: Math.max(18, Math.round(20 * Theme.uiScale))
         y: appCheckBoxRoot.height / 2 - height / 2
         radius: 5
-        color: appCheckBoxRoot.checked ? Theme.accent : Theme.controlBackground
+        color: !appCheckBoxRoot.enabled ? Theme.surface : (appCheckBoxRoot.checked ? Theme.accent :
+                                                                                     Theme.controlBackground)
         border.color: appCheckBoxRoot.visualFocus ? Theme.focusRingColor : (appCheckBoxRoot.checked ? Theme.accent :
                                                                                                       Theme.borderStrong)
 
@@ -50,7 +56,7 @@ T.CheckBox {
 
         Text {
             text: appCheckBoxRoot.text
-            color: Theme.textSecondary
+            color: appCheckBoxRoot.enabled ? Theme.textSecondary : Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontCaption
             verticalAlignment: Text.AlignVCenter
@@ -64,6 +70,7 @@ T.CheckBox {
             text: appCheckBoxRoot.linkText
             focusPolicy: Qt.StrongFocus
             padding: 2
+            implicitHeight: Math.max(24, implicitContentHeight + topPadding + bottomPadding)
             Accessible.role: Accessible.Link
             Accessible.name: appCheckBoxRoot.linkText
             onClicked: appCheckBoxRoot.linkClicked()
@@ -80,7 +87,7 @@ T.CheckBox {
                 color: Theme.accentHover
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontCaption
-                font.underline: linkBtn.hovered || linkBtn.visualFocus
+                font.underline: true
             }
         }
     }

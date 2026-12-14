@@ -4,6 +4,7 @@
 #include <QAccessible>
 #include <QAccessibleAnnouncementEvent>
 #include <QByteArray>
+#include <QFont>
 #include <QGuiApplication>
 #include <QStyleHints>
 #include <QUrlQuery>
@@ -83,14 +84,26 @@ bool ThemeHelper::systemRightToLeft() const {
     return m_systemRightToLeft;
 }
 
-void ThemeHelper::announce(QObject* item, const QString& message, bool assertive) const {
+double ThemeHelper::systemFontScale() const {
+    if (qGuiApp == nullptr) {
+        return 1.0;
+    }
+    const qreal pointSize = qGuiApp->font().pointSizeF();
+    if (pointSize <= 0) {
+        return 1.0;
+    }
+    return std::clamp(pointSize / 12.0, 0.85, 1.5);
+}
+
+bool ThemeHelper::announce(QObject* item, const QString& message, bool assertive) const {
     if (item == nullptr || message.trimmed().isEmpty() || !QAccessible::isActive()) {
-        return;
+        return false;
     }
     QAccessibleAnnouncementEvent event(item, message);
     event.setPoliteness(assertive ? QAccessible::AnnouncementPoliteness::Assertive
                                   : QAccessible::AnnouncementPoliteness::Polite);
     QAccessible::updateAccessibility(&event);
+    return true;
 }
 
 QUrl ThemeHelper::iconUrl(const QString& name, const QColor& tintColor) const {

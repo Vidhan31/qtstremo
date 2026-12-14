@@ -43,21 +43,21 @@ T.Button {
     readonly property string accessibleDescription: {
         var text = mediaCardRoot.description;
         if (mediaCardRoot.showCheckmark) {
-            text = text.length > 0 ? text + ", " + qsTr("Watched") : qsTr("Watched");
+            text = text.length > 0 ? qsTr("%1. %2").arg(text).arg(qsTr("Watched")) : qsTr("Watched");
         }
         if (mediaCardRoot.showProgress && mediaCardRoot.progressValue > 0.0) {
             const progressText = qsTr("Progress %1%").arg(Math.round(mediaCardRoot.progressValue * 100));
-            text = text.length > 0 ? text + ", " + progressText : progressText;
+            text = text.length > 0 ? qsTr("%1. %2").arg(text).arg(progressText) : progressText;
         }
         if (mediaCardRoot.newVideos > 0) {
             const newEpisodesText = qsTr("%1 new episodes").arg(mediaCardRoot.newVideos);
-            text = text.length > 0 ? text + ", " + newEpisodesText : newEpisodesText;
+            text = text.length > 0 ? qsTr("%1. %2").arg(text).arg(newEpisodesText) : newEpisodesText;
         }
         return text;
     }
 
     implicitWidth: cardW
-    implicitHeight: posterH + Theme.spaceXs + 34
+    implicitHeight: posterH + Theme.spaceXs + titleText.implicitHeight
     width: cardW
     height: implicitHeight
     padding: 0
@@ -65,10 +65,18 @@ T.Button {
     Accessible.role: Accessible.Button
     Accessible.name: title
     Accessible.description: mediaCardRoot.accessibleDescription
+    Accessible.selectable: true
+    Accessible.selected: mediaCardRoot.selected
 
     onDoubleClicked: mediaCardRoot.activated()
-    Keys.onReturnPressed: mediaCardRoot.activated()
-    Keys.onEnterPressed: mediaCardRoot.activated()
+    Keys.onReturnPressed: event => {
+        mediaCardRoot.activated();
+        event.accepted = true;
+    }
+    Keys.onEnterPressed: event => {
+        mediaCardRoot.activated();
+        event.accepted = true;
+    }
 
     background: Item {}
 
@@ -265,8 +273,10 @@ T.Button {
         }
 
         Text {
+            id: titleText
+
             Layout.fillWidth: true
-            Layout.preferredHeight: 34
+            Layout.preferredHeight: titleText.implicitHeight
             text: mediaCardRoot.title
             textFormat: Text.PlainText
             Accessible.ignored: true

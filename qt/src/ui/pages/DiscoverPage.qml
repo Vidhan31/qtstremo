@@ -12,6 +12,14 @@ Item {
                                             && NavigationState.discoverPreviewId.length > 0 && (
                                                 DetailsController.hasContent || DetailsController.loading)
     property string lastSyncedSearch: ""
+    readonly property Item pageHeading: discoverHeading
+
+    onVisibleChanged: {
+        if (visible) {
+            A11y.say(discoverPageRoot, qsTr("%1 page").arg(qsTr("Discover")), false);
+            discoverHeading.forceActiveFocus();
+        }
+    }
 
     Timer {
         id: discoverSearchDebounce
@@ -51,6 +59,18 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: Theme.spaceLg
+
+            Text {
+                id: discoverHeading
+
+                text: qsTr("Discover")
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontH1
+                font.weight: Font.Bold
+                Accessible.role: Accessible.Heading
+                focus: true
+            }
 
             // Filter controls row matching Movie / Popular / Genre pill selectors
             RowLayout {
@@ -216,6 +236,8 @@ Item {
                     cellHeight: cardTargetHeight + 56
                     highlightFollowsCurrentItem: true
                     model: DiscoverController.itemsModel
+                    Accessible.role: Accessible.List
+                    Accessible.name: qsTr("Discover catalogs")
 
                     T.ScrollBar.vertical: AppScrollBar {}
 
@@ -228,6 +250,8 @@ Item {
                         width: discoverGrid.width
                         height: DiscoverController.loadingNextPage ? 56 : 0
                         visible: DiscoverController.loadingNextPage
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: qsTr("Loading more")
 
                         RowLayout {
                             anchors.centerIn: parent
@@ -236,6 +260,8 @@ Item {
                             AppBusyIndicator {
                                 implicitWidth: 20
                                 implicitHeight: 20
+                                accessibleLabel: ""
+                                Accessible.ignored: true
                             }
 
                             Text {
@@ -243,11 +269,14 @@ Item {
                                 color: Theme.textSecondary
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontCaption
+                                Accessible.ignored: true
                             }
                         }
                     }
 
                     delegate: MediaCard {
+                        id: discoverCard
+
                         width: discoverGrid.cellWidth
                         height: discoverGrid.cellHeight
                         landscape: discoverGrid.isLandscape
@@ -261,33 +290,23 @@ Item {
                                 discoverGrid.positionViewAtIndex(index, GridView.Contain);
                             }
                         }
-                        onClicked: DiscoverController.selectItem(mediaId, mediaType, videoId)
+                        onClicked: {
+                            DiscoverController.selectItem(mediaId, mediaType, videoId);
+                            A11y.say(discoverPageRoot, qsTr("Preview: %1").arg(discoverCard.title), false);
+                        }
                         onActivated: DiscoverController.activateItem(mediaId, mediaType, videoId)
                         onPlayRequested: DiscoverController.activateItem(mediaId, mediaType, videoId)
                     }
                 }
 
                 // Loading state
-                ColumnLayout {
+                PageState {
                     id: catalogLoadingState
 
                     anchors.centerIn: parent
                     visible: DiscoverController.loading && DiscoverController.itemsModel.count === 0
-                    spacing: Theme.spaceMd
-
-                    AppBusyIndicator {
-                        Layout.alignment: Qt.AlignHCenter
-                        implicitWidth: 36
-                        implicitHeight: 36
-                    }
-
-                    Text {
-                        Layout.alignment: Qt.AlignHCenter
-                        text: qsTr("Loading catalog...")
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontBody
-                    }
+                    title: qsTr("Loading catalog")
+                    announceOnShow: true
                 }
 
                 // Error state
@@ -297,22 +316,11 @@ Item {
                     visible: !DiscoverController.loading && DiscoverController.errorMessage.length > 0
                     spacing: Theme.spaceMd
 
-                    AppIcon {
-                        Layout.alignment: Qt.AlignHCenter
-                        iconName: "discover-outline"
-                        iconSize: 40
-                        tintColor: Theme.danger
-                    }
-
-                    Text {
+                    PageState {
                         Layout.fillWidth: true
-                        horizontalAlignment: Text.AlignHCenter
-                        text: DiscoverController.errorMessage
-                        textFormat: Text.PlainText
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontBody
-                        wrapMode: Text.WordWrap
+                        severity: "error"
+                        iconName: "discover-outline"
+                        title: DiscoverController.errorMessage
                     }
 
                     AppButton {
@@ -327,28 +335,14 @@ Item {
                 }
 
                 // Empty state
-                ColumnLayout {
+                PageState {
                     anchors.centerIn: parent
                     visible: !DiscoverController.loading && DiscoverController.errorMessage.length === 0
                              && DiscoverController.itemsModel.count === 0
-                    spacing: Theme.spaceMd
-
-                    AppIcon {
-                        Layout.alignment: Qt.AlignHCenter
-                        iconName: "discover-outline"
-                        iconSize: 40
-                        tintColor: Theme.textMuted
-                    }
-
-                    Text {
-                        Layout.alignment: Qt.AlignHCenter
-                        text: DiscoverController.activeSearch.length > 0 ? qsTr("No results for \"%1\"").arg(
-                                                                               DiscoverController.activeSearch) : qsTr(
-                                                                               "No catalog items available")
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontBody
-                    }
+                    iconName: "discover-outline"
+                    title: DiscoverController.activeSearch.length > 0 ? qsTr("No results for \"%1\"").arg(
+                                                                            DiscoverController.activeSearch) : qsTr(
+                                                                            "No catalog items available")
                 }
             }
         }

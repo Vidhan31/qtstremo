@@ -5,34 +5,20 @@ import QtQuick.Layouts
 import QtQuick.Templates as T
 import Stremio
 
-T.Popup {
+DialogShell {
     id: passwordResetDialogRoot
 
     property string initialEmail: ""
     property string validationError: ""
-    property Item previouslyFocusedItem: null
 
-    modal: true
-    focus: true
+    titleText: qsTr("Reset Password")
+    firstFocusItem: emailInput.textInputItem
+    firstTrapItem: emailInput.textInputItem
+    lastTrapItem: continueResetButton
     anchors.centerIn: T.Overlay.overlay
     width: 400
     implicitHeight: implicitContentHeight + topPadding + bottomPadding
     padding: Theme.spaceXl
-    closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
-
-    function capturePreviousFocus(): void {
-        const focused = Window.window.activeFocusItem;
-        passwordResetDialogRoot.previouslyFocusedItem = (focused !== null && focused !== passwordResetDialogRoot
-                                                         && focused !== passwordResetDialogRoot.contentItem) ? focused :
-                                                                                                               null;
-    }
-
-    function restorePreviousFocus(): void {
-        if (passwordResetDialogRoot.previouslyFocusedItem !== null) {
-            passwordResetDialogRoot.previouslyFocusedItem.forceActiveFocus();
-            passwordResetDialogRoot.previouslyFocusedItem = null;
-        }
-    }
 
     Component.onCompleted: {
         emailInput.setInputKeyNavigationTab(cancelResetButton);
@@ -48,14 +34,14 @@ T.Popup {
         passwordResetDialogRoot.close();
     }
 
-    onOpened: {
-        passwordResetDialogRoot.capturePreviousFocus();
-        passwordResetDialogRoot.validationError = "";
-        emailInput.text = passwordResetDialogRoot.initialEmail;
-        emailInput.forceInputFocus();
-    }
+    Connections {
+        target: passwordResetDialogRoot
 
-    onClosed: passwordResetDialogRoot.restorePreviousFocus()
+        function onOpened(): void {
+            passwordResetDialogRoot.validationError = "";
+            emailInput.text = passwordResetDialogRoot.initialEmail;
+        }
+    }
 
     background: Rectangle {
         radius: Theme.radiusLg
@@ -65,6 +51,8 @@ T.Popup {
     }
 
     contentItem: ColumnLayout {
+        Accessible.role: Accessible.Dialog
+        Accessible.name: passwordResetDialogRoot.titleText
         spacing: Theme.spaceLg
 
         Text {
@@ -73,6 +61,7 @@ T.Popup {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontH2
             font.weight: Font.Bold
+            Accessible.ignored: true
         }
 
         Text {
@@ -100,7 +89,9 @@ T.Popup {
             Layout.fillWidth: true
             label: qsTr("Email address")
             placeholderText: qsTr("you@example.com")
+            inputMethodHints: Qt.ImhEmailCharactersOnly | Qt.ImhNoAutoUppercase
             hasError: passwordResetDialogRoot.validationError.length > 0
+            errorText: passwordResetDialogRoot.validationError
             onTextEditedByUser: passwordResetDialogRoot.validationError = ""
             onSubmitted: passwordResetDialogRoot.submitReset()
         }
@@ -115,6 +106,7 @@ T.Popup {
                 Layout.fillWidth: true
                 variant: "secondary"
                 text: qsTr("Cancel")
+                KeyNavigation.tab: continueResetButton
                 KeyNavigation.backtab: emailInput.textInputItem
                 onClicked: passwordResetDialogRoot.close()
             }
@@ -126,7 +118,6 @@ T.Popup {
                 variant: "primary"
                 text: qsTr("Continue")
                 Accessible.defaultButton: true
-                KeyNavigation.tab: emailInput.textInputItem
                 onClicked: passwordResetDialogRoot.submitReset()
             }
         }

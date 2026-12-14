@@ -22,54 +22,67 @@ QtObject {
     readonly property color controlBackground: "#1b182a"
     readonly property color controlHover: "#25213a"
 
-    // Translucent overlays & borders (opaque, higher-contrast in highContrast mode)
+    // Control boundaries meet the WCAG 1.4.11 3:1 minimum against every
+    // surface they sit on, in both modes (measured, see contrast check).
     readonly property color overlay: theme.highContrast ? "#ff181625" : "#12ffffff"
     readonly property color overlayHover: theme.highContrast ? "#ff221f34" : "#1cffffff"
     readonly property color overlayPressed: theme.highContrast ? "#ff2c2844" : "#28ffffff"
     readonly property color scrim: theme.highContrast ? "#ff000000" : "#b3000000"
     readonly property color panelScrim: theme.highContrast ? "#ff13111c" : "#d9161423"
-    readonly property color border: theme.highContrast ? "#ff7d8199" : "#2a2640"
-    readonly property color borderSubtle: theme.highContrast ? "#ff555a70" : "#16ffffff"
-    readonly property color borderStrong: theme.highContrast ? "#ffa2a7bd" : "#38ffffff"
+    readonly property color border: theme.highContrast ? "#ff7d8199" : "#6b7194"
+    readonly property color borderSubtle: theme.highContrast ? "#ff7d8199" : "#656a82"
+    readonly property color borderStrong: theme.highContrast ? "#ffa2a7bd" : "#66ffffff"
     readonly property int borderWidth: theme.highContrast ? 2 : 1
 
-    // Brand & interactive colors
+    // Brand & interactive colors. accentHover stays bright for text/icons
+    // on dark surfaces; accentFillHover is the darker hover *fill* so
+    // white text on it keeps >= 4.5:1.
     readonly property color accent: "#7b5bf5"
     readonly property color accentHover: "#8f73ff"
+    readonly property color accentFillHover: "#6a48e0"
     readonly property color accentPressed: "#6444df"
     readonly property color accentSoft: theme.highContrast ? "#ff32275c" : "#337b5bf5"
-    readonly property color facebookBlue: "#1877f2"
-    readonly property color facebookBlueHover: "#2885fa"
+    // Light accent for small text on accentSoft badges (>= 4.5:1 in both modes).
+    readonly property color accentBright: "#a48cff"
+    readonly property color facebookBlue: "#1464d2"
+    readonly property color facebookBlueHover: "#1263d6"
 
     // Text colors (muted tokens boosted to high contrast against surfaces)
     readonly property color textPrimary: "#f4f5f8"
     readonly property color textSecondary: theme.highContrast ? "#d9dce8" : "#a8abbe"
-    readonly property color textMuted: theme.highContrast ? "#b6bacd" : "#8a8ea3"
+    readonly property color textMuted: theme.highContrast ? "#b6bacd" : "#9398ad"
     readonly property color textOnAccent: "#ffffff"
     readonly property color textOnLight: "#0c0b11"
 
     // Accessibility & semantic states. White stays distinct from the
     // accent fill of primary buttons and checked checkboxes (an accent
     // ring would blend into them); high contrast keeps the wider ring.
+    // danger/success stay bright for text on dark; the *Fill variants are
+    // dark enough for white text/icons on top of them.
     readonly property color focusRingColor: "#FFFFFF"
     readonly property int focusRingWidth: theme.highContrast ? 3 : 2
     readonly property color focusRing: theme.focusRingColor
     readonly property color success: "#22b365"
+    readonly property color successFill: "#157347"
     readonly property color warning: "#f6c700"
     readonly property color danger: "#e5484d"
+    readonly property color dangerFill: "#c92f36"
+    readonly property color dangerFillHover: "#d13438"
     readonly property color info: "#3b82f6"
     readonly property color imdbYellow: "#f5c518"
     readonly property color playerBackdrop: "#000000"
 
-    // Typography (modular scale)
+    // Typography (modular scale). The in-app interface scale compounds
+    // with the OS font scale so system text-size settings take effect.
     readonly property real uiScale: Math.max(0.75, Math.min(1.75, SettingsController.interfaceScale / 100.0))
+                                    * ThemeHelper.systemFontScale
     readonly property string fontFamily: "Plus Jakarta Sans"
     readonly property int fontDisplay: Math.round(30 * uiScale)
     readonly property int fontH1: Math.round(24 * uiScale)
     readonly property int fontH2: Math.round(18 * uiScale)
     readonly property int fontBody: Math.round(14 * uiScale)
     readonly property int fontCaption: Math.round(12 * uiScale)
-    readonly property int fontMicro: Math.round(11 * uiScale)
+    readonly property int fontMicro: Math.max(10, Math.round(11 * uiScale))
 
     // Spacing
     readonly property int spaceXxs: Math.round(4 * uiScale)
@@ -86,18 +99,21 @@ QtObject {
     readonly property int radiusLg: 14
     readonly property int radiusPill: 999
 
-    // Layout metrics
+    // Layout metrics. Heights keep a 36px floor at the smallest offered
+    // scale; card/drawer widths scale with the text they contain.
     readonly property int railWidth: Math.round(68 * uiScale)
     readonly property int topBarHeight: Math.round(64 * uiScale)
     readonly property int controlHeight: Math.round(40 * uiScale)
     readonly property int controlHeightLg: Math.round(46 * uiScale)
-    readonly property int cardWidth: 160
-    readonly property int cardPosterHeight: 236
-    readonly property int cardLandscapeWidth: 256
-    readonly property int cardLandscapeHeight: 152
-    readonly property int cardSquareHeight: 160
-    readonly property int previewDrawerWidth: 340
-    readonly property int detailsStreamsWidth: 380
+    readonly property int controlHeightMin: Math.max(36, controlHeight)
+    readonly property int controlHeightLgMin: Math.max(36, controlHeightLg)
+    readonly property int cardWidth: Math.round(160 * uiScale)
+    readonly property int cardPosterHeight: Math.round(236 * uiScale)
+    readonly property int cardLandscapeWidth: Math.round(256 * uiScale)
+    readonly property int cardLandscapeHeight: Math.round(152 * uiScale)
+    readonly property int cardSquareHeight: Math.round(160 * uiScale)
+    readonly property int previewDrawerWidth: Math.round(340 * uiScale)
+    readonly property int detailsStreamsWidth: Math.round(380 * uiScale)
 
     // Motion (durations collapse to 0 when the OS requests reduced motion)
     readonly property int animFast: theme.reducedMotion ? 0 : 120

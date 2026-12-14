@@ -16,6 +16,34 @@ Item {
     property string announcedUserRating: ""
     property string announcedUserRatingError: ""
     property bool userRatingInitialized: false
+    readonly property Item pageHeading: heroTitle
+
+    function stepManualSeason(delta: int): void {
+        detailsPageRoot.manualSeason = Math.max(0, detailsPageRoot.manualSeason + delta);
+        A11y.say(detailsPageRoot, qsTr("Season %1").arg(detailsPageRoot.manualSeason), false);
+    }
+
+    function stepManualEpisode(delta: int): void {
+        detailsPageRoot.manualEpisode = Math.max(1, detailsPageRoot.manualEpisode + delta);
+        A11y.say(detailsPageRoot, qsTr("Episode %1").arg(detailsPageRoot.manualEpisode), false);
+    }
+
+    Keys.onEscapePressed: {
+        if (detailsPageRoot.visible) {
+            NavigationState.back();
+        }
+    }
+
+    onVisibleChanged: {
+        if (visible) {
+            A11y.say(detailsPageRoot, qsTr("%1").arg(DetailsController.title), false);
+            if (heroLogo.visible) {
+                heroLogo.forceActiveFocus();
+            } else {
+                heroTitle.forceActiveFocus();
+            }
+        }
+    }
 
     Connections {
         target: DetailsController
@@ -97,6 +125,8 @@ Item {
 
     // Full-bleed atmospheric backdrop matching screenshot 3
     Image {
+        Accessible.ignored: true
+
         anchors.fill: parent
         source: DetailsController.backgroundSource.length > 0 ? DetailsController.backgroundSource :
                                                                 DetailsController.posterSource
@@ -183,6 +213,15 @@ Item {
                     width: Math.min(parent.width, 540)
                     spacing: Theme.spaceXl
 
+                    AppButton {
+                        Layout.alignment: Qt.AlignLeft
+                        variant: "secondary"
+                        iconName: "chevron-back"
+                        text: qsTr("Back")
+                        buttonRadius: Theme.radiusPill
+                        onClicked: NavigationState.back()
+                    }
+
                     Item {
                         Layout.fillWidth: true
                         Layout.preferredHeight: heroLogo.visible ? 120 : heroTitle.implicitHeight
@@ -202,6 +241,9 @@ Item {
                             sourceSize.width: ThemeHelper.cappedLogicalSize(400, Screen.devicePixelRatio, 800)
                             sourceSize.height: ThemeHelper.cappedLogicalSize(120, Screen.devicePixelRatio, 240)
                             visible: DetailsController.logoSource.length > 0 && status === Image.Ready
+                            focus: true
+                            Accessible.role: Accessible.Graphic
+                            Accessible.name: DetailsController.title
                         }
 
                         Text {
@@ -219,6 +261,8 @@ Item {
                             font.capitalization: Font.AllUppercase
                             font.letterSpacing: 3.0
                             wrapMode: Text.WordWrap
+                            focus: true
+                            Accessible.role: Accessible.Heading
                         }
                     }
 
@@ -238,6 +282,8 @@ Item {
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontBody
                             font.weight: Font.Medium
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: qsTr("Released %1").arg(DetailsController.year)
                         }
 
                         Text {
@@ -247,11 +293,15 @@ Item {
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontBody
                             font.weight: Font.Medium
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: qsTr("Runtime %1").arg(DetailsController.runtime)
                         }
 
                         RowLayout {
                             visible: DetailsController.rating.length > 0
                             spacing: Theme.spaceXs
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: qsTr("IMDb rating %1").arg(DetailsController.rating)
 
                             Text {
                                 text: DetailsController.rating
@@ -259,6 +309,7 @@ Item {
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontBody
                                 font.weight: Font.DemiBold
+                                Accessible.ignored: true
                             }
 
                             Rectangle {
@@ -276,6 +327,7 @@ Item {
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontMicro
                                     font.weight: Font.Black
+                                    Accessible.ignored: true
                                 }
                             }
                         }
@@ -305,6 +357,7 @@ Item {
                             font.pixelSize: Theme.fontMicro
                             font.weight: Font.Bold
                             font.letterSpacing: 1.0
+                            Accessible.role: Accessible.Heading
                         }
 
                         Flow {
@@ -317,6 +370,7 @@ Item {
                                 delegate: AppChip {
                                     required property string modelData
                                     text: modelData
+                                    accessibleName: qsTr("Genre %1").arg(modelData)
                                     onClicked: DetailsController.openLink("genre", modelData)
                                 }
                             }
@@ -335,6 +389,7 @@ Item {
                             font.pixelSize: Theme.fontMicro
                             font.weight: Font.Bold
                             font.letterSpacing: 1.0
+                            Accessible.role: Accessible.Heading
                         }
 
                         Flow {
@@ -347,6 +402,7 @@ Item {
                                 delegate: AppChip {
                                     required property string modelData
                                     text: modelData
+                                    accessibleName: qsTr("Cast %1").arg(modelData)
                                     onClicked: DetailsController.openLink("cast", modelData)
                                 }
                             }
@@ -365,6 +421,7 @@ Item {
                             font.pixelSize: Theme.fontMicro
                             font.weight: Font.Bold
                             font.letterSpacing: 1.0
+                            Accessible.role: Accessible.Heading
                         }
 
                         Flow {
@@ -377,6 +434,7 @@ Item {
                                 delegate: AppChip {
                                     required property string modelData
                                     text: modelData
+                                    accessibleName: qsTr("Director %1").arg(modelData)
                                     onClicked: DetailsController.openLink("director", modelData)
                                 }
                             }
@@ -419,6 +477,10 @@ Item {
                                     iconColor: DetailsController.isInLibrary ? Theme.accent : Theme.textPrimary
                                     tooltipText: DetailsController.isInLibrary ? qsTr("Remove from Library") : qsTr(
                                                                                      "Add to Library")
+                                    toggleControl: true
+                                    checkable: true
+                                    checked: DetailsController.isInLibrary
+                                    accessibleName: qsTr("Library")
                                     onClicked: DetailsController.toggleLibrary()
                                 }
 
@@ -429,6 +491,10 @@ Item {
                                     iconColor: DetailsController.isWatched ? Theme.accent : Theme.textPrimary
                                     tooltipText: DetailsController.isWatched ? qsTr("Mark Unwatched") : qsTr(
                                                                                    "Mark Watched")
+                                    toggleControl: true
+                                    checkable: true
+                                    checked: DetailsController.isWatched
+                                    accessibleName: qsTr("Watched")
                                     onClicked: DetailsController.toggleWatched()
                                 }
 
@@ -441,6 +507,10 @@ Item {
                                     iconColor: DetailsController.notificationsEnabled ? Theme.accent : Theme.textPrimary
                                     tooltipText: DetailsController.notificationsEnabled ? qsTr("Disable notifications") :
                                                                                           qsTr("Enable notifications")
+                                    toggleControl: true
+                                    checkable: true
+                                    checked: DetailsController.notificationsEnabled
+                                    accessibleName: qsTr("Notifications")
                                     onClicked: DetailsController.setNotificationsEnabled(
                                                    !DetailsController.notificationsEnabled)
                                 }
@@ -472,8 +542,10 @@ Item {
                                                                                           Theme.textPrimary
                                     tooltipText: DetailsController.userRating === "liked" ? qsTr("Remove like") : qsTr(
                                                                                                 "Like")
-                                    Accessible.checkable: true
-                                    Accessible.checked: DetailsController.userRating === "liked"
+                                    toggleControl: true
+                                    checkable: true
+                                    checked: DetailsController.userRating === "liked"
+                                    accessibleName: qsTr("Like")
                                     onClicked: DetailsController.toggleUserRating("liked")
                                 }
 
@@ -486,8 +558,10 @@ Item {
                                                                                           Theme.textPrimary
                                     tooltipText: DetailsController.userRating === "loved" ? qsTr("Remove love") : qsTr(
                                                                                                 "Love")
-                                    Accessible.checkable: true
-                                    Accessible.checked: DetailsController.userRating === "loved"
+                                    toggleControl: true
+                                    checkable: true
+                                    checked: DetailsController.userRating === "loved"
+                                    accessibleName: qsTr("Love")
                                     onClicked: DetailsController.toggleUserRating("loved")
                                 }
                             }
@@ -568,43 +642,52 @@ Item {
                 spacing: Theme.spaceMd
 
                 // Episodes vs Streams mode toggle for series
-                RowLayout {
+                Item {
                     visible: DetailsController.isSeries
                     Layout.fillWidth: true
-                    spacing: Theme.spaceSm
+                    Layout.preferredHeight: titleSectionsRow.implicitHeight
+                    Accessible.role: Accessible.PageTabList
+                    Accessible.name: qsTr("Title sections")
 
-                    AppButton {
-                        id: episodesTabButton
+                    RowLayout {
+                        id: titleSectionsRow
 
-                        Layout.fillWidth: true
-                        variant: detailsPageRoot.showEpisodesTab ? "primary" : "secondary"
-                        iconName: "episodes"
-                        text: qsTr("Episodes")
-                        implicitHeight: 36
-                        Accessible.role: Accessible.PageTab
-                        Accessible.selectable: true
-                        Accessible.selected: detailsPageRoot.showEpisodesTab
-                        Accessible.checkable: true
-                        Accessible.checked: detailsPageRoot.showEpisodesTab
-                        Accessible.onPressAction: episodesTabButton.click()
-                        onClicked: detailsPageRoot.showEpisodesTab = true
-                    }
+                        anchors.fill: parent
+                        spacing: Theme.spaceSm
 
-                    AppButton {
-                        id: streamsTabButton
+                        AppButton {
+                            id: episodesTabButton
 
-                        Layout.fillWidth: true
-                        variant: !detailsPageRoot.showEpisodesTab ? "primary" : "secondary"
-                        iconName: "play"
-                        text: qsTr("Streams")
-                        implicitHeight: 36
-                        Accessible.role: Accessible.PageTab
-                        Accessible.selectable: true
-                        Accessible.selected: !detailsPageRoot.showEpisodesTab
-                        Accessible.checkable: true
-                        Accessible.checked: !detailsPageRoot.showEpisodesTab
-                        Accessible.onPressAction: streamsTabButton.click()
-                        onClicked: detailsPageRoot.showEpisodesTab = false
+                            Layout.fillWidth: true
+                            variant: detailsPageRoot.showEpisodesTab ? "primary" : "secondary"
+                            iconName: "episodes"
+                            text: qsTr("Episodes")
+                            implicitHeight: 36
+                            Accessible.role: Accessible.PageTab
+                            Accessible.selectable: true
+                            Accessible.selected: detailsPageRoot.showEpisodesTab
+                            Accessible.onPressAction: episodesTabButton.click()
+                            Keys.onLeftPressed: streamsTabButton.forceActiveFocus()
+                            Keys.onRightPressed: streamsTabButton.forceActiveFocus()
+                            onClicked: detailsPageRoot.showEpisodesTab = true
+                        }
+
+                        AppButton {
+                            id: streamsTabButton
+
+                            Layout.fillWidth: true
+                            variant: !detailsPageRoot.showEpisodesTab ? "primary" : "secondary"
+                            iconName: "play"
+                            text: qsTr("Streams")
+                            implicitHeight: 36
+                            Accessible.role: Accessible.PageTab
+                            Accessible.selectable: true
+                            Accessible.selected: !detailsPageRoot.showEpisodesTab
+                            Accessible.onPressAction: streamsTabButton.click()
+                            Keys.onLeftPressed: episodesTabButton.forceActiveFocus()
+                            Keys.onRightPressed: episodesTabButton.forceActiveFocus()
+                            onClicked: detailsPageRoot.showEpisodesTab = false
+                        }
                     }
                 }
 
@@ -645,7 +728,7 @@ Item {
                                     delegate: AppChip {
                                         required property int modelData
 
-                                        text: modelData === 0 ? qsTr("Specials") : qsTr("S%1").arg(modelData)
+                                        text: modelData === 0 ? qsTr("Specials") : qsTr("Season %1").arg(modelData)
                                         selected: DetailsController.activeSeason === modelData
                                         selectionControl: true
                                         onClicked: DetailsController.selectSeason(modelData)
@@ -733,6 +816,7 @@ Item {
                             onClicked: {
                                 DetailsController.selectEpisode(epItem.episodeId);
                                 detailsPageRoot.showEpisodesTab = false;
+                                streamsHeading.forceActiveFocus();
                             }
 
                             background: Rectangle {
@@ -820,7 +904,10 @@ Item {
                                     buttonSize: 30
                                     iconColor: epItem.isWatched ? Theme.success : Theme.textMuted
                                     tooltipText: qsTr("Toggle episode watched")
-                                    accessibleName: qsTr("Toggle watched for episode %1").arg(epItem.episodeNum)
+                                    toggleControl: true
+                                    checkable: true
+                                    checked: epItem.isWatched
+                                    accessibleName: qsTr("Episode %1 watched").arg(epItem.episodeNum)
                                     onClicked: DetailsController.toggleEpisodeWatched(epItem.episodeId)
                                 }
                             }
@@ -840,6 +927,8 @@ Item {
                         spacing: Theme.spaceSm
 
                         Text {
+                            id: streamsHeading
+
                             Layout.fillWidth: true
                             text: DetailsController.streamLoadingCount > 0 ? qsTr("Loading %1 addons...").arg(
                                                                                  DetailsController.streamLoadingCount) :
@@ -849,6 +938,8 @@ Item {
                             font.pixelSize: Theme.fontMicro
                             font.weight: Font.Bold
                             font.letterSpacing: 1.0
+                            focus: true
+                            Accessible.role: Accessible.Heading
                         }
 
                         AppIconButton {
@@ -857,6 +948,10 @@ Item {
                             buttonSize: 28
                             iconColor: DetailsController.showFilteredStreams ? Theme.accent : Theme.textSecondary
                             tooltipText: qsTr("Show filtered streams")
+                            toggleControl: true
+                            checkable: true
+                            checked: DetailsController.showFilteredStreams
+                            accessibleName: qsTr("Show filtered streams")
                             onClicked: DetailsController.setShowFilteredStreams(!DetailsController.showFilteredStreams)
                         }
 
@@ -1135,6 +1230,7 @@ Item {
                                             font.family: Theme.fontFamily
                                             font.pixelSize: Theme.fontCaption
                                             font.weight: Font.Bold
+                                            Accessible.ignored: true
                                         }
 
                                         AppIconButton {
@@ -1144,19 +1240,36 @@ Item {
                                             fillColor: Theme.controlBackground
                                             enabled: detailsPageRoot.manualSeason > 0
                                             tooltipText: qsTr("Decrease season")
-                                            onClicked: detailsPageRoot.manualSeason = Math.max(0,
-                                                                                               detailsPageRoot.manualSeason
-                                                                                               - 1)
+                                            onClicked: detailsPageRoot.stepManualSeason(-1)
                                         }
 
-                                        Text {
+                                        Item {
+                                            property int value: detailsPageRoot.manualSeason
+                                            property int minimumValue: 0
+                                            property int maximumValue: 2147483647
+                                            property int stepSize: 1
+
                                             Layout.minimumWidth: 24
-                                            horizontalAlignment: Text.AlignHCenter
-                                            text: qsTr("%1").arg(detailsPageRoot.manualSeason)
-                                            color: Theme.textPrimary
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.fontBody
-                                            font.weight: Font.DemiBold
+                                            implicitWidth: Math.max(24, manualSeasonValueLabel.implicitWidth)
+                                            implicitHeight: manualSeasonValueLabel.implicitHeight
+                                            focus: true
+                                            Accessible.role: Accessible.SpinBox
+                                            Accessible.name: qsTr("Season")
+                                            Accessible.onIncreaseAction: detailsPageRoot.stepManualSeason(1)
+                                            Accessible.onDecreaseAction: detailsPageRoot.stepManualSeason(-1)
+
+                                            Text {
+                                                id: manualSeasonValueLabel
+
+                                                anchors.centerIn: parent
+                                                horizontalAlignment: Text.AlignHCenter
+                                                text: qsTr("%1").arg(detailsPageRoot.manualSeason)
+                                                color: Theme.textPrimary
+                                                font.family: Theme.fontFamily
+                                                font.pixelSize: Theme.fontBody
+                                                font.weight: Font.DemiBold
+                                                Accessible.ignored: true
+                                            }
                                         }
 
                                         AppIconButton {
@@ -1165,7 +1278,7 @@ Item {
                                             buttonSize: 28
                                             fillColor: Theme.controlBackground
                                             tooltipText: qsTr("Increase season")
-                                            onClicked: detailsPageRoot.manualSeason += 1
+                                            onClicked: detailsPageRoot.stepManualSeason(1)
                                         }
                                     }
 
@@ -1178,6 +1291,7 @@ Item {
                                             font.family: Theme.fontFamily
                                             font.pixelSize: Theme.fontCaption
                                             font.weight: Font.Bold
+                                            Accessible.ignored: true
                                         }
 
                                         AppIconButton {
@@ -1187,19 +1301,36 @@ Item {
                                             fillColor: Theme.controlBackground
                                             enabled: detailsPageRoot.manualEpisode > 1
                                             tooltipText: qsTr("Decrease episode")
-                                            onClicked: detailsPageRoot.manualEpisode = Math.max(1,
-                                                                                                detailsPageRoot.manualEpisode
-                                                                                                - 1)
+                                            onClicked: detailsPageRoot.stepManualEpisode(-1)
                                         }
 
-                                        Text {
+                                        Item {
+                                            property int value: detailsPageRoot.manualEpisode
+                                            property int minimumValue: 1
+                                            property int maximumValue: 2147483647
+                                            property int stepSize: 1
+
                                             Layout.minimumWidth: 24
-                                            horizontalAlignment: Text.AlignHCenter
-                                            text: qsTr("%1").arg(detailsPageRoot.manualEpisode)
-                                            color: Theme.textPrimary
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.fontBody
-                                            font.weight: Font.DemiBold
+                                            implicitWidth: Math.max(24, manualEpisodeValueLabel.implicitWidth)
+                                            implicitHeight: manualEpisodeValueLabel.implicitHeight
+                                            focus: true
+                                            Accessible.role: Accessible.SpinBox
+                                            Accessible.name: qsTr("Episode")
+                                            Accessible.onIncreaseAction: detailsPageRoot.stepManualEpisode(1)
+                                            Accessible.onDecreaseAction: detailsPageRoot.stepManualEpisode(-1)
+
+                                            Text {
+                                                id: manualEpisodeValueLabel
+
+                                                anchors.centerIn: parent
+                                                horizontalAlignment: Text.AlignHCenter
+                                                text: qsTr("%1").arg(detailsPageRoot.manualEpisode)
+                                                color: Theme.textPrimary
+                                                font.family: Theme.fontFamily
+                                                font.pixelSize: Theme.fontBody
+                                                font.weight: Font.DemiBold
+                                                Accessible.ignored: true
+                                            }
                                         }
 
                                         AppIconButton {
@@ -1208,7 +1339,7 @@ Item {
                                             buttonSize: 28
                                             fillColor: Theme.controlBackground
                                             tooltipText: qsTr("Increase episode")
-                                            onClicked: detailsPageRoot.manualEpisode += 1
+                                            onClicked: detailsPageRoot.stepManualEpisode(1)
                                         }
                                     }
                                 }
