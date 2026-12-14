@@ -23,7 +23,7 @@ http-range-header = "0.4.2"
 tokio = { workspace = true, features = ["full"] }
 tower-http = { version = "0.7.1", features = ["cors", "trace", "fs", "limit"] }
 tracing = { workspace = true }
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-subscriber = { workspace = true }
 tracing-appender = "0.2.4"
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -820,7 +820,7 @@ impl ContentSettingsController {
         });
         if !known {
             tracing::warn!(
-                profile_id = trimmed,
+                profile_id = %core_env::opaque_id_tag(trimmed),
                 "ignoring unknown content settings target"
             );
             return;
@@ -945,7 +945,7 @@ impl ContentSettingsController {
                     }
                     None => {
                         tracing::warn!(
-                            profile_id = target_id,
+                            profile_id = %core_env::opaque_id_tag(&target_id),
                             "not retrying content settings sync: failed profile is unavailable"
                         );
                     }

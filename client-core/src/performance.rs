@@ -56,12 +56,15 @@ impl ProfileMode {
 pub struct ProfileConfig {
     pub mode: ProfileMode,
     pub output: Option<PathBuf>,
+    /// `EnvFilter` spec from `--log-level` (wins over `STREMIO_LOG`/`RUST_LOG`).
+    pub log_level: Option<String>,
 }
 
 impl ProfileConfig {
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Self {
         let mut config = Self::default();
-        for argument in args.into_iter().skip(1) {
+        let mut arguments = args.into_iter().skip(1).peekable();
+        while let Some(argument) = arguments.next() {
             if argument == "--profile" {
                 config.mode = ProfileMode::Full;
             } else if let Some(value) = argument.strip_prefix("--profile=") {
@@ -70,6 +73,16 @@ impl ProfileConfig {
                 } else {
                     tracing::warn!(%value, "ignoring unknown profiling mode");
                 }
+            } else if argument == "--log-level" {
+                if let Some(value) = arguments.next()
+                    && !value.trim().is_empty()
+                {
+                    config.log_level = Some(value);
+                }
+            } else if let Some(value) = argument.strip_prefix("--log-level=")
+                && !value.trim().is_empty()
+            {
+                config.log_level = Some(value.to_owned());
             } else if let Some(value) = argument.strip_prefix("--profile-output=")
                 && !value.is_empty()
             {
@@ -219,6 +232,23 @@ mod tests {
         let config =
             ProfileConfig::from_args(["stremio-native".to_owned(), "--profile".to_owned()]);
         assert_eq!(config.mode, ProfileMode::Full);
+    }
+
+    #[test]
+    fn log_level_flag_parses_both_spellings() {
+        let config = ProfileConfig::from_args([
+            "stremio-native".to_owned(),
+            "--log-level=enginefs=trace".to_owned(),
+        ]);
+        assert_eq!(config.log_level.as_deref(), Some("enginefs=trace"));
+
+        let config = ProfileConfig::from_args([
+            "stremio-native".to_owned(),
+            "--log-level".to_owned(),
+            "debug".to_owned(),
+        ]);
+        assert_eq!(config.log_level.as_deref(), Some("debug"));
+        assert_eq!(config.mode, ProfileMode::Off);
     }
 
     #[test]

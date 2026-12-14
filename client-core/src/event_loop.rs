@@ -201,7 +201,7 @@ async fn activate_secure_settings(ui: &UiHandle, scope_id: &str, generation: u64
         crate::secure_settings::activate_scope_fenced(generation, scope_id, None).await
     {
         let _ = crate::secure_settings::bind_scope_without_key_fenced(generation, scope_id);
-        tracing::warn!(%error, scope_id, "could not load profile credential settings");
+        tracing::warn!(%error, scope = %core_env::opaque_id_tag(scope_id), "could not load profile credential settings");
         ui.emit(UiEvent::CoreError(format!(
             "Could not load this profile's credential settings: {error}"
         )));

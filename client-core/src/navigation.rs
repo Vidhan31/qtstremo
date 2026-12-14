@@ -86,6 +86,37 @@ pub enum NavigationIntent {
     Forward,
 }
 
+/// Static kind name for a route. Used in logs instead of the route value:
+/// `AddonDetails` carries a key-bearing transport URL and `Search` carries
+/// the raw user query.
+fn route_kind(route: &Route) -> &'static str {
+    match route {
+        Route::Tab(_) => "tab",
+        Route::Search { .. } => "search",
+        Route::AddonDetails { .. } => "addon-details",
+        Route::Details { .. } => "details",
+        Route::Player => "player",
+    }
+}
+
+fn route_kinds(routes: &[Route]) -> Vec<&'static str> {
+    routes.iter().map(route_kind).collect()
+}
+
+fn intent_kind(intent: &NavigationIntent) -> &'static str {
+    match intent {
+        NavigationIntent::SelectTab(_) => "select-tab",
+        NavigationIntent::OpenSearch { .. } => "open-search",
+        NavigationIntent::SelectDiscoverPreview { .. } => "select-discover-preview",
+        NavigationIntent::ClearDiscoverPreview => "clear-discover-preview",
+        NavigationIntent::OpenAddonDetails { .. } => "open-addon-details",
+        NavigationIntent::OpenDetails { .. } => "open-details",
+        NavigationIntent::OpenPlayer => "open-player",
+        NavigationIntent::Back => "back",
+        NavigationIntent::Forward => "forward",
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct NavigationHistoryEntry {
     routes: Vec<Route>,
@@ -264,10 +295,12 @@ impl NavigationController {
         drop(state);
 
         if changed {
+            // Kinds only: routes carry addon transport URLs (embedded API
+            // keys) and raw search queries, which must not reach the log.
             tracing::info!(
-                ?intent,
-                from = ?before.routes,
-                to = ?after.routes,
+                intent = %intent_kind(&intent),
+                from = ?route_kinds(&before.routes),
+                to = ?route_kinds(&after.routes),
                 revision = after.revision,
                 "navigation transition"
             );
@@ -383,6 +416,25 @@ fn reduce(state: &mut NavigationSnapshot, intent: &NavigationIntent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_and_intent_kinds_hide_url_and_query_values() {
+        let routes = vec![
+            Route::AddonDetails {
+                transport_url: "https://addons.example/SECRETKEY/manifest.json".to_owned(),
+            },
+            Route::Search {
+                query: "private search terms".to_owned(),
+            },
+        ];
+        assert_eq!(route_kinds(&routes), ["addon-details", "search"]);
+        assert_eq!(
+            intent_kind(&NavigationIntent::OpenAddonDetails {
+                transport_url: "https://addons.example/SECRETKEY/manifest.json".to_owned(),
+            }),
+            "open-addon-details"
+        );
+    }
 
     #[test]
     fn invalid_initial_tab_falls_back_to_board() {

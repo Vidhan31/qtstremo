@@ -257,9 +257,67 @@ pub async fn run(
     run_inner(cfg, external_shutdown_rx, ready_tx).await
 }
 
+const DEFAULT_LOG_FILTER: &str = "server=info,stream_server=info,tower_http=info,enginefs=info";
+
+/// Filter spec from `STREMIO_LOG`, then `RUST_LOG`, then the historical
+/// default. Keep in sync with `client-core`'s logger resolution.
+fn resolve_server_log_spec() -> String {
+    for var in ["STREMIO_LOG", "RUST_LOG"] {
+        if let Ok(value) = std::env::var(var)
+            && !value.trim().is_empty()
+        {
+            return normalize_log_directives(&value);
+        }
+    }
+    DEFAULT_LOG_FILTER.to_owned()
+}
+
+/// `EnvFilter` demotes unmatched targets to ERROR when only target
+/// directives are given (`enginefs=trace` alone would mute `server`).
+/// Prepend a bare `info` unless the spec already carries a global level.
+fn normalize_log_directives(spec: &str) -> String {
+    const BARE_LEVELS: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
+    let has_global_level = spec
+        .split(',')
+        .any(|directive| BARE_LEVELS.contains(&directive.trim().to_ascii_lowercase().as_str()));
+    if has_global_level {
+        spec.to_owned()
+    } else {
+        format!("info,{spec}")
+    }
+}
+
+fn build_server_env_filter(spec: &str) -> tracing_subscriber::EnvFilter {
+    tracing_subscriber::EnvFilter::builder()
+        .with_default_directive(tracing_subscriber::filter::LevelFilter::INFO.into())
+        .parse_lossy(spec)
+}
+
+fn dir_name_for_log(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(
+        || "<root>".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// Path as recorded on the request span. `/proxy/…` paths embed the target
+/// URL and custom headers (including bearer credentials) in the path
+/// itself, so they collapse to a constant.
+fn span_path(path: &str) -> String {
+    if path.starts_with("/proxy/") {
+        "/proxy/<redacted>".to_owned()
+    } else {
+        path.to_owned()
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "Orchestrates listener binding, engine setup, background tasks, and graceful shutdown"
+)]
+#[expect(
+    clippy::print_stderr,
+    reason = "Pre-subscriber startup failures have no log file yet; stderr is the only record"
 )]
 async fn run_inner(
     cfg: ServerConfig,
@@ -289,6 +347,9 @@ async fn run_inner(
                 .with_context(|| format!("failed to bind HTTP listener on {fallback_addr}"))?
         }
         Err(error) => {
+            // Pre-subscriber failures never reach the log file; stderr is
+            // the only record embedded hosts (and journals) reliably keep.
+            eprintln!("failed to bind HTTP listener on {}: {error}", cfg.http_addr);
             return Err(error)
                 .with_context(|| format!("failed to bind HTTP listener on {}", cfg.http_addr));
         }
@@ -314,18 +375,31 @@ async fn run_inner(
     };
     let log_dir = config_dir.join("logs");
 
-    tokio::fs::create_dir_all(&config_dir).await?;
-    tokio::fs::create_dir_all(&cache_dir).await?;
-    tokio::fs::create_dir_all(&log_dir).await?;
+    for dir in [&config_dir, &cache_dir, &log_dir] {
+        if let Err(error) = tokio::fs::create_dir_all(dir).await {
+            eprintln!(
+                "failed to create server directory {}: {error}",
+                dir_name_for_log(dir)
+            );
+            return Err(error)
+                .with_context(|| format!("failed to create server directory {}", dir.display()));
+        }
+    }
 
     diagnostics::logging::init_process_start();
     if cfg.manage_process_globals {
-        diagnostics::logging::install_panic_hook();
+        diagnostics::logging::install_panic_hook(&log_dir);
     }
 
     let mut startup_log_paths = None;
     if cfg.init_logging {
-        let log_writers = diagnostics::logging::open_log_writers(&log_dir)?;
+        let log_writers = match diagnostics::logging::open_log_writers(&log_dir) {
+            Ok(writers) => writers,
+            Err(error) => {
+                eprintln!("failed to open server log files: {error}");
+                return Err(error).context("failed to open server log files");
+            }
+        };
         let human_log_path = log_writers.human_path.clone();
         let archive_log_path = log_writers.archive_path.clone();
         let json_log_path = log_writers.json_path.clone();
@@ -338,16 +412,10 @@ async fn run_inner(
         // application code lives in the `stream_server` lib crate (targets
         // `stream_server::*`); `server` covers the thin `server` bin
         // (src/main.rs). Both must be listed or the lib rename silently filters
-        // out every log line. `RUST_LOG` only overrides this when it is set to a
-        // non-empty value; an unset or blank `RUST_LOG` keeps the default below.
-        let default_log_filter = "server=info,stream_server=info,tower_http=info,enginefs=info";
-        let log_filter = std::env::var("RUST_LOG")
-            .ok()
-            .filter(|directives| !directives.trim().is_empty())
-            .map_or_else(
-                || tracing_subscriber::EnvFilter::new(default_log_filter),
-                tracing_subscriber::EnvFilter::new,
-            );
+        // out every log line. `STREMIO_LOG` (or `RUST_LOG`) only overrides this
+        // when set to a non-empty value; see `resolve_server_log_spec`. Keep
+        // the resolution rules in sync with `client-core`'s logger.
+        let log_filter = build_server_env_filter(&resolve_server_log_spec());
         let registry = tracing_subscriber::registry().with(log_filter);
         let human_file_layer = tracing_subscriber::fmt::layer()
             .with_writer(human_writer)
@@ -378,6 +446,10 @@ async fn run_inner(
         if init_result.is_ok() {
             diagnostics::logging::store_log_guards(guards);
             startup_log_paths = Some((human_log_path, archive_log_path, json_log_path));
+        } else {
+            eprintln!(
+                "server logging already initialized by the host process; keeping its subscriber"
+            );
         }
     }
 
@@ -388,9 +460,9 @@ async fn run_inner(
         return Err(e).context("FFmpeg setup failed");
     }
 
-    tracing::info!("Config Dir: {:?}", config_dir);
-    tracing::info!("Cache/Download Dir: {:?}", cache_dir);
-    tracing::info!("Log Dir: {:?}", log_dir);
+    tracing::info!(dir = %dir_name_for_log(&config_dir), "config dir ready");
+    tracing::info!(dir = %dir_name_for_log(&cache_dir), "cache/download dir ready");
+    tracing::info!(dir = %dir_name_for_log(&log_dir), "log dir ready");
     if cfg.manage_process_globals {
         diagnostics::logging::install_native_crash_handler(&log_dir);
     }
@@ -862,13 +934,23 @@ pub fn build_router(state: AppState) -> Router {
         .fallback(fallback_handler)
         .method_not_allowed_fallback(method_not_allowed_handler)
         .layer(
-            TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<_>| {
-                tracing::info_span!(
-                    "request",
-                    method = %request.method(),
-                    path = request.uri().path(),
+            TraceLayer::new_for_http()
+                .make_span_with(|request: &axum::http::Request<_>| {
+                    tracing::info_span!(
+                        "request",
+                        request_id = %uuid::Uuid::new_v4(),
+                        method = %request.method(),
+                        path = %span_path(request.uri().path()),
+                    )
+                })
+                .on_response(
+                    tower_http::trace::DefaultOnResponse::new()
+                        .level(tracing::Level::INFO)
+                        .include_headers(false),
                 )
-            }),
+                .on_failure(
+                    tower_http::trace::DefaultOnFailure::new().level(tracing::Level::ERROR),
+                ),
         )
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -879,4 +961,30 @@ async fn root_redirect(State(state): State<AppState>) -> Redirect {
     Redirect::temporary(&format!(
         "https://web.stremio.com/#/?streamingServer={encoded_url}"
     ))
+}
+
+#[cfg(test)]
+mod log_filter_tests {
+    use super::{build_server_env_filter, normalize_log_directives, span_path};
+
+    #[test]
+    fn target_only_specs_keep_other_targets_at_info() {
+        assert_eq!(
+            normalize_log_directives("enginefs=trace"),
+            "info,enginefs=trace"
+        );
+        assert_eq!(normalize_log_directives("debug"), "debug");
+        let rendered = format!("{}", build_server_env_filter("info,enginefs=trace"));
+        assert!(rendered.contains("info"), "{rendered}");
+        assert!(rendered.contains("enginefs=trace"), "{rendered}");
+    }
+
+    #[test]
+    fn proxy_paths_are_redacted_on_the_request_span() {
+        assert_eq!(
+            span_path("/proxy/d=https://x.test/movie.m3u8&h=Authorization:Bearer%20sekrit"),
+            "/proxy/<redacted>"
+        );
+        assert_eq!(span_path("/stream/movie.mkv"), "/stream/movie.mkv");
+    }
 }

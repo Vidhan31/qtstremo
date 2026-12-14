@@ -378,7 +378,7 @@ impl StreamActionController {
 
     pub fn open_external_url(&self, url: &str) {
         if let Err(error) = open::that(url) {
-            tracing::error!(%error, %url, "failed to open external url");
+            tracing::error!(%error, url = %core_env::sanitized_url_for_log(url), "failed to open external url");
         }
     }
 
@@ -1266,6 +1266,13 @@ enum BucketOwner {
     Reset,
 }
 
+fn uid_tag(uid: &UID) -> String {
+    uid.as_ref().map_or_else(
+        || "<none>".to_owned(),
+        |user| core_env::opaque_id_tag(&user.0),
+    )
+}
+
 fn bucket_owner(stored_uid: &UID, current_uid: &UID) -> BucketOwner {
     match (stored_uid, current_uid) {
         (Some(stored), Some(current)) if stored == current => BucketOwner::Keep,
@@ -1296,7 +1303,7 @@ fn reconcile_bucket<T>(
             bucket
         }
         BucketOwner::Reset => {
-            tracing::warn!(label, stored_uid = ?stored_uid, current_uid = ?current_uid, "discarding startup bucket owned by a different profile");
+            tracing::warn!(label, stored_uid = %uid_tag(&stored_uid), current_uid = %uid_tag(current_uid), "discarding startup bucket owned by a different profile");
             empty()
         }
     }

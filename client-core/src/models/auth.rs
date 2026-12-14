@@ -432,7 +432,10 @@ impl AuthController {
     pub fn request_password_reset(email: &str) {
         let email = email.trim();
         if !is_valid_email(email) {
-            tracing::warn!(%email, "ignored password reset for an invalid email address");
+            tracing::warn!(
+                email_domain = %core_env::email_domain_for_log(email),
+                "ignored password reset for an invalid email address"
+            );
             return;
         }
         let mut reset_url = match url::Url::parse(&format!("{STREMIO_URL}/reset-password/")) {

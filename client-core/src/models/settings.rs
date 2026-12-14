@@ -1578,7 +1578,7 @@ impl SettingsController {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
-            tracing::warn!(cache_root = %trimmed, "streaming cache directory change did not confirm");
+            tracing::warn!(cache_root = %core_env::path_for_log(std::path::Path::new(trimmed.as_str())), "streaming cache directory change did not confirm");
             ui.emit(UiEvent::CoreError(
                 "Streaming cache directory could not be changed; \
                  showing the last saved directory."
@@ -2646,11 +2646,11 @@ pub fn build_data_export_sync(
                     detail: Some(String::new()),
                 },
                 Err(error) => {
-                    tracing::error!(%error, %url, "failed to open data export");
+                    tracing::error!(%error, url = %core_env::sanitized_url_for_log(url.as_str()), "failed to open data export");
                     DataExportSyncView {
                         loading: false,
                         state: Some(4),
-                        detail: Some(url.as_str().to_owned()),
+                        detail: Some("Could not open the data export link.".to_owned()),
                     }
                 }
             };
@@ -2663,6 +2663,8 @@ pub fn build_data_export_sync(
         Some(Loadable::Err(error)) => DataExportSyncView {
             loading: false,
             state: Some(5),
+            // CtxError has no Display; Debug is the only rendering. The
+            // EnvError messages inside it are content-redacted upstream.
             detail: Some(format!("{error:?}")),
         },
     }

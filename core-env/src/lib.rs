@@ -313,7 +313,9 @@ where
     }
 }
 
-pub(crate) fn sanitized_url_for_log(raw: &str) -> String {
+/// Origin-only form of a URL for log lines: scheme, host and port survive,
+/// but userinfo, path (addon keys live there), query and fragment are dropped.
+pub fn sanitized_url_for_log(raw: &str) -> String {
     let Ok(parsed) = url::Url::parse(raw) else {
         return "<invalid-url>".to_owned();
     };
@@ -322,6 +324,62 @@ pub(crate) fn sanitized_url_for_log(raw: &str) -> String {
         format!("{origin}/")
     } else {
         format!("{origin}/<redacted>")
+    }
+}
+
+/// File name only, for log lines. Full paths reveal the OS username and the
+/// user's library layout, and logs are meant to be shared in bug reports.
+pub fn path_for_log(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(
+        || "<root>".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// Domain part of an email address (`@example.com`), or `<invalid-email>`.
+/// The local part identifies the user and must not reach a shareable log.
+pub fn email_domain_for_log(email: &str) -> String {
+    match email.rsplit_once('@') {
+        Some((_, domain)) if !domain.is_empty() => format!("@{domain}"),
+        _ => "<invalid-email>".to_owned(),
+    }
+}
+
+/// Short opaque tag for correlation without disclosure: FNV-1a hash + length.
+/// Stable within a build (not cryptographic — the point is that the raw
+/// identifier never appears in the log, while lines can still be joined).
+pub fn opaque_id_tag(value: &str) -> String {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = FNV_OFFSET;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    format!("id:{hash:012x}:len={}", value.len())
+}
+
+/// Error text for a non-success HTTP status. The body is deliberately not
+/// included: error bodies may echo request URLs/tokens back into logs.
+pub(crate) fn http_error_message(status: u16, body_len: usize) -> String {
+    format!("HTTP {status} (error body {body_len} bytes, content redacted)")
+}
+
+const SENSITIVE_LOG_MARKERS: &[&str] = &[
+    "auth_key", "authkey", "api_key", "apikey", "password", "secret", "bearer",
+];
+
+/// Upstream `Env::log` forwards arbitrary strings; some embed whole payload
+/// structs (including the auth key). Redact any message that looks sensitive.
+fn redact_upstream_log_message(message: &str) -> String {
+    let lowered = message.to_ascii_lowercase();
+    if SENSITIVE_LOG_MARKERS
+        .iter()
+        .any(|marker| lowered.contains(marker))
+    {
+        format!("upstream event redacted ({} chars)", message.len())
+    } else {
+        message.to_owned()
     }
 }
 
@@ -359,11 +417,9 @@ impl DesktopEnv {
             .map_err(|e| EnvError::Fetch(e.to_string()))?;
 
         if !status.is_success() {
-            let snippet: String =
-                String::from_utf8_lossy(&body_data[..body_data.len().min(512)]).into_owned();
-            return Err(EnvError::Fetch(format!(
-                "HTTP {}: {snippet}",
-                status.as_u16()
+            return Err(EnvError::Fetch(http_error_message(
+                status.as_u16(),
+                body_data.len(),
             )));
         }
 
@@ -440,16 +496,16 @@ impl DesktopEnv {
         // "successfully" today without this check).
         if !resp.status().is_success() {
             let status = resp.status();
-            // Only the snippet is used, so cap the read: an oversized error
-            // body must not be loaded whole just to log 512 characters.
-            let snippet: String = match read_response_body_capped(resp, 8192).await {
-                Ok(body) => String::from_utf8_lossy(&body).chars().take(512).collect(),
-                Err(_) => String::new(),
+            // Only the byte count is used, so cap the read: an oversized
+            // error body must not be loaded whole just for an error message.
+            let body_len = match read_response_body_capped(resp, 8192).await {
+                Ok(body) => body.len(),
+                Err(_) => 0,
             };
             tracing::error!(url = %log_url, %status, "Core API request failed with error status");
-            return Err(EnvError::Fetch(format!(
-                "HTTP {}: {snippet}",
-                status.as_u16()
+            return Err(EnvError::Fetch(http_error_message(
+                status.as_u16(),
+                body_len,
             )));
         }
 
@@ -1442,19 +1498,71 @@ impl Env for DesktopEnv {
 
     #[cfg(debug_assertions)]
     fn log(message: String) {
-        tracing::info!("{}", message);
+        tracing::info!("{}", redact_upstream_log_message(&message));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SequentialFuture, run_sequential, sanitized_url_for_log, submit_sequential};
+    use super::{
+        SequentialFuture, email_domain_for_log, http_error_message, opaque_id_tag, path_for_log,
+        redact_upstream_log_message, run_sequential, sanitized_url_for_log, submit_sequential,
+    };
     use std::{
         sync::{Arc, Mutex, mpsc},
         time::Duration,
     };
 
     static DATABASE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[test]
+    fn sanitized_url_drops_userinfo_path_and_query() {
+        assert_eq!(
+            sanitized_url_for_log(
+                "https://user:hunter2@addons.example:8443/KEY/manifest.json?token=x"
+            ),
+            "https://addons.example:8443/<redacted>"
+        );
+        assert_eq!(sanitized_url_for_log("not a url"), "<invalid-url>");
+    }
+
+    #[test]
+    fn log_helpers_never_echo_raw_identifiers() {
+        assert_eq!(
+            path_for_log(std::path::Path::new("/home/alice/Movies/Film.mkv")),
+            "Film.mkv"
+        );
+        assert_eq!(email_domain_for_log("alice@example.com"), "@example.com");
+        assert_eq!(email_domain_for_log("alice"), "<invalid-email>");
+        let tag = opaque_id_tag("user-12345");
+        assert!(!tag.contains("user-12345"), "tag leaked the id: {tag}");
+        assert_eq!(tag, opaque_id_tag("user-12345"));
+        assert_ne!(tag, opaque_id_tag("user-99999"));
+    }
+
+    #[test]
+    fn http_error_message_omits_body_content() {
+        assert_eq!(
+            http_error_message(503, 42),
+            "HTTP 503 (error body 42 bytes, content redacted)"
+        );
+    }
+
+    #[test]
+    fn upstream_log_redaction_hides_sensitive_payloads() {
+        let redacted = redact_upstream_log_message(
+            "send_events_batch_to_api: EventsBatch { auth_key: \"sekrit\" }",
+        );
+        assert!(
+            redacted.contains("redacted"),
+            "expected redaction: {redacted}"
+        );
+        assert!(!redacted.contains("sekrit"), "secret leaked: {redacted}");
+        assert_eq!(
+            redact_upstream_log_message("plain upstream notice"),
+            "plain upstream notice"
+        );
+    }
 
     #[tokio::test]
     async fn sequential_executor_awaits_each_effect_in_submission_order() {

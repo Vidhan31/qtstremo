@@ -130,8 +130,46 @@ pub(crate) fn direct_stream_ended() {
         .ok();
 }
 
+/// Archived server logs older than this are deleted at startup; the
+/// append-only current log and hourly JSONL otherwise grow without bound.
+const LOG_RETENTION: std::time::Duration = std::time::Duration::from_hours(7 * 24);
+
+fn is_prunable_log_file(
+    file_name: &str,
+    modified: Option<std::time::SystemTime>,
+    cutoff: std::time::SystemTime,
+) -> bool {
+    // `server_current.log` is the live append target and is never pruned.
+    if file_name == "server_current.log" {
+        return false;
+    }
+    let extension = std::path::Path::new(file_name).extension();
+    let is_archive = file_name.starts_with("server_")
+        && extension.is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("log") || ext.eq_ignore_ascii_case("jsonl")
+        });
+    is_archive && modified.is_some_and(|time| time < cutoff)
+}
+
+fn prune_old_log_files(log_dir: &Path) {
+    let Some(cutoff) = std::time::SystemTime::now().checked_sub(LOG_RETENTION) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(log_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
+        if is_prunable_log_file(&file_name, modified, cutoff) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 pub(crate) fn open_log_writers(log_dir: &Path) -> std::io::Result<LogWriters> {
     std::fs::create_dir_all(log_dir)?;
+    prune_old_log_files(log_dir);
 
     let human_path = log_dir.join("server_current.log");
     let archive_path = log_dir.join(format!(
@@ -175,11 +213,14 @@ pub(crate) fn store_log_guards(guards: Vec<WorkerGuard>) {
     let _ = LOG_GUARDS.set(guards);
 }
 
-pub(crate) fn install_panic_hook() {
+pub(crate) fn install_panic_hook(log_dir: &Path) {
     static PANIC_HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
     if PANIC_HOOK_INSTALLED.set(()).is_err() {
         return;
     }
+    // Mirror the client logger: with `panic=abort` the lossy async writer
+    // may never drain, so the panic record is also appended synchronously.
+    let panic_log_path = log_dir.join("server_current.log");
 
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic_info| {
@@ -206,6 +247,17 @@ pub(crate) fn install_panic_hook() {
             backtrace = %backtrace,
             "process panic captured"
         );
+
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&panic_log_path)
+        {
+            use std::io::Write as _;
+            let _ = writeln!(file, "PANIC: {message} at {location} thread={thread_name}");
+            let _ = writeln!(file, "BACKTRACE:\n{backtrace}");
+            let _ = file.flush();
+        }
 
         previous(panic_info);
     }));
@@ -367,3 +419,44 @@ unsafe extern "system" fn windows_exception_filter(
 
 pub(crate) const MEMORY_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
 pub(crate) const MEMORY_GROWTH_ALERT_BYTES: u64 = 128 * 1024 * 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::is_prunable_log_file;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn retention_prunes_only_stale_archives_never_the_current_log() {
+        let now = SystemTime::now();
+        let cutoff = now - super::LOG_RETENTION;
+        let stale = cutoff - Duration::from_hours(24);
+        let fresh = cutoff + Duration::from_hours(24);
+
+        assert!(is_prunable_log_file(
+            "server_2026-01-01_00-00-00.log",
+            Some(stale),
+            cutoff
+        ));
+        assert!(is_prunable_log_file(
+            "server_2026-01-01_00.jsonl",
+            Some(stale),
+            cutoff
+        ));
+        assert!(!is_prunable_log_file(
+            "server_2026-01-01_00-00-00.log",
+            Some(fresh),
+            cutoff
+        ));
+        assert!(!is_prunable_log_file(
+            "server_current.log",
+            Some(stale),
+            cutoff
+        ));
+        assert!(!is_prunable_log_file("unrelated.txt", Some(stale), cutoff));
+        assert!(!is_prunable_log_file(
+            "server_2026-01-01_00-00-00.log",
+            None,
+            cutoff
+        ));
+    }
+}
