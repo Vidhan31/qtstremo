@@ -35,7 +35,10 @@ T.Button {
 
     // Templates ships ToolTip unstyled; render it here so every
     // tooltipText call site shows a label on hover *and* keyboard
-    // focus, instead of only feeding the accessible name.
+    // focus, instead of only feeding the accessible name. Window
+    // popup type shows the tooltip in its own top-level window, so
+    // it is clamped to the screen instead of being cut off at the
+    // app window edge (Item popups stay inside the parent window).
     T.ToolTip {
         id: appToolTip
 
@@ -47,7 +50,9 @@ T.Button {
                                                                        || appIconButtonRoot.visualFocus)
         delay: 400
         timeout: 10000
-        x: 0
+        popupType: T.Popup.Window
+        margins: 4
+        x: Math.round((appIconButtonRoot.width - implicitWidth) / 2)
         y: appIconButtonRoot.height + 6
 
         background: Rectangle {
