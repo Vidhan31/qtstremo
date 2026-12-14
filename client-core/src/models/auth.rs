@@ -6,16 +6,20 @@ use std::sync::{
 use core_env::DesktopEnv;
 use serde::Deserialize;
 use stremio_core::{
+    models::common::Loadable,
     runtime::{
         Runtime, RuntimeAction,
-        msg::{Action, ActionCtx},
+        msg::{Action, ActionCtx, ActionLink, ActionLoad},
     },
-    types::{api::AuthRequest, profile::GDPRConsent},
+    types::{
+        api::{AuthRequest, LinkAuthKey},
+        profile::GDPRConsent,
+    },
 };
 use tokio::time::{Duration, sleep};
 
 use crate::{
-    app_model::AppModel,
+    app_model::{AppModel, AppModelField},
     ui::{UiEvent, UiHandle},
     ui_state::AppUiState,
 };
@@ -88,6 +92,18 @@ pub struct AuthController {
 
 impl_opaque_debug!(AuthController);
 
+/// Extracts the ready link auth key from the model's link state. Loading,
+/// errored, absent, and blank-key states all yield `None` so a stale or
+/// failed read can never be submitted as a credential.
+fn link_auth_key_from_model(model: &AppModel) -> Option<String> {
+    match &model.auth_link.data {
+        Some(Loadable::Ready(LinkAuthKey { auth_key })) if !auth_key.trim().is_empty() => {
+            Some(auth_key.clone())
+        }
+        _ => None,
+    }
+}
+
 impl AuthController {
     #[must_use]
     pub fn new(
@@ -107,7 +123,10 @@ impl AuthController {
     /// Reads the current authentication state for initial UI sync.
     #[must_use]
     pub fn current_snapshot(&self) -> AuthSnapshot {
-        let (email, avatar_url) = self
+        // Authenticated tracks the presence of stored auth, not a non-empty
+        // email: a malformed/empty email from the server must not make the
+        // UI believe the session is signed out while core holds auth.
+        let (authenticated, email, avatar_url) = self
             .runtime
             .model()
             .ok()
@@ -119,8 +138,9 @@ impl AuthController {
                     .as_ref()
                     .map(|auth| (auth.user.email.clone(), auth.user.avatar.clone()))
             })
-            .unwrap_or_default();
-        let authenticated = !email.is_empty();
+            .map_or((false, String::new(), None), |(email, avatar_url)| {
+                (true, email, avatar_url)
+            });
         let avatar_letter = email
             .chars()
             .next()
@@ -152,6 +172,17 @@ impl AuthController {
             password: password.to_owned(),
             facebook: false,
         };
+        // A sign-in completing while a cloud-profile operation (including a
+        // profile switch, whose late upstream completion reinstalls a
+        // profile unconditionally) is in flight would race a second
+        // profile installation; refuse until the operation settles.
+        if self.ui_state.profile_manager_operation_in_flight() {
+            self.ui.emit(UiEvent::AuthError(
+                "A profile operation is already in progress. Please try again in a moment."
+                    .to_owned(),
+            ));
+            return;
+        }
         if !self.ui_state.begin_auth(request.clone()) {
             self.ui.emit(UiEvent::AuthError(
                 "A sign-in is already in progress or still finishing. Please wait before trying again."
@@ -217,6 +248,13 @@ impl AuthController {
                 from: Some("desktop".to_owned()),
             },
         };
+        if self.ui_state.profile_manager_operation_in_flight() {
+            self.ui.emit(UiEvent::AuthError(
+                "A profile operation is already in progress. Please try again in a moment."
+                    .to_owned(),
+            ));
+            return;
+        }
         if !self.ui_state.begin_auth(request.clone()) {
             self.ui.emit(UiEvent::AuthError(
                 "A sign-in is already in progress or still finishing. Please wait before trying again."
@@ -245,6 +283,7 @@ impl AuthController {
         self.ui.emit(UiEvent::AuthLoading(true));
 
         if let Err(error) = open::that(&login_url) {
+            self.ui.emit(UiEvent::AuthLoading(false));
             self.ui.emit(UiEvent::AuthError(format!(
                 "Could not open Facebook login: {error}"
             )));
@@ -283,7 +322,10 @@ impl AuthController {
                     password: response.user.login_token,
                     facebook: true,
                 };
-                if !ui_state.begin_auth(request.clone()) {
+                if ui_state.profile_manager_operation_in_flight()
+                    || !ui_state.begin_auth(request.clone())
+                {
+                    ui.emit(UiEvent::AuthLoading(false));
                     ui.emit(UiEvent::AuthError(
                         "A sign-in is already in progress or still finishing. Please wait before trying again."
                             .to_owned(),
@@ -315,6 +357,7 @@ impl AuthController {
         self.ui.emit(UiEvent::AuthLoading(true));
 
         if let Err(error) = open::that(&login_url) {
+            self.ui.emit(UiEvent::AuthLoading(false));
             self.ui.emit(UiEvent::AuthError(format!(
                 "Could not open Apple login: {error}"
             )));
@@ -354,7 +397,10 @@ impl AuthController {
                     email: response.user.email,
                     name: response.user.name,
                 };
-                if !ui_state.begin_auth(request.clone()) {
+                if ui_state.profile_manager_operation_in_flight()
+                    || !ui_state.begin_auth(request.clone())
+                {
+                    ui.emit(UiEvent::AuthLoading(false));
                     ui.emit(UiEvent::AuthError(
                         "A sign-in is already in progress or still finishing. Please wait before trying again."
                             .to_owned(),
@@ -405,9 +451,29 @@ impl AuthController {
     }
 
     pub fn logout(&self) {
+        // Logging out while a profile switch is still in flight lets the
+        // switch's late upstream completion reinstall the target profile
+        // right after the logout cleared it (core's `ProfileSwitched`
+        // install has no account guard). Refuse until it settles; a plain
+        // profile-manager operation does not block logout (its completion
+        // is discarded by core's auth-key guard, and logout is the escape
+        // hatch that releases a stranded operation claim upstream).
+        if crate::models::profiles_manager::profile_switch_in_flight() {
+            self.ui.emit(UiEvent::AuthError(
+                "Wait for the profile switch to finish before signing out.".to_owned(),
+            ));
+            return;
+        }
         let rt = Arc::clone(&self.runtime);
         let ui = self.ui.clone();
         self.social_login_generation.fetch_add(1, Ordering::SeqCst);
+        // Drop any link-code credential held by the link model so the next
+        // account/session cannot consume the outgoing account's link auth
+        // key (the upstream link model has no profile-change arm).
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::AuthLink),
+            action: Action::Unload,
+        });
         // The cancelled attempt's barrier stays held until the event loop
         // processes core's logout confirmation, so an identical retry
         // cannot be dispatched (and have its result discarded by core)
@@ -441,16 +507,123 @@ impl AuthController {
     }
 
     pub fn guest_login(&self) {
+        if crate::models::profiles_manager::profile_switch_in_flight() {
+            self.ui.emit(UiEvent::AuthError(
+                "Wait for the profile switch to finish before continuing as guest.".to_owned(),
+            ));
+            return;
+        }
         self.social_login_generation.fetch_add(1, Ordering::SeqCst);
         let _ = self.ui_state.cancel_auth_attempt();
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::AuthLink),
+            action: Action::Unload,
+        });
         self.ui_state.set_guest_mode(true);
         self.ui.emit(UiEvent::GuestLogin);
+    }
+
+    /// Starts the upstream link-code flow (`Link` model): mints a fresh
+    /// code and clears any previously read link data.
+    pub fn begin_link_code(&self) {
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::AuthLink),
+            action: Action::Load(ActionLoad::Link),
+        });
+    }
+
+    /// Reads the account data bound to the current link code, if the code
+    /// has loaded. Upstream ignores the action until then.
+    pub fn read_link_data(&self) {
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::AuthLink),
+            action: Action::Link(ActionLink::ReadData),
+        });
+    }
+
+    /// Clears the link model (code and any read link auth key).
+    pub fn cancel_link_code(&self) {
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::AuthLink),
+            action: Action::Unload,
+        });
+    }
+
+    /// The link auth key read for the current code, when ready. This is a
+    /// credential: callers must not log it.
+    #[must_use]
+    pub fn link_auth_key(&self) -> Option<String> {
+        self.runtime
+            .model()
+            .ok()
+            .and_then(|model| link_auth_key_from_model(&model))
+    }
+
+    /// Authenticates with the auth key read from the current link code,
+    /// mirroring the upstream web flow (`LoginWithToken`).
+    pub fn authenticate_from_link_data(&self) {
+        match self.link_auth_key() {
+            Some(token) => self.authenticate_with_link_token(&token),
+            None => self.ui.emit(UiEvent::AuthError(
+                "The link code has not finished yet. Please try again in a moment.".to_owned(),
+            )),
+        }
+    }
+
+    /// Authenticates with a link auth key (`LoginWithToken`), under the
+    /// same double-submit and profile-operation guards as email sign-in.
+    /// The token is a credential and is never logged.
+    pub fn authenticate_with_link_token(&self, token: &str) {
+        let token = token.trim();
+        if token.is_empty() {
+            self.ui.emit(UiEvent::AuthError(
+                "The link code has not finished yet. Please try again in a moment.".to_owned(),
+            ));
+            return;
+        }
+        if self.ui_state.profile_manager_operation_in_flight() {
+            self.ui.emit(UiEvent::AuthError(
+                "A profile operation is already in progress. Please try again in a moment."
+                    .to_owned(),
+            ));
+            return;
+        }
+        let request = AuthRequest::LoginWithToken {
+            token: token.to_owned(),
+        };
+        if !self.ui_state.begin_auth(request.clone()) {
+            self.ui.emit(UiEvent::AuthError(
+                "A sign-in is already in progress or still finishing. Please wait before trying again."
+                    .to_owned(),
+            ));
+            return;
+        }
+        self.ui_state.set_guest_mode(false);
+        self.ui.emit(UiEvent::AuthLoading(true));
+        let rt = Arc::clone(&self.runtime);
+        tokio::spawn(async move {
+            rt.dispatch(RuntimeAction {
+                field: None,
+                action: Action::Ctx(ActionCtx::Authenticate(request)),
+            });
+        });
     }
 
     pub fn delete_account(&self, password: &str) {
         if password.is_empty() {
             self.ui.emit(UiEvent::CoreError(
                 "Please enter your password to delete your account".to_owned(),
+            ));
+            return;
+        }
+        // Core discards a delete result whose captured auth key no longer
+        // matches the installed profile (e.g. after a switch), emitting no
+        // event at all — the loading state would never clear. Refuse while
+        // a profile operation is in flight instead.
+        if self.ui_state.profile_manager_operation_in_flight() {
+            self.ui.emit(UiEvent::CoreError(
+                "A profile operation is already in progress. Please try again in a moment."
+                    .to_owned(),
             ));
             return;
         }
@@ -514,7 +687,10 @@ mod tests {
     }
 
     fn make_controller() -> AuthControllerFixture {
-        let profile = Profile::default();
+        make_controller_with_profile(Profile::default())
+    }
+
+    fn make_controller_with_profile(profile: Profile) -> AuthControllerFixture {
         let uid = profile.uid();
         let (streaming_server, _) = StreamingServer::new::<DesktopEnv>(&profile);
         let model = AppModel {
@@ -723,5 +899,278 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(recorded.len(), 1);
         assert!(matches!(recorded[0], UiEvent::CoreError(_)));
+    }
+
+    fn signed_in_profile(email: &str) -> Profile {
+        let user: stremio_core::types::profile::User = serde_json::from_value(serde_json::json!({
+            "_id": "user-1",
+            "email": email,
+            "lastModified": "2024-01-01T00:00:00Z",
+            "dateRegistered": "2024-01-01T00:00:00Z",
+            "gdpr_consent": {"tos": true, "privacy": true, "marketing": false}
+        }))
+        .expect("user fixture");
+        Profile {
+            auth: Some(stremio_core::types::profile::Auth {
+                key: stremio_core::types::profile::AuthKey("key".to_owned()),
+                user,
+            }),
+            ..Profile::default()
+        }
+    }
+
+    #[test]
+    fn snapshot_is_authenticated_from_stored_auth_even_with_empty_email() {
+        let fixture = make_controller_with_profile(signed_in_profile(""));
+        let snapshot = fixture.controller.current_snapshot();
+        assert!(snapshot.authenticated, "stored auth is the authority");
+        assert_eq!(snapshot.email, "");
+
+        let guest = make_controller_with_profile(Profile::default());
+        assert!(!guest.controller.current_snapshot().authenticated);
+    }
+
+    #[test]
+    fn login_refused_while_profile_operation_in_flight() {
+        let AuthControllerFixture {
+            controller,
+            events,
+            ui_state,
+            ..
+        } = make_controller();
+        assert!(ui_state.begin_profile_manager_operation());
+        controller.submit_login("viewer@example.com", "secret");
+        let recorded = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(recorded.len(), 1);
+        assert!(
+            matches!(&recorded[0], UiEvent::AuthError(message) if message.contains("profile operation")),
+            "{recorded:?}"
+        );
+        assert!(ui_state.consume_profile_manager_operation());
+    }
+
+    #[test]
+    fn logout_refused_while_profile_switch_in_flight() {
+        struct ClearOnDrop;
+        impl Drop for ClearOnDrop {
+            fn drop(&mut self) {
+                crate::models::profiles_manager::clear_profile_switch_in_flight();
+            }
+        }
+        let _guard = ClearOnDrop;
+        let AuthControllerFixture {
+            controller, events, ..
+        } = make_controller_with_profile(signed_in_profile("viewer@example.com"));
+        crate::models::profiles_manager::mark_profile_switch_started();
+        controller.logout();
+        let recorded = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            recorded
+                .iter()
+                .any(|event| matches!(event, UiEvent::AuthError(message) if message.contains("profile switch"))),
+            "logout during a switch must be refused, got {recorded:?}"
+        );
+        assert!(
+            !recorded
+                .iter()
+                .any(|event| matches!(event, UiEvent::LoggedOut)),
+            "no logout may be reported while the switch can still reinstall a profile"
+        );
+    }
+
+    #[test]
+    fn link_auth_key_extraction_rejects_non_ready_states() {
+        use stremio_core::{
+            models::common::Loadable,
+            types::api::{LinkAuthKey, LinkDataResponse},
+        };
+
+        let mut model =
+            crate::app_model::test_model(Profile::default(), ContentSettingsBucket::new(None));
+        assert_eq!(super::link_auth_key_from_model(&model), None, "absent");
+
+        model.auth_link.data = Some(Loadable::Loading);
+        assert_eq!(super::link_auth_key_from_model(&model), None, "loading");
+
+        model.auth_link.data = Some(Loadable::Err(
+            stremio_core::models::link::LinkError::UnexpectedResponse("boom".to_owned()),
+        ));
+        assert_eq!(super::link_auth_key_from_model(&model), None, "errored");
+
+        model.auth_link.data = Some(Loadable::Ready(LinkAuthKey {
+            auth_key: "  ".to_owned(),
+        }));
+        assert_eq!(
+            super::link_auth_key_from_model(&model),
+            None,
+            "blank key is not a credential"
+        );
+
+        model.auth_link.data = Some(Loadable::Ready(LinkAuthKey {
+            auth_key: "link-key".to_owned(),
+        }));
+        assert_eq!(
+            super::link_auth_key_from_model(&model),
+            Some("link-key".to_owned())
+        );
+        // The untagged upstream response converts into the same shape.
+        let response: LinkDataResponse =
+            serde_json::from_value(serde_json::json!({"authKey": "wire-key"}))
+                .expect("link data fixture");
+        let converted =
+            <LinkAuthKey as TryFrom<LinkDataResponse>>::try_from(response).expect("convert");
+        assert_eq!(converted.auth_key, "wire-key");
+    }
+
+    #[tokio::test]
+    async fn link_token_auth_rejects_empty_and_double_submit() {
+        use stremio_core::types::api::AuthRequest;
+
+        let AuthControllerFixture {
+            controller,
+            events,
+            ui_state,
+            ..
+        } = make_controller();
+        controller.authenticate_with_link_token("   ");
+        controller.authenticate_with_link_token("link-key");
+        // Second submit while the first is pending: refused by begin_auth.
+        controller.authenticate_with_link_token("link-key");
+        assert_eq!(
+            ui_state.pending_auth_request(),
+            Some(AuthRequest::LoginWithToken {
+                token: "link-key".to_owned(),
+            })
+        );
+
+        let recorded: Vec<UiEvent> = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let errors = recorded
+            .iter()
+            .filter(|event| matches!(event, UiEvent::AuthError(_)))
+            .count();
+        assert_eq!(
+            errors, 2,
+            "empty token and double submit both error: {recorded:?}"
+        );
+    }
+
+    #[test]
+    fn authenticate_from_link_data_without_ready_key_errors() {
+        let AuthControllerFixture {
+            controller, events, ..
+        } = make_controller();
+        controller.authenticate_from_link_data();
+        let recorded = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            recorded
+                .iter()
+                .any(|event| matches!(event, UiEvent::AuthError(message) if message.contains("link code"))),
+            "{recorded:?}"
+        );
+    }
+
+    #[test]
+    fn upstream_link_model_ignores_stale_code_results() {
+        use stremio_core::{
+            models::{common::Loadable, link::Link},
+            runtime::{
+                UpdateWithCtx,
+                msg::{Internal, Msg},
+            },
+            types::api::{LinkAuthKey, LinkCodeResponse, LinkDataResponse},
+        };
+
+        let code_response = LinkCodeResponse {
+            code: "current-code".to_owned(),
+            link: "https://www.strem.io/link/current-code".to_owned(),
+            qrcode: "qr".to_owned(),
+        };
+        let mut link: Link<LinkAuthKey> = Link {
+            code: Some(Loadable::Ready(code_response)),
+            data: Some(Loadable::Loading),
+        };
+        let ctx =
+            crate::app_model::test_model(Profile::default(), ContentSettingsBucket::new(None)).ctx;
+
+        // A result minted for a previous code must not land in `data`.
+        let _ = <Link<LinkAuthKey> as UpdateWithCtx<DesktopEnv>>::update(
+            &mut link,
+            &Msg::Internal(Internal::LinkDataResult(
+                "stale-code".to_owned(),
+                Ok(LinkDataResponse::AuthKey(LinkAuthKey {
+                    auth_key: "stale-key".to_owned(),
+                })),
+            )),
+            &ctx,
+        );
+        assert_eq!(link.data, Some(Loadable::Loading), "stale result ignored");
+
+        // The current code's result lands and is extractable as a token.
+        let _ = <Link<LinkAuthKey> as UpdateWithCtx<DesktopEnv>>::update(
+            &mut link,
+            &Msg::Internal(Internal::LinkDataResult(
+                "current-code".to_owned(),
+                Ok(LinkDataResponse::AuthKey(LinkAuthKey {
+                    auth_key: "fresh-key".to_owned(),
+                })),
+            )),
+            &ctx,
+        );
+        match &link.data {
+            Some(Loadable::Ready(key)) => assert_eq!(key.auth_key, "fresh-key"),
+            other => panic!("expected ready link data, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn upstream_data_export_ignores_foreign_key_and_clears_on_profile_change() {
+        use stremio_core::{
+            models::{common::Loadable, data_export::DataExport},
+            runtime::{
+                UpdateWithCtx,
+                msg::{Internal, Msg},
+            },
+            types::{api::DataExportResponse, profile::AuthKey},
+        };
+
+        let my_key = AuthKey("my-key".to_owned());
+        let mut export = DataExport {
+            export_url: Some((my_key, Loadable::Loading)),
+        };
+        let signed_out_ctx =
+            crate::app_model::test_model(Profile::default(), ContentSettingsBucket::new(None)).ctx;
+
+        // A completion for another account's key is ignored while loading.
+        let _ = <DataExport as UpdateWithCtx<DesktopEnv>>::update(
+            &mut export,
+            &Msg::Internal(Internal::DataExportResult(
+                AuthKey("other-key".to_owned()),
+                Ok(DataExportResponse {
+                    export_id: "someone-else".to_owned(),
+                }),
+            )),
+            &signed_out_ctx,
+        );
+        assert_eq!(
+            export.export_url,
+            Some((AuthKey("my-key".to_owned()), Loadable::Loading))
+        );
+
+        // Profile change to a signed-out session clears the stale key.
+        let _ = <DataExport as UpdateWithCtx<DesktopEnv>>::update(
+            &mut export,
+            &Msg::Internal(Internal::ProfileChanged),
+            &signed_out_ctx,
+        );
+        assert_eq!(export.export_url, None);
     }
 }
