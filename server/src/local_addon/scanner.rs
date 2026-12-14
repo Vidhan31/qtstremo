@@ -25,6 +25,13 @@ type ImdbKey = (String, Option<i32>, String);
 /// 1,000-file library at typical RTTs).
 const IMDB_RESOLVE_CONCURRENCY: usize = 8;
 
+/// Per-title deadline for one lookup, covering connect, send, and
+/// response-body reading. The shared HTTP client only bounds connect
+/// time, so without this a slow-drip body would stall the whole
+/// scan's insert phase indefinitely; expiry degrades to the same
+/// unresolved (`None`) outcome as any other request failure.
+const IMDB_RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 #[expect(
     clippy::too_many_lines,
     reason = "One scan pipeline: walk, then torrent/archive/local branches sharing resolve+insert"
@@ -216,7 +223,21 @@ pub(crate) fn scan_background(root: String, index: LocalIndex, client: Client) -
             .map(|key| {
                 let client = client.clone();
                 async move {
-                    let imdb_id = resolve_imdb(&client, &key.0, key.1, &key.2).await;
+                    let imdb_id = match tokio::time::timeout(
+                        IMDB_RESOLVE_TIMEOUT,
+                        resolve_imdb(&client, &key.0, key.1, &key.2),
+                    )
+                    .await
+                    {
+                        Ok(imdb_id) => imdb_id,
+                        Err(_elapsed) => {
+                            tracing::debug!(
+                                title = %key.0,
+                                "IMDb suggestion request timed out"
+                            );
+                            None
+                        }
+                    };
                     (key, imdb_id)
                 }
             })
