@@ -538,17 +538,31 @@ Item {
                     contentY = Math.max(0, Math.min(contentY, maxY));
                 }
 
-                Connections {
-                    target: Window.window
+                function onWindowActiveFocusChanged(): void {
+                    var current = Window.window.activeFocusItem;
+                    while (current !== null) {
+                        if (current === contentWrapper) {
+                            ensureVisible(Window.window.activeFocusItem);
+                            break;
+                        }
+                        current = current.parent;
+                    }
+                }
 
-                    function onActiveFocusItemChanged() {
-                        var current = Window.window.activeFocusItem;
-                        while (current !== null) {
-                            if (current === contentWrapper) {
-                                settingsFlickable.ensureVisible(Window.window.activeFocusItem);
-                                break;
-                            }
-                            current = current.parent;
+                property Item lastWindowFocusItem: null
+
+                // Neither Connections nor a signal connect can target
+                // Window.window under strict AOT, so poll the focused
+                // item while this page is shown (250ms, settings only).
+                Timer {
+                    interval: 250
+                    repeat: true
+                    running: settingsPageRoot.visible && settingsFlickable.visible
+                    onTriggered: {
+                        const current = Window.window !== null ? Window.window.activeFocusItem : null;
+                        if (current !== settingsFlickable.lastWindowFocusItem) {
+                            settingsFlickable.lastWindowFocusItem = current;
+                            settingsFlickable.onWindowActiveFocusChanged();
                         }
                     }
                 }

@@ -4,13 +4,15 @@ import QtQuick
 import QtQuick.Templates as T
 import Stremio
 
-// Shared modal-dialog shell: dialog semantics, a title association,
-// initial focus, Tab-loop ends, and focus capture/restore around the
-// popup. Callers set titleText, firstFocusItem (falls back to
-// firstTrapItem), and firstTrapItem/lastTrapItem for the loop ends;
-// middle items are chained by the caller with KeyNavigation (the
-// existing setInputKeyNavigationTab helpers on AppTextField). Content
-// goes in contentItem as usual.
+// Shared modal-dialog shell: initial focus, Tab-loop ends, and focus
+// capture/restore around the popup. Callers set titleText,
+// firstFocusItem (falls back to firstTrapItem), and
+// firstTrapItem/lastTrapItem for the loop ends; middle items are
+// chained by the caller with KeyNavigation (the existing
+// setInputKeyNavigationTab helpers on AppTextField). Content goes in
+// contentItem as usual. Popup is not an Item, so Accessible cannot be
+// set on this root: each dialog puts role Dialog and name titleText
+// on its contentItem root instead.
 T.Popup {
     id: dialogShellRoot
 
@@ -20,8 +22,6 @@ T.Popup {
     property Item lastTrapItem: null
     property Item previouslyFocusedItem: null
 
-    Accessible.role: Accessible.Dialog
-    Accessible.name: titleText
     modal: true
     focus: true
     closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside

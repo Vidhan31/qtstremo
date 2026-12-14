@@ -51,6 +51,8 @@ DialogShell {
     }
 
     contentItem: ColumnLayout {
+        Accessible.role: Accessible.Dialog
+        Accessible.name: passwordResetDialogRoot.titleText
         spacing: Theme.spaceLg
 
         Text {

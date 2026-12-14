@@ -55,10 +55,11 @@ ColumnLayout {
     }
 
     function updateLabelledBy(): void {
+        // labelledBy cannot be assigned null in Qt 6.12 (it warns), so
+        // only set it when a label exists. Labels are static per field
+        // instance in practice, so no stale reference can outlive one.
         if (appTextFieldRoot.label.length > 0) {
             input.Accessible.labelledBy = fieldLabel;
-        } else {
-            input.Accessible.labelledBy = null;
         }
     }
 

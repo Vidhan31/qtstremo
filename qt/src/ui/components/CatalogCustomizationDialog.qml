@@ -55,6 +55,8 @@ DialogShell {
     }
 
     contentItem: ColumnLayout {
+        Accessible.role: Accessible.Dialog
+        Accessible.name: customizationDialogRoot.titleText
         spacing: Theme.spaceLg
 
         RowLayout {

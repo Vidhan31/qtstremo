@@ -37,6 +37,8 @@ DialogShell {
     }
 
     contentItem: ColumnLayout {
+        Accessible.role: Accessible.Dialog
+        Accessible.name: spotlightDialogRoot.titleText
         spacing: Theme.spaceLg
 
         RowLayout {
