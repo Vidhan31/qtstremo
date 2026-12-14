@@ -504,7 +504,11 @@ pub fn interface_language_options() -> Vec<String> {
 #[must_use]
 pub fn format_cache_size(bytes: Option<f64>) -> String {
     match bytes {
+        // Non-finite values can only arrive as overflowed JSON numbers
+        // (`1e999` parses to infinity); they describe an unbounded
+        // cache, never a literal "inf GB" / "NaN GB" label.
         None => "Infinite".to_owned(),
+        Some(bytes) if !bytes.is_finite() => "Infinite".to_owned(),
         Some(bytes) if bytes <= 0.0 => "No Caching".to_owned(),
         Some(bytes) => {
             let gb = bytes / 1024.0 / 1024.0 / 1024.0;
@@ -719,8 +723,37 @@ impl SettingsController {
         (controller, bootstrap)
     }
 
-    fn current_connector(&self) -> Arc<dyn ServerConnector> {
+    fn raw_current_connector(&self) -> Arc<dyn ServerConnector> {
         current_connector_from(&self.connector)
+    }
+
+    /// The connector to talk to right now, bound to the profile's
+    /// selected streaming server. Login, logout, and profile
+    /// switches reset that selection upstream (stremio-core
+    /// `settings_for` / auth handling) without touching this
+    /// controller's connector, so without rebinding, reads and
+    /// writes would silently go to the previously selected server.
+    fn current_connector(&self) -> Arc<dyn ServerConnector> {
+        self.rebind_connector_to_profile_server();
+        self.raw_current_connector()
+    }
+
+    /// [`update_connector_settings`] bound to the profile's selected
+    /// server: rebinding first ensures the read-modify-write cannot
+    /// target a stale endpoint (see [`Self::current_connector`]).
+    fn connector_update(
+        &self,
+        log_msg: String,
+        mutate: impl FnOnce(&mut server_connector::SettingsPayload) + Send + 'static,
+    ) {
+        self.rebind_connector_to_profile_server();
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            log_msg,
+            mutate,
+        );
     }
 
     fn set_connector_url(&self, url: String) {
@@ -737,7 +770,7 @@ impl SettingsController {
             Err(_) => return,
         };
         let stale = self
-            .current_connector()
+            .raw_current_connector()
             .server_url()
             .is_some_and(|url| url.trim_end_matches('/') != selected.trim_end_matches('/'));
         if stale {
@@ -1312,12 +1345,23 @@ impl SettingsController {
     }
 
     pub fn add_streaming_server_url(&self, value: &str) {
-        if let Ok(url) = url::Url::parse(value.trim()) {
-            self.runtime.dispatch(RuntimeAction {
-                field: Some(AppModelField::Ctx),
-                action: Action::Ctx(ActionCtx::AddServerUrl(url)),
-            });
-        }
+        // Mirror `select_streaming_server_url`: upstream
+        // `UpdateSettings` rejects non-http(s) server URLs, so adding
+        // one to the bucket would only leave an unusable entry the
+        // picker can offer but never select. Reject it here, loudly.
+        let url = match url::Url::parse(value.trim()) {
+            Ok(url) if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() => url,
+            _ => {
+                self.ui.emit(UiEvent::CoreError(
+                    "Invalid streaming server URL: must use http or https".to_owned(),
+                ));
+                return;
+            }
+        };
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Ctx),
+            action: Action::Ctx(ActionCtx::AddServerUrl(url)),
+        });
     }
 
     pub fn select_streaming_server_url(&self, value: &str) {
@@ -1355,52 +1399,65 @@ impl SettingsController {
     }
 
     pub fn delete_streaming_server_url(&self, value: &str) {
-        if let Ok(url) = url::Url::parse(value.trim()) {
-            let deleted = url.to_string();
-            // Only deleting the actively selected URL changes the
-            // endpoint. Deleting an unused URL must leave the active
-            // connector (and any in-flight confirmation guarding on
-            // its identity) untouched.
-            let was_selected = self.runtime.model().is_ok_and(|model| {
-                model.ctx.profile.settings.streaming_server_url.to_string() == deleted
-            });
-            self.runtime.dispatch(RuntimeAction {
-                field: Some(AppModelField::Ctx),
-                action: Action::Ctx(ActionCtx::DeleteServerUrl(url)),
-            });
-            if !was_selected {
-                return;
-            }
-            // Deleting the selected URL restores the default selection
-            // asynchronously; rebind the connector once the live
-            // selection no longer points at the deleted server, so
-            // later writes cannot keep targeting it.
-            let runtime = Arc::clone(&self.runtime);
-            let connector = Arc::clone(&self.connector);
-            let ui = self.ui.clone();
-            tokio::spawn(async move {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                loop {
-                    if let Ok(model) = runtime.model() {
-                        let selected = model.ctx.profile.settings.streaming_server_url.to_string();
-                        if selected != deleted {
-                            set_connector_url_on(&connector, selected);
-                            spawn_streaming_server_config_sync_guarded(&connector, ui);
-                            return;
-                        }
-                    }
-                    if std::time::Instant::now() >= deadline {
+        let Ok(url) = url::Url::parse(value.trim()) else {
+            self.ui.emit(UiEvent::CoreError(
+                "Invalid streaming server URL".to_owned(),
+            ));
+            return;
+        };
+        let deleted = url.to_string();
+        // Only deleting the actively selected URL changes the
+        // endpoint. Deleting an unused URL must leave the active
+        // connector (and any in-flight confirmation guarding on
+        // its identity) untouched.
+        let was_selected = self.runtime.model().is_ok_and(|model| {
+            model.ctx.profile.settings.streaming_server_url.to_string() == deleted
+        });
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Ctx),
+            action: Action::Ctx(ActionCtx::DeleteServerUrl(url)),
+        });
+        if !was_selected {
+            return;
+        }
+        // Deleting the selected URL restores the default selection
+        // asynchronously; rebind the connector once the live
+        // selection no longer points at the deleted server, so
+        // later writes cannot keep targeting it.
+        let runtime = Arc::clone(&self.runtime);
+        let connector = Arc::clone(&self.connector);
+        let ui = self.ui.clone();
+        tokio::spawn(async move {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                if let Ok(model) = runtime.model() {
+                    let selected = model.ctx.profile.settings.streaming_server_url.to_string();
+                    if selected != deleted {
+                        set_connector_url_on(&connector, selected);
+                        spawn_streaming_server_config_sync_guarded(&connector, ui);
                         return;
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
                 }
-            });
-        }
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        });
     }
 
     pub fn change_cache_root(&self, value: &str) {
         let trimmed = value.trim().to_owned();
         if trimmed.is_empty() {
+            return;
+        }
+        // Control characters (embedded newlines/tabs from a careless
+        // paste) can never be a real directory path here; sending one
+        // to the server would persist a corrupt cache root.
+        if trimmed.chars().any(char::is_control) {
+            self.ui.emit(UiEvent::CoreError(
+                "Invalid cache directory: contains control characters".to_owned(),
+            ));
             return;
         }
         let Ok(model) = self.runtime.model() else {
@@ -1588,6 +1645,16 @@ impl SettingsController {
     }
 
     pub fn change_interface_scale(&self, value: u8) {
+        // Only the scale steps the UI offers are valid; anything else
+        // (0 would make the interface vanish, 255 unreadable) falls
+        // back to 100, mirroring the Qt controller's normalization.
+        // `build_sync` still projects whatever a synced profile
+        // carries, so profiles written by other clients are shown
+        // faithfully — only writes made here are sanitized.
+        let value = match value {
+            75 | 100 | 125 | 150 | 175 => value,
+            _ => 100,
+        };
         update_profile_settings(&self.runtime, move |settings| {
             settings.interface_scale = value;
         });
@@ -1625,18 +1692,35 @@ impl SettingsController {
 
     pub fn change_streaming_https_endpoint(&self, value: &str) {
         let value = value.trim().to_owned();
-        update_streaming_server_settings(&self.runtime, |settings| {
+        let accepted = update_streaming_server_settings(&self.runtime, |settings| {
             settings.remote_https =
                 (!value.is_empty() && !value.eq_ignore_ascii_case("disabled")).then_some(value);
         });
+        if !accepted {
+            self.emit_streaming_settings_not_ready();
+        }
     }
 
     pub fn change_streaming_transcode_profile(&self, value: &str) {
         let value = value.trim().to_owned();
-        update_streaming_server_settings(&self.runtime, |settings| {
+        let accepted = update_streaming_server_settings(&self.runtime, |settings| {
             settings.transcode_profile =
                 (!value.is_empty() && !value.eq_ignore_ascii_case("disabled")).then_some(value);
         });
+        if !accepted {
+            self.emit_streaming_settings_not_ready();
+        }
+    }
+
+    /// Reports a dropped streaming-server edit (settings not Ready,
+    /// or a cache-root update in flight) instead of letting the UI
+    /// keep showing a value that was never dispatched.
+    fn emit_streaming_settings_not_ready(&self) {
+        self.ui.emit(UiEvent::CoreError(
+            "Streaming server is busy or not ready; setting unchanged. \
+             Try again when the server is online."
+                .to_owned(),
+        ));
     }
 
     #[expect(
@@ -1660,10 +1744,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_seeding_enabled(&self, enabled: bool) {
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("Torrent seeding changed to: {enabled}"),
             move |settings| settings.seeding_enabled = enabled,
         );
@@ -1674,10 +1755,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_dht_enabled(&self, enabled: bool) {
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("DHT network changed to: {enabled}"),
             move |settings| settings.bt_enable_dht = enabled,
         );
@@ -1688,10 +1766,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_pex_enabled(&self, enabled: bool) {
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("PEX network changed to: {enabled}"),
             move |settings| settings.bt_enable_pex = enabled,
         );
@@ -1702,10 +1777,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_lsd_enabled(&self, enabled: bool) {
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("LSD network changed to: {enabled}"),
             move |settings| settings.bt_enable_lsd = enabled,
         );
@@ -1764,9 +1836,13 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_proxy_streams_enabled(&self, enabled: bool) {
-        update_streaming_server_settings(&self.runtime, move |settings| {
+        let accepted = update_streaming_server_settings(&self.runtime, move |settings| {
             settings.proxy_streams_enabled = enabled;
         });
+        if !accepted {
+            self.emit_streaming_settings_not_ready();
+            return;
+        }
         tokio::spawn(async move {
             let _ = crate::db::insert_log("INFO", &format!("Proxy streams changed to: {enabled}"))
                 .await;
@@ -1775,10 +1851,7 @@ impl SettingsController {
 
     pub fn change_bt_encryption_mode(&self, mode: &str) {
         let canonical = encryption_mode_canonical(mode).to_owned();
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("BitTorrent encryption mode changed to: {canonical}"),
             move |settings| settings.bt_encryption_mode = canonical,
         );
@@ -1789,10 +1862,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_bt_anonymous_mode(&self, enabled: bool) {
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("BitTorrent anonymous mode changed to: {enabled}"),
             move |settings| settings.bt_anonymous_mode = enabled,
         );
@@ -1803,10 +1873,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_bt_allow_multiple_connections_per_ip(&self, enabled: bool) {
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("BitTorrent multiple connections per IP changed to: {enabled}"),
             move |settings| settings.bt_allow_multiple_connections_per_ip = enabled,
         );
@@ -1817,10 +1884,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_bt_validate_https_trackers(&self, enabled: bool) {
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("BitTorrent validate HTTPS trackers changed to: {enabled}"),
             move |settings| settings.bt_validate_https_trackers = enabled,
         );
@@ -1831,10 +1895,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_bt_ssrf_mitigation(&self, enabled: bool) {
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("BitTorrent SSRF mitigation changed to: {enabled}"),
             move |settings| settings.bt_ssrf_mitigation = enabled,
         );
@@ -1842,10 +1903,7 @@ impl SettingsController {
 
     pub fn change_bt_proxy_type(&self, proxy_type: &str) {
         let canonical = proxy_type_canonical(proxy_type).to_owned();
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("BitTorrent proxy type changed to: {canonical}"),
             move |settings| settings.bt_proxy_type = canonical,
         );
@@ -1853,20 +1911,14 @@ impl SettingsController {
 
     pub fn change_bt_proxy_host(&self, host: &str) {
         let host = host.trim().to_owned();
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             "BitTorrent proxy host updated".to_owned(),
             move |settings| settings.bt_proxy_host = host,
         );
     }
 
     pub fn change_bt_proxy_port(&self, port: u16) {
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("BitTorrent proxy port changed to: {port}"),
             move |settings| settings.bt_proxy_port = port,
         );
@@ -1874,10 +1926,7 @@ impl SettingsController {
 
     pub fn change_bt_proxy_username(&self, username: &str) {
         let username = username.trim().to_owned();
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             "BitTorrent proxy username updated".to_owned(),
             move |settings| settings.bt_proxy_username = username,
         );
@@ -1885,10 +1934,7 @@ impl SettingsController {
 
     pub fn change_bt_proxy_password(&self, password: &str) {
         let password = password.to_owned();
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             "BitTorrent proxy password updated".to_owned(),
             move |settings| settings.bt_proxy_password = password,
         );
@@ -1898,10 +1944,7 @@ impl SettingsController {
     /// fields cannot race as separate read-modify-write cycles.
     pub fn change_bt_proxy_host_port(&self, host: &str, port: u16) {
         let host = host.trim().to_owned();
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             "BitTorrent proxy host and port updated".to_owned(),
             move |settings| {
                 settings.bt_proxy_host = host;
@@ -1920,10 +1963,7 @@ impl SettingsController {
         self.rebind_connector_to_profile_server();
         let username = username.trim().to_owned();
         let password = password.to_owned();
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             "BitTorrent proxy credentials updated".to_owned(),
             move |settings| {
                 settings.bt_proxy_username = username;
@@ -1937,10 +1977,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_bt_proxy_hostnames(&self, enabled: bool) {
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("BitTorrent proxy hostnames changed to: {enabled}"),
             move |settings| settings.bt_proxy_hostnames = enabled,
         );
@@ -1951,10 +1988,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_bt_proxy_peer_connections(&self, enabled: bool) {
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("BitTorrent proxy peer connections changed to: {enabled}"),
             move |settings| settings.bt_proxy_peer_connections = enabled,
         );
@@ -1965,10 +1999,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_bt_proxy_tracker_connections(&self, enabled: bool) {
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("BitTorrent proxy tracker connections changed to: {enabled}"),
             move |settings| settings.bt_proxy_tracker_connections = enabled,
         );
@@ -1979,10 +2010,7 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_bt_proxy_send_host_in_connect(&self, enabled: bool) {
-        update_connector_settings(
-            Arc::clone(&self.connector),
-            self.ui.clone(),
-            Arc::clone(&self.connector_write_lock),
+        self.connector_update(
             format!("BitTorrent proxy send host in CONNECT changed to: {enabled}"),
             move |settings| settings.bt_proxy_send_host_in_connect = enabled,
         );
@@ -2608,6 +2636,11 @@ mod tests {
         // `None` (the explicit Infinite selection) formats as such.
         assert_eq!(format_cache_size(Some(1024.0_f64.powi(4))), "1024.0 GB");
         assert_eq!(format_cache_size(Some(2.0 * 1024.0_f64.powi(3))), "2.0 GB");
+        // Overflowed JSON numbers (`1e999`) arrive as infinity and
+        // must never render as a literal "inf GB"/"NaN GB" label.
+        assert_eq!(format_cache_size(Some(f64::INFINITY)), "Infinite");
+        assert_eq!(format_cache_size(Some(f64::NAN)), "Infinite");
+        assert_eq!(format_cache_size(Some(-5.0)), "No Caching");
     }
 
     #[test]
@@ -3373,6 +3406,259 @@ mod tests {
             "Courier New",
             "blank font input must not erase the stored font"
         );
+    }
+
+    #[tokio::test]
+    async fn interface_scale_mutator_normalizes_to_offered_steps() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        // Values outside the offered steps (0 would collapse the
+        // interface, 255 is unreadable) fall back to 100 instead of
+        // being persisted verbatim. Start from 150 so the fallback
+        // to 100 is observable rather than the default passing.
+        controller.change_interface_scale(150);
+        wait_for_settings(&runtime, |s| s.interface_scale == 150).await;
+        controller.change_interface_scale(0);
+        wait_for_settings(&runtime, |s| s.interface_scale == 100).await;
+        controller.change_interface_scale(137);
+        settle().await;
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .interface_scale,
+            100,
+            "an unoffered scale must normalize to 100, not persist verbatim"
+        );
+        controller.change_interface_scale(200);
+        settle().await;
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .interface_scale,
+            100
+        );
+        for offered in [75_u8, 125, 150, 175] {
+            controller.change_interface_scale(offered);
+            wait_for_settings(&runtime, |s| s.interface_scale == offered).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn numeric_mutators_ignore_negative_and_overflow_input() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        // Negative and overflowing inputs do not parse as the
+        // unsigned field types; they must be ignored entirely
+        // rather than clamped into a storable value.
+        controller.change_subtitles_size("-1");
+        controller.change_subtitles_size("99999999999999999999");
+        controller.change_subtitles_offset("-100");
+        controller.change_seek_duration("-5");
+        controller.change_seek_short_duration("4294967296");
+        controller.change_next_video_popup_duration("-1");
+        settle().await;
+
+        let settings = runtime
+            .model()
+            .expect("runtime model readable")
+            .ctx
+            .profile
+            .settings
+            .clone();
+        assert_eq!(settings.subtitles_size, 100);
+        assert_eq!(settings.subtitles_offset, 5);
+        assert_eq!(settings.seek_time_duration, 10_000);
+        assert_eq!(settings.seek_short_time_duration, 3_000);
+        assert_eq!(settings.next_video_notification_duration, 35_000);
+    }
+
+    #[tokio::test]
+    async fn add_streaming_server_url_rejects_non_http_schemes_loudly() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        for rejected in [
+            "ftp://127.0.0.1:11471",
+            "javascript:alert(1)",
+            "file:///etc/hosts",
+            "not a url",
+            "http://",
+            "https://",
+        ] {
+            controller.add_streaming_server_url(rejected);
+        }
+        wait_for_events(&events, |events| {
+            events
+                .iter()
+                .filter(|event| matches!(event, UiEvent::CoreError(_)))
+                .count()
+                >= 6
+        })
+        .await;
+        settle().await;
+        let keys: Vec<String> = runtime
+            .model()
+            .expect("runtime model readable")
+            .ctx
+            .streaming_server_urls
+            .items
+            .keys()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            keys,
+            vec!["http://127.0.0.1:11470/".to_owned()],
+            "rejected URLs must not enter the upstream bucket: {keys:?}"
+        );
+
+        controller.add_streaming_server_url("https://server.example:11470");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let present = runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .streaming_server_urls
+                .items
+                .keys()
+                .any(|url| url.to_string() == "https://server.example:11470/");
+            if present {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a valid https server URL must enter the bucket"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        controller.delete_streaming_server_url("::not a url::");
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::CoreError(message) if message == "Invalid streaming server URL")
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn cache_root_with_control_characters_is_rejected() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.change_cache_root("/tmp/bad\nroot");
+        controller.change_cache_root("/tmp/bad\troot");
+        wait_for_events(&events, |events| {
+            events
+                .iter()
+                .filter(|event| {
+                    matches!(event, UiEvent::CoreError(message) if message.contains("control characters"))
+                })
+                .count()
+                >= 2
+        })
+        .await;
+        settle().await;
+        assert!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .streaming_server
+                .cache_root_update
+                .is_none(),
+            "a rejected cache root must not start an update"
+        );
+    }
+
+    #[tokio::test]
+    async fn proxy_and_endpoint_mutators_report_not_ready_instead_of_dropping() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        // The test runtime's streaming-server settings stay Loading,
+        // so no dispatch can be accepted; each mutator must say so
+        // instead of silently dropping the edit.
+        controller.change_proxy_streams_enabled(true);
+        controller.change_streaming_https_endpoint("https://gw.example:443");
+        controller.change_streaming_transcode_profile("quicksync");
+        wait_for_events(&events, |events| {
+            events
+                .iter()
+                .filter(|event| {
+                    matches!(event, UiEvent::CoreError(message) if message.contains("not ready"))
+                })
+                .count()
+                >= 3
+        })
+        .await;
+        assert!(
+            matches!(
+                runtime
+                    .model()
+                    .expect("runtime model readable")
+                    .streaming_server
+                    .settings,
+                Loadable::Loading
+            ),
+            "no edit may be dispatched while streaming settings are not Ready"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connector_mutators_rebind_a_stale_connector_to_the_profile_server() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        // The fake reports a stale endpoint (the profile selects the
+        // default loopback server), so the write must rebind instead
+        // of going to the stale destination.
+        let (controller, applied) = fake_connector_controller(
+            &runtime,
+            ui,
+            FakeConnector::new(SEEDED_STREAMING_SETTINGS).with_url("http://127.0.0.1:9"),
+        );
+
+        controller.change_dht_enabled(false);
+
+        assert_eq!(
+            controller.raw_current_connector().server_url().as_deref(),
+            Some("http://127.0.0.1:11470"),
+            "a stale connector must be replaced by one bound to the profile server"
+        );
+        settle().await;
+        assert!(
+            applied
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty(),
+            "the write must not be applied through the stale connector"
+        );
+
+        // A connector already bound to the selected server (trailing
+        // slash difference only) is kept and receives the write.
+        let (ui, _events) = recording_ui();
+        let (controller, applied) = fake_connector_controller(
+            &runtime,
+            ui,
+            FakeConnector::new(SEEDED_STREAMING_SETTINGS).with_url("http://127.0.0.1:11470/"),
+        );
+        controller.change_dht_enabled(false);
+        let payloads = wait_for_applied(&applied, 1).await;
+        assert!(!payloads[0].bt_enable_dht);
     }
 
     #[tokio::test]
@@ -4212,6 +4498,7 @@ mod tests {
         applied: Arc<std::sync::Mutex<Vec<server_connector::SettingsPayload>>>,
         logs: server_connector::LogsSnapshot,
         fail_apply: bool,
+        url: Option<String>,
     }
 
     impl FakeConnector {
@@ -4227,7 +4514,13 @@ mod tests {
                     current_json_log: None,
                 },
                 fail_apply: false,
+                url: None,
             }
+        }
+
+        fn with_url(mut self, url: &str) -> Self {
+            self.url = Some(url.to_owned());
+            self
         }
 
         fn with_apply_failure(mut self) -> Self {
@@ -4243,6 +4536,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl ServerConnector for FakeConnector {
+        fn server_url(&self) -> Option<String> {
+            self.url.clone()
+        }
+
         async fn get_settings_snapshot(
             &self,
         ) -> anyhow::Result<server_connector::SettingsSnapshot> {
