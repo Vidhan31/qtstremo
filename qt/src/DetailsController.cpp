@@ -97,15 +97,27 @@ QString DetailsController::rating() const {
 }
 
 QString DetailsController::posterSource() const {
-    return encodeMediaImageUrl(m_details.posterUrl);
+    if (m_posterSourceFor != m_details.posterUrl) {
+        m_posterSourceFor = m_details.posterUrl;
+        m_posterSource = encodeMediaImageUrl(m_details.posterUrl);
+    }
+    return m_posterSource;
 }
 
 QString DetailsController::logoSource() const {
-    return encodeMediaImageUrl(m_details.logoUrl);
+    if (m_logoSourceFor != m_details.logoUrl) {
+        m_logoSourceFor = m_details.logoUrl;
+        m_logoSource = encodeMediaImageUrl(m_details.logoUrl);
+    }
+    return m_logoSource;
 }
 
 QString DetailsController::backgroundSource() const {
-    return encodeMediaImageUrl(m_details.backgroundUrl);
+    if (m_backgroundSourceFor != m_details.backgroundUrl) {
+        m_backgroundSourceFor = m_details.backgroundUrl;
+        m_backgroundSource = encodeMediaImageUrl(m_details.backgroundUrl);
+    }
+    return m_backgroundSource;
 }
 
 bool DetailsController::hasTrailer() const {

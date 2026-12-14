@@ -177,8 +177,11 @@ void memory_clear_torrent_for_token(uint64_t token, std::string const& info_hash
 
 // Direct memory piece read — bypasses libtorrent's read_piece() which
 // fails with custom disk interfaces due to slot list validation. Scoped
-// to the session identified by `token`; token 0 returns empty.
-rust::Vec<uint8_t> memory_read_piece_direct(uint64_t token, rust::Str info_hash, int32_t piece);
+// to the session identified by `token`; token 0 returns empty. Split
+// into size + copy so Rust preallocates once and C++ memcpy's instead of
+// push_back-ing a `rust::Vec` byte by byte.
+int32_t memory_piece_size_direct(uint64_t token, rust::Str info_hash, int32_t piece);
+int32_t memory_copy_piece_direct(uint64_t token, rust::Str info_hash, int32_t piece, rust::Slice<uint8_t> out);
 void memory_label_last_unlabeled_storage(uint64_t token, rust::Str info_hash);
 void memory_clear_torrent(uint64_t token, rust::Str info_hash);
 

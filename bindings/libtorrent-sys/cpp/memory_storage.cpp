@@ -649,27 +649,28 @@ void memory_clear_torrent_for_token(uint64_t token,
   }
 }
 
-rust::Vec<uint8_t> memory_read_piece_direct(uint64_t token,
-                                            rust::Str info_hash, int32_t piece) {
-  rust::Vec<uint8_t> result;
+// Runs `fn` with the complete-piece bytes while the global and storage
+// locks are held, or returns false when the piece is not complete (still
+// downloading, cleared, wrong session, or unknown token). Scoped to the
+// caller's own session instance: searching every live session by hash
+// alone let session A's verified-piece alert be served another session's
+// copy — which may be partial, unverified, or hash-failed bytes for the
+// same torrent. Token 0 (disk-backed) and unknown tokens never match.
+// Within the owning session, only a complete piece counts: stored size
+// equals the logical expected piece size — or, for v2-only storage, the
+// file-bounded piece size: v2 pieces are file-aligned, so a verified
+// piece may be stored with only its file bytes and no virtual alignment
+// padding. v1/hybrid buffers are padded to logical size and keep the
+// strict requirement.
+template <typename Fn>
+static bool with_complete_piece(uint64_t token, rust::Str info_hash,
+                                int32_t piece, Fn&& fn) {
   std::string requested_hash(info_hash.data(), info_hash.size());
   std::lock_guard<std::mutex> lock(g_dio_mutex);
-  // Scope the read to the caller's own session instance. Searching every
-  // live session by hash alone let session A's verified-piece alert be
-  // served another session's copy — which may be partial, unverified, or
-  // hash-failed bytes for the same torrent. Token 0 (disk-backed) and
-  // unknown tokens return empty.
   auto* instance = find_instance_for_token(token);
-  if (instance == nullptr) return result;
+  if (instance == nullptr) return false;
   for (auto& st : instance->get_all_storages()) {
     if (!st || st->info_hash != requested_hash) continue;
-    // Within the owning session, only a complete piece is returned;
-    // anything else is still downloading or was cleared. Complete
-    // means stored size equals the logical expected piece size — or,
-    // for v2-only storage, the file-bounded piece size: v2 pieces are
-    // file-aligned, so a verified piece may be stored with only its
-    // file bytes and no virtual alignment padding. v1/hybrid buffers
-    // are padded to logical size and keep the strict requirement.
     auto const expected = expected_piece_size(*st, piece);
     if (expected == 0) continue;
     auto const v2_expected =
@@ -679,15 +680,44 @@ rust::Vec<uint8_t> memory_read_piece_direct(uint64_t token,
     if (it != st->pieces.end() &&
         (it->second.size() == expected ||
          (v2_expected != 0 && it->second.size() == v2_expected))) {
-      auto const& data = it->second;
-      result.reserve(data.size());
-      for (char const c : data) {
-        result.push_back(static_cast<uint8_t>(c));
-      }
-      return result;
+      fn(it->second);
+      return true;
     }
   }
-  return result;
+  return false;
+}
+
+// Size of the complete piece, or -1 when absent/incomplete. Split from
+// the copy so the Rust side preallocates its buffer exactly once: a
+// `rust::Vec` has no resize(), so filling the returned Vec in C++ meant
+// a per-byte push_back loop (measured ~12x slower than memcpy at 4 MiB)
+// while holding `g_dio_mutex` the whole time.
+int32_t memory_piece_size_direct(uint64_t token, rust::Str info_hash,
+                                 int32_t piece) {
+  int32_t size = -1;
+  with_complete_piece(token, info_hash, piece,
+                      [&size](auto const& data) {
+                        size = static_cast<int32_t>(data.size());
+                      });
+  return size;
+}
+
+// Copies min(piece size, out size) bytes into `out` (preallocated by the
+// caller from `memory_piece_size_direct`) and returns the byte count, or
+// 0 when the piece is absent/incomplete. A piece cleared or rewritten
+// between the size and copy calls copies fewer bytes; the caller
+// truncates to the returned count.
+int32_t memory_copy_piece_direct(uint64_t token, rust::Str info_hash,
+                                 int32_t piece, rust::Slice<uint8_t> out) {
+  int32_t copied = 0;
+  with_complete_piece(token, info_hash, piece,
+                      [&copied, &out](auto const& data) {
+                        auto const n = std::min(data.size(),
+                                                static_cast<std::size_t>(out.size()));
+                        std::memcpy(out.data(), data.data(), n);
+                        copied = static_cast<int32_t>(n);
+                      });
+  return copied;
 }
 
 void memory_label_last_unlabeled_storage(uint64_t token, rust::Str info_hash) {

@@ -631,7 +631,10 @@ async fn deserialize_stored_value<T>(key: &str, json: serde_json::Value) -> Resu
 where
     T: for<'de> Deserialize<'de>,
 {
-    match serde_json::from_value(json.clone()) {
+    // Borrowed deserialize: cloning the whole `Value` tree just to hand
+    // it to `from_value` cost milliseconds on MB-scale buckets, and the
+    // owned tree is only needed again on the quarantine error path.
+    match T::deserialize(&json) {
         Ok(value) => Ok(value),
         Err(error) => {
             quarantine_corrupt_json_value(key, &json).await;
@@ -781,10 +784,30 @@ async fn ensure_storage_schema_current_inner() -> Result<(), EnvError> {
 pub async fn get_profile_storage<T: for<'de> Deserialize<'de> + Send + 'static>(
     key: &str,
 ) -> Result<Option<T>, EnvError> {
-    let Some(json) = read_profile_storage_json(key).await? else {
+    if key == PROFILE_STORAGE_KEY {
+        // The profile value must round-trip through a `Value` tree: vault
+        // rehydration mutates auth/master slots in place before the typed
+        // read, and shape-corrupt profiles are quarantined sentinel-redacted.
+        let Some(json) = read_profile_storage_json(key).await? else {
+            return Ok(None);
+        };
+        return deserialize_stored_value(key, json).await.map(Some);
+    }
+    // Every other bucket (library, streams, ctx, ...) skips the generic
+    // `Value` tree entirely: parsing to `Value`, cloning it, and converting
+    // again measured several times slower than a direct typed read on
+    // MB-scale buckets. Corruption quarantine preserves the raw row
+    // verbatim, exactly as the syntax-error path always did.
+    let Some(raw) = query_storage_value(key).await? else {
         return Ok(None);
     };
-    deserialize_stored_value(key, json).await.map(Some)
+    match serde_json::from_str(&raw) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => {
+            quarantine_corrupt_value(key, &raw).await;
+            Err(EnvError::Serde(error.to_string()))
+        }
+    }
 }
 
 /// Serializes and writes (or deletes when `value` is `None`) a key in
@@ -797,11 +820,54 @@ pub async fn set_profile_storage<T: Serialize>(
     key: &str,
     value: Option<&T>,
 ) -> Result<(), EnvError> {
-    let value_json = match value {
-        Some(v) => Some(serde_json::to_value(v).map_err(|e| EnvError::Serde(e.to_string()))?),
+    if key == PROFILE_STORAGE_KEY {
+        // The profile write needs the `Value` tree for vault sentinel
+        // surgery (see `set_profile_storage_json_with`).
+        let value_json = match value {
+            Some(v) => Some(serde_json::to_value(v).map_err(|e| EnvError::Serde(e.to_string()))?),
+            None => None,
+        };
+        return set_profile_storage_json(key, value_json).await;
+    }
+    // Non-profile buckets serialize straight to the stored string: the
+    // `to_value` + `to_string` double pass measured several times slower
+    // than direct serialization on MB-scale buckets.
+    let raw = match value {
+        Some(v) => Some(serde_json::to_string(v).map_err(|e| EnvError::Serde(e.to_string()))?),
         None => None,
     };
-    set_profile_storage_json(key, value_json).await
+    set_storage_string(key, raw).await
+}
+
+/// Writes (or deletes) a non-profile storage row from an already
+/// serialized JSON string, skipping the `Value` tree.
+async fn set_storage_string(key: &str, value: Option<String>) -> Result<(), EnvError> {
+    let conn = get_db_conn().await?;
+    execute_storage_write(&conn, key, value).await
+}
+
+async fn execute_storage_write(
+    conn: &turso::Connection,
+    key: &str,
+    value: Option<String>,
+) -> Result<(), EnvError> {
+    match value {
+        Some(val) => {
+            conn.execute(
+                "INSERT INTO core_storage (key, value) VALUES (?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, val),
+            )
+            .await
+            .map_err(|e| EnvError::StorageWriteError(e.to_string()))?;
+        }
+        None => {
+            conn.execute("DELETE FROM core_storage WHERE key = ?", [key])
+                .await
+                .map_err(|e| EnvError::StorageWriteError(e.to_string()))?;
+        }
+    }
+    Ok(())
 }
 
 async fn set_profile_storage_json(
@@ -879,22 +945,13 @@ async fn write_profile_storage_row(
     key: &str,
     value_json: Option<serde_json::Value>,
 ) -> Result<(), EnvError> {
-    if let Some(value) = value_json {
-        let val =
-            serde_json::to_string(&value).map_err(|error| EnvError::Serde(error.to_string()))?;
-        conn.execute(
-            "INSERT INTO core_storage (key, value) VALUES (?, ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, val),
-        )
-        .await
-        .map_err(|e| EnvError::StorageWriteError(e.to_string()))?;
-    } else {
-        conn.execute("DELETE FROM core_storage WHERE key = ?", [key])
-            .await
-            .map_err(|e| EnvError::StorageWriteError(e.to_string()))?;
-    }
-    Ok(())
+    let val = match value_json {
+        Some(value) => Some(
+            serde_json::to_string(&value).map_err(|error| EnvError::Serde(error.to_string()))?,
+        ),
+        None => None,
+    };
+    execute_storage_write(conn, key, val).await
 }
 
 fn credential_store() -> &'static Arc<dyn credential_store::CredentialStore> {
@@ -1450,14 +1507,27 @@ impl Env for DesktopEnv {
 
     fn set_storage<T: Serialize>(key: &str, value: Option<&T>) -> TryEnvFuture<()> {
         let key = key.to_owned();
-        let value_json = match value {
-            Some(v) => match serde_json::to_value(v) {
-                Ok(value) => Some(value),
+        if key == PROFILE_STORAGE_KEY {
+            // Profile writes need the `Value` tree for vault surgery.
+            let value_json = match value {
+                Some(v) => match serde_json::to_value(v) {
+                    Ok(value) => Some(value),
+                    Err(e) => return future::ready(Err(EnvError::Serde(e.to_string()))).boxed(),
+                },
+                None => None,
+            };
+            return async move { set_profile_storage_json(&key, value_json).await }.boxed();
+        }
+        // All other buckets serialize directly to the stored string,
+        // skipping the `Value` tree (see `set_profile_storage`).
+        let raw = match value {
+            Some(v) => match serde_json::to_string(v) {
+                Ok(raw) => Some(raw),
                 Err(e) => return future::ready(Err(EnvError::Serde(e.to_string()))).boxed(),
             },
             None => None,
         };
-        async move { set_profile_storage_json(&key, value_json).await }.boxed()
+        async move { set_storage_string(&key, raw).await }.boxed()
     }
 
     fn exec_concurrent<F: Future<Output = ()> + Send + 'static>(future: F) {

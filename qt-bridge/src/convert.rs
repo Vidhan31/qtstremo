@@ -22,7 +22,7 @@ pub(crate) enum AuthPresence {
     SignedOut,
 }
 
-pub(crate) fn to_navigation_state(snapshot: &NavigationSnapshot) -> ffi::NavigationStateData {
+pub(crate) fn to_navigation_state(snapshot: NavigationSnapshot) -> ffi::NavigationStateData {
     let search_query = snapshot
         .routes
         .iter()
@@ -50,7 +50,7 @@ pub(crate) fn to_navigation_state(snapshot: &NavigationSnapshot) -> ffi::Navigat
         can_go_back: snapshot.can_go_back(),
         can_go_forward: snapshot.can_go_forward,
         search_query,
-        discover_preview_id: snapshot.discover_preview_id.clone().unwrap_or_default(),
+        discover_preview_id: snapshot.discover_preview_id.unwrap_or_default(),
         details_media_id,
         revision: snapshot.revision,
     }
@@ -67,14 +67,14 @@ fn finite_fraction(value: f32) -> f32 {
     }
 }
 
-pub(crate) fn to_media_card(card: &MediaCardView) -> ffi::MediaCardData {
+pub(crate) fn to_media_card(card: MediaCardView) -> ffi::MediaCardData {
     ffi::MediaCardData {
-        id: card.id.clone(),
-        media_type: card.media_type.clone(),
-        video_id: card.video_id.clone(),
-        title: card.title.clone(),
-        poster_url: card.poster_url.clone(),
-        description: card.description.clone(),
+        id: card.id,
+        media_type: card.media_type,
+        video_id: card.video_id,
+        title: card.title,
+        poster_url: card.poster_url,
+        description: card.description,
         show_checkmark: card.show_checkmark,
         show_progress: card.show_progress,
         progress_value: finite_fraction(card.progress_value),
@@ -83,175 +83,183 @@ pub(crate) fn to_media_card(card: &MediaCardView) -> ffi::MediaCardData {
     }
 }
 
-pub(crate) fn to_board_section(section: &BoardSectionView) -> ffi::BoardSectionData {
+pub(crate) fn to_board_section(section: BoardSectionView) -> ffi::BoardSectionData {
     ffi::BoardSectionData {
-        title: section.title.clone(),
-        r_type: section.r_type.clone(),
-        catalog_id: section.catalog_id.clone(),
-        addon_base: section.addon_base.clone(),
+        title: section.title,
+        r_type: section.r_type,
+        catalog_id: section.catalog_id,
+        addon_base: section.addon_base,
         catalog_index: section.catalog_index,
         loading: section.loading,
-        error_message: section.error_message.clone(),
-        items: section.items.iter().map(to_media_card).collect(),
+        error_message: section.error_message,
+        items: section.items.into_iter().map(to_media_card).collect(),
         is_continue_watching: section.is_continue_watching,
-        poster_shape: section.poster_shape.clone(),
+        poster_shape: section.poster_shape,
         has_next_page: section.has_next_page,
         loading_next_page: section.loading_next_page,
     }
 }
 
-pub(crate) fn to_spotlight_item(item: &SpotlightItemView) -> ffi::SpotlightItemData {
+pub(crate) fn to_spotlight_item(item: SpotlightItemView) -> ffi::SpotlightItemData {
     ffi::SpotlightItemData {
-        id: item.id.clone(),
-        media_type: item.media_type.clone(),
-        video_id: item.video_id.clone(),
-        title: item.title.clone(),
-        logo_url: item.logo_url.clone(),
-        background_url: item.background_url.clone(),
-        poster_url: item.poster_url.clone(),
-        description: item.description.clone(),
-        release_info: item.release_info.clone(),
-        runtime: item.runtime.clone(),
-        imdb_rating: item.imdb_rating.clone(),
-        genres: item.genres.clone(),
+        id: item.id,
+        media_type: item.media_type,
+        video_id: item.video_id,
+        title: item.title,
+        logo_url: item.logo_url,
+        background_url: item.background_url,
+        poster_url: item.poster_url,
+        description: item.description,
+        release_info: item.release_info,
+        runtime: item.runtime,
+        imdb_rating: item.imdb_rating,
+        genres: item.genres,
         in_library: item.in_library,
         watched: item.watched,
         has_trailer: item.has_trailer,
     }
 }
 
-pub(crate) fn to_board_sync(view: &BoardSyncView) -> ffi::BoardSyncData {
+pub(crate) fn to_board_sync(view: BoardSyncView) -> ffi::BoardSyncData {
     ffi::BoardSyncData {
         first_sync_complete: view.first_sync_complete,
         show_server_warning: view.show_server_warning,
         spotlight_enabled: view.spotlight_enabled,
         spotlight_loading: view.spotlight_loading,
-        spotlight: view.spotlight.iter().map(to_spotlight_item).collect(),
-        continue_watching: view.continue_watching.iter().map(to_media_card).collect(),
-        sections: view.sections.iter().map(to_board_section).collect(),
+        spotlight: view.spotlight.into_iter().map(to_spotlight_item).collect(),
+        continue_watching: view
+            .continue_watching
+            .into_iter()
+            .map(to_media_card)
+            .collect(),
+        sections: view.sections.into_iter().map(to_board_section).collect(),
     }
 }
 
-pub(crate) fn to_board_catalog_entry(entry: &BoardCatalogEntryView) -> ffi::BoardCatalogEntryData {
+pub(crate) fn to_board_catalog_entry(entry: BoardCatalogEntryView) -> ffi::BoardCatalogEntryData {
     ffi::BoardCatalogEntryData {
-        id: entry.id.clone(),
-        name: entry.name.clone(),
-        catalog_type: entry.catalog_type.clone(),
-        addon_name: entry.addon_name.clone(),
-        addon_base: entry.addon_base.clone(),
-        title: entry.title.clone(),
+        id: entry.id,
+        name: entry.name,
+        catalog_type: entry.catalog_type,
+        addon_name: entry.addon_name,
+        addon_base: entry.addon_base,
+        title: entry.title,
         selected: entry.selected,
         selected_index: entry.selected_index,
         is_default: entry.is_default,
         loading: entry.loading,
-        error_message: entry.error_message.clone(),
-        preview_background_url: entry.preview_background_url.clone(),
-        preview_logo_url: entry.preview_logo_url.clone(),
-        preview_name: entry.preview_name.clone(),
+        error_message: entry.error_message,
+        preview_background_url: entry.preview_background_url,
+        preview_logo_url: entry.preview_logo_url,
+        preview_name: entry.preview_name,
         preview_count: entry.preview_count,
     }
 }
 
-pub(crate) fn to_board_catalogs_sync(view: &BoardCatalogsSyncView) -> ffi::BoardCatalogsSyncData {
+pub(crate) fn to_board_catalogs_sync(view: BoardCatalogsSyncView) -> ffi::BoardCatalogsSyncData {
     ffi::BoardCatalogsSyncData {
         loaded: view.loaded,
         loaded_all: view.loaded_all,
         max_catalogs: view.max_catalogs,
         show_catalog_rows: view.show_catalog_rows,
         has_custom_catalogs: view.has_custom_catalogs,
-        preview_background_url: view.preview_background_url.clone(),
-        preview_logo_url: view.preview_logo_url.clone(),
-        preview_name: view.preview_name.clone(),
+        preview_background_url: view.preview_background_url,
+        preview_logo_url: view.preview_logo_url,
+        preview_name: view.preview_name,
         preview_count: view.preview_count,
-        catalogs: view.catalogs.iter().map(to_board_catalog_entry).collect(),
+        catalogs: view
+            .catalogs
+            .into_iter()
+            .map(to_board_catalog_entry)
+            .collect(),
     }
 }
 
-pub(crate) fn to_discover_sync(view: &DiscoverSyncView) -> ffi::DiscoverSyncData {
+pub(crate) fn to_discover_sync(view: DiscoverSyncView) -> ffi::DiscoverSyncData {
     ffi::DiscoverSyncData {
         loading: view.loading,
         loading_next_page: view.loading_next_page,
-        error_message: view.error_message.clone(),
+        error_message: view.error_message,
         has_next_page: view.has_next_page,
         supports_search: view.supports_search,
-        active_search: view.active_search.clone(),
-        types: view.types.clone(),
-        active_type: view.active_type.clone(),
-        catalogs: view.catalogs.clone(),
-        active_catalog: view.active_catalog.clone(),
+        active_search: view.active_search,
+        types: view.types,
+        active_type: view.active_type,
+        catalogs: view.catalogs,
+        active_catalog: view.active_catalog,
         active_catalog_index: view.active_catalog_index,
-        genres: view.genres.clone(),
-        active_genre: view.active_genre.clone(),
+        genres: view.genres,
+        active_genre: view.active_genre,
         extra_options: view
             .extra_options
-            .iter()
+            .into_iter()
             .map(|opt| ffi::DiscoverExtraOption {
-                extra_name: opt.extra_name.clone(),
-                extra_label: opt.extra_label.clone(),
-                value: opt.value.clone(),
-                label: opt.label.clone(),
+                extra_name: opt.extra_name,
+                extra_label: opt.extra_label,
+                value: opt.value,
+                label: opt.label,
                 selected: opt.selected,
             })
             .collect(),
         selected_addon_installed: view.selected_addon_installed,
-        selected_addon_name: view.selected_addon_name.clone(),
-        poster_shape: view.poster_shape.clone(),
-        items: view.items.iter().map(to_media_card).collect(),
+        selected_addon_name: view.selected_addon_name,
+        poster_shape: view.poster_shape,
+        items: view.items.into_iter().map(to_media_card).collect(),
     }
 }
 
-pub(crate) fn to_library_sync(view: &LibrarySyncView) -> ffi::LibrarySyncData {
+pub(crate) fn to_library_sync(view: LibrarySyncView) -> ffi::LibrarySyncData {
     ffi::LibrarySyncData {
         has_next_page: view.has_next_page,
         authenticated: view.authenticated,
         has_active_type: view.active_type.is_some(),
-        active_type: view.active_type.clone().unwrap_or_default(),
-        active_sort: view.active_sort.clone(),
-        items: view.items.iter().map(to_media_card).collect(),
+        active_type: view.active_type.unwrap_or_default(),
+        active_sort: view.active_sort,
+        items: view.items.into_iter().map(to_media_card).collect(),
     }
 }
 
-fn to_calendar_media_item(item: &CalendarMediaItemView) -> ffi::CalendarMediaItemData {
+fn to_calendar_media_item(item: CalendarMediaItemView) -> ffi::CalendarMediaItemData {
     ffi::CalendarMediaItemData {
-        meta_id: item.meta_id.clone(),
-        media_type: item.media_type.clone(),
-        video_id: item.video_id.clone(),
-        title: item.title.clone(),
-        poster_url: item.poster_url.clone(),
+        meta_id: item.meta_id,
+        media_type: item.media_type,
+        video_id: item.video_id,
+        title: item.title,
+        poster_url: item.poster_url,
     }
 }
 
-fn to_calendar_cell(cell: &CalendarCellView) -> ffi::CalendarCellData {
+fn to_calendar_cell(cell: CalendarCellView) -> ffi::CalendarCellData {
     ffi::CalendarCellData {
         blank: cell.blank,
         day: cell.day,
         today: cell.today,
-        items: cell.items.iter().map(to_calendar_media_item).collect(),
+        items: cell.items.into_iter().map(to_calendar_media_item).collect(),
     }
 }
 
-fn to_calendar_row(row: &CalendarRowView) -> ffi::CalendarRowData {
+fn to_calendar_row(row: CalendarRowView) -> ffi::CalendarRowData {
     ffi::CalendarRowData {
-        cells: row.cells.iter().map(to_calendar_cell).collect(),
+        cells: row.cells.into_iter().map(to_calendar_cell).collect(),
     }
 }
 
-pub(crate) fn to_calendar_sync(view: &CalendarSyncView) -> ffi::CalendarSyncData {
+pub(crate) fn to_calendar_sync(view: CalendarSyncView) -> ffi::CalendarSyncData {
     ffi::CalendarSyncData {
         selected_year: view.selected_year,
-        selected_month: view.selected_month.clone(),
-        previous_month: view.previous_month.clone(),
-        next_month: view.next_month.clone(),
-        rows: view.rows.iter().map(to_calendar_row).collect(),
+        selected_month: view.selected_month,
+        previous_month: view.previous_month,
+        next_month: view.next_month,
+        rows: view.rows.into_iter().map(to_calendar_row).collect(),
     }
 }
 
-fn to_episode_item(ep: &EpisodeItemView) -> ffi::EpisodeItemData {
+fn to_episode_item(ep: EpisodeItemView) -> ffi::EpisodeItemData {
     ffi::EpisodeItemData {
-        id: ep.id.clone(),
-        title: ep.title.clone(),
-        released: ep.released.clone(),
-        thumbnail_url: ep.thumbnail_url.clone(),
+        id: ep.id,
+        title: ep.title,
+        released: ep.released,
+        thumbnail_url: ep.thumbnail_url,
         season: ep.season,
         episode_num: ep.episode_num,
         is_upcoming: ep.is_upcoming,
@@ -262,127 +270,126 @@ fn to_episode_item(ep: &EpisodeItemView) -> ffi::EpisodeItemData {
     }
 }
 
-pub(crate) fn to_details_sync(view: &DetailsSyncView) -> ffi::DetailsSyncData {
+pub(crate) fn to_details_sync(view: DetailsSyncView) -> ffi::DetailsSyncData {
     ffi::DetailsSyncData {
-        media_id: view.media_id.clone(),
+        media_id: view.media_id,
         is_preview: matches!(view.presentation, DetailsPresentation::Preview),
-        share_url: view.share_url.clone(),
-        title: view.title.clone(),
-        description: view.description.clone(),
-        year: view.year.clone(),
-        runtime: view.runtime.clone(),
-        rating: view.rating.clone(),
-        poster_url: view.poster_url.clone(),
-        logo_url: view.logo_url.clone(),
-        background_url: view.background_url.clone(),
+        share_url: view.share_url,
+        title: view.title,
+        description: view.description,
+        year: view.year,
+        runtime: view.runtime,
+        rating: view.rating,
+        poster_url: view.poster_url,
+        logo_url: view.logo_url,
+        background_url: view.background_url,
         has_trailer: view.has_trailer,
-        genres: view.genres.clone(),
-        cast: view.cast.clone(),
-        directors: view.directors.clone(),
+        genres: view.genres,
+        cast: view.cast,
+        directors: view.directors,
         is_in_library: view.is_in_library,
         is_watched: view.is_watched,
         notifications_enabled: view.notifications_enabled,
         is_series: view.is_series,
         route_reset: view.route_reset,
-        seasons: view.seasons.clone(),
+        seasons: view.seasons,
         active_season: view.active_season,
         active_episode_idx: view.active_episode_idx,
-        active_episode_id: view.active_episode_id.clone(),
+        active_episode_id: view.active_episode_id,
         has_episodes: view.episodes.is_some(),
         episodes: view
             .episodes
-            .as_deref()
-            .unwrap_or(&[])
-            .iter()
-            .map(to_episode_item)
-            .collect(),
+            .map(|episodes| episodes.into_iter().map(to_episode_item).collect())
+            .unwrap_or_default(),
         filter_revision: view.filter_revision,
         route_revision: view.route_revision,
         user_rating_supported: view.user_rating.supported,
         user_rating_loading: view.user_rating.loading,
-        user_rating_status: view.user_rating.status.clone(),
-        user_rating_error: view.user_rating.error.clone(),
+        user_rating_status: view.user_rating.status,
+        user_rating_error: view.user_rating.error,
     }
 }
 
-pub(crate) fn to_details_user_rating(view: &DetailsUserRatingView) -> ffi::DetailsUserRatingData {
+pub(crate) fn to_details_user_rating(view: DetailsUserRatingView) -> ffi::DetailsUserRatingData {
     ffi::DetailsUserRatingData {
-        media_id: view.media_id.clone(),
+        media_id: view.media_id,
         supported: view.supported,
         loading: view.loading,
-        status: view.status.clone(),
-        error: view.error.clone(),
+        status: view.status,
+        error: view.error,
     }
 }
 
-pub(crate) fn to_stream_link(stream: &StreamLinkView) -> ffi::StreamLinkData {
+pub(crate) fn to_stream_link(stream: StreamLinkView) -> ffi::StreamLinkData {
     ffi::StreamLinkData {
-        id: stream.id.clone(),
-        name: stream.name.clone(),
-        description: stream.description.clone(),
-        provider: stream.provider.clone(),
-        thumbnail_url: stream.thumbnail_url.clone(),
+        id: stream.id,
+        name: stream.name,
+        description: stream.description,
+        provider: stream.provider,
+        thumbnail_url: stream.thumbnail_url,
         progress: finite_fraction(stream.progress),
         score: stream.score,
-        score_reasons: stream.score_reasons.clone(),
-        score_summary: stream.score_summary.clone(),
+        score_reasons: stream.score_reasons,
+        score_summary: stream.score_summary,
         filtered: stream.filtered,
     }
 }
 
-pub(crate) fn to_search_suggestion(s: &SearchSuggestionView) -> ffi::SearchSuggestionData {
+pub(crate) fn to_search_suggestion(s: SearchSuggestionView) -> ffi::SearchSuggestionData {
     ffi::SearchSuggestionData {
-        id: s.id.clone(),
-        media_type: s.media_type.clone(),
-        title: s.title.clone(),
-        release_info: s.release_info.clone(),
-        poster_url: s.poster_url.clone(),
-        query: s.query.clone(),
+        id: s.id,
+        media_type: s.media_type,
+        title: s.title,
+        release_info: s.release_info,
+        poster_url: s.poster_url,
+        query: s.query,
         generation: s.generation,
     }
 }
 
-pub(crate) fn to_search_history_entry(entry: &RecentSearchView) -> ffi::SearchHistoryEntryData {
-    ffi::SearchHistoryEntryData {
-        query: entry.query.clone(),
-    }
+pub(crate) fn to_search_history_entry(entry: RecentSearchView) -> ffi::SearchHistoryEntryData {
+    ffi::SearchHistoryEntryData { query: entry.query }
 }
 
-pub(crate) fn to_search_results(view: &SearchResultsSyncView) -> ffi::SearchResultsSyncData {
+pub(crate) fn to_search_results(view: SearchResultsSyncView) -> ffi::SearchResultsSyncData {
     ffi::SearchResultsSyncData {
         catalog_count: view.catalog_count,
         loading: view.loading,
-        sections: view.sections.iter().map(to_board_section).collect(),
+        sections: view.sections.into_iter().map(to_board_section).collect(),
     }
 }
 
 pub(crate) fn to_content_settings_item(
-    item: &ContentSettingsItemView,
+    item: ContentSettingsItemView,
 ) -> ffi::BridgeContentSettingsItem {
     ffi::BridgeContentSettingsItem {
-        key: item.key.clone(),
-        group: item.group.clone(),
+        key: item.key,
+        group: item.group,
         position: item.position,
         visible: item.visible,
-        custom_title: item.custom_title.clone(),
-        default_title: item.default_title.clone(),
-        effective_title: item.effective_title.clone(),
-        addon_name: item.addon_name.clone(),
-        catalog_type: item.catalog_type.clone(),
-        catalog_id: item.catalog_id.clone(),
-        transport_url: item.transport_url.clone(),
+        custom_title: item.custom_title,
+        default_title: item.default_title,
+        effective_title: item.effective_title,
+        addon_name: item.addon_name,
+        catalog_type: item.catalog_type,
+        catalog_id: item.catalog_id,
+        transport_url: item.transport_url,
     }
 }
 
 pub(crate) fn to_content_settings_sync(
-    view: &ContentSettingsSyncView,
+    view: ContentSettingsSyncView,
 ) -> ffi::BridgeContentSettingsSync {
     ffi::BridgeContentSettingsSync {
         can_customize: view.can_customize,
         authenticated: view.authenticated,
-        target_profile_id: view.target_profile_id.clone(),
-        target_profile_name: view.target_profile_name.clone(),
-        items: view.items.iter().map(to_content_settings_item).collect(),
+        target_profile_id: view.target_profile_id,
+        target_profile_name: view.target_profile_name,
+        items: view
+            .items
+            .into_iter()
+            .map(to_content_settings_item)
+            .collect(),
         board_total: view.board_total,
         board_visible: view.board_visible,
         search_total: view.search_total,
@@ -392,11 +399,11 @@ pub(crate) fn to_content_settings_sync(
     }
 }
 
-pub(crate) fn to_settings_sync(view: &SettingsSyncView) -> ffi::SettingsSyncData {
+pub(crate) fn to_settings_sync(view: SettingsSyncView) -> ffi::SettingsSyncData {
     ffi::SettingsSyncData {
-        interface_language: view.interface_language.clone(),
-        subtitles_language: view.subtitles_language.clone(),
-        audio_language: view.audio_language.clone(),
+        interface_language: view.interface_language,
+        subtitles_language: view.subtitles_language,
+        audio_language: view.audio_language,
         hardware_acceleration: view.hardware_acceleration,
         binge_watching: view.binge_watching,
         discord_rpc_enabled: view.discord_rpc_enabled,
@@ -409,16 +416,16 @@ pub(crate) fn to_settings_sync(view: &SettingsSyncView) -> ffi::SettingsSyncData
         board_spotlight_enabled: view.board_spotlight_enabled,
         board_spotlight_show_catalog_rows: view.board_spotlight_show_catalog_rows,
         interface_scale: view.interface_scale,
-        user_id: view.user_id.clone(),
+        user_id: view.user_id,
         trakt_authenticated: view.trakt_authenticated,
-        streaming_server_url: view.streaming_server_url.clone(),
-        streaming_server_urls: view.streaming_server_urls.clone(),
-        streaming_server_status: view.streaming_server_status.clone(),
-        streaming_https_endpoint: view.streaming_https_endpoint.clone().unwrap_or_default(),
-        streaming_https_endpoint_options: view.streaming_https_endpoint_options.clone(),
-        streaming_transcode_profile: view.streaming_transcode_profile.clone().unwrap_or_default(),
-        streaming_transcode_profile_options: view.streaming_transcode_profile_options.clone(),
-        streaming_remote_url: view.streaming_remote_url.clone(),
+        streaming_server_url: view.streaming_server_url,
+        streaming_server_urls: view.streaming_server_urls,
+        streaming_server_status: view.streaming_server_status,
+        streaming_https_endpoint: view.streaming_https_endpoint.unwrap_or_default(),
+        streaming_https_endpoint_options: view.streaming_https_endpoint_options,
+        streaming_transcode_profile: view.streaming_transcode_profile.unwrap_or_default(),
+        streaming_transcode_profile_options: view.streaming_transcode_profile_options,
+        streaming_remote_url: view.streaming_remote_url,
     }
 }
 
@@ -431,50 +438,50 @@ pub(crate) fn to_settings_sync(view: &SettingsSyncView) -> ffi::SettingsSyncData
     reason = "each flag is an independent upstream bt toggle projected 1:1"
 )]
 pub(crate) fn to_streaming_server_config(
-    cache_size: &str,
-    cache_root: &str,
+    cache_size: String,
+    cache_root: String,
     seeding: bool,
     dht: bool,
     pex: bool,
     lsd: bool,
-    server_version: &str,
-    torrent_profile: &str,
+    server_version: String,
+    torrent_profile: String,
     proxy_streams_enabled: bool,
-    bt_encryption_mode: &str,
+    bt_encryption_mode: String,
     bt_anonymous_mode: bool,
     bt_allow_multiple_connections_per_ip: bool,
     bt_validate_https_trackers: bool,
     bt_ssrf_mitigation: bool,
-    bt_proxy_type: &str,
-    bt_proxy_host: &str,
+    bt_proxy_type: String,
+    bt_proxy_host: String,
     bt_proxy_port: u16,
-    bt_proxy_username: &str,
-    bt_proxy_password: &str,
+    bt_proxy_username: String,
+    bt_proxy_password: String,
     bt_proxy_hostnames: bool,
     bt_proxy_peer_connections: bool,
     bt_proxy_tracker_connections: bool,
     bt_proxy_send_host_in_connect: bool,
 ) -> ffi::StreamingServerConfigData {
     ffi::StreamingServerConfigData {
-        cache_size: cache_size.to_owned(),
-        cache_root: cache_root.to_owned(),
+        cache_size,
+        cache_root,
         seeding,
         dht,
         pex,
         lsd,
-        server_version: server_version.to_owned(),
-        torrent_profile: torrent_profile.to_owned(),
+        server_version,
+        torrent_profile,
         proxy_streams_enabled,
-        bt_encryption_mode: bt_encryption_mode.to_owned(),
+        bt_encryption_mode,
         bt_anonymous_mode,
         bt_allow_multiple_connections_per_ip,
         bt_validate_https_trackers,
         bt_ssrf_mitigation,
-        bt_proxy_type: bt_proxy_type.to_owned(),
-        bt_proxy_host: bt_proxy_host.to_owned(),
+        bt_proxy_type,
+        bt_proxy_host,
         bt_proxy_port,
-        bt_proxy_username: bt_proxy_username.to_owned(),
-        bt_proxy_password: bt_proxy_password.to_owned(),
+        bt_proxy_username,
+        bt_proxy_password,
         bt_proxy_hostnames,
         bt_proxy_peer_connections,
         bt_proxy_tracker_connections,
@@ -503,16 +510,16 @@ pub(crate) fn to_tidb_settings(
 }
 
 pub(crate) fn to_settings_bootstrap(
-    view: &client_core::models::settings::SettingsBootstrapView,
+    view: client_core::models::settings::SettingsBootstrapView,
 ) -> ffi::SettingsBootstrapData {
     ffi::SettingsBootstrapData {
-        interface_language_options: view.interface_language_options.clone(),
+        interface_language_options: view.interface_language_options,
         tidb_show_intro: view.tidb_show_intro,
         tidb_show_recap: view.tidb_show_recap,
         tidb_show_credits: view.tidb_show_credits,
         tidb_show_preview: view.tidb_show_preview,
-        app_version: view.app_version.clone(),
-        build_version: view.build_version.clone(),
+        app_version: view.app_version,
+        build_version: view.build_version,
     }
 }
 
@@ -531,33 +538,33 @@ pub(crate) fn to_auth_state(
     }
 }
 
-pub(crate) fn to_player_opening(view: &PlayerOpeningView) -> ffi::PlayerOpeningData {
+pub(crate) fn to_player_opening(view: PlayerOpeningView) -> ffi::PlayerOpeningData {
     ffi::PlayerOpeningData {
-        title: view.title.clone(),
-        stream_name: view.stream_name.clone(),
+        title: view.title,
+        stream_name: view.stream_name,
         is_series: view.is_series,
-        active_video_id: view.active_video_id.clone(),
+        active_video_id: view.active_video_id,
     }
 }
 
-pub(crate) fn to_addon_item(view: &AddonItemView) -> ffi::AddonItemData {
+pub(crate) fn to_addon_item(view: AddonItemView) -> ffi::AddonItemData {
     ffi::AddonItemData {
-        id: view.id.clone(),
-        name: view.name.clone(),
-        version: view.version.clone(),
-        description: view.description.clone(),
-        logo_url: view.logo_url.clone(),
+        id: view.id,
+        name: view.name,
+        version: view.version,
+        description: view.description,
+        logo_url: view.logo_url,
         is_installed: view.is_installed,
-        transport_url: view.transport_url.clone(),
-        configuration_url: view.configuration_url.clone(),
-        types_label: view.types_label.clone(),
+        transport_url: view.transport_url,
+        configuration_url: view.configuration_url,
+        types_label: view.types_label,
         configurable: view.configurable,
         configuration_required: view.configuration_required,
         supports_movie: view.supports_movie,
         supports_series: view.supports_series,
         supports_anime: view.supports_anime,
         supports_tv: view.supports_tv,
-        background_url: view.background_url.clone(),
+        background_url: view.background_url,
         adult: view.adult,
         p2p: view.p2p,
         official: view.official,
@@ -594,22 +601,22 @@ fn empty_addon_item_data() -> ffi::AddonItemData {
     clippy::fn_params_excessive_bools,
     reason = "Matches UiEvent::AddonsSync fields"
 )]
-pub(crate) fn to_addons_sync(has_next_page: bool, items: &[AddonItemView]) -> ffi::AddonsSyncData {
+pub(crate) fn to_addons_sync(
+    has_next_page: bool,
+    items: Vec<AddonItemView>,
+) -> ffi::AddonsSyncData {
     ffi::AddonsSyncData {
         has_next_page,
-        items: items.iter().map(to_addon_item).collect(),
+        items: items.into_iter().map(to_addon_item).collect(),
     }
 }
 
-pub(crate) fn to_addon_details_sync(view: &AddonDetailsSyncView) -> ffi::AddonDetailsSyncData {
+pub(crate) fn to_addon_details_sync(view: AddonDetailsSyncView) -> ffi::AddonDetailsSyncData {
     ffi::AddonDetailsSyncData {
         loading: view.loading,
-        error: view.error.clone(),
+        error: view.error,
         has_addon: view.addon.is_some(),
-        addon: view
-            .addon
-            .as_ref()
-            .map_or_else(empty_addon_item_data, to_addon_item),
+        addon: view.addon.map_or_else(empty_addon_item_data, to_addon_item),
         configurable: view.configurable,
         configuration_required: view.configuration_required,
     }
@@ -648,24 +655,32 @@ pub(crate) fn dispatch_initial_state(receiver: usize, active: &ActiveControllers
         );
         ffi::on_auth_updated(receiver, &auth_state);
 
-        let bootstrap = to_settings_bootstrap(&active.settings_bootstrap);
+        // Replay from long-lived controller state (once at startup):
+        // the one place a converter still receives a clone, by necessity.
+        let bootstrap = to_settings_bootstrap(active.settings_bootstrap.clone());
         ffi::on_settings_bootstrapped(receiver, &bootstrap);
 
         let nav_snapshot = active.navigation.snapshot();
-        let nav_state = to_navigation_state(&nav_snapshot);
+        let nav_state = to_navigation_state(nav_snapshot);
         ffi::on_navigation_changed(receiver, &nav_state);
     }
     #[cfg(test)]
     let _ = (receiver, active);
 }
 
+// The dispatch handlers below consume the `UiEvent` by value: the
+// converters then *move* each view's strings into the FFI structs
+// instead of cloning every field (the old borrowed dispatch cloned
+// ~6 strings per card per sync). `dispatch_ui_event` routes by
+// discriminant with borrowed `matches!` checks, so the event moves
+// into exactly one handler.
 #[cfg(not(test))]
 fn dispatch_auth_event(
     receiver: usize,
     ui_state: &Arc<AppUiState>,
     controllers: &Weak<Mutex<Option<ActiveControllers>>>,
-    event: &UiEvent,
-) -> bool {
+    event: UiEvent,
+) {
     match event {
         UiEvent::AuthUpdated {
             email,
@@ -691,34 +706,30 @@ fn dispatch_auth_event(
             } else {
                 AuthPresence::SignedOut
             };
-            let state = to_auth_state(presence, email.clone(), avatar_letter.clone(), avatar_url);
+            let state = to_auth_state(presence, email, avatar_letter, avatar_url);
             ffi::on_auth_updated(receiver, &state);
-            true
         }
         UiEvent::AuthLoading(loading) => {
-            ffi::on_auth_loading(receiver, *loading);
-            true
+            ffi::on_auth_loading(receiver, loading);
         }
         UiEvent::AuthError(error) => {
-            ffi::on_auth_error(receiver, error);
-            true
+            ffi::on_auth_error(receiver, &error);
         }
         UiEvent::GuestLogin => {
             ffi::on_guest_login(receiver);
-            true
         }
         UiEvent::LoggedOut => {
             ffi::on_logged_out(receiver);
-            true
         }
-        _ => false,
+        // Routed here by `matches!` in `dispatch_ui_event`.
+        _ => {}
     }
 }
 
 #[cfg(not(test))]
-fn dispatch_details_event(receiver: usize, event: &UiEvent) -> bool {
+fn dispatch_details_event(receiver: usize, event: UiEvent) {
     match event {
-        UiEvent::DetailsLoading(loading) => ffi::on_details_loading(receiver, *loading),
+        UiEvent::DetailsLoading(loading) => ffi::on_details_loading(receiver, loading),
         UiEvent::DetailsSynced(view) => {
             let data = to_details_sync(view);
             ffi::on_details_synced(receiver, &data);
@@ -733,32 +744,33 @@ fn dispatch_details_event(receiver: usize, event: &UiEvent) -> bool {
             notifications_enabled,
         } => ffi::on_details_library_flags(
             receiver,
-            *is_in_library,
-            *is_watched,
-            *notifications_enabled,
+            is_in_library,
+            is_watched,
+            notifications_enabled,
         ),
-        UiEvent::DetailsActiveSeason(season) => ffi::on_details_active_season(receiver, *season),
+        UiEvent::DetailsActiveSeason(season) => ffi::on_details_active_season(receiver, season),
         UiEvent::DetailsTrailerSelectionId(selection_id) => {
-            ffi::on_details_trailer_id(receiver, selection_id);
+            ffi::on_details_trailer_id(receiver, &selection_id);
         }
         UiEvent::StreamSelectionsSynced { streams, providers } => {
-            let converted: Vec<ffi::StreamLinkData> = streams.iter().map(to_stream_link).collect();
-            ffi::on_streams_synced(receiver, &converted, providers);
+            let converted: Vec<ffi::StreamLinkData> =
+                streams.into_iter().map(to_stream_link).collect();
+            ffi::on_streams_synced(receiver, &converted, &providers);
         }
         UiEvent::DetailsStreamLoadingCount(count) => {
-            ffi::on_details_stream_loading_count(receiver, *count);
+            ffi::on_details_stream_loading_count(receiver, count);
         }
         UiEvent::RankingSettings {
             mode,
             show_filtered,
-        } => ffi::on_ranking_settings(receiver, mode, *show_filtered),
+        } => ffi::on_ranking_settings(receiver, &mode, show_filtered),
         UiEvent::PlayerOpening(view) => {
             let data = to_player_opening(view);
             ffi::on_player_opening(receiver, &data);
         }
-        _ => return false,
+        // Routed here by `matches!` in `dispatch_ui_event`.
+        _ => {}
     }
-    true
 }
 
 #[cfg(not(test))]
@@ -766,7 +778,7 @@ fn dispatch_details_event(receiver: usize, event: &UiEvent) -> bool {
     clippy::too_many_lines,
     reason = "one match per catalog/search/settings domain event keeps the dispatch arms together"
 )]
-fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
+fn dispatch_catalog_and_search_event(receiver: usize, event: UiEvent) {
     match event {
         UiEvent::BoardSynced(view) => {
             let data = to_board_sync(view);
@@ -777,7 +789,7 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
             ffi::on_discover_synced(receiver, &data);
         }
         UiEvent::DiscoverHasNextPage(has_next_page) => {
-            ffi::on_discover_has_next_page(receiver, *has_next_page);
+            ffi::on_discover_has_next_page(receiver, has_next_page);
         }
         UiEvent::DiscoverResetScroll => ffi::on_discover_reset_scroll(receiver),
         UiEvent::LibrarySynced(view) => {
@@ -787,32 +799,32 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
         UiEvent::LibraryMeta {
             has_next_page,
             authenticated,
-        } => ffi::on_library_meta(receiver, *has_next_page, *authenticated),
+        } => ffi::on_library_meta(receiver, has_next_page, authenticated),
         UiEvent::LibraryContinueWatchingMode(enabled) => {
-            ffi::on_library_continue_watching_mode(receiver, *enabled);
+            ffi::on_library_continue_watching_mode(receiver, enabled);
         }
         UiEvent::LibraryResetScroll => ffi::on_library_reset_scroll(receiver),
         UiEvent::SelectLibraryContinueWatching => {
             ffi::on_select_library_continue_watching(receiver);
         }
-        UiEvent::CalendarLoading(loading) => ffi::on_calendar_loading(receiver, *loading),
+        UiEvent::CalendarLoading(loading) => ffi::on_calendar_loading(receiver, loading),
         UiEvent::CalendarSynced(view) => {
             let data = to_calendar_sync(view);
             ffi::on_calendar_synced(receiver, &data);
         }
         UiEvent::SearchLocalSynced(suggestions) => {
             let converted: Vec<ffi::SearchSuggestionData> =
-                suggestions.iter().map(to_search_suggestion).collect();
+                suggestions.into_iter().map(to_search_suggestion).collect();
             ffi::on_search_local_synced(receiver, &converted);
         }
-        UiEvent::SearchSubmitted { query } => ffi::on_search_submitted(receiver, query),
+        UiEvent::SearchSubmitted { query } => ffi::on_search_submitted(receiver, &query),
         UiEvent::SearchResultsSynced(view) => {
             let data = to_search_results(view);
             ffi::on_search_results_synced(receiver, &data);
         }
         UiEvent::SearchHistorySynced(entries) => {
             let converted: Vec<ffi::SearchHistoryEntryData> =
-                entries.iter().map(to_search_history_entry).collect();
+                entries.into_iter().map(to_search_history_entry).collect();
             ffi::on_search_history_synced(receiver, &converted);
         }
         UiEvent::ContentSettingsSynced(view) => {
@@ -820,7 +832,7 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
             ffi::on_content_settings_synced(receiver, &data);
         }
         UiEvent::ContentSettingsSyncError(message) => {
-            ffi::on_content_settings_sync_error(receiver, message);
+            ffi::on_content_settings_sync_error(receiver, &message);
         }
         UiEvent::SettingsSynced(view) => {
             let data = to_settings_sync(view);
@@ -862,27 +874,27 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
             let data = to_streaming_server_config(
                 cache_size,
                 cache_root,
-                *seeding,
-                *dht,
-                *pex,
-                *lsd,
+                seeding,
+                dht,
+                pex,
+                lsd,
                 server_version,
                 torrent_profile,
-                *proxy_streams_enabled,
+                proxy_streams_enabled,
                 bt_encryption_mode,
-                *bt_anonymous_mode,
-                *bt_allow_multiple_connections_per_ip,
-                *bt_validate_https_trackers,
-                *bt_ssrf_mitigation,
+                bt_anonymous_mode,
+                bt_allow_multiple_connections_per_ip,
+                bt_validate_https_trackers,
+                bt_ssrf_mitigation,
                 bt_proxy_type,
                 bt_proxy_host,
-                *bt_proxy_port,
+                bt_proxy_port,
                 bt_proxy_username,
                 bt_proxy_password,
-                *bt_proxy_hostnames,
-                *bt_proxy_peer_connections,
-                *bt_proxy_tracker_connections,
-                *bt_proxy_send_host_in_connect,
+                bt_proxy_hostnames,
+                bt_proxy_peer_connections,
+                bt_proxy_tracker_connections,
+                bt_proxy_send_host_in_connect,
             );
             ffi::on_streaming_server_config_updated(receiver, &data);
         }
@@ -894,25 +906,25 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
             show_preview,
         } => {
             let data = to_tidb_settings(
-                *has_api_key,
-                *show_intro,
-                *show_recap,
-                *show_credits,
-                *show_preview,
+                has_api_key,
+                show_intro,
+                show_recap,
+                show_credits,
+                show_preview,
             );
             ffi::on_tidb_settings_updated(receiver, &data);
         }
         UiEvent::TorrentCacheSize(cache_size) => {
-            ffi::on_torrent_cache_size(receiver, cache_size);
+            ffi::on_torrent_cache_size(receiver, &cache_size);
         }
         UiEvent::StreamingLogsText(logs_text) => {
-            ffi::on_streaming_logs_text(receiver, logs_text);
+            ffi::on_streaming_logs_text(receiver, &logs_text);
         }
         UiEvent::AddonsSynced {
             has_next_page,
             items,
         } => {
-            let data = to_addons_sync(*has_next_page, items);
+            let data = to_addons_sync(has_next_page, items);
             ffi::on_addons_synced(receiver, &data);
         }
         UiEvent::AddonDetailsSynced(view) => {
@@ -920,7 +932,7 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
             ffi::on_addon_details_synced(receiver, &data);
         }
         UiEvent::OpenAddonDetails(transport_url) => {
-            ffi::on_open_addon_details(receiver, transport_url);
+            ffi::on_open_addon_details(receiver, &transport_url);
         }
         UiEvent::CommunityAddonsLoading => ffi::on_community_addons_loading(receiver),
         UiEvent::CommunityAddonsLoaded {
@@ -929,28 +941,22 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
             append,
             revision,
         } => {
-            if !client_core::community_addons::is_revision_current(*revision) {
-                return true;
+            if !client_core::community_addons::is_revision_current(revision) {
+                return;
             }
-            let converted: Vec<ffi::AddonItemData> = items.iter().map(to_addon_item).collect();
-            ffi::on_community_addons_loaded(
-                receiver,
-                &converted,
-                *has_next_page,
-                *append,
-                *revision,
-            );
+            let converted: Vec<ffi::AddonItemData> = items.into_iter().map(to_addon_item).collect();
+            ffi::on_community_addons_loaded(receiver, &converted, has_next_page, append, revision);
         }
         UiEvent::CommunityAddonsUnavailable { message, revision } => {
-            if !client_core::community_addons::is_revision_current(*revision) {
-                return true;
+            if !client_core::community_addons::is_revision_current(revision) {
+                return;
             }
-            ffi::on_community_addons_unavailable(receiver, message, *revision);
+            ffi::on_community_addons_unavailable(receiver, &message, revision);
         }
         UiEvent::CommunityAdultUnlocked => ffi::on_community_adult_unlocked(receiver),
-        _ => return false,
+        // Routed here by `matches!` in `dispatch_ui_event`.
+        _ => {}
     }
-    true
 }
 
 #[cfg_attr(
@@ -960,26 +966,90 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
         reason = "UiEvent FFI forwarding targets C++ callbacks not linked in unit tests"
     )
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "discriminant routing plus the remaining shell/profile arms in one dispatch"
+)]
 pub(crate) fn dispatch_ui_event(
     receiver: usize,
     ui_state: &Arc<AppUiState>,
     controllers: &Weak<Mutex<Option<ActiveControllers>>>,
-    event: &UiEvent,
+    event: UiEvent,
 ) {
     #[cfg(not(test))]
     {
-        if dispatch_auth_event(receiver, ui_state, controllers, event)
-            || dispatch_details_event(receiver, event)
-            || dispatch_catalog_and_search_event(receiver, event)
-        {
+        // Route by discriminant (borrowed `matches!`, no move) so the
+        // event moves into exactly one handler.
+        if matches!(
+            event,
+            UiEvent::AuthUpdated { .. }
+                | UiEvent::AuthLoading(_)
+                | UiEvent::AuthError(_)
+                | UiEvent::GuestLogin
+                | UiEvent::LoggedOut
+        ) {
+            dispatch_auth_event(receiver, ui_state, controllers, event);
+            return;
+        }
+        if matches!(
+            event,
+            UiEvent::DetailsLoading(_)
+                | UiEvent::DetailsSynced(_)
+                | UiEvent::DetailsUserRatingSynced(_)
+                | UiEvent::DetailsLibraryFlagsUpdated { .. }
+                | UiEvent::DetailsActiveSeason(_)
+                | UiEvent::DetailsTrailerSelectionId(_)
+                | UiEvent::StreamSelectionsSynced { .. }
+                | UiEvent::DetailsStreamLoadingCount(_)
+                | UiEvent::RankingSettings { .. }
+                | UiEvent::PlayerOpening(_)
+        ) {
+            dispatch_details_event(receiver, event);
+            return;
+        }
+        if matches!(
+            event,
+            UiEvent::BoardSynced(_)
+                | UiEvent::DiscoverSynced(_)
+                | UiEvent::DiscoverHasNextPage(_)
+                | UiEvent::DiscoverResetScroll
+                | UiEvent::LibrarySynced(_)
+                | UiEvent::LibraryMeta { .. }
+                | UiEvent::LibraryContinueWatchingMode(_)
+                | UiEvent::LibraryResetScroll
+                | UiEvent::SelectLibraryContinueWatching
+                | UiEvent::CalendarLoading(_)
+                | UiEvent::CalendarSynced(_)
+                | UiEvent::SearchLocalSynced(_)
+                | UiEvent::SearchSubmitted { .. }
+                | UiEvent::SearchResultsSynced(_)
+                | UiEvent::SearchHistorySynced(_)
+                | UiEvent::ContentSettingsSynced(_)
+                | UiEvent::ContentSettingsSyncError(_)
+                | UiEvent::SettingsSynced(_)
+                | UiEvent::BoardCatalogsSynced(_)
+                | UiEvent::SettingsBootstrapped(_)
+                | UiEvent::StreamingServerConfigUpdated { .. }
+                | UiEvent::TidbSettingsUpdated { .. }
+                | UiEvent::TorrentCacheSize(_)
+                | UiEvent::StreamingLogsText(_)
+                | UiEvent::AddonsSynced { .. }
+                | UiEvent::AddonDetailsSynced(_)
+                | UiEvent::OpenAddonDetails(_)
+                | UiEvent::CommunityAddonsLoading
+                | UiEvent::CommunityAddonsLoaded { .. }
+                | UiEvent::CommunityAddonsUnavailable { .. }
+                | UiEvent::CommunityAdultUnlocked
+        ) {
+            dispatch_catalog_and_search_event(receiver, event);
             return;
         }
         match event {
             UiEvent::ShowWindow => ffi::on_show_window(receiver),
-            UiEvent::Loading(loading) => ffi::on_ui_loading(receiver, *loading),
-            UiEvent::ErrorMessage(message) => ffi::on_error_message(receiver, message, false),
-            UiEvent::CoreError(message) => ffi::on_error_message(receiver, message, true),
-            UiEvent::ServerStatus { url, status } => ffi::on_server_status(receiver, url, status),
+            UiEvent::Loading(loading) => ffi::on_ui_loading(receiver, loading),
+            UiEvent::ErrorMessage(message) => ffi::on_error_message(receiver, &message, false),
+            UiEvent::CoreError(message) => ffi::on_error_message(receiver, &message, true),
+            UiEvent::ServerStatus { url, status } => ffi::on_server_status(receiver, &url, &status),
             UiEvent::ProfileSwitchedCleanup => ffi::on_profile_switched_cleanup(receiver),
             UiEvent::SelectTab(tab) => ffi::on_select_tab(receiver, tab.index()),
             UiEvent::NavigationChanged(snapshot) => {
@@ -989,15 +1059,15 @@ pub(crate) fn dispatch_ui_event(
             UiEvent::CloudProfilesUpdated(snapshot) => {
                 let items: Vec<ffi::CloudProfileItem> = snapshot
                     .profiles
-                    .iter()
+                    .into_iter()
                     .map(|profile| ffi::CloudProfileItem {
-                        id: profile.id.clone(),
-                        name: profile.name.clone(),
+                        id: profile.id,
+                        name: profile.name,
                         has_pin: profile.has_pin,
                         can_manage_addons: profile.can_manage_addons,
                         locked: profile.locked,
                         avatar: profile.avatar,
-                        gravatar: profile.gravatar.clone(),
+                        gravatar: profile.gravatar,
                         is_master: profile.is_master,
                         selected: profile.selected,
                     })
@@ -1009,7 +1079,7 @@ pub(crate) fn dispatch_ui_event(
                         is_master_account: snapshot.is_master_account,
                         can_manage_profiles: snapshot.can_manage_profiles,
                         max_profiles: snapshot.max_profiles,
-                        active_profile_id: snapshot.active_profile_id.clone().unwrap_or_default(),
+                        active_profile_id: snapshot.active_profile_id.unwrap_or_default(),
                         addons_locked: snapshot.addons_locked,
                         can_manage_addons: snapshot.can_manage_addons,
                         profile_lock_timeout_ms: snapshot.profile_lock_timeout_ms,
@@ -1023,17 +1093,17 @@ pub(crate) fn dispatch_ui_event(
                 addons_locked,
                 can_manage_addons,
             } => {
-                ffi::on_addon_permissions_changed(receiver, *addons_locked, *can_manage_addons);
+                ffi::on_addon_permissions_changed(receiver, addons_locked, can_manage_addons);
             }
             UiEvent::ProfilePickerState {
                 open,
                 locked,
                 error,
             } => {
-                ffi::on_profile_picker_state(receiver, *open, *locked, error);
+                ffi::on_profile_picker_state(receiver, open, locked, &error);
             }
             UiEvent::ProfileManagerError(message) => {
-                ffi::on_profile_manager_message(receiver, message);
+                ffi::on_profile_manager_message(receiver, &message);
             }
             UiEvent::ProfileManagerCompleted => {
                 ffi::on_profile_manager_completed(receiver);
@@ -1116,7 +1186,7 @@ mod tests {
                 let loading_seen = Arc::clone(&loading_seen);
                 move |event| {
                     if let UiEvent::Loading(value) = event {
-                        loading_seen.store(*value, Ordering::SeqCst);
+                        loading_seen.store(value, Ordering::SeqCst);
                     }
                 }
             },
@@ -1153,7 +1223,7 @@ mod tests {
             can_go_forward: true,
         };
 
-        let mapped = to_navigation_state(&snapshot);
+        let mapped = to_navigation_state(snapshot.clone());
         assert_eq!(mapped.active_tab, 6);
         assert!(mapped.show_details);
         assert!(!mapped.show_player);
@@ -1164,7 +1234,7 @@ mod tests {
         assert_eq!(mapped.discover_preview_id, "tt999");
 
         snapshot.can_go_forward = false;
-        let no_forward = to_navigation_state(&snapshot);
+        let no_forward = to_navigation_state(snapshot);
         assert!(!no_forward.can_go_forward);
     }
 
@@ -1240,7 +1310,7 @@ mod tests {
             player_subtitle_offset_percent: 100.0,
             profile_lock_timeout_ms: 0,
         };
-        let data = to_settings_sync(&view);
+        let data = to_settings_sync(view);
         assert_eq!(data.interface_language, "English");
         assert_eq!(data.subtitles_language, "Spanish");
         assert!(data.hardware_acceleration);
@@ -1273,7 +1343,7 @@ mod tests {
         assert_eq!(data.streaming_remote_url, "");
 
         let bootstrap =
-            to_settings_bootstrap(&client_core::models::settings::SettingsBootstrapView {
+            to_settings_bootstrap(client_core::models::settings::SettingsBootstrapView {
                 interface_language_options: vec!["English".to_owned(), "Spanish".to_owned()],
                 spatial_audio_mode_label: String::new(),
                 spatial_audio_status: String::new(),
@@ -1299,25 +1369,25 @@ mod tests {
         // projection (dht<->pex, proxy hostnames<->peer, ...) flips
         // at least one assertion.
         let data = to_streaming_server_config(
-            "10.0 GB",
-            "/data/cache",
+            "10.0 GB".to_owned(),
+            "/data/cache".to_owned(),
             true,
             false,
             true,
             false,
-            "9.9.9",
-            "Fast",
+            "9.9.9".to_owned(),
+            "Fast".to_owned(),
             false,
-            "Require",
+            "Require".to_owned(),
             true,
             false,
             true,
             false,
-            "SOCKS5 (Password)",
-            "proxy.example",
+            "SOCKS5 (Password)".to_owned(),
+            "proxy.example".to_owned(),
             1080,
-            "alice",
-            "s3cret",
+            "alice".to_owned(),
+            "s3cret".to_owned(),
             true,
             false,
             true,
@@ -1383,7 +1453,7 @@ mod tests {
             streams_visible: 0,
         };
 
-        let data = to_content_settings_sync(&view);
+        let data = to_content_settings_sync(view.clone());
         assert!(data.can_customize && data.authenticated);
         assert_eq!(data.target_profile_id, "sub-1");
         assert_eq!(data.target_profile_name, "Kids");
@@ -1408,7 +1478,7 @@ mod tests {
     #[test]
     fn maps_board_and_discover_projections() {
         let card = sample_card();
-        let board = to_board_sync(&BoardSyncView {
+        let board = to_board_sync(BoardSyncView {
             first_sync_complete: true,
             show_server_warning: false,
             spotlight_enabled: true,
@@ -1457,7 +1527,7 @@ mod tests {
         assert!(board.sections[0].has_next_page);
         assert!(!board.sections[0].loading_next_page);
 
-        let discover = to_discover_sync(&DiscoverSyncView {
+        let discover = to_discover_sync(DiscoverSyncView {
             loading: false,
             loading_next_page: false,
             error_message: String::new(),
@@ -1493,7 +1563,7 @@ mod tests {
         reason = "End-to-end projection test across details, streams, and search"
     )]
     fn maps_details_streams_and_search_projections() {
-        let details = to_details_sync(&DetailsSyncView {
+        let details = to_details_sync(DetailsSyncView {
             media_id: "tt01".to_owned(),
             presentation: DetailsPresentation::Full,
             share_url: "https://strem.io/m/tt01".to_owned(),
@@ -1549,7 +1619,7 @@ mod tests {
         assert_eq!(details.user_rating_status, "liked");
         assert_eq!(details.user_rating_error, "");
 
-        let rating = to_details_user_rating(&DetailsUserRatingView {
+        let rating = to_details_user_rating(DetailsUserRatingView {
             media_id: "tt01".to_owned(),
             supported: true,
             loading: true,
@@ -1562,7 +1632,7 @@ mod tests {
         assert_eq!(rating.status, "loved");
         assert_eq!(rating.error, "nope");
 
-        let stream = to_stream_link(&StreamLinkView {
+        let stream = to_stream_link(StreamLinkView {
             id: "s1".to_owned(),
             name: "1080p".to_owned(),
             description: "HDR".to_owned(),
@@ -1576,7 +1646,7 @@ mod tests {
         });
         assert_eq!(stream.score, 10);
 
-        let suggestion = to_search_suggestion(&SearchSuggestionView {
+        let suggestion = to_search_suggestion(SearchSuggestionView {
             id: "tt01".to_owned(),
             media_type: "movie".to_owned(),
             title: "Odyssey".to_owned(),
@@ -1587,19 +1657,19 @@ mod tests {
         });
         assert_eq!(suggestion.release_info, "2026");
 
-        let history_entry = to_search_history_entry(&RecentSearchView {
+        let history_entry = to_search_history_entry(RecentSearchView {
             query: "odyssey".to_owned(),
         });
         assert_eq!(history_entry.query, "odyssey");
 
-        let search_results = to_search_results(&SearchResultsSyncView {
+        let search_results = to_search_results(SearchResultsSyncView {
             catalog_count: 1,
             loading: false,
             sections: vec![],
         });
         assert_eq!(search_results.catalog_count, 1);
 
-        let opening = to_player_opening(&PlayerOpeningView {
+        let opening = to_player_opening(PlayerOpeningView {
             title: "Odyssey".to_owned(),
             stream_name: "1080p".to_owned(),
             is_series: false,
@@ -1608,7 +1678,7 @@ mod tests {
         });
         assert_eq!(opening.stream_name, "1080p");
 
-        let library = to_library_sync(&LibrarySyncView {
+        let library = to_library_sync(LibrarySyncView {
             has_next_page: true,
             authenticated: true,
             active_type: Some("Movies".to_owned()),
@@ -1622,7 +1692,7 @@ mod tests {
         assert_eq!(library.active_sort, "A–Z");
         assert_eq!(library.items.len(), 1);
 
-        let calendar = to_calendar_sync(&CalendarSyncView {
+        let calendar = to_calendar_sync(CalendarSyncView {
             selected_year: 2026,
             selected_month: "December".to_owned(),
             previous_month: "November".to_owned(),
@@ -1684,14 +1754,14 @@ mod tests {
             official: true,
             protected: true,
         };
-        let addons_sync = to_addons_sync(true, std::slice::from_ref(&sample_addon));
+        let addons_sync = to_addons_sync(true, vec![sample_addon.clone()]);
         assert!(addons_sync.has_next_page);
         assert_eq!(addons_sync.items.len(), 1);
         assert!(addons_sync.items[0].official);
         assert!(addons_sync.items[0].protected_addon);
         assert!(addons_sync.items[0].configurable);
 
-        let details_sync = to_addon_details_sync(&AddonDetailsSyncView {
+        let details_sync = to_addon_details_sync(AddonDetailsSyncView {
             loading: false,
             error: String::new(),
             addon: Some(sample_addon),
@@ -1705,7 +1775,7 @@ mod tests {
 
     #[test]
     fn maps_board_catalogs_projection() {
-        let board_catalogs = to_board_catalogs_sync(&BoardCatalogsSyncView {
+        let board_catalogs = to_board_catalogs_sync(BoardCatalogsSyncView {
             loaded: true,
             loaded_all: true,
             max_catalogs: 3,
@@ -1754,13 +1824,13 @@ mod tests {
             ..sample_addon_view()
         };
         assert_eq!(
-            to_addon_item(&view).background_url,
+            to_addon_item(view).background_url,
             "https://example.com/bg.jpg"
         );
 
         // A missing addon (loading/error state) projects an empty addon
         // whose error text still reaches Qt verbatim.
-        let empty = to_addon_details_sync(&AddonDetailsSyncView {
+        let empty = to_addon_details_sync(AddonDetailsSyncView {
             loading: true,
             error: "manifest fetch failed".to_owned(),
             addon: None,
@@ -1818,7 +1888,7 @@ mod tests {
             let mut card = sample_card();
             card.progress_value = input;
             assert_eq!(
-                to_media_card(&card).progress_value,
+                to_media_card(card).progress_value,
                 expected,
                 "media card progress {input}"
             );
@@ -1836,14 +1906,14 @@ mod tests {
                 filtered: false,
             };
             assert_eq!(
-                to_stream_link(&stream).progress,
+                to_stream_link(stream).progress,
                 expected,
                 "stream progress {input}"
             );
         }
 
         // Episode progress rides the details projection.
-        let details = to_details_sync(&DetailsSyncView {
+        let details = to_details_sync(DetailsSyncView {
             episodes: Some(vec![EpisodeItemView {
                 id: "tt1:1:1".to_owned(),
                 title: "Ep".to_owned(),
@@ -1900,11 +1970,11 @@ mod tests {
     fn details_episode_presence_distinguishes_unknown_from_empty() {
         // `episodes: None` (not loaded / not a series) must not read as
         // an empty episode list, and vice versa.
-        let unknown = to_details_sync(&sample_details_view());
+        let unknown = to_details_sync(sample_details_view());
         assert!(!unknown.has_episodes);
         assert_eq!(unknown.episodes.len(), 0);
 
-        let empty = to_details_sync(&DetailsSyncView {
+        let empty = to_details_sync(DetailsSyncView {
             episodes: Some(Vec::new()),
             ..sample_details_view()
         });
@@ -1917,7 +1987,7 @@ mod tests {
         // A missing (None) type filter must reach Qt as
         // has_active_type=false with an empty label, distinct from a
         // filter that is set.
-        let data = to_library_sync(&LibrarySyncView {
+        let data = to_library_sync(LibrarySyncView {
             has_next_page: false,
             authenticated: false,
             active_type: None,
@@ -1934,7 +2004,7 @@ mod tests {
         // A snapshot before any route lands (startup race) must map to
         // the Board tab with no details/player/search claim, never to a
         // phantom route.
-        let mapped = to_navigation_state(&NavigationSnapshot {
+        let mapped = to_navigation_state(NavigationSnapshot {
             routes: Vec::new(),
             revision: 0,
             discover_preview_id: None,
@@ -1955,7 +2025,7 @@ mod tests {
     fn navigation_finds_newest_search_and_details_routes() {
         // With stacked routes the newest wins; a stale older search
         // query must not resurface after navigating deeper.
-        let mapped = to_navigation_state(&NavigationSnapshot {
+        let mapped = to_navigation_state(NavigationSnapshot {
             routes: vec![
                 Route::Tab(Tab::Board),
                 Route::Search {

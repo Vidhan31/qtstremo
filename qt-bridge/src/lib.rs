@@ -2191,13 +2191,16 @@ mod bridge_impl {
     /// [`UiSink`] implementation forwarding `client-core` events up to Qt C++.
     #[derive(Clone)]
     pub(super) struct QtUiSink {
-        on_event: Arc<dyn Fn(&UiEvent) + Send + Sync>,
+        // Receives the event by value so the dispatch/convert stage can
+        // move each view's strings into the FFI structs instead of
+        // cloning every field of every card on every sync.
+        on_event: Arc<dyn Fn(UiEvent) + Send + Sync>,
         on_quit: Arc<dyn Fn() + Send + Sync>,
     }
 
     impl QtUiSink {
         pub(super) fn new(
-            on_event: impl Fn(&UiEvent) + Send + Sync + 'static,
+            on_event: impl Fn(UiEvent) + Send + Sync + 'static,
             on_quit: impl Fn() + Send + Sync + 'static,
         ) -> Self {
             Self {
@@ -2209,7 +2212,7 @@ mod bridge_impl {
 
     impl UiSink for QtUiSink {
         fn send(&self, event: UiEvent) {
-            (self.on_event)(&event);
+            (self.on_event)(event);
         }
 
         fn quit(&self) {
