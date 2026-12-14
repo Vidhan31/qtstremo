@@ -19,8 +19,8 @@ T.Button {
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.PageTab
     Accessible.name: label
-    Accessible.checkable: true
-    Accessible.checked: isCurrent
+    Accessible.selectable: true
+    Accessible.selected: isCurrent
     Accessible.onPressAction: navRailButtonRoot.click()
     onClicked: NavigationState.selectTab(tabIndex)
 

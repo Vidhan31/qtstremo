@@ -11,6 +11,8 @@ Rectangle {
     property bool showSearchBar: true
     property bool isFullscreen: false
     property bool scrimActive: false
+    property string highlightedSuggestionMediaId: ""
+    property string highlightedSuggestionMediaType: ""
 
     signal fullscreenToggleRequested
     signal quitRequested
@@ -29,6 +31,17 @@ Rectangle {
     function focusSearch(): void {
         if (topBarRoot.showSearchBar) {
             searchField.forceActiveFocus();
+        }
+    }
+
+    function submitSearchOrOpenSuggestion(): void {
+        if (suggestionList.currentIndex >= 0 && topBarRoot.highlightedSuggestionMediaId.length > 0) {
+            suggestionPopup.close();
+            SearchController.openItem(topBarRoot.highlightedSuggestionMediaId, topBarRoot.highlightedSuggestionMediaType,
+                                      "");
+        } else {
+            suggestionPopup.close();
+            SearchController.submitSearch(searchField.text);
         }
     }
 
@@ -66,7 +79,6 @@ Rectangle {
                 iconName: "chevron-forward"
                 iconSize: 18
                 buttonSize: 36
-                visible: NavigationState.canGoForward
                 enabled: NavigationState.canGoForward
                 tooltipText: qsTr("Forward")
                 accessibleName: qsTr("Forward")
@@ -115,14 +127,36 @@ Rectangle {
                     Accessible.searchEdit: true
                     Accessible.expandable: true
                     Accessible.expanded: suggestionPopup.visible
-                    onTextEdited: SearchController.editQuery(searchField.text)
-                    onAccepted: {
-                        suggestionPopup.close();
-                        SearchController.submitSearch(searchField.text);
+                    onTextEdited: {
+                        suggestionList.currentIndex = -1;
+                        SearchController.editQuery(searchField.text);
+                    }
+                    onAccepted: topBarRoot.submitSearchOrOpenSuggestion()
+                    Keys.priority: Keys.BeforeItem
+                    Keys.onDownPressed: event => {
+                        if (SearchController.suggestionsModel.count > 0) {
+                            suggestionList.currentIndex = Math.min(suggestionList.currentIndex + 1,
+                                                                   SearchController.suggestionsModel.count - 1);
+                            suggestionList.positionViewAtIndex(suggestionList.currentIndex, ListView.Contain);
+                            event.accepted = true;
+                        }
+                    }
+                    Keys.onUpPressed: event => {
+                        if (SearchController.suggestionsModel.count > 0) {
+                            suggestionList.currentIndex = Math.max(suggestionList.currentIndex - 1, -1);
+                            if (suggestionList.currentIndex >= 0) {
+                                suggestionList.positionViewAtIndex(suggestionList.currentIndex, ListView.Contain);
+                            }
+                            event.accepted = true;
+                        }
+                    }
+                    Keys.onReturnPressed: event => {
+                        topBarRoot.submitSearchOrOpenSuggestion();
+                        event.accepted = true;
                     }
                     Keys.onEscapePressed: {
                         suggestionPopup.close();
-                        searchField.focus = false;
+                        searchField.forceActiveFocus();
                     }
                 }
 
@@ -135,6 +169,7 @@ Rectangle {
                     tooltipText: qsTr("Clear search")
                     onClicked: {
                         searchField.clear();
+                        suggestionList.currentIndex = -1;
                         SearchController.editQuery("");
                         SearchController.clearSuggestions();
                     }
@@ -177,30 +212,53 @@ Rectangle {
 
                     clip: true
                     spacing: 4
+                    currentIndex: -1
+                    highlightFollowsCurrentItem: true
                     model: SearchController.suggestionsModel
                     boundsBehavior: Flickable.StopAtBounds
 
                     delegate: T.ItemDelegate {
                         id: suggestionItem
 
+                        required property int index
                         required property string mediaId
                         required property string mediaType
                         required property string title
                         required property string releaseInfo
                         required property string posterSource
 
+                        readonly property bool isHighlighted: suggestionList.currentIndex === suggestionItem.index
+
                         width: ListView.view.width
                         implicitHeight: 54
                         hoverEnabled: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: suggestionItem.releaseInfo.length > 0 ? qsTr("%1, %2").arg(
+                                                                                     suggestionItem.title).arg(
+                                                                                     suggestionItem.releaseInfo) :
+                                                                                 suggestionItem.title
+                        Accessible.selected: suggestionItem.isHighlighted
+                        onHoveredChanged: {
+                            if (suggestionItem.hovered) {
+                                suggestionList.currentIndex = suggestionItem.index;
+                            }
+                        }
+                        onIsHighlightedChanged: {
+                            if (suggestionItem.isHighlighted) {
+                                topBarRoot.highlightedSuggestionMediaId = suggestionItem.mediaId;
+                                topBarRoot.highlightedSuggestionMediaType = suggestionItem.mediaType;
+                            }
+                        }
                         onClicked: {
+                            suggestionList.currentIndex = suggestionItem.index;
                             suggestionPopup.close();
                             SearchController.openItem(mediaId, mediaType, "");
                         }
 
                         background: Rectangle {
                             radius: Theme.radiusSm
-                            color: suggestionItem.hovered || suggestionItem.visualFocus ? Theme.surfaceHover :
-                                                                                          "transparent"
+                            color: suggestionItem.hovered || suggestionItem.visualFocus || suggestionItem.isHighlighted
+                                   ? Theme.surfaceHover : "transparent"
                         }
 
                         contentItem: RowLayout {
@@ -222,6 +280,7 @@ Rectangle {
                                     sourceSize.width: ThemeHelper.cappedLogicalSize(32, Screen.devicePixelRatio, 128)
                                     sourceSize.height: ThemeHelper.cappedLogicalSize(44, Screen.devicePixelRatio, 128)
                                     visible: status === Image.Ready
+                                    Accessible.ignored: true
                                 }
                             }
 
@@ -233,6 +292,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     text: suggestionItem.title
                                     textFormat: Text.PlainText
+                                    Accessible.ignored: true
                                     color: Theme.textPrimary
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontBody
@@ -244,10 +304,13 @@ Rectangle {
                                     Layout.fillWidth: true
                                     visible: suggestionItem.releaseInfo.length > 0 || suggestionItem.mediaType.length
                                              > 0
-                                    text: suggestionItem.releaseInfo.length > 0 ? (suggestionItem.mediaType + " • "
-                                                                                   + suggestionItem.releaseInfo) :
-                                                                                  suggestionItem.mediaType
+                                    text: suggestionItem.releaseInfo.length > 0 && suggestionItem.mediaType.length > 0
+                                          ? qsTr("%1, %2").arg(suggestionItem.mediaType).arg(
+                                                suggestionItem.releaseInfo) : (suggestionItem.releaseInfo.length > 0
+                                                                               ? suggestionItem.releaseInfo :
+                                                                                 suggestionItem.mediaType)
                                     textFormat: Text.PlainText
+                                    Accessible.ignored: true
                                     color: Theme.textMuted
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontCaption
@@ -295,7 +358,8 @@ Rectangle {
                 padding: 4
                 focusPolicy: Qt.StrongFocus
                 Accessible.role: Accessible.Button
-                Accessible.name: AuthController.authenticated ? AuthController.email : qsTr("Account Menu")
+                Accessible.name: AuthController.authenticated ? qsTr("Account menu for %1").arg(AuthController.email) :
+                                                                qsTr("Account menu")
                 Accessible.expandable: true
                 Accessible.expanded: accountMenu.opened
                 onClicked: accountMenu.opened ? accountMenu.close() : accountMenu.open()
@@ -369,7 +433,8 @@ Rectangle {
                                     const accountText = AuthController.authenticated ? qsTr("Signed in") : qsTr(
                                                                                            "Limited guest browsing");
                                     if (ProfilePickerController.activeProfileName.length > 0) {
-                                        return ProfilePickerController.activeProfileName + " • " + accountText;
+                                        return qsTr("%1, %2").arg(ProfilePickerController.activeProfileName).arg(
+                                                    accountText);
                                     }
                                     return accountText;
                                 }

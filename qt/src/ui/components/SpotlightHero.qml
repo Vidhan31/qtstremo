@@ -15,8 +15,16 @@ Item {
     property bool inViewport: true
     property int currentIndex: 0
     property bool paused: false
+    // True while keyboard focus is on any slide or carousel control.
+    // Kept in sync by each control's onActiveFocusChanged handler
+    // because slide buttons live inside the Repeater delegate, so a
+    // single binding at this level cannot reference them (unlike
+    // MediaCard, whose buttons are direct children).
+    property bool focusWithin: false
 
+    readonly property bool controlsHovered: carouselHoverHandler.hovered
     readonly property bool autoAdvanceAllowed: spotlightHeroRoot.inViewport && !spotlightHeroRoot.paused &&
+                                               !spotlightHeroRoot.focusWithin && !spotlightHeroRoot.controlsHovered &&
                                                !Theme.reducedMotion && spotlightHeroRoot.slideCount > 1
     readonly property int slideCount: BoardController.spotlightModel.count
 
@@ -136,6 +144,9 @@ Item {
             visible: opacity > 0.0
             enabled: isActive
             z: isActive ? 1 : 0
+            Accessible.role: Accessible.Grouping
+            Accessible.name: slideItem.title
+            Accessible.ignored: !slideItem.isActive
 
             Behavior on opacity {
                 enabled: !Theme.reducedMotion
@@ -350,16 +361,22 @@ Item {
                     Layout.topMargin: Theme.spaceXs
 
                     AppButton {
+                        id: watchButton
+
                         objectName: slideItem.isActive ? "spotlightWatchButton" : ""
                         variant: "primary"
                         iconName: "play"
                         text: qsTr("Watch")
                         buttonRadius: Theme.radiusPill
                         implicitHeight: 42
+                        onActiveFocusChanged: spotlightHeroRoot.focusWithin = watchButton.activeFocus
+                                              || libraryButton.activeFocus
                         onClicked: BoardController.selectItem(slideItem.mediaId, slideItem.mediaType, slideItem.videoId)
                     }
 
                     AppIconButton {
+                        id: libraryButton
+
                         objectName: slideItem.isActive ? "spotlightLibraryButton" : ""
                         iconName: slideItem.inLibrary ? "remove-from-library" : "add-to-library"
                         iconSize: 18
@@ -370,6 +387,8 @@ Item {
                         iconColor: slideItem.inLibrary ? Theme.accent : Theme.textPrimary
                         tooltipText: slideItem.inLibrary ? qsTr("Remove from Library") : qsTr("Add to Library")
                         accessibleName: slideItem.inLibrary ? qsTr("Remove from Library") : qsTr("Add to Library")
+                        onActiveFocusChanged: spotlightHeroRoot.focusWithin = watchButton.activeFocus
+                                              || libraryButton.activeFocus
                         onClicked: BoardController.toggleSpotlightLibrary(slideItem.mediaId)
                     }
 
@@ -407,7 +426,13 @@ Item {
         spacing: Theme.spaceSm
         z: 2
 
+        HoverHandler {
+            id: carouselHoverHandler
+        }
+
         AppIconButton {
+            id: prevSlideButton
+
             objectName: "spotlightPrevButton"
             iconName: "chevron-back"
             iconSize: 16
@@ -417,6 +442,8 @@ Item {
             pressedColor: Theme.overlayPressed
             tooltipText: qsTr("Previous spotlight item")
             accessibleName: qsTr("Previous spotlight item")
+            onActiveFocusChanged: spotlightHeroRoot.focusWithin = prevSlideButton.activeFocus
+                                  || nextSlideButton.activeFocus || pauseSlideButton.activeFocus
             onClicked: spotlightHeroRoot.previousSlide()
         }
 
@@ -433,12 +460,15 @@ Item {
                     required property int index
                     readonly property bool active: dotButton.index === spotlightHeroRoot.currentIndex
 
-                    implicitWidth: active ? 24 : 10
-                    implicitHeight: 24
+                    implicitWidth: 36
+                    implicitHeight: 36
                     focusPolicy: Qt.StrongFocus
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("Spotlight item %1 of %2").arg(dotButton.index + 1).arg(
                                          spotlightHeroRoot.slideCount)
+                    Accessible.selectable: true
+                    Accessible.selected: dotButton.active
+                    onActiveFocusChanged: spotlightHeroRoot.focusWithin = dotButton.activeFocus
                     onClicked: spotlightHeroRoot.goToSlide(dotButton.index)
 
                     contentItem: Item {
@@ -464,6 +494,8 @@ Item {
         }
 
         AppIconButton {
+            id: nextSlideButton
+
             objectName: "spotlightNextButton"
             iconName: "chevron-forward"
             iconSize: 16
@@ -473,10 +505,14 @@ Item {
             pressedColor: Theme.overlayPressed
             tooltipText: qsTr("Next spotlight item")
             accessibleName: qsTr("Next spotlight item")
+            onActiveFocusChanged: spotlightHeroRoot.focusWithin = prevSlideButton.activeFocus
+                                  || nextSlideButton.activeFocus || pauseSlideButton.activeFocus
             onClicked: spotlightHeroRoot.nextSlide()
         }
 
         AppIconButton {
+            id: pauseSlideButton
+
             objectName: "spotlightPauseButton"
             iconName: spotlightHeroRoot.paused ? "play" : "pause"
             iconSize: 15
@@ -486,6 +522,8 @@ Item {
             pressedColor: Theme.overlayPressed
             tooltipText: spotlightHeroRoot.paused ? qsTr("Resume auto-advance") : qsTr("Pause auto-advance")
             accessibleName: spotlightHeroRoot.paused ? qsTr("Resume auto-advance") : qsTr("Pause auto-advance")
+            onActiveFocusChanged: spotlightHeroRoot.focusWithin = prevSlideButton.activeFocus
+                                  || nextSlideButton.activeFocus || pauseSlideButton.activeFocus
             onClicked: spotlightHeroRoot.paused = !spotlightHeroRoot.paused
         }
     }
