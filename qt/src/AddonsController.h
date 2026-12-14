@@ -176,6 +176,10 @@ private:
     bool m_detailsOpen = false;
     bool m_addMode = false;
     AddonDetailsSyncState m_detailsState;
+    // Cached encoded logo source for `m_detailsState.addon.logoUrl`
+    // (see DetailsController for the pattern).
+    mutable QString m_detailsLogoSourceFor;
+    mutable QString m_detailsLogoSource;
 };
 
 } // namespace stremio::qt

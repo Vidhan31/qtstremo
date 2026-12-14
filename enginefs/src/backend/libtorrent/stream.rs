@@ -83,6 +83,12 @@ pub(crate) struct LibtorrentFileStream {
     /// Avoid repeating a disk miss on every poll for the same piece.
     pub(crate) disk_lookup_miss: Option<i32>,
     pub(crate) playback_permit: super::playback::LibtorrentPlaybackPermit,
+    /// Whether the v1-hash check + v2-only safety-net label already ran
+    /// for this stream. Both are pure functions of the (immutable)
+    /// torrent handle and its creation-time storage labeling, so
+    /// re-issuing those FFIs on every 256 KiB poll chunk only bought
+    /// contention on the global memory-storage mutex.
+    pub(crate) v2_label_checked: bool,
 }
 
 impl LibtorrentFileStream {
@@ -428,12 +434,19 @@ impl tokio::io::AsyncRead for LibtorrentFileStream {
             .map_or(-1, |piece| piece as i32);
 
         // v1/hybrid storages are labeled exactly at creation; only
-        // v2-only torrents may use the unambiguous fallback.
-        if piece >= 0 && !self.handle.has_v1_info_hash() {
-            libtorrent_sys::memory_label_last_unlabeled_storage(
-                self.handle.memory_session_token(),
-                &self.info_hash,
-            );
+        // v2-only torrents may use the unambiguous fallback. The
+        // has-v1 property never changes for a torrent and the fallback
+        // only ever labels the one unlabeled storage from creation, so
+        // both run exactly once per stream (first poll that needs a
+        // piece) instead of as two FFIs on every poll chunk.
+        if piece >= 0 && !self.v2_label_checked {
+            self.v2_label_checked = true;
+            if !self.handle.has_v1_info_hash() {
+                libtorrent_sys::memory_label_last_unlabeled_storage(
+                    self.handle.memory_session_token(),
+                    &self.info_hash,
+                );
+            }
         }
 
         // MEMORY-FIRST READING: Check if we have this piece in our local cache

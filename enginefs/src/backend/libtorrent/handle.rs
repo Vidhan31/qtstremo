@@ -449,6 +449,7 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
             disk_lookup: None,
             disk_lookup_miss: None,
             playback_permit,
+            v2_label_checked: false,
         }))
     }
 

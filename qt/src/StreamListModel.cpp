@@ -49,12 +49,22 @@ QVariant StreamListModel::data(const QModelIndex& index, int role) const {
             return s.streamId;
         case NameRole:
             return s.name;
-        case DescriptionRole:
-            return formatStreamDescription(s.description);
+        case DescriptionRole: {
+            if (s.formattedDescriptionFor != s.description) {
+                s.formattedDescriptionFor = s.description;
+                s.formattedDescription = formatStreamDescription(s.description);
+            }
+            return s.formattedDescription;
+        }
         case ProviderRole:
             return s.provider;
-        case ThumbnailSourceRole:
-            return encodeMediaImageUrl(s.thumbnailUrl);
+        case ThumbnailSourceRole: {
+            if (s.thumbnailSourceFor != s.thumbnailUrl) {
+                s.thumbnailSourceFor = s.thumbnailUrl;
+                s.thumbnailSource = encodeMediaImageUrl(s.thumbnailUrl);
+            }
+            return s.thumbnailSource;
+        }
         case ProgressRole:
             return static_cast<double>(s.progress);
         case ScoreRole:

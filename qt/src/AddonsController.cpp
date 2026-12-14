@@ -182,7 +182,11 @@ QString AddonsController::detailsDescription() const {
 }
 
 QString AddonsController::detailsLogoSource() const {
-    return encodeMediaImageUrl(m_detailsState.addon.logoUrl);
+    if (m_detailsLogoSourceFor != m_detailsState.addon.logoUrl) {
+        m_detailsLogoSourceFor = m_detailsState.addon.logoUrl;
+        m_detailsLogoSource = encodeMediaImageUrl(m_detailsState.addon.logoUrl);
+    }
+    return m_detailsLogoSource;
 }
 
 QString AddonsController::detailsTypesLabel() const {

@@ -8,10 +8,15 @@ license = "GPL-3.0-only"
 [lib]
 crate-type = ["staticlib", "lib"]
 
+[features]
+default = ["mimalloc"]
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
 client-core = { path = "../client-core" }
 core-env = { path = "../core-env" }
 cxx.workspace = true
+mimalloc = { version = "0.1", optional = true, default-features = false, features = ["no_thp"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 tracing.workspace = true
 

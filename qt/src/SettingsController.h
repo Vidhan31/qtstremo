@@ -301,6 +301,11 @@ private:
     QString m_boardSpotlightCatalogsSummary;
     QString m_boardSpotlightPreviewBackgroundUrl;
     QString m_boardSpotlightPreviewLogoUrl;
+    // Cached encoded preview sources (see DetailsController).
+    mutable QString m_boardSpotlightPreviewBackgroundSourceFor;
+    mutable QString m_boardSpotlightPreviewBackgroundSource;
+    mutable QString m_boardSpotlightPreviewLogoSourceFor;
+    mutable QString m_boardSpotlightPreviewLogoSource;
     QString m_boardSpotlightPreviewName;
     int m_boardSpotlightPreviewCount = 0;
     int m_interfaceScale = 100;

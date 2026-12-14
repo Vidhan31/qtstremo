@@ -569,7 +569,13 @@ mod ffi {
         /// Read piece data directly from memory storage, bypassing libtorrent's
         /// internal read_piece() which fails with custom disk interfaces.
         /// Scoped to the session identified by `token` (0 returns empty).
-        fn memory_read_piece_direct(token: u64, info_hash: &str, piece: i32) -> Vec<u8>;
+        /// Split into size + copy: Rust preallocates the buffer once and
+        /// C++ memcpy's into it (a `rust::Vec` has no resize(), so the old
+        /// single-call shape forced a per-byte push_back loop under the
+        /// global storage mutex).
+        fn memory_piece_size_direct(token: u64, info_hash: &str, piece: i32) -> i32;
+        fn memory_copy_piece_direct(token: u64, info_hash: &str, piece: i32, out: &mut [u8])
+        -> i32;
         fn memory_label_last_unlabeled_storage(token: u64, info_hash: &str);
         fn memory_clear_torrent(token: u64, info_hash: &str);
         fn memory_storage_stats() -> MemoryStorageStats;
@@ -577,6 +583,30 @@ mod ffi {
 }
 
 pub use ffi::*;
+
+/// Reads a complete piece directly from memory storage (see the ffi
+/// declarations for scoping rules). Returns an empty vec when the piece
+/// is absent or incomplete. The buffer is preallocated at the exact
+/// piece size from the size query and truncated to the copied count, so
+/// a piece cleared/rewritten between the two calls can never leak
+/// zero-filled bytes as if they were piece data.
+#[must_use]
+pub fn memory_read_piece_direct(token: u64, info_hash: &str, piece: i32) -> Vec<u8> {
+    let Ok(size) = usize::try_from(ffi::memory_piece_size_direct(token, info_hash, piece)) else {
+        return Vec::new();
+    };
+    if size == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![0_u8; size];
+    let Ok(copied) = usize::try_from(ffi::memory_copy_piece_direct(
+        token, info_hash, piece, &mut out,
+    )) else {
+        return Vec::new();
+    };
+    out.truncate(copied.min(out.len()));
+    out
+}
 
 /// `piece_data` renders as its length only: one `{:?}` of an alert must
 /// never dump raw torrent bytes into a log.
@@ -1423,8 +1453,10 @@ mod tests {
             let _ = client_a.pop_alerts();
             let _ = client_b.pop_alerts();
             let _ = seeder.pop_alerts();
-            read_one = ffi::memory_read_piece_direct(client_a.memory_session_token(), &hash_one, 0);
-            read_two = ffi::memory_read_piece_direct(client_b.memory_session_token(), &hash_two, 0);
+            read_one =
+                crate::memory_read_piece_direct(client_a.memory_session_token(), &hash_one, 0);
+            read_two =
+                crate::memory_read_piece_direct(client_b.memory_session_token(), &hash_two, 0);
             if read_one == content_one && read_two == content_two {
                 break;
             }
@@ -1438,12 +1470,12 @@ mod tests {
         assert_eq!(read_one, content_one, "client A must read its own piece");
         assert_eq!(read_two, content_two, "client B must read its own piece");
         assert!(
-            ffi::memory_read_piece_direct(client_a.memory_session_token(), &"0".repeat(64), 0)
+            crate::memory_read_piece_direct(client_a.memory_session_token(), &"0".repeat(64), 0)
                 .is_empty(),
             "unknown hash returns nothing rather than another torrent's bytes"
         );
         assert!(
-            ffi::memory_read_piece_direct(0, &hash_one, 0).is_empty(),
+            crate::memory_read_piece_direct(0, &hash_one, 0).is_empty(),
             "token 0 (no memory session) returns nothing"
         );
 
@@ -1476,12 +1508,12 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(
-            ffi::memory_read_piece_direct(client_a.memory_session_token(), &hash_one, 0),
+            crate::memory_read_piece_direct(client_a.memory_session_token(), &hash_one, 0),
             content_one,
             "session A reads its own copy with a duplicate live in C"
         );
         assert_eq!(
-            ffi::memory_read_piece_direct(client_c.memory_session_token(), &hash_one, 0),
+            crate::memory_read_piece_direct(client_c.memory_session_token(), &hash_one, 0),
             content_one,
             "session C reads its own copy"
         );
@@ -1492,16 +1524,17 @@ mod tests {
             .remove_torrent(&handle_c, false)
             .expect("client c remove torrent");
         assert!(
-            ffi::memory_read_piece_direct(client_c.memory_session_token(), &hash_one, 0).is_empty(),
+            crate::memory_read_piece_direct(client_c.memory_session_token(), &hash_one, 0)
+                .is_empty(),
             "removed session's storage is cleared"
         );
         assert_eq!(
-            ffi::memory_read_piece_direct(client_a.memory_session_token(), &hash_one, 0),
+            crate::memory_read_piece_direct(client_a.memory_session_token(), &hash_one, 0),
             content_one,
             "session A's storage survives C's removal"
         );
         assert_eq!(
-            ffi::memory_read_piece_direct(client_b.memory_session_token(), &hash_two, 0),
+            crate::memory_read_piece_direct(client_b.memory_session_token(), &hash_two, 0),
             content_two,
             "session B's storage survives C's removal"
         );
@@ -1584,12 +1617,12 @@ mod tests {
         // the v2 hash, which is also how the storage gets labeled.
         let best_truncated = &v2_hash[..40];
         assert_eq!(
-            ffi::memory_read_piece_direct(client.memory_session_token(), best_truncated, 0),
+            crate::memory_read_piece_direct(client.memory_session_token(), best_truncated, 0),
             content[..65_536],
             "memory piece 0 bytes"
         );
         assert_eq!(
-            ffi::memory_read_piece_direct(client.memory_session_token(), best_truncated, 1),
+            crate::memory_read_piece_direct(client.memory_session_token(), best_truncated, 1),
             content[65_536..],
             "memory piece 1 bytes"
         );
@@ -1661,12 +1694,12 @@ mod tests {
 
         let token = client.memory_session_token();
         assert_eq!(
-            ffi::memory_read_piece_direct(token, &v2_a[..40], 0),
+            crate::memory_read_piece_direct(token, &v2_a[..40], 0),
             content_a[..65_536],
             "torrent A's bytes read under A's hash"
         );
         assert_eq!(
-            ffi::memory_read_piece_direct(token, &v2_b[..40], 0),
+            crate::memory_read_piece_direct(token, &v2_b[..40], 0),
             content_b[..65_536],
             "torrent B's bytes read under B's hash"
         );

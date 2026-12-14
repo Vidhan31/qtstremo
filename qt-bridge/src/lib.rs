@@ -1,5 +1,16 @@
 //! CXX FFI bridge between `client-core` and the Qt 6.12 QML frontend.
 
+/// Desktop app allocator: mimalloc (same choice as the standalone
+/// server binary). Isolated A/B on JSON-parse + model-clone +
+/// `HashMap` churn measured ~1.5x faster than glibc malloc overall
+/// (2.7x on small-string clone churn) at ~5MB extra peak RSS on a
+/// small workload. Only Rust allocations route here; C++/Qt keep
+/// glibc malloc. Feature-gated so `--no-default-features` falls back
+/// to the system allocator.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod convert;
 
 #[expect(
@@ -2191,13 +2202,16 @@ mod bridge_impl {
     /// [`UiSink`] implementation forwarding `client-core` events up to Qt C++.
     #[derive(Clone)]
     pub(super) struct QtUiSink {
-        on_event: Arc<dyn Fn(&UiEvent) + Send + Sync>,
+        // Receives the event by value so the dispatch/convert stage can
+        // move each view's strings into the FFI structs instead of
+        // cloning every field of every card on every sync.
+        on_event: Arc<dyn Fn(UiEvent) + Send + Sync>,
         on_quit: Arc<dyn Fn() + Send + Sync>,
     }
 
     impl QtUiSink {
         pub(super) fn new(
-            on_event: impl Fn(&UiEvent) + Send + Sync + 'static,
+            on_event: impl Fn(UiEvent) + Send + Sync + 'static,
             on_quit: impl Fn() + Send + Sync + 'static,
         ) -> Self {
             Self {
@@ -2209,7 +2223,7 @@ mod bridge_impl {
 
     impl UiSink for QtUiSink {
         fn send(&self, event: UiEvent) {
-            (self.on_event)(&event);
+            (self.on_event)(event);
         }
 
         fn quit(&self) {

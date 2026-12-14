@@ -148,11 +148,19 @@ QString SettingsController::boardSpotlightCatalogsSummary() const {
 }
 
 QString SettingsController::boardSpotlightPreviewBackgroundSource() const {
-    return encodeMediaImageUrl(m_boardSpotlightPreviewBackgroundUrl);
+    if (m_boardSpotlightPreviewBackgroundSourceFor != m_boardSpotlightPreviewBackgroundUrl) {
+        m_boardSpotlightPreviewBackgroundSourceFor = m_boardSpotlightPreviewBackgroundUrl;
+        m_boardSpotlightPreviewBackgroundSource = encodeMediaImageUrl(m_boardSpotlightPreviewBackgroundUrl);
+    }
+    return m_boardSpotlightPreviewBackgroundSource;
 }
 
 QString SettingsController::boardSpotlightPreviewLogoSource() const {
-    return encodeMediaImageUrl(m_boardSpotlightPreviewLogoUrl);
+    if (m_boardSpotlightPreviewLogoSourceFor != m_boardSpotlightPreviewLogoUrl) {
+        m_boardSpotlightPreviewLogoSourceFor = m_boardSpotlightPreviewLogoUrl;
+        m_boardSpotlightPreviewLogoSource = encodeMediaImageUrl(m_boardSpotlightPreviewLogoUrl);
+    }
+    return m_boardSpotlightPreviewLogoSource;
 }
 
 QString SettingsController::boardSpotlightPreviewName() const {

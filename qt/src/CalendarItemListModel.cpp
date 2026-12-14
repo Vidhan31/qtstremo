@@ -27,8 +27,13 @@ QVariant CalendarItemListModel::data(const QModelIndex& index, int role) const {
             return item.title;
         case PosterUrlRole:
             return item.posterUrl;
-        case PosterSourceRole:
-            return encodeMediaImageUrl(item.posterUrl);
+        case PosterSourceRole: {
+            if (item.posterSourceFor != item.posterUrl) {
+                item.posterSourceFor = item.posterUrl;
+                item.posterSource = encodeMediaImageUrl(item.posterUrl);
+            }
+            return item.posterSource;
+        }
         default:
             return {};
     }

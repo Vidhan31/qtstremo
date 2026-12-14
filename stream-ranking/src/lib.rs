@@ -154,37 +154,26 @@ pub fn rank_streams(
                 .cmp(&left.parsed.quality_height)
                 .then_with(|| left.input.original_index.cmp(&right.input.original_index))
         }),
-        RankingMode::Smallest => streams.sort_by(|left, right| {
-            let left_size = left
+        // Effective size/seeders are parsed from text at most once per
+        // stream: the text parsers allocate, and a comparator would
+        // re-parse both sides of every one of the O(n log n) comparisons.
+        RankingMode::Smallest => streams.sort_by_cached_key(|stream| {
+            let size = stream
                 .input
                 .size_bytes
-                .or_else(|| parse_size_bytes_from_text(&left.input.description))
-                .or_else(|| parse_size_bytes_from_text(&left.input.name));
-            let right_size = right
-                .input
-                .size_bytes
-                .or_else(|| parse_size_bytes_from_text(&right.input.description))
-                .or_else(|| parse_size_bytes_from_text(&right.input.name));
-            left_size
-                .unwrap_or(u64::MAX)
-                .cmp(&right_size.unwrap_or(u64::MAX))
-                .then_with(|| left.input.original_index.cmp(&right.input.original_index))
+                .or_else(|| parse_size_bytes_from_text(&stream.input.description))
+                .or_else(|| parse_size_bytes_from_text(&stream.input.name))
+                .unwrap_or(u64::MAX);
+            (size, stream.input.original_index)
         }),
-        RankingMode::Seeders => streams.sort_by(|left, right| {
-            let left_seeds = left
+        RankingMode::Seeders => streams.sort_by_cached_key(|stream| {
+            let seeds = stream
                 .input
                 .seeders
-                .or_else(|| parse_seeders_from_text(&left.input.description))
-                .or_else(|| parse_seeders_from_text(&left.input.name));
-            let right_seeds = right
-                .input
-                .seeders
-                .or_else(|| parse_seeders_from_text(&right.input.description))
-                .or_else(|| parse_seeders_from_text(&right.input.name));
-            right_seeds
-                .unwrap_or_default()
-                .cmp(&left_seeds.unwrap_or_default())
-                .then_with(|| left.input.original_index.cmp(&right.input.original_index))
+                .or_else(|| parse_seeders_from_text(&stream.input.description))
+                .or_else(|| parse_seeders_from_text(&stream.input.name))
+                .unwrap_or_default();
+            (std::cmp::Reverse(seeds), stream.input.original_index)
         }),
         RankingMode::Smart => streams.sort_by(|left, right| {
             right
@@ -381,16 +370,31 @@ fn rank_one(input: RankInput) -> RankedStream {
 }
 
 /// Extracts structured video, audio, language, and safety metadata from `input`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one marker table per attribute keeps the extraction rules together"
+)]
 pub fn parse_stream(input: &RankInput) -> ParsedStream {
     let combined = format!("{} {}", input.name, input.description);
     let upper = combined.to_ascii_uppercase();
-    let quality_height = [4320_u16, 2160, 1440, 1080, 720, 576, 540, 480, 360]
-        .into_iter()
-        .find(|height| {
-            upper.contains(&format!("{height}P"))
-                || (*height == 2160 && upper.contains("4K"))
-                || (*height == 4320 && upper.contains("8K"))
-        });
+    let quality_height = [
+        (4320_u16, &["4320P", "8K"][..]),
+        (2160, &["2160P", "4K"][..]),
+        (1440, &["1440P"][..]),
+        (1080, &["1080P"][..]),
+        (720, &["720P"][..]),
+        (576, &["576P"][..]),
+        (540, &["540P"][..]),
+        (480, &["480P"][..]),
+        (360, &["360P"][..]),
+    ]
+    .into_iter()
+    .find_map(|(height, markers)| {
+        markers
+            .iter()
+            .any(|marker| upper.contains(marker))
+            .then_some(height)
+    });
     let source = [
         ("REMUX", "REMUX"),
         ("BLURAY", "BluRay"),
@@ -632,10 +636,12 @@ pub fn format_stream_description(
         return stats.join(" ");
     }
 
-    let mut title_lines = Vec::new();
-    let mut meta_lines = Vec::new();
+    let mut title_lines: Vec<&str> = Vec::new();
+    let mut meta_lines: Vec<&str> = Vec::new();
 
     for line in &raw_lines {
+        // One uppercase copy per line serves both marker checks.
+        let upper = line.to_ascii_uppercase();
         let is_meta = line.contains('👤')
             || line.contains('💾')
             || line.contains('⚙')
@@ -643,20 +649,16 @@ pub fn format_stream_description(
             || line.contains('🗓')
             || line.contains('📺')
             || line.contains('⚡')
-            || line.to_ascii_uppercase().contains("SEEDERS")
-            || line.to_ascii_uppercase().contains("SEEDS");
+            || upper.contains("SEEDERS")
+            || upper.contains("SEEDS");
         if is_meta {
-            meta_lines.push((*line).to_string());
+            meta_lines.push(line);
         } else {
-            title_lines.push((*line).to_string());
+            title_lines.push(line);
         }
     }
 
-    let title = if title_lines.is_empty() {
-        raw_lines[0].to_string()
-    } else {
-        title_lines[0].clone()
-    };
+    let title: &str = title_lines.first().copied().unwrap_or(raw_lines[0]);
 
     let mut meta_line = meta_lines.join(" ");
     let meta_upper = meta_line.to_ascii_uppercase();
@@ -683,7 +685,7 @@ pub fn format_stream_description(
     }
 
     if meta_line.is_empty() {
-        title
+        title.to_owned()
     } else {
         format!("{title}\n{meta_line}")
     }
