@@ -1,5 +1,16 @@
 //! CXX FFI bridge between `client-core` and the Qt 6.12 QML frontend.
 
+/// Desktop app allocator: mimalloc (same choice as the standalone
+/// server binary). Isolated A/B on JSON-parse + model-clone +
+/// `HashMap` churn measured ~1.5x faster than glibc malloc overall
+/// (2.7x on small-string clone churn) at ~5MB extra peak RSS on a
+/// small workload. Only Rust allocations route here; C++/Qt keep
+/// glibc malloc. Feature-gated so `--no-default-features` falls back
+/// to the system allocator.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod convert;
 
 #[expect(
