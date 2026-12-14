@@ -1327,6 +1327,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -5239,6 +5240,7 @@ dependencies = [
  "server",
  "tokio",
  "tower",
+ "tracing",
 ]
 
 [[package]]

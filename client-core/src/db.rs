@@ -363,7 +363,7 @@ pub async fn get_setting(key: &str) -> anyhow::Result<Option<String>> {
     } else {
         Ok(None)
     };
-    tracing::info!(
+    tracing::debug!(
         key = %key,
         elapsed_ms = start.elapsed().as_millis(),
         success = res.is_ok(),
@@ -403,7 +403,7 @@ pub async fn set_setting(key: &str, value: &str) -> anyhow::Result<()> {
             [key, value],
         )
         .await;
-    tracing::info!(
+    tracing::debug!(
         key = %key,
         elapsed_ms = start.elapsed().as_millis(),
         success = res.is_ok(),

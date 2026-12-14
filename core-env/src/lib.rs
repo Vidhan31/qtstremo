@@ -1172,7 +1172,12 @@ async fn rehydrate_profile_from_vault_with(
                 *key = serde_json::from_slice(secret.expose())
                     .map_err(|error| EnvError::Serde(error.to_string()))?;
             }
-            Err(credential_store::CredentialError::Missing) => return Ok(false),
+            Err(credential_store::CredentialError::Missing) => {
+                tracing::warn!(
+                    "profile auth credential missing from the OS vault; treating the profile as signed out"
+                );
+                return Ok(false);
+            }
             Err(error) => return Err(credential_error("read profile credential", &error)),
         }
     }
@@ -1186,6 +1191,9 @@ async fn rehydrate_profile_from_vault_with(
                     .map_err(|error| EnvError::Serde(error.to_string()))?;
             }
             Err(credential_store::CredentialError::Missing) => {
+                tracing::warn!(
+                    "profile master credential missing from the OS vault; clearing the master-key slot"
+                );
                 *key = serde_json::Value::Null;
             }
             Err(error) => {

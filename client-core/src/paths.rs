@@ -115,9 +115,13 @@ pub fn initialize_for_test(root: PathBuf) {
 }
 
 pub fn get() -> &'static AppPaths {
-    APP_PATHS
-        .get()
-        .expect("application paths must be initialized before subsystem startup")
+    try_get().expect("application paths must be initialized before subsystem startup")
+}
+
+/// Non-panicking accessor for best-effort UI paths (log viewer) that must
+/// also work in test harnesses where paths were never initialized.
+pub fn try_get() -> Option<&'static AppPaths> {
+    APP_PATHS.get()
 }
 
 #[cfg(test)]

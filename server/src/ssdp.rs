@@ -3,7 +3,7 @@ use ssdp_client::SearchTarget;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{error, info};
+use tracing::{debug, error, info, warn};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Device {
@@ -57,7 +57,9 @@ pub(crate) async fn start_discovery(devices: Arc<tokio::sync::RwLock<Vec<Device>
                                 });
                             }
                             Err(e) => {
-                                error!("Error receiving SSDP response: {}", e);
+                                // Every 30s scan on a broken network would
+                                // otherwise flood ERROR forever.
+                                debug!("Error receiving SSDP response: {}", e);
                             }
                         }
                     }
@@ -74,7 +76,7 @@ pub(crate) async fn start_discovery(devices: Arc<tokio::sync::RwLock<Vec<Device>
                     }
                 }
                 Err(e) => {
-                    error!("SSDP search error for {}: {}", target_str, e);
+                    warn!("SSDP search error for {}: {}", target_str, e);
                 }
             }
         }

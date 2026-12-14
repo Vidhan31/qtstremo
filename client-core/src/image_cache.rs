@@ -242,8 +242,10 @@ pub async fn request_image_bytes_async(url: String) -> Result<Arc<[u8]>, String>
                         retry_at: Instant::now() + Duration::from_secs(backoff_seconds),
                     },
                 );
-                tracing::warn!(
-                    url = %sanitized_url_for_log(&url),
+                // Broken posters are routine on large catalogs; warn here
+                // flooded the log with one line per failed image.
+                tracing::debug!(
+                    url = %core_env::sanitized_url_for_log(&url),
                     %error,
                     attempts,
                     "image bytes request failed"
@@ -803,21 +805,14 @@ async fn process_fetch(job: FetchJob) {
                 },
             );
             resolve_pending_waiters(&job.url, &Err(error.clone()));
-            tracing::warn!(
-                url = %sanitized_url_for_log(&job.url),
+            tracing::debug!(
+                url = %core_env::sanitized_url_for_log(&job.url),
                 %error,
                 attempts,
                 "image request failed"
             );
         }
     }
-}
-
-fn sanitized_url_for_log(raw: &str) -> String {
-    url::Url::parse(raw).map_or_else(
-        |_| "<invalid-url>".to_owned(),
-        |parsed| format!("{}/<redacted>", parsed.origin().ascii_serialization()),
-    )
 }
 
 #[tracing::instrument(skip_all)]
@@ -1205,7 +1200,7 @@ fn resolve_pending_waiters(url: &str, result: &Result<ImageEntry, String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{cache_path_in, decode_image, sanitized_url_for_log};
+    use super::{cache_path_in, decode_image};
     use image::ImageEncoder as _;
 
     #[test]
@@ -1771,7 +1766,7 @@ mod tests {
 
     #[test]
     fn logged_image_urls_hide_paths_and_queries() {
-        let logged = sanitized_url_for_log(
+        let logged = core_env::sanitized_url_for_log(
             "https://user:secret@example.com/poster/account-id.jpg?token=private",
         );
 

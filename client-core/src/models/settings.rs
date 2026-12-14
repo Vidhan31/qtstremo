@@ -710,6 +710,17 @@ pub struct SettingsController {
 
 impl_opaque_debug!(SettingsController);
 
+fn open_folder(path: &std::path::Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
 impl SettingsController {
     /// Creates a new [`SettingsController`] and spawns initial async settings synchronization.
     #[must_use]
@@ -1175,6 +1186,7 @@ impl SettingsController {
         let ui = self.ui.clone();
         tokio::spawn(async move {
             if let Err(error) = crate::secure_settings::set_tidb_api_key(&value).await {
+                tracing::warn!(error = %error, "failed to save TheIntroDB API key credential");
                 ui.emit(UiEvent::ErrorMessage(error.to_string()));
                 return;
             }
@@ -1867,16 +1879,47 @@ impl SettingsController {
                 logs_combined.push('\n');
             }
 
-            if let Ok(logs) = conn.get_logs().await {
-                let content = logs
-                    .current_human_log
-                    .unwrap_or_else(|| "No engine logs available.".to_owned());
-                logs_combined.push_str("--- Streaming Server Engine Logs ---\n");
-                logs_combined.push_str(&content);
+            // The application log itself (the file this process writes):
+            // last 200 lines, read best-effort while the writer appends.
+            let app_log = crate::paths::try_get().map(|paths| paths.logs().join("stremio.log"));
+            let app_log_file = app_log
+                .as_deref()
+                .and_then(|path| std::fs::File::open(path).ok());
+            if let Some(file) = app_log_file {
+                use std::io::BufRead as _;
+                let lines: Vec<String> = std::io::BufReader::new(file)
+                    .lines()
+                    .map_while(Result::ok)
+                    .collect();
+                let tail_start = lines.len().saturating_sub(200);
+                logs_combined.push_str("--- Application Log (stremio.log) ---\n");
+                for line in &lines[tail_start..] {
+                    logs_combined.push_str(line);
+                    logs_combined.push('\n');
+                }
+                logs_combined.push('\n');
             } else {
-                logs_combined.push_str(
-                    "--- Streaming Server Engine Logs ---\nFailed to retrieve engine logs.",
-                );
+                logs_combined.push_str("--- Application Log (stremio.log) ---\n");
+                logs_combined.push_str("Application log file is not available yet.\n\n");
+            }
+
+            match conn.get_current_log().await {
+                Ok(tail) if !tail.content.trim().is_empty() => {
+                    logs_combined.push_str("--- Streaming Server Engine Logs ---\n");
+                    logs_combined.push_str(&tail.content);
+                }
+                Ok(_) => {
+                    logs_combined.push_str(
+                        "--- Streaming Server Engine Logs ---\nNo engine logs available. \
+                         In the embedded desktop app, server and engine logs are part of the \
+                         application log above.\n",
+                    );
+                }
+                Err(_) => {
+                    logs_combined.push_str(
+                        "--- Streaming Server Engine Logs ---\nFailed to retrieve engine logs.",
+                    );
+                }
             }
 
             ui.emit(UiEvent::StreamingLogsText(logs_combined));
@@ -1885,17 +1928,17 @@ impl SettingsController {
 
     pub fn open_logs_folder(&self) {
         let conn = self.current_connector();
+        // The desktop app's own log lives in the client logs dir; the
+        // server dir is separate and empty in embedded mode, so open the
+        // client dir first, then the server dir when it reports one.
+        if let Some(paths) = crate::paths::try_get() {
+            open_folder(paths.logs());
+        }
         tokio::spawn(async move {
-            if let Ok(logs) = conn.get_logs().await {
-                let path = logs.log_dir;
-                #[cfg(target_os = "windows")]
-                {
-                    let _ = std::process::Command::new("explorer").arg(&path).spawn();
-                }
-                #[cfg(not(target_os = "windows"))]
-                {
-                    let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
-                }
+            if let Ok(logs) = conn.get_logs().await
+                && !logs.log_dir.is_empty()
+            {
+                open_folder(std::path::Path::new(&logs.log_dir));
             }
         });
     }
@@ -4672,7 +4715,8 @@ mod tests {
         async fn get_current_log(&self) -> anyhow::Result<server_connector::CurrentLogTail> {
             Ok(server_connector::CurrentLogTail {
                 path: None,
-                content: String::new(),
+                // `with_logs` seeds the tail content through this field.
+                content: self.logs.current_human_log.clone().unwrap_or_default(),
             })
         }
 

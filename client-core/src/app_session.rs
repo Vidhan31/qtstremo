@@ -140,7 +140,7 @@ impl StreamActionController {
         reason = "stream selection is an ordered playback transaction with cancellation and UI state updates"
     )]
     pub fn play_stream(&self, selection_id: &str) {
-        tracing::info!(%selection_id, "playback selection requested");
+        tracing::debug!(%selection_id, "playback selection requested");
         let Some((selected, stream_name)) = self.playback_selections.resolve(selection_id) else {
             tracing::warn!(%selection_id, "playback selection expired");
             self.ui.emit(UiEvent::ErrorMessage(
@@ -179,10 +179,18 @@ impl StreamActionController {
             let _commit_guard = play_commit_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if play_generation.load(std::sync::atomic::Ordering::SeqCst) != request_gen {
+            let current_gen = play_generation.load(std::sync::atomic::Ordering::SeqCst);
+            if current_gen != request_gen {
+                tracing::debug!(request_gen, current_gen, "superseded play request dropped");
                 return;
             }
-            if navigation.snapshot().revision != expected_nav_revision {
+            let current_revision = navigation.snapshot().revision;
+            if current_revision != expected_nav_revision {
+                tracing::debug!(
+                    expected_nav_revision,
+                    current_revision,
+                    "play request dropped: navigation changed since the click"
+                );
                 return;
             }
 
@@ -253,6 +261,10 @@ impl StreamActionController {
                     Some((title, is_series, video_id))
                 })
             else {
+                tracing::debug!(
+                    request_gen,
+                    "play request dropped: details selection changed or model unavailable"
+                );
                 return;
             };
 
@@ -305,6 +317,7 @@ impl StreamActionController {
 
     pub fn copy_stream_link(&self, selection_id: &str) -> bool {
         let Ok(model) = self.runtime.model() else {
+            tracing::warn!(%selection_id, "copy stream link failed: model unavailable");
             return false;
         };
         let settings = model.ctx.profile.settings.clone();
@@ -312,6 +325,7 @@ impl StreamActionController {
         drop(model);
 
         let Some((selected, _)) = self.playback_selections.resolve(selection_id) else {
+            tracing::warn!(%selection_id, "copy stream link failed: selection expired");
             return false;
         };
         let sdl = stremio_core::deep_links::StreamDeepLinks::from((
@@ -333,15 +347,35 @@ impl StreamActionController {
                 _ => String::new(),
             });
         if link.is_empty() {
+            tracing::warn!(%selection_id, "copy stream link failed: no link for this stream");
             return false;
         }
-        self.clipboard
-            .lock()
-            .is_ok_and(|mut cb| cb.as_mut().is_some_and(|cb| cb.set_text(link).is_ok()))
+        self.copy_to_clipboard(link, selection_id)
+    }
+
+    fn copy_to_clipboard(&self, link: String, selection_id: &str) -> bool {
+        let mut guard = match self.clipboard.lock() {
+            Ok(guard) => guard,
+            Err(error) => {
+                tracing::warn!(%selection_id, error = %error, "clipboard lock poisoned");
+                return false;
+            }
+        };
+        if let Some(cb) = guard.as_mut() {
+            let ok = cb.set_text(link).is_ok();
+            if !ok {
+                tracing::warn!(%selection_id, "clipboard write failed");
+            }
+            ok
+        } else {
+            tracing::warn!(%selection_id, "no clipboard backend available");
+            false
+        }
     }
 
     pub fn copy_magnet_link(&self, selection_id: &str) -> bool {
         let Ok(model) = self.runtime.model() else {
+            tracing::warn!(%selection_id, "copy magnet link failed: model unavailable");
             return false;
         };
         let settings = model.ctx.profile.settings.clone();
@@ -349,6 +383,7 @@ impl StreamActionController {
         drop(model);
 
         let Some((selected, _)) = self.playback_selections.resolve(selection_id) else {
+            tracing::warn!(%selection_id, "copy magnet link failed: selection expired");
             return false;
         };
         let sdl = stremio_core::deep_links::StreamDeepLinks::from((
@@ -366,14 +401,13 @@ impl StreamActionController {
                 _ => String::new(),
             });
         if link.is_empty() {
+            tracing::warn!(%selection_id, "copy magnet link failed: no magnet for this stream");
             self.ui.emit(UiEvent::ErrorMessage(
                 "No magnet link available for this stream.".to_owned(),
             ));
             return false;
         }
-        self.clipboard
-            .lock()
-            .is_ok_and(|mut cb| cb.as_mut().is_some_and(|cb| cb.set_text(link).is_ok()))
+        self.copy_to_clipboard(link, selection_id)
     }
 
     pub fn open_external_url(&self, url: &str) {

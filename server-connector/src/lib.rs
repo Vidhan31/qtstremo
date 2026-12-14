@@ -381,6 +381,11 @@ fn ensure_success_status(status: u16, body: &[u8]) -> Result<()> {
     if (200..300).contains(&status) {
         return Ok(());
     }
+    tracing::warn!(
+        status,
+        body_len = body.len(),
+        "server connector request returned an error status"
+    );
     anyhow::bail!(
         "HTTP {status} (error body {} bytes, content redacted)",
         body.len()
@@ -421,7 +426,13 @@ impl AppServerConnector {
                 .timeout(std::time::Duration::from_secs(30))
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .build()
-                .unwrap_or_default(),
+                .unwrap_or_else(|error| {
+                    tracing::warn!(
+                        error = %error,
+                        "server connector HTTP client with timeouts failed to build; falling back to defaults without timeouts"
+                    );
+                    reqwest::Client::default()
+                }),
         }
     }
 
@@ -430,10 +441,13 @@ impl AppServerConnector {
     /// must be reached over HTTP even in in-process builds.
     #[cfg(feature = "in-process")]
     fn is_embedded_endpoint(&self) -> bool {
-        let embedded = stream_server::GLOBAL_STATE
-            .read()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|state| state.http_addr));
+        let embedded = match stream_server::GLOBAL_STATE.read() {
+            Ok(guard) => guard.as_ref().map(|state| state.http_addr),
+            Err(error) => {
+                tracing::debug!(error = %error, "server GLOBAL_STATE lock poisoned; treating endpoint as remote");
+                None
+            }
+        };
         is_embedded_url(&self.server_url, embedded)
     }
 
@@ -491,16 +505,25 @@ impl AppServerConnector {
         for<'de> OUT: serde::Deserialize<'de> + Send + 'static,
     {
         let url = format!("{}{}", self.server_url, path);
-        let mut builder = self.http_client.request(method, &url);
+        let mut builder = self.http_client.request(method.clone(), &url);
 
         if let Some(b) = body {
             builder = builder.json(&b);
         }
 
-        let resp = builder
-            .send()
-            .await
-            .context("Failed to send HTTP request")?;
+        let resp = match builder.send().await {
+            Ok(resp) => resp,
+            Err(error) => {
+                let error = error.without_url();
+                tracing::warn!(
+                    method = %method,
+                    path = path.split('?').next().unwrap_or(path),
+                    error = %error,
+                    "server connector HTTP request failed"
+                );
+                return Err(error).context("Failed to send HTTP request");
+            }
+        };
 
         let status = resp.status().as_u16();
         let bytes = resp.bytes().await.context("Failed to read response body")?;

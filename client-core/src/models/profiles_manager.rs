@@ -190,6 +190,9 @@ impl ProfilesManagerController {
                 Some((settings, stamp_now, model.ctx.profile.uid()))
             });
             let Some((settings, stamp_now, base_uid)) = built else {
+                if let Err(error) = self.runtime.model() {
+                    tracing::warn!(error = %error, "profile model unavailable; profile-lock timeout not applied");
+                }
                 break;
             };
             if self
@@ -290,7 +293,10 @@ impl ProfilesManagerController {
             return;
         }
         let (profile_id, pin) = self.runtime.model().ok().map_or_else(
-            || (parse_user_id(profile_id), normalize_pin(pin)),
+            || {
+                tracing::warn!("profile model unavailable; falling back to raw switch target");
+                (parse_user_id(profile_id), normalize_pin(pin))
+            },
             |model| unlocked_switch_target(&model.ctx.profile, profile_id, pin),
         );
         self.ui.emit(UiEvent::ProfileManagerError(String::new()));
@@ -436,6 +442,9 @@ impl ProfilesManagerController {
             ));
             return;
         }
+        if let Err(error) = self.runtime.model() {
+            tracing::warn!(error = %error, "profile model unavailable; skipping local management guard for profile update");
+        }
         if let Some(error) = self.runtime.model().ok().and_then(|model| {
             management_guard(&model.ctx.profile, &self.ui_state, Some(&profile_id))
         }) {
@@ -477,6 +486,9 @@ impl ProfilesManagerController {
         // sub-profile, which would leave this session authenticated as a
         // deleted user (upstream only rewrites `ctx.profile.auth` from the
         // follow-up user fetch, whose key would no longer match).
+        if let Err(error) = self.runtime.model() {
+            tracing::warn!(error = %error, "profile model unavailable; skipping local delete guards");
+        }
         let refusal = self.runtime.model().ok().and_then(|model| {
             let profile = &model.ctx.profile;
             management_guard(profile, &self.ui_state, Some(&profile_id)).or_else(|| {
