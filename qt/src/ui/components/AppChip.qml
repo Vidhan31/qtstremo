@@ -9,26 +9,29 @@ T.Button {
 
     property bool selected: false
     // Only selection controls (sort, season, filter-option chips) expose
-    // checkable/selectable state; link-action chips stay plain buttons.
+    // checkable state as mutually exclusive radio buttons; link-action
+    // chips stay plain buttons.
     property bool selectionControl: false
+    property string accessibleName: ""
+    property string accessibleDescription: ""
 
     implicitWidth: implicitContentWidth + leftPadding + rightPadding
-    implicitHeight: 30
+    implicitHeight: Math.max(36, implicitContentHeight + topPadding + bottomPadding, Math.round(Theme.controlHeight
+                                                                                                * 0.9))
     leftPadding: Theme.spaceMd
     rightPadding: Theme.spaceMd
     focusPolicy: Qt.StrongFocus
-    Accessible.role: Accessible.Button
-    Accessible.name: text
+    Accessible.role: selectionControl ? Accessible.RadioButton : Accessible.Button
+    Accessible.name: accessibleName.length > 0 ? accessibleName : text
+    Accessible.description: accessibleDescription
     Accessible.checkable: selectionControl
     Accessible.checked: selectionControl && selected
-    Accessible.selectable: selectionControl
-    Accessible.selected: selectionControl && selected
 
     background: Rectangle {
         radius: Theme.radiusPill
         color: {
             if (appChipRoot.selected) {
-                return appChipRoot.hovered ? Theme.accentHover : Theme.accent;
+                return appChipRoot.hovered ? Theme.accentFillHover : Theme.accent;
             }
             return appChipRoot.down ? Theme.overlayPressed : (appChipRoot.hovered ? Theme.overlayHover : Theme.overlay);
         }
@@ -47,7 +50,9 @@ T.Button {
 
         text: appChipRoot.text
         textFormat: Text.PlainText
-        color: appChipRoot.selected ? Theme.textOnAccent : Theme.textSecondary
+        color: !appChipRoot.enabled ? Theme.textMuted : (appChipRoot.selected ? Theme.textOnAccent :
+                                                                                Theme.textSecondary)
+
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontCaption
         font.weight: appChipRoot.selected ? Font.DemiBold : Font.Medium

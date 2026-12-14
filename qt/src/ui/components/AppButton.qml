@@ -13,13 +13,17 @@ T.Button {
     property int iconSize: 16
     property bool busy: false
     property int buttonRadius: Theme.radiusMd
+    // Optional overrides; default name is `text`, default description
+    // is the busy announcement while `busy` is set.
+    property string accessibleName: ""
+    property string accessibleDescription: ""
 
     readonly property color resolvedFillColor: {
         if (!enabled) {
             return variant === "ghost" ? "transparent" : Theme.surface;
         }
         if (variant === "primary") {
-            return down ? Theme.accentPressed : (hovered ? Theme.accentHover : Theme.accent);
+            return down ? Theme.accentPressed : (hovered ? Theme.accentFillHover : Theme.accent);
         }
         if (variant === "facebook") {
             return down ? Theme.facebookBlue : (hovered ? Theme.facebookBlueHover : Theme.facebookBlue);
@@ -28,7 +32,7 @@ T.Button {
             return down ? "#d8dae3" : (hovered ? "#ffffff" : "#f0f1f6");
         }
         if (variant === "danger") {
-            return down ? "#b93136" : (hovered ? "#f05a5f" : Theme.danger);
+            return down ? "#b93136" : (hovered ? Theme.dangerFillHover : Theme.dangerFill);
         }
         if (variant === "ghost") {
             return down ? Theme.overlayPressed : (hovered ? Theme.overlayHover : "transparent");
@@ -63,14 +67,15 @@ T.Button {
     }
 
     implicitWidth: Math.max(implicitContentWidth + leftPadding + rightPadding, 44)
-    implicitHeight: Theme.controlHeight
+    implicitHeight: Theme.controlHeightMin
     leftPadding: Theme.spaceLg
     rightPadding: Theme.spaceLg
     topPadding: Theme.spaceSm
     bottomPadding: Theme.spaceSm
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.Button
-    Accessible.name: text
+    Accessible.name: accessibleName.length > 0 ? accessibleName : text
+    Accessible.description: busy ? qsTr("Busy, please wait") : accessibleDescription
 
     background: Rectangle {
         radius: appButtonRoot.buttonRadius
@@ -108,6 +113,7 @@ T.Button {
             implicitHeight: 16
             Layout.alignment: Qt.AlignVCenter
             indicatorColor: appButtonRoot.resolvedTextColor
+            accessibleLabel: ""
         }
 
         Text {
