@@ -31,6 +31,7 @@ project(StremioQt VERSION 1.0.6 LANGUAGES C CXX)
 option(STREMIO_QT_WERROR "Treat compiler warnings as errors for first-party C++ targets" ON)
 option(ENABLE_CLANG_TIDY "Enable clang-tidy static analysis on first-party targets" OFF)
 option(ENABLE_LTO "Enable Link-Time Optimization (LTO) for release executables" OFF)
+option(STREMIO_MIMALLOC "Use mimalloc for Rust allocations in qt-bridge (via its default Cargo features); OFF falls back to the system allocator" ON)
 
 set(CMAKE_INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib:$ORIGIN/lib")
 set(CMAKE_BUILD_WITH_INSTALL_RPATH FALSE)
@@ -64,10 +65,17 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(Corrosion)
 
 # CMake drives Cargo for the Rust bridge crate while sharing the workspace Cargo.lock and target/.
+# CMake is the build authority for Cargo features too: STREMIO_MIMALLOC=OFF
+# drops qt-bridge's default features (mimalloc) in favor of the system allocator.
+if(NOT STREMIO_MIMALLOC)
+    set(_stremio_qt_bridge_no_default_features NO_DEFAULT_FEATURES)
+endif()
+
 corrosion_import_crate(
     MANIFEST_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml"
     CRATES qt-bridge
     LOCKED
+    ${_stremio_qt_bridge_no_default_features}
 )
 
 corrosion_add_cxxbridge(qt_bridge_cxx
