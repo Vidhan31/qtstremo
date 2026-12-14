@@ -11,7 +11,6 @@ DialogShell {
     property string validationError: ""
 
     titleText: qsTr("Delete Account")
-    Accessible.description: qsTr("This permanently deletes your Stremio account, library, and synced settings.")
     firstFocusItem: passwordInput.textInputItem
     firstTrapItem: passwordInput.textInputItem
     lastTrapItem: deleteButton
@@ -57,6 +56,9 @@ DialogShell {
     }
 
     contentItem: ColumnLayout {
+        Accessible.role: Accessible.Dialog
+        Accessible.name: deleteAccountDialogRoot.titleText
+        Accessible.description: qsTr("This permanently deletes your Stremio account, library, and synced settings.")
         spacing: Theme.spaceLg
 
         Text {
