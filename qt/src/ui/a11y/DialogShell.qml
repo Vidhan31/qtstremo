@@ -27,7 +27,10 @@ T.Popup {
     closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
 
     function capturePreviousFocus(): void {
-        const focused = Window.window !== null ? Window.window.activeFocusItem : null;
+        // Popup is not an Item, so Window.window on this root warns
+        // and yields nothing; read it through the content item.
+        const win = contentItem !== null ? contentItem.Window.window : null;
+        const focused = win !== null ? win.activeFocusItem : null;
         previouslyFocusedItem = (focused !== null && focused !== dialogShellRoot && focused !== contentItem) ? focused :
                                                                                                                null;
     }
