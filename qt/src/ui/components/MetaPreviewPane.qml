@@ -14,6 +14,8 @@ Rectangle {
     border.color: Theme.border
     border.width: Theme.borderWidth
     clip: true
+    Accessible.role: Accessible.Grouping
+    Accessible.name: !DetailsController.loading && DetailsController.hasContent ? DetailsController.title : ""
 
     Image {
         anchors.fill: parent
@@ -116,6 +118,7 @@ Rectangle {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         visible: !logoImg.visible
+                        Accessible.role: Accessible.Heading
                         text: DetailsController.title
                         textFormat: Text.PlainText
                         color: Theme.textPrimary
@@ -330,6 +333,10 @@ Rectangle {
                         iconColor: DetailsController.isInLibrary ? Theme.accent : Theme.textPrimary
                         tooltipText: DetailsController.isInLibrary ? qsTr("Remove from Library") : qsTr(
                                                                          "Add to Library")
+                        accessibleName: qsTr("Library")
+                        toggleControl: true
+                        checkable: true
+                        checked: DetailsController.isInLibrary
                         onClicked: DiscoverController.toggleLibraryPreview(DetailsController.mediaId)
                     }
 
@@ -339,6 +346,10 @@ Rectangle {
                         buttonSize: 34
                         iconColor: DetailsController.isWatched ? Theme.accent : Theme.textPrimary
                         tooltipText: DetailsController.isWatched ? qsTr("Mark Unwatched") : qsTr("Mark Watched")
+                        accessibleName: qsTr("Watched")
+                        toggleControl: true
+                        checkable: true
+                        checked: DetailsController.isWatched
                         onClicked: DetailsController.toggleWatched()
                     }
                 }
