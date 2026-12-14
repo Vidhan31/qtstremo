@@ -46,6 +46,7 @@ T.Button {
         text: appToolTip.shownText
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontCaption
+        font.weight: Font.Medium
     }
 
     T.ToolTip {
@@ -65,14 +66,16 @@ T.Button {
         height: appIconButtonRoot.toolTipMetrics.height + topPadding + bottomPadding
         leftPadding: Theme.spaceMd
         rightPadding: Theme.spaceMd
-        topPadding: Theme.spaceXs
-        bottomPadding: Theme.spaceXs
+        topPadding: Theme.spaceSm
+        bottomPadding: Theme.spaceSm
         x: Math.round((appIconButtonRoot.width - width) / 2)
         y: appIconButtonRoot.height + 6
 
+        // Same visual treatment as the combo popup and dialogs:
+        // modal fill, strong border, medium radius.
         background: Rectangle {
-            radius: Theme.radiusSm
-            color: Theme.surfacePressed
+            radius: Theme.radiusMd
+            color: Theme.modalBackground
             border.color: Theme.borderStrong
             border.width: Theme.borderWidth
         }
@@ -82,6 +85,27 @@ T.Button {
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontCaption
+            font.weight: Font.Medium
+        }
+
+        enter: Transition {
+            NumberAnimation {
+                property: "opacity"
+                from: 0.0
+                to: 1.0
+                duration: Theme.animFast
+                easing.type: Easing.OutCubic
+            }
+        }
+
+        exit: Transition {
+            NumberAnimation {
+                property: "opacity"
+                from: 1.0
+                to: 0.0
+                duration: Theme.animFast
+                easing.type: Easing.OutCubic
+            }
         }
     }
 
