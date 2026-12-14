@@ -664,8 +664,6 @@ impl AppSession {
         };
         tracing::info!("launching stream-server engine");
         let server_task = tokio::task::spawn_blocking(move || stream_server::start(server_cfg));
-        let storage_task = tokio::spawn(load_startup_storage());
-        let _playback_files_task = tokio::task::spawn(async {});
 
         // Bring upstream storage schema to SCHEMA_VERSION (v31)
         // before any bucket is read, without wiping data written by
@@ -673,6 +671,9 @@ impl AppSession {
         core_env::ensure_storage_schema_current()
             .await
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+
+        let storage_task = tokio::spawn(load_startup_storage());
+        let _playback_files_task = tokio::task::spawn(async {});
         let server_handle = server_task
             .await
             .map_err(|error| anyhow::anyhow!("stream-server startup task failed: {error}"))?
