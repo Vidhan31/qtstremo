@@ -39,6 +39,15 @@ T.Button {
     // popup type shows the tooltip in its own top-level window, so
     // it is clamped to the screen instead of being cut off at the
     // app window edge (Item popups stay inside the parent window).
+    // Size comes from TextMetrics, not implicit size: a window popup
+    // is created before its content is laid out, so implicit size
+    // reads zero at open and Wayland kills the app over a 0x0 window.
+    property TextMetrics toolTipMetrics: TextMetrics {
+        text: appToolTip.shownText
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontCaption
+    }
+
     T.ToolTip {
         id: appToolTip
 
@@ -52,7 +61,13 @@ T.Button {
         timeout: 10000
         popupType: T.Popup.Window
         margins: 4
-        x: Math.round((appIconButtonRoot.width - implicitWidth) / 2)
+        width: appIconButtonRoot.toolTipMetrics.advanceWidth + leftPadding + rightPadding
+        height: appIconButtonRoot.toolTipMetrics.height + topPadding + bottomPadding
+        leftPadding: Theme.spaceMd
+        rightPadding: Theme.spaceMd
+        topPadding: Theme.spaceXs
+        bottomPadding: Theme.spaceXs
+        x: Math.round((appIconButtonRoot.width - width) / 2)
         y: appIconButtonRoot.height + 6
 
         background: Rectangle {
