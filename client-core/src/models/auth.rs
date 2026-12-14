@@ -297,6 +297,8 @@ impl AuthController {
         let social_login_generation = Arc::clone(&self.social_login_generation);
         tokio::spawn(async move {
             let credentials_url = format!("{STREMIO_URL}/login-fb-get-acc/{state}");
+            let mut last_status: Option<u16> = None;
+            let mut decode_failures: u32 = 0;
             for _ in 0..MAX_SOCIAL_LOGIN_TRIES {
                 sleep(Duration::from_secs(1)).await;
                 if social_login_generation.load(Ordering::SeqCst) != attempt {
@@ -305,9 +307,17 @@ impl AuthController {
 
                 let response = match http_client.get(&credentials_url).send().await {
                     Ok(response) if response.status().is_success() => response,
-                    _ => continue,
+                    Ok(response) => {
+                        last_status = Some(response.status().as_u16());
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::debug!(error = %error.without_url(), "Facebook login poll request failed");
+                        continue;
+                    }
                 };
                 let Ok(response) = response.json::<FacebookLoginResponse>().await else {
+                    decode_failures += 1;
                     continue;
                 };
 
@@ -340,6 +350,12 @@ impl AuthController {
             }
 
             if social_login_generation.load(Ordering::SeqCst) == attempt {
+                tracing::warn!(
+                    provider = "facebook",
+                    last_status = ?last_status,
+                    decode_failures,
+                    "social login polling exhausted retries without credentials"
+                );
                 ui.emit(UiEvent::AuthError(
                     "Failed to authenticate with Facebook. Please try again.".to_owned(),
                 ));
@@ -371,6 +387,8 @@ impl AuthController {
         let social_login_generation = Arc::clone(&self.social_login_generation);
         tokio::spawn(async move {
             let credentials_url = format!("{STREMIO_URL}/login-apple-get-acc/{state}");
+            let mut last_status: Option<u16> = None;
+            let mut decode_failures: u32 = 0;
             for _ in 0..MAX_SOCIAL_LOGIN_TRIES {
                 sleep(Duration::from_secs(2)).await;
                 if social_login_generation.load(Ordering::SeqCst) != attempt {
@@ -379,9 +397,17 @@ impl AuthController {
 
                 let response = match http_client.get(&credentials_url).send().await {
                     Ok(response) if response.status().is_success() => response,
-                    _ => continue,
+                    Ok(response) => {
+                        last_status = Some(response.status().as_u16());
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::debug!(error = %error.without_url(), "Apple login poll request failed");
+                        continue;
+                    }
                 };
                 let Ok(response) = response.json::<AppleLoginResponse>().await else {
+                    decode_failures += 1;
                     continue;
                 };
 
@@ -415,6 +441,12 @@ impl AuthController {
             }
 
             if social_login_generation.load(Ordering::SeqCst) == attempt {
+                tracing::warn!(
+                    provider = "apple",
+                    last_status = ?last_status,
+                    decode_failures,
+                    "social login polling exhausted retries without credentials"
+                );
                 ui.emit(UiEvent::AuthError(
                     "Failed to authenticate with Apple. Please try again.".to_owned(),
                 ));
@@ -432,7 +464,10 @@ impl AuthController {
     pub fn request_password_reset(email: &str) {
         let email = email.trim();
         if !is_valid_email(email) {
-            tracing::warn!(%email, "ignored password reset for an invalid email address");
+            tracing::warn!(
+                email_domain = %core_env::email_domain_for_log(email),
+                "ignored password reset for an invalid email address"
+            );
             return;
         }
         let mut reset_url = match url::Url::parse(&format!("{STREMIO_URL}/reset-password/")) {

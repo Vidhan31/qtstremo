@@ -128,11 +128,22 @@ pub fn rank_streams(
     mode: RankingMode,
     show_filtered: bool,
 ) -> Vec<RankedStream> {
-    let mut streams = inputs
+    let all_streams = inputs.into_iter().map(rank_one).collect::<Vec<_>>();
+    let filtered_count = all_streams.iter().filter(|stream| stream.filtered).count();
+    let total_count = all_streams.len();
+    let mut streams = all_streams
         .into_iter()
-        .map(rank_one)
         .filter(|stream| show_filtered || !stream.filtered)
         .collect::<Vec<_>>();
+    // Aggregate counts only — never per-stream lines in the scoring loop.
+    tracing::debug!(
+        total = total_count,
+        filtered = filtered_count,
+        shown = streams.len(),
+        show_filtered,
+        mode = ?mode,
+        "stream ranking complete"
+    );
 
     match mode {
         RankingMode::Original => streams.sort_by_key(|stream| stream.input.original_index),

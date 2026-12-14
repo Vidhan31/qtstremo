@@ -33,6 +33,16 @@ pub struct ArchiveEntry {
     pub index: u32,
 }
 
+/// Path-free summary of a reader io error safe to log and to return:
+/// the underlying reader's Display text may embed local file paths.
+fn io_error_summary(error: &std::io::Error) -> String {
+    format!(
+        "kind={:?} os_error={:?}",
+        error.kind(),
+        error.raw_os_error()
+    )
+}
+
 struct NativeArchive {
     archive: *mut ffi::SevenZArchive,
     // Context must be kept alive as long as archive uses it
@@ -105,8 +115,10 @@ impl SevenZ {
                                 buf.truncate(n);
                                 let _ = resp_tx.send(ReaderResponse::Read(buf));
                             }
-                            Err(_) => {
-                                let _ = resp_tx.send(ReaderResponse::Error);
+                            Err(error) => {
+                                let summary = io_error_summary(&error);
+                                tracing::warn!(error = %summary, "7z underlying reader read failed");
+                                let _ = resp_tx.send(ReaderResponse::Error(summary));
                             }
                         }
                     }
@@ -114,7 +126,9 @@ impl SevenZ {
                         let seek_from = match origin {
                             0 => {
                                 let Ok(pos) = u64::try_from(offset) else {
-                                    let _ = resp_tx.send(ReaderResponse::Error);
+                                    let _ = resp_tx.send(ReaderResponse::Error(
+                                        "seek position out of range".to_owned(),
+                                    ));
                                     continue;
                                 };
                                 std::io::SeekFrom::Start(pos)
@@ -122,7 +136,9 @@ impl SevenZ {
                             1 => std::io::SeekFrom::Current(offset),
                             2 => std::io::SeekFrom::End(offset),
                             _ => {
-                                let _ = resp_tx.send(ReaderResponse::Error);
+                                let _ = resp_tx.send(ReaderResponse::Error(format!(
+                                    "unsupported seek origin {origin}"
+                                )));
                                 continue;
                             }
                         };
@@ -130,8 +146,10 @@ impl SevenZ {
                             Ok(pos) => {
                                 let _ = resp_tx.send(ReaderResponse::Seek(pos));
                             }
-                            Err(_) => {
-                                let _ = resp_tx.send(ReaderResponse::Error);
+                            Err(error) => {
+                                let summary = io_error_summary(&error);
+                                tracing::warn!(error = %summary, "7z underlying reader seek failed");
+                                let _ = resp_tx.send(ReaderResponse::Error(summary));
                             }
                         }
                     }
@@ -150,11 +168,15 @@ impl SevenZ {
 
         // Call OpenArchive in blocking task
         // We cast the result to usize to make it Send-safe to pass back from spawn_blocking
-        let archive_addr = task::spawn_blocking(move || {
+        let (archive_addr, hr) = task::spawn_blocking(move || {
             // SAFETY: ffi_ctx_addr points to the live Box<RustReaderContext> allocated above.
             unsafe {
                 let ptr = ffi::OpenArchive(ffi_ctx_addr as *mut autocxx::c_void);
-                ptr as usize
+                // The error is thread-local: read it on this blocking
+                // thread immediately after the open, not later on the
+                // async executor thread that happens to await the task.
+                let hr = ffi::GetLastOpenArchiveError().0;
+                (ptr as usize, hr)
             }
         })
         .await?;
@@ -162,7 +184,8 @@ impl SevenZ {
         let archive = archive_addr as *mut ffi::SevenZArchive;
 
         if archive.is_null() {
-            return Err("Failed to open archive".into());
+            tracing::warn!(hresult = format!("0x{hr:08x}"), "7z archive open failed");
+            return Err(format!("Failed to open archive (HRESULT 0x{hr:08x})").into());
         }
 
         let native = NativeArchive {
@@ -193,12 +216,14 @@ impl SevenZ {
 
             // SAFETY: guard holds mutual exclusion on the valid SevenZArchive pointer.
             let count = unsafe { ffi::GetArchiveItemCount(archive).0 };
+            let mut unnamed: u64 = 0;
             let mut entries = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
 
             for i in 0..count {
                 // SAFETY: archive is valid and `i < count`.
                 let name_ptr = unsafe { ffi::GetArchiveItemName(archive, autocxx::c_uint(i)) };
                 let name = if name_ptr.is_null() {
+                    unnamed += 1;
                     format!("{i}")
                 } else {
                     // SAFETY: `name_ptr` is a non-null C string allocated by `GetArchiveItemName`.
@@ -222,6 +247,13 @@ impl SevenZ {
                     is_dir,
                     index: i,
                 });
+            }
+            if unnamed > 0 {
+                tracing::warn!(
+                    unnamed,
+                    total = count,
+                    "7z archive entries without readable names were given synthetic names"
+                );
             }
             Ok(entries)
         })
@@ -317,7 +349,10 @@ pub unsafe extern "C" fn rust_write_cb(
             }
             autocxx::c_int(0)
         }
-        Err(_) => autocxx::c_int(1),
+        Err(error) => {
+            tracing::warn!(error = %io_error_summary(&error), "7z writer callback failed");
+            autocxx::c_int(1)
+        }
     }
 }
 

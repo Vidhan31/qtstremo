@@ -1345,7 +1345,7 @@ pub fn sync(
             .meta_items
             .iter()
             .any(|resource| matches!(resource.content, None | Some(Loadable::Loading)));
-        tracing::info!(
+        tracing::debug!(
             selected_id = %selected.meta_path.id,
             in_route,
             still_loading,

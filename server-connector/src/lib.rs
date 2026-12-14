@@ -5,7 +5,9 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 /// Streaming server configuration payload exchanged with `/settings`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` is hand-written below: the payload carries the proxy password,
+/// so no field (password included) may ever render through `{:?}`.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[expect(
     clippy::struct_excessive_bools,
@@ -114,6 +116,12 @@ pub struct SettingsPayload {
     /// Whether torrent seeding after download completion is enabled.
     #[serde(rename = "seedingEnabled", default)]
     pub seeding_enabled: bool,
+}
+
+impl std::fmt::Debug for SettingsPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SettingsPayload").finish_non_exhaustive()
+    }
 }
 
 /// Snapshot of active server log file paths.
@@ -365,17 +373,22 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
     }
 }
 
-/// Fail on non-2xx responses for both transports, keeping a bounded snippet
-/// of the error body. Without this, in-process dispatch (and settings
-/// writes) deserialized error bodies as if they were successful payloads.
+/// Fail on non-2xx responses for both transports. The error body is never
+/// copied into the message: callers log these errors, and bodies can echo
+/// request URLs or credentials. Without this, in-process dispatch (and
+/// settings writes) deserialized error bodies as successful payloads.
 fn ensure_success_status(status: u16, body: &[u8]) -> Result<()> {
     if (200..300).contains(&status) {
         return Ok(());
     }
-    let snippet_end = body.len().min(512);
+    tracing::warn!(
+        status,
+        body_len = body.len(),
+        "server connector request returned an error status"
+    );
     anyhow::bail!(
-        "HTTP {status}: {}",
-        String::from_utf8_lossy(&body[..snippet_end])
+        "HTTP {status} (error body {} bytes, content redacted)",
+        body.len()
     );
 }
 
@@ -413,7 +426,13 @@ impl AppServerConnector {
                 .timeout(std::time::Duration::from_secs(30))
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .build()
-                .unwrap_or_default(),
+                .unwrap_or_else(|error| {
+                    tracing::warn!(
+                        error = %error,
+                        "server connector HTTP client with timeouts failed to build; falling back to defaults without timeouts"
+                    );
+                    reqwest::Client::default()
+                }),
         }
     }
 
@@ -422,10 +441,13 @@ impl AppServerConnector {
     /// must be reached over HTTP even in in-process builds.
     #[cfg(feature = "in-process")]
     fn is_embedded_endpoint(&self) -> bool {
-        let embedded = stream_server::GLOBAL_STATE
-            .read()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|state| state.http_addr));
+        let embedded = match stream_server::GLOBAL_STATE.read() {
+            Ok(guard) => guard.as_ref().map(|state| state.http_addr),
+            Err(error) => {
+                tracing::debug!(error = %error, "server GLOBAL_STATE lock poisoned; treating endpoint as remote");
+                None
+            }
+        };
         is_embedded_url(&self.server_url, embedded)
     }
 
@@ -483,16 +505,25 @@ impl AppServerConnector {
         for<'de> OUT: serde::Deserialize<'de> + Send + 'static,
     {
         let url = format!("{}{}", self.server_url, path);
-        let mut builder = self.http_client.request(method, &url);
+        let mut builder = self.http_client.request(method.clone(), &url);
 
         if let Some(b) = body {
             builder = builder.json(&b);
         }
 
-        let resp = builder
-            .send()
-            .await
-            .context("Failed to send HTTP request")?;
+        let resp = match builder.send().await {
+            Ok(resp) => resp,
+            Err(error) => {
+                let error = error.without_url();
+                tracing::warn!(
+                    method = %method,
+                    path = path.split('?').next().unwrap_or(path),
+                    error = %error,
+                    "server connector HTTP request failed"
+                );
+                return Err(error).context("Failed to send HTTP request");
+            }
+        };
 
         let status = resp.status().as_u16();
         let bytes = resp.bytes().await.context("Failed to read response body")?;
@@ -622,6 +653,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_payload_debug_never_renders_the_proxy_password() {
+        let mut payload: SettingsPayload =
+            serde_json::from_str("{}").expect("empty settings payload");
+        payload.bt_proxy_password = "sekrit-password".to_owned();
+        let rendered = format!("{payload:?}");
+        assert!(rendered.contains("SettingsPayload"), "{rendered}");
+        assert!(
+            !rendered.contains("sekrit-password"),
+            "password leaked: {rendered}"
+        );
+    }
+
+    #[test]
     fn embedded_url_matches_only_the_bound_loopback_port() {
         let embedded = Some(std::net::SocketAddr::from(([127, 0, 0, 1], 11470)));
         assert!(is_embedded_url("http://127.0.0.1:11470", embedded));
@@ -636,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn success_statuses_pass_and_error_statuses_keep_a_bounded_body_snippet() {
+    fn success_statuses_pass_and_error_statuses_redact_the_body() {
         assert!(ensure_success_status(200, b"{}").is_ok());
         assert!(ensure_success_status(204, b"").is_ok());
         assert!(ensure_success_status(299, b"").is_ok());
@@ -646,15 +690,15 @@ mod tests {
         let message = format!("{error}");
         assert!(message.contains("404"), "status in message: {message}");
         assert!(
-            message.contains("no such settings"),
-            "body snippet in message: {message}"
+            !message.contains("no such settings"),
+            "error body must not leak into the message: {message}"
         );
 
         let huge_body = vec![b'x'; 4096];
         let error = ensure_success_status(500, &huge_body).expect_err("500 must be an error");
         assert!(
             format!("{error}").len() < 600,
-            "error snippet must stay bounded"
+            "error message must stay bounded"
         );
         assert!(
             ensure_success_status(302, b"").is_err(),
@@ -695,8 +739,8 @@ mod tests {
         let message = format!("{error:#}");
         assert!(message.contains("500"), "status in message: {message}");
         assert!(
-            message.contains("disk on fire"),
-            "server error body in message: {message}"
+            !message.contains("disk on fire"),
+            "server error body must be redacted from the message: {message}"
         );
     }
 

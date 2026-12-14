@@ -7,6 +7,7 @@
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QLoggingCategory>
 #include <QMetaObject>
 #include <QQmlComponent>
 #include <QQmlEngine>
@@ -18,7 +19,9 @@
 #include <QtQml/QQmlExtensionPlugin>
 
 #include <clocale>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #if defined(Q_OS_UNIX)
 #include <csignal>
@@ -37,6 +40,131 @@ Q_IMPORT_QML_PLUGIN(StremioPlugin)
 
 using namespace Qt::StringLiterals;
 
+namespace {
+
+Q_LOGGING_CATEGORY(lcMain, "stremio.main")
+
+// Drop `image://stremio/b64/` payloads (base64 image bytes, possibly
+// with query credentials attached) before forwarding, retaining the
+// prefix so the log still shows an image load failed. All other tokens
+// keep flowing to the Rust-side sanitizer, which applies the shared
+// URL/path policy.
+QString sanitizeQtMessage(const QString& message) {
+    QString sanitized = message;
+    const QString prefix = QStringLiteral("image://stremio/b64/");
+    qsizetype searchFrom = 0;
+    qsizetype index = -1;
+    while ((index = sanitized.indexOf(prefix, searchFrom)) >= 0) {
+        const qsizetype payloadStart = index + prefix.size();
+        qsizetype payloadEnd = payloadStart;
+        while (payloadEnd < sanitized.size() && !sanitized.at(payloadEnd).isSpace()) {
+            ++payloadEnd;
+        }
+        while (payloadEnd > payloadStart) {
+            const QChar last = sanitized.at(payloadEnd - 1);
+            if (last == QLatin1Char(',') || last == QLatin1Char(';') || last == QLatin1Char(':') ||
+                last == QLatin1Char(')') || last == QLatin1Char(']') || last == QLatin1Char('}') ||
+                last == QLatin1Char('"') || last == QLatin1Char('\'')) {
+                --payloadEnd;
+            } else {
+                break;
+            }
+        }
+        if (payloadEnd > payloadStart) {
+            sanitized.replace(payloadStart, payloadEnd - payloadStart, QStringLiteral("<redacted>"));
+        }
+        searchFrom = payloadStart + 10;
+    }
+    return sanitized;
+}
+
+// Single sink: every Qt/QML message is forwarded into the Rust tracing
+// pipeline (stderr + stremio.log) instead of Qt's default stderr-only
+// handler. Sanitization (URL queries, credentials, local paths, image
+// payloads) happens C++-side above and again Rust-side. For QtFatalMsg
+// the Rust forwarder appends the record to stremio.log synchronously
+// before returning, because std::abort() below skips guard destruction
+// and the non-blocking writer may never drain.
+void loggingMessageHandler(QtMsgType type, const QMessageLogContext& context, const QString& message) {
+    stremio::bridge::log_from_qt(static_cast<std::int32_t>(type),
+                                 context.category != nullptr ? context.category : "default",
+                                 sanitizeQtMessage(message).toStdString());
+    if (type == QtFatalMsg) {
+        std::abort();
+    }
+}
+
+// Seed QT_LOGGING_RULES from STREMIO_LOG/RUST_LOG for `stremio.*`
+// categories when the user did not set QT_LOGGING_RULES explicitly, so
+// one spec controls both stacks (targets use `::`, categories use `.`).
+void seedQtLoggingRulesFromEnv() {
+    if (!qEnvironmentVariableIsEmpty("QT_LOGGING_RULES")) {
+        return;
+    }
+    QString spec = qEnvironmentVariable("STREMIO_LOG");
+    if (spec.isEmpty()) {
+        spec = qEnvironmentVariable("RUST_LOG");
+    }
+    if (spec.isEmpty()) {
+        return;
+    }
+    // Expand one Rust level threshold into valid Qt Boolean rules: one
+    // `<pattern>.<type>=true|false` rule per Qt message type at or above
+    // the threshold (false below it), e.g. `stremio.*.debug=true`.
+    const auto rulesForLevel = [](const QString& pattern, const QString& rawLevel) {
+        QString level = rawLevel.trimmed().toLower();
+        const qsizetype spanStart = level.indexOf(QLatin1Char('['));
+        if (spanStart >= 0) {
+            level = level.left(spanStart).trimmed();
+        }
+        struct TypeRule {
+            const char* type;
+            int severity; // debug=0 info=1 warning=2 critical=3
+        };
+        const TypeRule types[] = {{"debug", 0}, {"info", 1}, {"warning", 2}, {"critical", 3}};
+        int threshold = 1; // info: the historical default for unknown levels
+        if (level == QLatin1String("off")) {
+            threshold = 4;
+        } else if (level == QLatin1String("error")) {
+            threshold = 3;
+        } else if (level == QLatin1String("warn") || level == QLatin1String("warning")) {
+            threshold = 2;
+        } else if (level == QLatin1String("debug") || level == QLatin1String("trace")) {
+            threshold = 0;
+        }
+        QStringList expanded;
+        for (const TypeRule& type : types) {
+            expanded << QStringLiteral("%1.%2=%3")
+                            .arg(pattern, QLatin1String(type.type),
+                                 type.severity >= threshold ? QStringLiteral("true") : QStringLiteral("false"));
+        }
+        return expanded;
+    };
+    QStringList rules;
+    for (const QString& directive : spec.split(QLatin1Char(','))) {
+        const QString trimmed = directive.trimmed();
+        if (trimmed.isEmpty()) {
+            continue;
+        }
+        const qsizetype eq = trimmed.indexOf(QLatin1Char('='));
+        if (eq > 0) {
+            const QString target = trimmed.left(eq).replace(QStringLiteral("::"), QStringLiteral("."));
+            if (target.startsWith(QStringLiteral("stremio"))) {
+                rules << rulesForLevel(target, trimmed.mid(eq + 1));
+            }
+        } else {
+            rules << rulesForLevel(QStringLiteral("stremio.*"), trimmed);
+        }
+    }
+    if (!rules.isEmpty()) {
+        // Newline-separated: the form setFilterRules parses as separate
+        // rules, later rules overriding earlier category restrictions.
+        QLoggingCategory::setFilterRules(rules.join(QLatin1Char('\n')));
+    }
+}
+
+} // namespace
+
 #if defined(Q_OS_UNIX)
 namespace {
 
@@ -52,6 +180,7 @@ void unixSignalHandler(int /*sig*/) {
 
 void installUnixSignalHandlers(QCoreApplication& app) {
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, g_sigFd) != 0) {
+        qCWarning(lcMain) << "socketpair failed; SIGINT/SIGTERM handling unavailable";
         return;
     }
     auto* notifier = new QSocketNotifier(g_sigFd[1], QSocketNotifier::Read, &app);
@@ -68,8 +197,12 @@ void installUnixSignalHandlers(QCoreApplication& app) {
     sa.sa_handler = unixSignalHandler;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = SA_RESTART;
-    ::sigaction(SIGINT, &sa, nullptr);
-    ::sigaction(SIGTERM, &sa, nullptr);
+    if (::sigaction(SIGINT, &sa, nullptr) != 0) {
+        qCWarning(lcMain) << "sigaction(SIGINT) failed; graceful Ctrl-C shutdown unavailable";
+    }
+    if (::sigaction(SIGTERM, &sa, nullptr) != 0) {
+        qCWarning(lcMain) << "sigaction(SIGTERM) failed; graceful termination handling unavailable";
+    }
 }
 
 } // namespace
@@ -122,6 +255,31 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    // Single-instance arbitration BEFORE opening/rotating the shared
+    // log: a secondary launch must forward its command to the primary
+    // and exit without rotating or truncating the primary's stremio.log
+    // out from under its writer. The primary result is stored in the
+    // bridge and reused by start_session instead of acquiring again.
+    try {
+        if (stremio::bridge::acquire_instance_early()) {
+            return 0;
+        }
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "failed to acquire single instance early: %s\n", error.what());
+    }
+
+    // Logging before QGuiApplication/QML load: the worst startup failures
+    // (plugin errors, QML load errors) must land in stremio.log, not only
+    // on a stderr nobody sees in a GUI launch. Idempotent: start_session
+    // reuses these guards.
+    try {
+        stremio::bridge::init_logging_early();
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "failed to initialize logging early: %s\n", error.what());
+    }
+    qInstallMessageHandler(loggingMessageHandler);
+    seedQtLoggingRulesFromEnv();
+
 #if defined(Q_OS_LINUX)
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") && !qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")) {
         qputenv("QT_QPA_PLATFORM", "wayland");
@@ -157,7 +315,11 @@ int main(int argc, char* argv[]) {
             QFont defaultFont = QGuiApplication::font();
             defaultFont.setFamily(families.constFirst());
             QGuiApplication::setFont(defaultFont);
+        } else {
+            qCWarning(lcMain) << "bundled application font registered without any family";
         }
+    } else {
+        qCWarning(lcMain) << "failed to load bundled application font; falling back to the system font";
     }
 
     QQmlEngine engine;
@@ -166,20 +328,28 @@ int main(int argc, char* argv[]) {
 
     auto* imageProvider = stremio::qt::registerStremioImageProviders(engine);
     auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(u"Stremio"_s, u"BridgeClient"_s);
+    if (bridge == nullptr) {
+        qCWarning(lcMain) << "BridgeClient singleton unavailable; session features are disabled";
+    }
+    if (imageProvider == nullptr) {
+        qCWarning(lcMain) << "image provider unavailable; remote images will not load";
+    }
 
     int exitCode = 0;
     {
         QQmlComponent mainComponent(&engine, QUrl(u"qrc:/qt/qml/Stremio/Main.qml"_s));
         if (mainComponent.isError()) {
             for (const auto& error : mainComponent.errors()) {
-                qCritical().noquote() << error.toString();
+                qCCritical(lcMain).noquote() << error.toString();
             }
+            stremio::bridge::finalize_logger_guards();
             return 1;
         }
         const QScopedPointer<QObject> mainRoot(mainComponent.create());
         auto* mainWindow = qobject_cast<QQuickWindow*>(mainRoot.data());
         if (mainWindow == nullptr) {
-            qCritical("Main.qml root item is not a QQuickWindow");
+            qCCritical(lcMain) << "Main.qml root item is not a QQuickWindow";
+            stremio::bridge::finalize_logger_guards();
             return 1;
         }
         if (bridge != nullptr) {

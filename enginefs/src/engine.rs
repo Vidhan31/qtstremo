@@ -147,7 +147,7 @@ impl<H: TorrentHandle> Engine<H> {
         if !native_lifecycle {
             let prepare_start = Instant::now();
             self.handle.prepare_file_for_streaming(file_idx).await?;
-            tracing::info!(
+            tracing::debug!(
                 "startup: prepare_file_for_streaming completed in {:?} for probe file {}",
                 prepare_start.elapsed(),
                 file_idx
@@ -157,7 +157,13 @@ impl<H: TorrentHandle> Engine<H> {
         let can_probe_local = !native_lifecycle || self.handle.is_file_complete(file_idx).await;
         let (probe_path, probe_source) = if can_probe_local {
             if let Some(local_path) = self.handle.get_file_path(file_idx).await {
-                tracing::info!("Probing via local file path: {}", local_path);
+                tracing::debug!(
+                    file = %std::path::Path::new(&local_path).file_name().map_or_else(
+                        || "<root>".to_owned(),
+                        |name| name.to_string_lossy().into_owned()
+                    ),
+                    "Probing via local file path"
+                );
                 (local_path, "local-file")
             } else {
                 tracing::debug!(
@@ -167,7 +173,7 @@ impl<H: TorrentHandle> Engine<H> {
                 (fallback_url.to_string(), "stream-url")
             }
         } else {
-            tracing::info!(
+            tracing::debug!(
                 file_idx,
                 "Incomplete libtorrent file will be probed through the loopback stream"
             );
@@ -194,7 +200,7 @@ impl<H: TorrentHandle> Engine<H> {
             );
             let stream_probe_start = Instant::now();
             let stream_res = crate::hls::HlsEngine::probe_video(fallback_url).await?;
-            tracing::info!(
+            tracing::debug!(
                 "startup: fallback stream probe finished in {:?} (streams={}, duration={:.2}s, total={:?})",
                 stream_probe_start.elapsed(),
                 stream_res.streams.len(),
@@ -408,10 +414,10 @@ impl<H: TorrentHandle> Engine<H> {
         {
             let prepare_start = Instant::now();
             if let Err(e) = self.handle.prepare_file_for_streaming(file_idx).await {
-                tracing::warn!("get_file: prepare_file_for_streaming failed: {}", e);
+                tracing::warn!(file_idx, error = %e, "get_file: prepare_file_for_streaming failed");
                 // Continue anyway - the file reader will block on pieces as needed
             } else {
-                tracing::info!(
+                tracing::debug!(
                     "startup: direct prepare_file_for_streaming completed in {:?} for file {}",
                     prepare_start.elapsed(),
                     file_idx
@@ -559,7 +565,7 @@ impl<H: TorrentHandle> Engine<H> {
 
     /// Discovers external and embedded subtitle tracks for the active media file.
     pub async fn find_subtitle_tracks(&self) -> Vec<SubtitleTrack> {
-        tracing::info!(
+        tracing::debug!(
             "[SUBTITLES] find_subtitle_tracks called for info_hash={}",
             self.info_hash
         );
@@ -575,7 +581,7 @@ impl<H: TorrentHandle> Engine<H> {
             {
                 let ext_lower = ext_str.to_lowercase();
                 if ["srt", "vtt", "sub", "idx", "txt", "ssa", "ass"].contains(&ext_lower.as_str()) {
-                    tracing::info!("[SUBTITLES] Found external subtitle: {}", filename);
+                    tracing::debug!("[SUBTITLES] Found external subtitle: {}", filename);
                     tracks.push(SubtitleTrack {
                         id: idx,
                         name: filename,
@@ -600,7 +606,7 @@ impl<H: TorrentHandle> Engine<H> {
             .max_by_key(|(_, f)| f.length);
 
         if let Some((file_idx, file)) = video_file {
-            tracing::info!(
+            tracing::debug!(
                 "[SUBTITLES] Main video file found: {} (idx={})",
                 file.name,
                 file_idx
@@ -611,14 +617,20 @@ impl<H: TorrentHandle> Engine<H> {
                 // CRITICAL FIX: Prepare the file for streaming BEFORE probing
                 // This ensures the main video file is prioritized and header pieces are downloaded
                 if let Err(e) = self.handle.prepare_file_for_streaming(file_idx).await {
-                    tracing::warn!("[SUBTITLES] prepare_file_for_streaming failed: {}", e);
+                    tracing::warn!(file_idx, error = %e, "[SUBTITLES] prepare_file_for_streaming failed");
                     // Continue anyway, probe might fail but worth a try
                 }
 
-                tracing::info!("[SUBTITLES] Probing file at path: {}", file_path);
+                tracing::debug!(
+                    file = %std::path::Path::new(&file_path).file_name().map_or_else(
+                        || "<root>".to_owned(),
+                        |name| name.to_string_lossy().into_owned()
+                    ),
+                    "[SUBTITLES] Probing file"
+                );
                 match probe_embedded_subtitles(&file_path).await {
                     Ok(embedded) => {
-                        tracing::info!("[SUBTITLES] Probed {} embedded tracks", embedded.len());
+                        tracing::debug!("[SUBTITLES] Probed {} embedded tracks", embedded.len());
                         for (stream_idx, lang, title) in embedded {
                             // Create a special ID format for embedded subs: 1000 + stream_idx
                             let id = 1000 + stream_idx;
@@ -713,7 +725,8 @@ impl<H: TorrentHandle> Engine<H> {
         let output = cmd.output().await?;
 
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr =
+                sanitize_process_stderr(&String::from_utf8_lossy(&output.stderr), &file_path);
             return Err(EngineError::Extraction(format!(
                 "FFmpeg extraction failed: {stderr}"
             )));
@@ -726,11 +739,24 @@ impl<H: TorrentHandle> Engine<H> {
     }
 }
 
+/// Bounded stderr for logs/errors: the input path (often a full local path)
+/// is collapsed to its basename and the text truncated.
+fn sanitize_process_stderr(stderr: &str, input: &str) -> String {
+    let basename = std::path::Path::new(input).file_name().map_or_else(
+        || "<input>".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    stderr.replace(input, &basename).chars().take(300).collect()
+}
+
 /// Helper to probe for embedded subtitles using ffprobe
 async fn probe_embedded_subtitles(
     path: &str,
 ) -> EngineResult<Vec<(usize, Option<String>, Option<String>)>> {
-    tracing::info!("[SUBTITLES] Executing ffprobe on: {}", path);
+    tracing::debug!(file = %std::path::Path::new(path).file_name().map_or_else(
+        || "<root>".to_owned(),
+        |name| name.to_string_lossy().into_owned()
+    ), "[SUBTITLES] Executing ffprobe");
     let mut cmd = tokio::process::Command::new("ffprobe");
     cmd.kill_on_drop(true);
     let output = cmd
@@ -748,8 +774,8 @@ async fn probe_embedded_subtitles(
         .await?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        tracing::error!("[SUBTITLES] ffprobe command failed: {}", stderr);
+        let stderr = sanitize_process_stderr(&String::from_utf8_lossy(&output.stderr), path);
+        tracing::error!("[SUBTITLES] ffprobe command failed: {stderr}");
         return Err(EngineError::Probe(format!("ffprobe failed: {stderr}")));
     }
 

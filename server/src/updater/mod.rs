@@ -77,7 +77,7 @@ impl UpdateManager {
         let releases = match fetch_releases(&client).await {
             Ok(releases) => releases,
             Err(err) => {
-                self.fail(&err.to_string()).await;
+                self.fail(&err).await;
                 return Err(err);
             }
         };
@@ -89,7 +89,7 @@ impl UpdateManager {
         ) {
             Ok(selected) => selected,
             Err(err) => {
-                self.fail(&err.to_string()).await;
+                self.fail(&err).await;
                 return Err(err);
             }
         };
@@ -143,7 +143,7 @@ impl UpdateManager {
         let staged = match stage_update(&client, self.staging_root.clone(), &candidate).await {
             Ok(staged) => staged,
             Err(err) => {
-                self.fail(&err.to_string()).await;
+                self.fail(&err).await;
                 // Staging deletes only the candidate version's directory
                 // up front, so only a staged update for this same version
                 // was invalidated. A previously staged different version
@@ -203,7 +203,7 @@ impl UpdateManager {
             let staged = match stage_update(&client, self.staging_root.clone(), &candidate).await {
                 Ok(staged) => staged,
                 Err(err) => {
-                    self.fail(&err.to_string()).await;
+                    self.fail(&err).await;
                     return Err(err);
                 }
             };
@@ -231,12 +231,12 @@ impl UpdateManager {
         let (helper, plan_path) = match installer::prepare_apply_plan(staged, force) {
             Ok(plan) => plan,
             Err(err) => {
-                self.fail(&err.to_string()).await;
+                self.fail(&err).await;
                 return Err(err);
             }
         };
         if let Err(err) = installer::spawn_helper(&helper, &plan_path) {
-            self.fail(&err.to_string()).await;
+            self.fail(&err).await;
             return Err(err);
         }
 
@@ -281,7 +281,7 @@ impl UpdateManager {
                 if settings.auto_update_enabled
                     && let Err(err) = self.check_for_updates(&settings, false).await
                 {
-                    tracing::warn!(error = %err, "background update check failed");
+                    tracing::warn!(error = %err.summary_for_log(), "background update check failed");
                 }
 
                 let interval = settings.update_check_interval_hours.max(1);
@@ -297,10 +297,15 @@ impl UpdateManager {
         inner.status.install_blocked_by.clear();
     }
 
-    async fn fail(&self, message: &str) {
+    async fn fail(&self, error: &UpdateError) {
+        // Every manual check/download/install failure funnels through
+        // here; previously only the UI status carried the error. The log
+        // gets the sanitized summary (no full paths, URL queries or
+        // credentials); the status keeps the original message verbatim.
+        tracing::error!(error = %error.summary_for_log(), "update operation failed");
         let mut inner = self.inner.write().await;
         inner.status.state = UpdateOperationState::Failed;
-        inner.status.error = Some(message.to_string());
+        inner.status.error = Some(error.to_string());
     }
 }
 

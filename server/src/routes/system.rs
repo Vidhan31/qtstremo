@@ -744,14 +744,97 @@ impl ServerSettingsPatch {
     }
 }
 
+/// Names of the patch fields the caller actually set (wire names).
+/// Values are never logged: the patch carries credentials and local paths.
+fn patch_field_names(patch: &ServerSettingsPatch) -> Vec<&'static str> {
+    let flags: [(&str, bool); 36] = [
+        ("cacheRoot", patch.cache_root.is_some()),
+        (
+            "cacheSize",
+            !matches!(patch.cache_size, CacheSizePatch::Omitted),
+        ),
+        ("proxyStreamsEnabled", patch.proxy_streams_enabled.is_some()),
+        ("transcodeProfile", patch.transcode_profile.is_some()),
+        ("btMaxConnections", patch.bt_max_connections.is_some()),
+        ("btHandshakeTimeout", patch.bt_handshake_timeout.is_some()),
+        ("btRequestTimeout", patch.bt_request_timeout.is_some()),
+        (
+            "btDownloadSpeedSoftLimit",
+            patch.bt_download_speed_soft_limit.is_some(),
+        ),
+        (
+            "btDownloadSpeedHardLimit",
+            patch.bt_download_speed_hard_limit.is_some(),
+        ),
+        (
+            "btMinPeersForStable",
+            patch.bt_min_peers_for_stable.is_some(),
+        ),
+        ("btEnableDht", patch.bt_enable_dht.is_some()),
+        ("btEnablePex", patch.bt_enable_pex.is_some()),
+        ("btEnableLsd", patch.bt_enable_lsd.is_some()),
+        ("btEncryptionMode", patch.bt_encryption_mode.is_some()),
+        ("btAnonymousMode", patch.bt_anonymous_mode.is_some()),
+        (
+            "btAllowMultipleConnectionsPerIp",
+            patch.bt_allow_multiple_connections_per_ip.is_some(),
+        ),
+        ("btListenInterfaces", patch.bt_listen_interfaces.is_some()),
+        (
+            "btOutgoingInterfaces",
+            patch.bt_outgoing_interfaces.is_some(),
+        ),
+        ("btOutgoingPort", patch.bt_outgoing_port.is_some()),
+        ("btNumOutgoingPorts", patch.bt_num_outgoing_ports.is_some()),
+        ("btProxyType", patch.bt_proxy_type.is_some()),
+        ("btProxyHost", patch.bt_proxy_host.is_some()),
+        ("btProxyPort", patch.bt_proxy_port.is_some()),
+        ("btProxyUsername", patch.bt_proxy_username.is_some()),
+        ("btProxyPassword", patch.bt_proxy_password.is_some()),
+        ("btProxyHostnames", patch.bt_proxy_hostnames.is_some()),
+        (
+            "btProxyPeerConnections",
+            patch.bt_proxy_peer_connections.is_some(),
+        ),
+        (
+            "btProxyTrackerConnections",
+            patch.bt_proxy_tracker_connections.is_some(),
+        ),
+        (
+            "btProxySendHostInConnect",
+            patch.bt_proxy_send_host_in_connect.is_some(),
+        ),
+        (
+            "btValidateHttpsTrackers",
+            patch.bt_validate_https_trackers.is_some(),
+        ),
+        ("btSsrfMitigation", patch.bt_ssrf_mitigation.is_some()),
+        ("remoteHttps", patch.remote_https.is_some()),
+        ("autoUpdateEnabled", patch.auto_update_enabled.is_some()),
+        ("updateChannel", patch.update_channel.is_some()),
+        (
+            "updateCheckIntervalHours",
+            patch.update_check_interval_hours.is_some(),
+        ),
+        ("seedingEnabled", patch.seeding_enabled.is_some()),
+    ];
+    flags
+        .into_iter()
+        .filter(|(_, present)| *present)
+        .map(|(name, _)| name)
+        .collect()
+}
+
 pub(crate) async fn update_settings(
     state: &AppState,
     patch: ServerSettingsPatch,
 ) -> anyhow::Result<()> {
-    // Never log the proxy password, even at debug level.
-    let mut logged_patch = patch.clone();
-    logged_patch.bt_proxy_password = None;
-    tracing::debug!("update_settings: applying patch: {:?}", logged_patch);
+    // Field names only, never values: the patch carries the proxy password,
+    // host, interfaces, and cache root.
+    tracing::debug!(
+        fields = ?patch_field_names(&patch),
+        "update_settings: applying patch"
+    );
 
     // Serialize the whole update (snapshot → patch → save → publish)
     // under the update lock: without it, a second update could snapshot
@@ -1181,6 +1264,21 @@ fn progress_ratio(downloaded: u64, length: u64) -> f64 {
 mod tests {
     use super::*;
     use axum::extract::Path;
+
+    #[test]
+    fn patch_field_names_report_presence_without_values() {
+        let patch = ServerSettingsPatch {
+            bt_proxy_password: Some("sekrit".to_owned()),
+            bt_max_connections: Some(50),
+            ..Default::default()
+        };
+        let names = patch_field_names(&patch);
+        assert_eq!(names, ["btMaxConnections", "btProxyPassword"]);
+        assert!(
+            !format!("{names:?}").contains("sekrit"),
+            "patch values must never be logged"
+        );
+    }
     use std::sync::Arc;
 
     fn settings_with(cache_root: &str) -> ServerSettings {

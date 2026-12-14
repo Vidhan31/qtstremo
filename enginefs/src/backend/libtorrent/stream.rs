@@ -665,7 +665,7 @@ impl tokio::io::AsyncRead for LibtorrentFileStream {
             if !piece_data.is_empty() {
                 // Got data directly! Cache it and serve immediately on next poll.
                 self.requested_piece_via_api.insert(piece, Instant::now());
-                tracing::info!(
+                tracing::debug!(
                     "poll_read: Direct read piece {} from memory storage ({} bytes)",
                     piece,
                     piece_data.len()
@@ -703,7 +703,7 @@ impl tokio::io::AsyncRead for LibtorrentFileStream {
                 .map(|requested_at| requested_at.elapsed() > std::time::Duration::from_millis(250))
                 .unwrap_or(false);
             if should_rerequest {
-                tracing::warn!(
+                tracing::debug!(
                     "poll_read: piece {} still missing from cache after 250ms, re-reading from memory",
                     piece
                 );

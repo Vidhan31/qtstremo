@@ -196,16 +196,15 @@ where
     // like OUT would otherwise succeed), and it must never be cached.
     if !(200..300).contains(&response.status) {
         let status = response.status;
-        let snippet: String = String::from_utf8_lossy(&response.body)
-            .chars()
-            .take(512)
-            .collect();
         tracing::error!(
             url = %sanitized_url_for_log(&request.url),
             status,
             "HTTP cache request failed with error status"
         );
-        return Err(EnvError::Fetch(format!("HTTP {status}: {snippet}")));
+        return Err(EnvError::Fetch(crate::http_error_message(
+            status,
+            response.body.len(),
+        )));
     }
 
     let value = crate::deserialize_response_body::<OUT>(&response.body)

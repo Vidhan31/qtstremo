@@ -26,33 +26,53 @@ pub(crate) async fn resolve_imdb(
     let url = format!("https://sg.media-imdb.com/suggests/{first_char}/{safe_title}.json");
 
     // IMDB returns JSONP, e.g., imdb$frozen({"d": ...})
-    // We need to strip the callback wrapper
-    if let Ok(resp) = client.get(&url).send().await
-        && let Ok(text) = resp.text().await
-        && let Some(start) = text.find("({")
-    {
-        let end = text.rfind("})").unwrap_or(text.len());
-        if start + 1 < end + 1 {
-            let json_part = &text[(start + 1)..=end];
-            if let Ok(result) = serde_json::from_str::<ImdbResult>(json_part)
-                && let Some(nodes) = result.d
-            {
-                // Simple matching logic
-                for node in nodes {
-                    if let Some(node_year) = node.y {
-                        if let Some(target_year) = year {
-                            if (node_year - target_year).abs() <= 1 {
-                                return Some(node.id);
-                            }
-                        } else {
-                            // If no year specified, return first match?
-                            // Ideally we want to be stricter
-                            return Some(node.id);
-                        }
+    // We need to strip the callback wrapper.
+    let response = match client.get(&url).send().await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::debug!(title = %title, year, error = %error.without_url(), "IMDb suggestion request failed");
+            return None;
+        }
+    };
+    let text = match response.text().await {
+        Ok(text) => text,
+        Err(error) => {
+            tracing::debug!(title = %title, year, error = %error.without_url(), "IMDb suggestion body read failed");
+            return None;
+        }
+    };
+    let Some(start) = text.find("({") else {
+        tracing::debug!(title = %title, year, "IMDb suggestion response had no JSONP payload");
+        return None;
+    };
+    let end = text.rfind("})").unwrap_or(text.len());
+    if start + 1 > end {
+        return None;
+    }
+    let json_part = &text[(start + 1)..=end];
+    let result: ImdbResult = match serde_json::from_str(json_part) {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::debug!(title = %title, year, error = %error, "IMDb suggestion parse failed");
+            return None;
+        }
+    };
+    // Simple matching logic
+    if let Some(nodes) = result.d {
+        for node in nodes {
+            if let Some(node_year) = node.y {
+                if let Some(target_year) = year {
+                    if (node_year - target_year).abs() <= 1 {
+                        return Some(node.id);
                     }
+                } else {
+                    // If no year specified, return first match?
+                    // Ideally we want to be stricter
+                    return Some(node.id);
                 }
             }
         }
     }
+    tracing::debug!(title = %title, year, "no IMDb suggestion matched the local file");
     None
 }

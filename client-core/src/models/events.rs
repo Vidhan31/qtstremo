@@ -90,7 +90,11 @@ pub fn trigger_action(
             _ => None,
         });
     let Some(action) = classify_event_action(modal.as_ref(), event_id, url) else {
-        tracing::warn!(event_id, url, "ignoring stale or mismatched event action");
+        tracing::warn!(
+            event_id,
+            url = %core_env::sanitized_url_for_log(url),
+            "ignoring stale or mismatched event action"
+        );
         return;
     };
     dismiss(runtime, event_id);
@@ -102,7 +106,7 @@ pub fn trigger_action(
         }
         VerifiedEventAction::OpenExternal(url) => {
             if let Err(error) = open::that(&url) {
-                tracing::warn!(%error, %url, "failed to open event URL");
+                tracing::warn!(error_kind = ?error.kind(), url = %core_env::sanitized_url_for_log(&url), "failed to open event URL");
             }
         }
     }

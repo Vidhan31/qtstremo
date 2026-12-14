@@ -123,13 +123,26 @@ void RegisterCodecsOnce() {
 
 } // namespace
 
+namespace {
+// Written by OpenArchive on failure so Rust callers can surface the real
+// HRESULT instead of a generic "failed to open" (thread-local: OpenArchive
+// is called from spawn_blocking workers, one open at a time per thread).
+thread_local int32_t g_lastOpenArchiveError = 0;
+} // namespace
+
+int GetLastOpenArchiveError() { return g_lastOpenArchiveError; }
+
 SevenZArchive* OpenArchive(void* rust_reader_ptr) {
+    g_lastOpenArchiveError = 0;
     static std::once_flag crcInitFlag;
     std::call_once(crcInitFlag, []() { CrcGenerateTable(); });
     RegisterCodecsOnce();
 
     RustInStream* stream = new RustInStream(rust_reader_ptr);
-    if (!stream) return nullptr;
+    if (!stream) {
+        g_lastOpenArchiveError = E_OUTOFMEMORY;
+        return nullptr;
+    }
     // Own the stream through a smart pointer from here on so every early
     // return releases it (previously a failed Open leaked both the stream
     // and the handler).
@@ -141,7 +154,9 @@ SevenZArchive* OpenArchive(void* rust_reader_ptr) {
 
     const UInt64 scanSize = 1 << 23; // default
 
-    if (archive->Open(streamPtr, &scanSize, NULL) != S_OK) {
+    const HRESULT openHr = archive->Open(streamPtr, &scanSize, NULL);
+    if (openHr != S_OK) {
+        g_lastOpenArchiveError = static_cast<int32_t>(openHr);
         return nullptr;
     }
 

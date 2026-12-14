@@ -49,7 +49,7 @@ pub async fn init_db(database_path: &Path) -> anyhow::Result<()> {
     let start = std::time::Instant::now();
     create_pre_migration_backup(database_path)?;
     let db_path = database_path.to_string_lossy().into_owned();
-    tracing::info!(path = %db_path, "Initializing Turso local database...");
+    tracing::info!(path = %core_env::path_for_log(database_path), "Initializing Turso local database...");
     let db = Builder::new_local(&db_path).build().await?;
 
     let mut conn = db.connect()?;
@@ -212,7 +212,7 @@ fn create_pre_migration_backup(database_path: &Path) -> anyhow::Result<Option<Pa
         }
     }
     fs::write(&marker, backup_path.to_string_lossy().as_bytes())?;
-    tracing::info!(path = %backup_path.display(), "created pre-migration database backup");
+    tracing::info!(path = %core_env::path_for_log(&backup_path), "created pre-migration database backup");
     Ok(Some(backup_path))
 }
 
@@ -363,7 +363,7 @@ pub async fn get_setting(key: &str) -> anyhow::Result<Option<String>> {
     } else {
         Ok(None)
     };
-    tracing::info!(
+    tracing::debug!(
         key = %key,
         elapsed_ms = start.elapsed().as_millis(),
         success = res.is_ok(),
@@ -403,7 +403,7 @@ pub async fn set_setting(key: &str, value: &str) -> anyhow::Result<()> {
             [key, value],
         )
         .await;
-    tracing::info!(
+    tracing::debug!(
         key = %key,
         elapsed_ms = start.elapsed().as_millis(),
         success = res.is_ok(),

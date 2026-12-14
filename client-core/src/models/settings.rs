@@ -710,6 +710,65 @@ pub struct SettingsController {
 
 impl_opaque_debug!(SettingsController);
 
+/// Read only the last `max_lines` lines of `path`, scanning backward
+/// from EOF in chunks instead of loading the whole (potentially large
+/// and actively appended) log file into memory.
+fn read_last_lines(path: &std::path::Path, max_lines: usize) -> std::io::Result<Vec<String>> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    const CHUNK: u64 = 8192;
+    if max_lines == 0 {
+        return Ok(Vec::new());
+    }
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut chunks: Vec<Vec<u8>> = Vec::new();
+    let mut newlines = 0usize;
+    let mut end = len;
+    while end > 0 {
+        let start = end.saturating_sub(CHUNK);
+        let mut buf = vec![0u8; usize::try_from(end - start).unwrap_or(0)];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut buf)?;
+        // `split` yields one more part than there are separators.
+        newlines += buf.split(|byte| *byte == b'\n').count() - 1;
+        chunks.push(buf);
+        end = start;
+        // One extra newline covers a trailing newline at EOF, which
+        // does not start a new line.
+        if newlines > max_lines {
+            break;
+        }
+    }
+
+    chunks.reverse();
+    let mut bytes = Vec::new();
+    for chunk in chunks {
+        bytes.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
+    if lines.len() > max_lines {
+        lines.drain(..lines.len() - max_lines);
+    }
+    Ok(lines)
+}
+
+fn open_folder(path: &std::path::Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
 impl SettingsController {
     /// Creates a new [`SettingsController`] and spawns initial async settings synchronization.
     #[must_use]
@@ -1175,6 +1234,7 @@ impl SettingsController {
         let ui = self.ui.clone();
         tokio::spawn(async move {
             if let Err(error) = crate::secure_settings::set_tidb_api_key(&value).await {
+                tracing::warn!(error = %error, "failed to save TheIntroDB API key credential");
                 ui.emit(UiEvent::ErrorMessage(error.to_string()));
                 return;
             }
@@ -1578,7 +1638,7 @@ impl SettingsController {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
-            tracing::warn!(cache_root = %trimmed, "streaming cache directory change did not confirm");
+            tracing::warn!(cache_root = %core_env::path_for_log(std::path::Path::new(trimmed.as_str())), "streaming cache directory change did not confirm");
             ui.emit(UiEvent::CoreError(
                 "Streaming cache directory could not be changed; \
                  showing the last saved directory."
@@ -1867,16 +1927,47 @@ impl SettingsController {
                 logs_combined.push('\n');
             }
 
-            if let Ok(logs) = conn.get_logs().await {
-                let content = logs
-                    .current_human_log
-                    .unwrap_or_else(|| "No engine logs available.".to_owned());
-                logs_combined.push_str("--- Streaming Server Engine Logs ---\n");
-                logs_combined.push_str(&content);
+            // The application log itself (the file this process writes):
+            // last 200 lines only, read backward from EOF on a blocking
+            // task (never the whole file on the async worker), best
+            // effort while the writer appends.
+            let app_log = crate::paths::try_get().map(|paths| paths.logs().join("stremio.log"));
+            let app_lines = match app_log {
+                Some(path) => tokio::task::spawn_blocking(move || read_last_lines(&path, 200))
+                    .await
+                    .ok()
+                    .and_then(Result::ok),
+                None => None,
+            };
+            if let Some(lines) = app_lines {
+                logs_combined.push_str("--- Application Log (stremio.log) ---\n");
+                for line in &lines {
+                    logs_combined.push_str(line);
+                    logs_combined.push('\n');
+                }
+                logs_combined.push('\n');
             } else {
-                logs_combined.push_str(
-                    "--- Streaming Server Engine Logs ---\nFailed to retrieve engine logs.",
-                );
+                logs_combined.push_str("--- Application Log (stremio.log) ---\n");
+                logs_combined.push_str("Application log file is not available yet.\n\n");
+            }
+
+            match conn.get_current_log().await {
+                Ok(tail) if !tail.content.trim().is_empty() => {
+                    logs_combined.push_str("--- Streaming Server Engine Logs ---\n");
+                    logs_combined.push_str(&tail.content);
+                }
+                Ok(_) => {
+                    logs_combined.push_str(
+                        "--- Streaming Server Engine Logs ---\nNo engine logs available. \
+                         In the embedded desktop app, server and engine logs are part of the \
+                         application log above.\n",
+                    );
+                }
+                Err(_) => {
+                    logs_combined.push_str(
+                        "--- Streaming Server Engine Logs ---\nFailed to retrieve engine logs.",
+                    );
+                }
             }
 
             ui.emit(UiEvent::StreamingLogsText(logs_combined));
@@ -1885,17 +1976,17 @@ impl SettingsController {
 
     pub fn open_logs_folder(&self) {
         let conn = self.current_connector();
+        // The desktop app's own log lives in the client logs dir; the
+        // server dir is separate and empty in embedded mode, so open the
+        // client dir first, then the server dir when it reports one.
+        if let Some(paths) = crate::paths::try_get() {
+            open_folder(paths.logs());
+        }
         tokio::spawn(async move {
-            if let Ok(logs) = conn.get_logs().await {
-                let path = logs.log_dir;
-                #[cfg(target_os = "windows")]
-                {
-                    let _ = std::process::Command::new("explorer").arg(&path).spawn();
-                }
-                #[cfg(not(target_os = "windows"))]
-                {
-                    let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
-                }
+            if let Ok(logs) = conn.get_logs().await
+                && !logs.log_dir.is_empty()
+            {
+                open_folder(std::path::Path::new(&logs.log_dir));
             }
         });
     }
@@ -2181,7 +2272,6 @@ fn update_connector_settings(
         // edits must not both read the old payload and then race their
         // full-payload writes.
         let guard = write_lock.lock().await;
-        let _ = crate::db::insert_log("INFO", &log_msg).await;
         let outcome = match conn.get_settings().await {
             Ok(mut settings) => {
                 mutate(&mut settings);
@@ -2189,13 +2279,19 @@ fn update_connector_settings(
             }
             Err(error) => Err(error),
         };
-        if let Err(error) = outcome {
-            tracing::warn!(%error, %log_msg, "streaming server settings write failed");
-            ui.emit(UiEvent::CoreError(
-                "Streaming server settings could not be saved; \
-                 showing the last saved values."
-                    .to_owned(),
-            ));
+        match outcome {
+            Ok(()) => {
+                // Audit-log only once the write actually landed.
+                let _ = crate::db::insert_log("INFO", &log_msg).await;
+            }
+            Err(error) => {
+                tracing::warn!(%error, %log_msg, "streaming server settings write failed");
+                ui.emit(UiEvent::CoreError(
+                    "Streaming server settings could not be saved; \
+                     showing the last saved values."
+                        .to_owned(),
+                ));
+            }
         }
         // Re-project the authoritative server settings so the UI keeps
         // the requested values on success and drops any optimistic
@@ -2646,11 +2742,11 @@ pub fn build_data_export_sync(
                     detail: Some(String::new()),
                 },
                 Err(error) => {
-                    tracing::error!(%error, %url, "failed to open data export");
+                    tracing::error!(error_kind = ?error.kind(), url = %core_env::sanitized_url_for_log(url.as_str()), "failed to open data export");
                     DataExportSyncView {
                         loading: false,
                         state: Some(4),
-                        detail: Some(url.as_str().to_owned()),
+                        detail: Some("Could not open the data export link.".to_owned()),
                     }
                 }
             };
@@ -2663,6 +2759,8 @@ pub fn build_data_export_sync(
         Some(Loadable::Err(error)) => DataExportSyncView {
             loading: false,
             state: Some(5),
+            // CtxError has no Display; Debug is the only rendering. The
+            // EnvError messages inside it are content-redacted upstream.
             detail: Some(format!("{error:?}")),
         },
     }
@@ -2683,6 +2781,32 @@ pub fn sync_data_export(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_last_lines_keeps_only_the_tail() {
+        let dir = std::env::temp_dir().join(format!("stremio-tail-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("stremio.log");
+        let mut content = String::new();
+        {
+            use std::fmt::Write as _;
+            for index in 0..250 {
+                let _ = writeln!(content, "line {index}");
+            }
+        }
+        content.push_str("final line without newline");
+        std::fs::write(&path, &content).expect("write log");
+
+        let lines = read_last_lines(&path, 200).expect("read tail");
+        assert_eq!(lines.len(), 200);
+        assert_eq!(lines.first().map(String::as_str), Some("line 51"));
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("final line without newline")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn color_to_hex_formats_upper_rgba() {
@@ -4670,7 +4794,8 @@ mod tests {
         async fn get_current_log(&self) -> anyhow::Result<server_connector::CurrentLogTail> {
             Ok(server_connector::CurrentLogTail {
                 path: None,
-                content: String::new(),
+                // `with_logs` seeds the tail content through this field.
+                content: self.logs.current_human_log.clone().unwrap_or_default(),
             })
         }
 

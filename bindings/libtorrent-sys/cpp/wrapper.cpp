@@ -52,7 +52,11 @@ static rust::String sha256_to_hex(const lt::sha256_hash &hash) {
 static lt::sha1_hash hex_to_sha1(rust::Str hex) {
   std::string hex_str(hex.data(), hex.size());
   lt::sha1_hash hash;
-  lt::aux::from_hex(hex_str, hash.data());
+  if (!lt::aux::from_hex(hex_str, hash.data())) {
+    // Length only: never echo the (possibly malformed) input into errors.
+    throw std::runtime_error("Invalid info hash (expected 40 hex chars, got " +
+                             std::to_string(hex_str.size()) + ")");
+  }
   return hash;
 }
 
@@ -527,9 +531,12 @@ session_add_torrent(Session &session, AddTorrentParams const &params) {
   p.upload_limit = params.upload_limit;
   p.download_limit = params.download_limit;
 
-  lt::torrent_handle h = session.session.add_torrent(p);
+  lt::error_code add_ec;
+  lt::torrent_handle h = session.session.add_torrent(p, add_ec);
   if (!h.is_valid())
-    throw std::runtime_error("Failed to add torrent");
+    throw std::runtime_error(
+        "Failed to add torrent: " +
+        (add_ec ? add_ec.message() : std::string("invalid handle")));
   // Label only within this session's instance (its storage was created by
   // the add above); v1/hybrid storages are already labeled at creation.
   // v1/hybrid storages are labeled exactly at creation from
@@ -576,9 +583,12 @@ std::unique_ptr<TorrentHandle> session_add_magnet(Session &session,
   // This lets the Rust coordinator be the sole owner of resume ordering.
   p.flags |= lt::torrent_flags::paused;
 
-  lt::torrent_handle h = session.session.add_torrent(p);
+  lt::error_code add_ec;
+  lt::torrent_handle h = session.session.add_torrent(p, add_ec);
   if (!h.is_valid())
-    throw std::runtime_error("Failed to add torrent");
+    throw std::runtime_error(
+        "Failed to add torrent: " +
+        (add_ec ? add_ec.message() : std::string("invalid handle")));
   // v1/hybrid storages are labeled exactly at creation from
   // storage_params; only v2-only torrents may need the unambiguous
   // fallback, so never label on behalf of a v1 torrent.
@@ -797,13 +807,18 @@ rust::Vec<uint8_t> session_save_dht_state(Session const &session) {
 
 void session_load_dht_state(Session &session,
                             rust::Slice<const uint8_t> state) {
-  // In ABI v3, use read_session_params instead of load_state
+  // Parse first so corrupt state fails as corrupt, then report honestly:
+  // DHT state cannot be applied to a running session (it would require
+  // recreating the session with these params). Previously the parsed
+  // params were silently discarded while Rust believed state was restored.
   lt::span<char const> span(reinterpret_cast<const char *>(state.data()),
                             state.size());
   lt::session_params params =
       lt::read_session_params(span, lt::session::save_dht_state);
-  // DHT state is part of session_params but can't be applied to running session
-  // This would require recreating the session with these params
+  (void)params;
+  (void)session;
+  throw std::runtime_error(
+      "DHT state restore is not supported on a running session");
 }
 
 // ============================================================================
@@ -1143,7 +1158,7 @@ void handle_connect_peer(TorrentHandle &handle, rust::Str ip, uint16_t port) {
   lt::error_code ec;
   auto addr = lt::make_address(rust_str_to_std(ip), ec);
   if (ec)
-    throw std::runtime_error("Invalid IP address");
+    throw std::runtime_error("Invalid IP address: " + ec.message());
   handle.handle.connect_peer({addr, port});
 }
 

@@ -11,9 +11,16 @@ type MemoryEntry = (SecretKind, Vec<u8>);
 type MemoryEntries = HashMap<CredentialRef, MemoryEntry>;
 
 /// Validated identifier for a stored credential entry.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+/// `Debug` is hand-written below: references embed profile ids.
+#[derive(Clone, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct CredentialRef(String);
+
+impl std::fmt::Debug for CredentialRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CredentialRef(<redacted>)")
+    }
+}
 
 impl CredentialRef {
     /// Creates a validated credential reference.
@@ -180,7 +187,10 @@ impl CredentialStore for PlatformCredentialStore {
                 .map_err(|error| map_keyring_error(&error))
         })
         .await
-        .map_err(|_| CredentialError::WorkerStopped)?
+        .map_err(|error| {
+            tracing::warn!(error = %error, "credential worker task failed");
+            CredentialError::WorkerStopped
+        })?
     }
 
     async fn get(&self, reference: &CredentialRef) -> Result<SecretValue, CredentialError> {
@@ -195,7 +205,10 @@ impl CredentialStore for PlatformCredentialStore {
                 .map_err(|error| map_keyring_error(&error))
         })
         .await
-        .map_err(|_| CredentialError::WorkerStopped)?
+        .map_err(|error| {
+            tracing::warn!(error = %error, "credential worker task failed");
+            CredentialError::WorkerStopped
+        })?
     }
 
     async fn delete(&self, reference: &CredentialRef) -> Result<(), CredentialError> {
@@ -210,16 +223,28 @@ impl CredentialStore for PlatformCredentialStore {
             }
         })
         .await
-        .map_err(|_| CredentialError::WorkerStopped)?
+        .map_err(|error| {
+            tracing::warn!(error = %error, "credential worker task failed");
+            CredentialError::WorkerStopped
+        })?
     }
 }
 
 fn map_keyring_error(error: &keyring::Error) -> CredentialError {
     match error {
         keyring::Error::NoEntry => CredentialError::Missing,
-        keyring::Error::NoStorageAccess(_) => CredentialError::Locked,
-        keyring::Error::PlatformFailure(_) => CredentialError::Unavailable,
-        _ => CredentialError::OperationFailed,
+        keyring::Error::NoStorageAccess(inner) => {
+            tracing::warn!(error = %inner, "OS credential vault is locked or inaccessible");
+            CredentialError::Locked
+        }
+        keyring::Error::PlatformFailure(inner) => {
+            tracing::warn!(error = %inner, "OS credential vault platform failure");
+            CredentialError::Unavailable
+        }
+        other => {
+            tracing::warn!(error = %other, "OS credential vault operation failed");
+            CredentialError::OperationFailed
+        }
     }
 }
 

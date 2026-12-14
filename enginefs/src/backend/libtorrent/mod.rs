@@ -2,7 +2,7 @@
 //!
 //! Uses the libtorrent-sys crate to provide a high-performance native torrent backend.
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -162,10 +162,7 @@ impl LibtorrentBackend {
                 let session = LibtorrentSession::new_disk_backed(settings).map_err(|e| {
                     anyhow!("Failed to create disk-backed libtorrent session: {}", e)
                 })?;
-                tracing::info!(
-                    "LibtorrentBackend: Disk-backed mode (download-first, path={:?})",
-                    save_path
-                );
+                tracing::info!("LibtorrentBackend: Disk-backed mode (download-first)");
                 session
             }
         };
@@ -173,7 +170,8 @@ impl LibtorrentBackend {
         std::fs::create_dir_all(&save_path)?;
 
         let metadata_path = save_path.join(".metadata");
-        let _ = std::fs::create_dir_all(&metadata_path);
+        std::fs::create_dir_all(&metadata_path)
+            .with_context(|| "failed to create torrent metadata cache directory")?;
 
         // Create piece cache using existing cache settings
         let piece_cache_config = crate::piece_cache::PieceCacheConfig::from_engine_config(
@@ -252,7 +250,8 @@ impl LibtorrentBackend {
         std::fs::create_dir_all(&save_path)?;
 
         let metadata_path = save_path.join(".metadata");
-        let _ = std::fs::create_dir_all(&metadata_path);
+        std::fs::create_dir_all(&metadata_path)
+            .with_context(|| "failed to create torrent metadata cache directory")?;
 
         // Create piece cache using existing cache settings
         let piece_cache_config = crate::piece_cache::PieceCacheConfig::from_engine_config(
@@ -388,6 +387,10 @@ impl LibtorrentBackend {
             let piece_finished_alert_type = libtorrent_sys::get_piece_finished_alert_type();
             let hash_failed_alert_type = libtorrent_sys::get_hash_failed_alert_type();
             let performance_alert_type = libtorrent_sys::get_performance_alert_type();
+            // Hash failures repeat per piece on unhealthy swarms; warn at
+            // most once a minute per torrent instead of flooding the log.
+            let mut last_hash_warn: std::collections::HashMap<String, std::time::Instant> =
+                std::collections::HashMap::new();
 
             loop {
                 interval.tick().await;
@@ -407,22 +410,59 @@ impl LibtorrentBackend {
                     // native session lock.
                     alert_hub.dispatch(&mut alert);
 
+                    // Everything the dedicated branches below do not own:
+                    // lifecycle milestones, torrent/tracker errors, and
+                    // session-level alerts (empty info_hash) that the hub
+                    // drops without a trace.
+                    let alert_message = alerts::alert_message_for_log(&alert.message);
+                    match alerts::summarize_alert(&alert) {
+                        Some((tracing::Level::INFO, note)) => tracing::info!(
+                            what = %alert.what,
+                            category = alert.category,
+                            info_hash = %alert.info_hash,
+                            alert_message = %alert_message,
+                            "{note}"
+                        ),
+                        Some((tracing::Level::WARN, note)) => tracing::warn!(
+                            what = %alert.what,
+                            category = alert.category,
+                            info_hash = %alert.info_hash,
+                            alert_message = %alert_message,
+                            "{note}"
+                        ),
+                        Some((_, note)) => tracing::debug!(
+                            what = %alert.what,
+                            category = alert.category,
+                            info_hash = %alert.info_hash,
+                            alert_message = %alert_message,
+                            "{note}"
+                        ),
+                        None => {}
+                    }
+
                     // Hash failures are expected on unhealthy peers; libtorrent re-downloads the piece.
                     if alert.alert_type == hash_failed_alert_type {
                         alert_playback
                             .observe_piece_invalidated(&alert.info_hash, alert.piece_index);
-                        tracing::warn!(
-                            piece = alert.piece_index,
-                            info_hash = %alert.info_hash,
-                            alert_message = %alert.message,
-                            "piece hash validation failed; libtorrent will retry"
-                        );
+                        let now = std::time::Instant::now();
+                        let throttled = last_hash_warn.get(&alert.info_hash).is_some_and(|last| {
+                            now.duration_since(*last) < std::time::Duration::from_secs(60)
+                        });
+                        if !throttled {
+                            last_hash_warn.insert(alert.info_hash.clone(), now);
+                            tracing::warn!(
+                                piece = alert.piece_index,
+                                info_hash = %alert.info_hash,
+                                alert_message = %alert_message,
+                                "piece hash validation failed; libtorrent will retry"
+                            );
+                        }
                     }
 
                     if alert.alert_type == performance_alert_type {
-                        tracing::warn!(
+                        tracing::debug!(
                             info_hash = %alert.info_hash,
-                            alert_message = %alert.message,
+                            alert_message = %alert_message,
                             "libtorrent performance warning"
                         );
                     }
@@ -430,7 +470,9 @@ impl LibtorrentBackend {
                     // Handle piece_finished_alert. Memory sessions copy verified pieces into
                     // the Rust cache; disk sessions only need to wake file readers.
                     if alert.alert_type == piece_finished_alert_type && alert.piece_index >= 0 {
-                        tracing::info!(
+                        // Per-piece at debug: thousands of pieces per
+                        // torrent made this the dominant log source.
+                        tracing::debug!(
                             piece = alert.piece_index,
                             info_hash = %alert.info_hash,
                             stage = "piece_verified",
@@ -457,10 +499,10 @@ impl LibtorrentBackend {
                                 );
                                 alert_piece_waiter
                                     .notify_piece_finished(&alert.info_hash, alert.piece_index);
-                                tracing::info!(
-                                    "Direct-read: Cached piece {} for {}",
-                                    alert.piece_index,
-                                    alert.info_hash
+                                tracing::debug!(
+                                    piece = alert.piece_index,
+                                    info_hash = %alert.info_hash,
+                                    "Direct-read: cached piece from memory session"
                                 );
                             } else {
                                 tracing::warn!(
@@ -488,6 +530,10 @@ impl LibtorrentBackend {
 
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+            // Metadata-cache write failures retry every tick; warn once
+            // per torrent instead of every 2 seconds forever.
+            let mut metadata_write_warned: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             loop {
                 interval.tick().await;
 
@@ -527,16 +573,32 @@ impl LibtorrentBackend {
                                 info_hash.to_lowercase(),
                                 std::process::id()
                             ));
-                            if !metadata.is_empty()
-                                && std::fs::write(&temp_file, &metadata).is_ok()
-                                && std::fs::rename(&temp_file, &cache_file).is_ok()
-                            {
-                                tracing::info!(
-                                    "Instant Loading: Saved metadata for {} to cache.",
-                                    info_hash
-                                );
+                            let write_result = if metadata.is_empty() {
+                                Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "libtorrent returned empty metadata",
+                                ))
                             } else {
-                                let _ = std::fs::remove_file(&temp_file);
+                                std::fs::write(&temp_file, &metadata)
+                                    .and_then(|()| std::fs::rename(&temp_file, &cache_file))
+                            };
+                            match write_result {
+                                Ok(()) => {
+                                    tracing::info!(
+                                        "Instant Loading: Saved metadata for {} to cache.",
+                                        info_hash
+                                    );
+                                }
+                                Err(error) => {
+                                    let _ = std::fs::remove_file(&temp_file);
+                                    if metadata_write_warned.insert(info_hash.clone()) {
+                                        tracing::warn!(
+                                            info_hash = %info_hash,
+                                            error = %error,
+                                            "failed to persist torrent metadata to cache; instant loading will not work for this torrent"
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
@@ -680,9 +742,16 @@ impl TorrentBackend for LibtorrentBackend {
                                     }
                                 }
                             }
-                            Err(_) => session
-                                .add_magnet(&url, &save_path)
-                                .map_err(|e| anyhow!("Failed to add magnet: {}", e))?,
+                            Err(error) => {
+                                tracing::warn!(
+                                    info_hash = %info_hash,
+                                    error = %error,
+                                    "failed to read cached torrent metadata; falling back to magnet"
+                                );
+                                session
+                                    .add_magnet(&url, &save_path)
+                                    .map_err(|e| anyhow!("Failed to add magnet: {}", e))?
+                            }
                         }
                     } else {
                         session

@@ -8,6 +8,8 @@ extern "C" {
 
 // Function declarations
 SevenZArchive* OpenArchive(void* rust_reader_ptr);
+// HRESULT of the most recent failed OpenArchive on this thread (0 if none).
+int GetLastOpenArchiveError();
 void CloseArchive(SevenZArchive* arch);
 int ExtractEntry(SevenZArchive* arch, unsigned int index, void* rust_callback_ptr);
 

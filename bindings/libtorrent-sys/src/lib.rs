@@ -284,8 +284,9 @@ mod ffi {
         next_announce_seconds: i32,
     }
 
-    /// Alert info
-    #[derive(Debug, Clone)]
+    /// Alert info. `Debug` is hand-written below `pub use ffi::*`:
+    /// `piece_data` carries raw piece bytes and must never render.
+    #[derive(Clone)]
     struct AlertInfo {
         /// Alert type (numeric)
         alert_type: i32,
@@ -576,6 +577,23 @@ mod ffi {
 }
 
 pub use ffi::*;
+
+/// `piece_data` renders as its length only: one `{:?}` of an alert must
+/// never dump raw torrent bytes into a log.
+impl std::fmt::Debug for AlertInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AlertInfo")
+            .field("alert_type", &self.alert_type)
+            .field("category", &self.category)
+            .field("what", &self.what)
+            .field("message", &self.message)
+            .field("timestamp", &self.timestamp)
+            .field("info_hash", &self.info_hash)
+            .field("piece_index", &self.piece_index)
+            .field("piece_data_len", &self.piece_data.len())
+            .finish()
+    }
+}
 
 // ============================================================================
 // HIGH-LEVEL RUST WRAPPERS
@@ -1030,6 +1048,30 @@ pub fn parse_magnet(uri: &str) -> Result<AddTorrentParams, cxx::Exception> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alert_info_debug_never_renders_piece_bytes() {
+        let alert = AlertInfo {
+            alert_type: 1,
+            category: 2,
+            what: "read_piece_alert".to_owned(),
+            message: "ok".to_owned(),
+            timestamp: 3,
+            info_hash: "abc".to_owned(),
+            piece_index: 7,
+            piece_data: vec![0xDE, 0xAD, 0xBE, 0xEF],
+        };
+        let rendered = format!("{alert:?}");
+        assert!(rendered.contains("piece_data_len: 4"), "{rendered}");
+        assert!(
+            !rendered.contains("3735928559"),
+            "raw bytes leaked: {rendered}"
+        );
+        assert!(
+            !rendered.contains("222, 173"),
+            "raw bytes leaked: {rendered}"
+        );
+    }
 
     /// RFC 4648 base32 without padding (magnet `btmh`/`btih` form).
     fn base32_encode(data: &[u8]) -> String {

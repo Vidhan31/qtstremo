@@ -356,11 +356,14 @@ pub(crate) async fn current_log(
             })
             .into_response()
         }
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to read log: {err}"),
-        )
-            .into_response(),
+        Err(err) => {
+            tracing::error!(error = %err, "failed to read server log for diagnostics");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to read log: {err}"),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -384,11 +387,14 @@ pub(crate) async fn export(
             Body::from(bytes),
         )
             .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to export diagnostics: {err}"),
-        )
-            .into_response(),
+        Err(err) => {
+            tracing::error!(error = %err, "failed to export diagnostics bundle");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to export diagnostics: {err}"),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -491,7 +497,10 @@ pub(crate) fn build_diagnostics_zip(state: &AppState) -> anyhow::Result<Vec<u8>>
 
     for info in recent_log_files(&state.log_dir, 20) {
         let path = PathBuf::from(&info.path);
-        if !path.is_file() {
+        // Crash dumps are full-memory images: they contain credentials and
+        // tokens verbatim and must never ride along in a shareable export.
+        // They stay listable via the crashes endpoint.
+        if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) == Some("dmp") {
             continue;
         }
         let name = path.file_name().map_or_else(
@@ -512,14 +521,21 @@ pub(crate) fn build_diagnostics_zip(state: &AppState) -> anyhow::Result<Vec<u8>>
         server_version: env!("CARGO_PKG_VERSION"),
         git_sha: option_env!("GIT_SHA").unwrap_or("unknown"),
         process_id: std::process::id(),
-        log_dir: state.log_dir.display().to_string(),
-        settings_path: state.settings_path.display().to_string(),
+        log_dir: path_name(&state.log_dir),
+        settings_path: path_name(&state.settings_path),
     };
     zip.start_file("manifest.json", options)?;
     zip.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
 
     let cursor = zip.finish()?;
     Ok(cursor.into_inner())
+}
+
+fn path_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || "<root>".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 fn redact_settings_json(raw: &str) -> String {
@@ -531,8 +547,12 @@ fn redact_settings_json(raw: &str) -> String {
         for key in [
             "btProxyPassword",
             "btProxyUsername",
+            "btProxyHost",
+            "btListenInterfaces",
+            "btOutgoingInterfaces",
             "remoteHttps",
             "cachedTrackers",
+            "cacheRoot",
         ] {
             if obj.contains_key(key) {
                 obj.insert(
@@ -576,4 +596,26 @@ fn modified_unix_secs(metadata: &std::fs::Metadata) -> Option<u64> {
         .ok()
         .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|duration| duration.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_settings_json;
+
+    #[test]
+    fn settings_redaction_covers_credentials_hosts_interfaces_and_paths() {
+        let raw = r#"{"btProxyPassword":"sekrit","btProxyHost":"10.0.0.9","btListenInterfaces":"10.0.0.2","cacheRoot":"/home/alice/cache","btMaxConnections":50}"#;
+        let redacted = redact_settings_json(raw);
+        for secret in ["sekrit", "10.0.0.9", "10.0.0.2", "/home/alice/cache"] {
+            assert!(
+                !redacted.contains(secret),
+                "redaction leaked {secret}: {redacted}"
+            );
+        }
+        assert!(redacted.contains("<redacted>"), "{redacted}");
+        assert!(
+            redacted.contains("50"),
+            "non-sensitive fields survive: {redacted}"
+        );
+    }
 }

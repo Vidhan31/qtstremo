@@ -99,9 +99,9 @@ qt-fmt-check build_dir="qt/build":
 qt-ci: qt-build qt-test qt-lint
     @just _in-env "STRICT_AOT=1 cmake --build qt/build --target check-aot && cmake --build qt/build --target format-check-cpp"
 
-# Run the Qt QML smoke-test application
-qt-run build_dir="qt/build":
-    @just _in-env "./{{build_dir}}/stremio-qt"
+# Run the Qt QML smoke-test application (extra args are forwarded, e.g. --log-level=debug)
+qt-run build_dir="qt/build" *args="":
+    @just _in-env "./{{build_dir}}/stremio-qt {{args}}"
 
 # Run dependency security, license, and unused-crate checks
 audit:

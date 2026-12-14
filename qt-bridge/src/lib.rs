@@ -710,6 +710,31 @@ mod bridge_impl {
             /// Boots `AppSession` on a dedicated Tokio runtime owned by the returned handle.
             fn start_session(receiver: usize) -> Result<Box<SessionHandle>>;
 
+            /// Initializes paths + logging before QML load so early Qt/QML
+            /// failures reach `stremio.log`. Idempotent with `start_session`.
+            /// Must only run after `acquire_instance_early` has decided
+            /// this process is the primary instance.
+            fn init_logging_early() -> Result<()>;
+
+            /// Arbitrates the single-instance endpoint before logging
+            /// rotates/opens the shared log. Returns `true` when this
+            /// process forwarded its command to the already-running
+            /// primary and should exit without touching the shared log.
+            /// A primary result is stored and reused by `start_session`.
+            fn acquire_instance_early() -> Result<bool>;
+
+            /// Forwards one Qt message-handler record into `tracing` so Qt,
+            /// QML, and Rust logs share one file and one filter policy.
+            /// `level` is the `QtMsgType` discriminant; `category` is the
+            /// `QLoggingCategory` name (or "default").
+            fn log_from_qt(level: i32, category: &str, message: &str);
+
+            /// Replaces the runtime log filter (Settings log-level control).
+            fn set_log_level(spec: &str) -> Result<()>;
+
+            /// The log filter spec currently in effect ("info" if unknown).
+            fn log_level() -> String;
+
             /// Switches the active upstream cloud profile (empty id = master).
             fn select_profile(&self, profile_id: &str, pin: &str) -> Result<()>;
             fn open_profiles_manager(&self) -> Result<()>;
@@ -2252,13 +2277,59 @@ mod bridge_impl {
 
     static LOGGER_GUARDS: OnceLock<Mutex<LoggerState>> = OnceLock::new();
 
-    fn retain_logger_guards(paths: &client_core::paths::AppPaths) {
+    /// Outcome of the pre-logging single-instance arbitration. A primary
+    /// result owns the Tokio runtime running its command listener, so
+    /// both halves must survive until `start_session` takes them over.
+    enum EarlyInstance {
+        Primary(Runtime, PrimaryInstance),
+        Forwarded,
+    }
+
+    static EARLY_INSTANCE: OnceLock<Mutex<Option<EarlyInstance>>> = OnceLock::new();
+
+    pub(super) fn acquire_instance_early() -> Result<bool, String> {
+        let cell = EARLY_INSTANCE.get_or_init(|| Mutex::new(None));
+        let mut stored = cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = &*stored {
+            return Ok(matches!(existing, EarlyInstance::Forwarded));
+        }
+        let runtime = build_tokio_runtime()?;
+        match runtime.block_on(single_instance::acquire(std::env::args_os())) {
+            Ok(InstanceStartup::Primary(instance)) => {
+                *stored = Some(EarlyInstance::Primary(runtime, instance));
+                Ok(false)
+            }
+            Ok(InstanceStartup::Forwarded) => {
+                runtime.shutdown_timeout(Duration::from_secs(2));
+                *stored = Some(EarlyInstance::Forwarded);
+                Ok(true)
+            }
+            Err(error) => {
+                runtime.shutdown_timeout(Duration::from_secs(2));
+                Err(format!("failed to acquire single instance: {error}"))
+            }
+        }
+    }
+
+    /// Take the stored early arbitration result, if `acquire_instance_early`
+    /// ran. `None` means no early call happened and the caller should
+    /// acquire now (the historical `start_session`-only path).
+    fn take_early_instance() -> Option<EarlyInstance> {
+        let cell = EARLY_INSTANCE.get()?;
+        cell.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    fn retain_logger_guards(paths: &client_core::paths::AppPaths) -> Result<(), String> {
         let guards = LOGGER_GUARDS.get_or_init(|| Mutex::new(LoggerState::Uninitialized));
         let mut guards = guards
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !matches!(*guards, LoggerState::Uninitialized) {
-            return;
+            return Ok(());
         }
 
         let profile = client_core::performance::ProfileConfig::from_args(std::env::args());
@@ -2267,6 +2338,7 @@ mod bridge_impl {
                 *guards = LoggerState::Active {
                     _guards: logger_guards,
                 };
+                Ok(())
             }
             Err(error) => {
                 #[expect(
@@ -2276,7 +2348,31 @@ mod bridge_impl {
                 {
                     eprintln!("failed to initialize logger: {error}");
                 }
+                Err(error.to_string())
             }
+        }
+    }
+
+    fn logger_is_active() -> bool {
+        LOGGER_GUARDS.get().is_some_and(|cell| {
+            matches!(
+                *cell
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                LoggerState::Active { .. }
+            )
+        })
+    }
+
+    fn write_fatal_qt_message_sync(category: &str, message: &str) {
+        let Some(cell) = LOGGER_GUARDS.get() else {
+            return;
+        };
+        let guards = cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let LoggerState::Active { _guards: active } = &*guards {
+            active.append_emergency_log_line(&format!("FATAL qt[{category}]: {message}"));
         }
     }
 
@@ -2289,16 +2385,214 @@ mod bridge_impl {
         drop(previous);
     }
 
+    pub(super) fn init_logging_early() -> Result<(), String> {
+        let app_paths = paths::initialize().map_err(|error| error.to_string())?;
+        retain_logger_guards(app_paths)
+    }
+
+    pub(super) fn log_level() -> String {
+        let guards = LOGGER_GUARDS.get_or_init(|| Mutex::new(LoggerState::Uninitialized));
+        let guards = guards
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*guards {
+            LoggerState::Active { _guards: guards } => guards.log_spec(),
+            _ => "info".to_owned(),
+        }
+    }
+
+    pub(super) fn set_log_level(spec: &str) -> Result<(), String> {
+        let guards = LOGGER_GUARDS.get_or_init(|| Mutex::new(LoggerState::Uninitialized));
+        let guards = guards
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*guards {
+            LoggerState::Active { _guards: guards } => guards.set_log_level(spec),
+            LoggerState::Uninitialized => Err("logger is not initialized".to_owned()),
+            LoggerState::Finalized => Err("logger has been finalized".to_owned()),
+        }
+    }
+
+    /// Basename of a local path token (query/fragment dropped), for the
+    /// shared `path_for_log` policy applied inside Qt-originated text.
+    fn qt_path_basename(path: &str) -> String {
+        let without_query = path.split(['?', '#']).next().unwrap_or(path);
+        let windows = without_query.len() >= 3
+            && without_query.as_bytes()[1] == b':'
+            && (without_query.as_bytes()[2] == b'/' || without_query.as_bytes()[2] == b'\\');
+        if windows {
+            without_query
+                .split(['/', '\\'])
+                .rfind(|part| !part.is_empty())
+                .unwrap_or("<path>")
+                .to_owned()
+        } else {
+            std::path::Path::new(without_query).file_name().map_or_else(
+                || "<path>".to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        }
+    }
+
+    fn sanitize_qt_token(token: &str) -> String {
+        let prefix_len = token.len()
+            - token
+                .trim_start_matches(['"', '\'', '(', '[', '{', '<'])
+                .len();
+        let suffix_len = token[prefix_len..].len()
+            - token[prefix_len..]
+                .trim_end_matches(['"', '\'', ')', ']', '}', '>', ',', ';'])
+                .len();
+        let (prefix, core, suffix) = (
+            &token[..prefix_len],
+            &token[prefix_len..token.len() - suffix_len],
+            &token[token.len() - suffix_len..],
+        );
+        // URL check comes first: a query `?token=...` must not be
+        // mistaken for a `key=value` token. The scheme-start scan in
+        // the URL branch preserves a `key=` prefix when one precedes it.
+        let redacted = if let Some(scheme_end) = core.find("://") {
+            // URLs collapse to the shared origin-only policy: userinfo,
+            // path segments (addon keys / b64 payloads) and queries go.
+            let scheme_start = core[..scheme_end]
+                .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')))
+                .map_or(0, |idx| idx + 1);
+            format!(
+                "{}{}",
+                &core[..scheme_start],
+                core_env::sanitized_url_for_log(&core[scheme_start..])
+            )
+        } else if let Some((head, rest)) = core
+            .split_once('=')
+            .filter(|(head, _)| !head.contains(['/', '?', ':', '\\']))
+        {
+            if rest.starts_with('/') || rest.starts_with('\\') {
+                format!("{head}={}", sanitize_qt_token(rest))
+            } else {
+                core.to_owned()
+            }
+        } else if core.starts_with('/')
+            || core.starts_with('\\')
+            || core.starts_with("~/")
+            || (core.len() >= 3
+                && core.as_bytes()[1] == b':'
+                && (core.as_bytes()[2] == b'/' || core.as_bytes()[2] == b'\\'))
+        {
+            qt_path_basename(core)
+        } else if let Some(idx) = core.find(":/") {
+            // `label:/absolute/path` prose embeddings.
+            format!("{}:{}", &core[..idx], qt_path_basename(&core[idx + 1..]))
+        } else if core.contains('/') && core.contains('?') {
+            // Relative path with a query: the query is where tokens live.
+            core.split('?').next().unwrap_or(core).to_owned()
+        } else {
+            core.to_owned()
+        };
+        format!("{prefix}{redacted}{suffix}")
+    }
+
+    /// Sanitize a Qt-originated message with the shared log policy before
+    /// it enters the shared log: URLs become origin-only (no queries,
+    /// credentials or key-bearing paths), and full local paths become
+    /// basenames, including paths the HOME substitution never covered.
+    fn sanitize_qt_message(message: &str) -> String {
+        message
+            .split_whitespace()
+            .map(sanitize_qt_token)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn sanitize_qt_category(category: &str) -> String {
+        let cleaned: String = category
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | ':' | '-'))
+            .take(80)
+            .collect();
+        if cleaned.is_empty() {
+            "qt".to_owned()
+        } else {
+            cleaned
+        }
+    }
+
+    pub(super) fn log_from_qt(level: i32, category: &str, message: &str) {
+        let target = sanitize_qt_category(category);
+        let message = sanitize_qt_message(message);
+        if !logger_is_active() {
+            // No subscriber owns this process (logger failed to init or
+            // was finalized): forwarding to tracing would silently drop
+            // the record, so keep the stderr fallback.
+            #[expect(
+                clippy::print_stderr,
+                reason = "Fallback when the shared logger is unavailable"
+            )]
+            {
+                eprintln!("[qt:{target}] {message}");
+            }
+            return;
+        }
+        // Qt 6 QtMsgType discriminants are NOT declaration order across
+        // versions: QtInfoMsg sits after QtFatalMsg (`QT6_ONLY`), giving
+        // 0 debug, 1 warning, 2 critical, 3 fatal, 4 info. QtSystemMsg
+        // is a deprecated alias of critical where it exists at all.
+        let is_fatal = level == 3;
+        if is_fatal {
+            // The C++ handler aborts immediately after this call
+            // returns; land the fatal record synchronously first.
+            write_fatal_qt_message_sync(&target, &message);
+        }
+        // Emit under the Rust tracing target matching the Qt category
+        // (`stremio.bridge` -> `stremio::bridge`) so category-specific
+        // STREMIO_LOG directives actually filter forwarded events.
+        // tracing callsites need literal targets, hence one arm per
+        // known category. Categories without a known target keep this
+        // module's target and fall under the global threshold.
+        macro_rules! qt_event {
+            ($target:literal, $level:ident) => {
+                tracing::$level!(target: $target, qt_category = %target, qt_message = %message, "qt log")
+            };
+        }
+        match target.as_str() {
+            "stremio.bridge" => match level {
+                0 => qt_event!("stremio::bridge", debug),
+                4 => qt_event!("stremio::bridge", info),
+                2 | 3 => qt_event!("stremio::bridge", error),
+                _ => qt_event!("stremio::bridge", warn),
+            },
+            "stremio.main" => match level {
+                0 => qt_event!("stremio::main", debug),
+                4 => qt_event!("stremio::main", info),
+                2 | 3 => qt_event!("stremio::main", error),
+                _ => qt_event!("stremio::main", warn),
+            },
+            "stremio" => match level {
+                0 => qt_event!("stremio", debug),
+                4 => qt_event!("stremio", info),
+                2 | 3 => qt_event!("stremio", error),
+                _ => qt_event!("stremio", warn),
+            },
+            _ => match level {
+                0 => tracing::debug!(qt_category = %target, qt_message = %message, "qt log"),
+                4 => tracing::info!(qt_category = %target, qt_message = %message, "qt log"),
+                2 | 3 => tracing::error!(qt_category = %target, qt_message = %message, "qt log"),
+                _ => tracing::warn!(qt_category = %target, qt_message = %message, "qt log"),
+            },
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Session startup: instance arbitration, logger retention, and controller wiring share one flow"
+    )]
     pub(super) fn start_session(receiver: usize) -> Result<Box<SessionHandle>, String> {
-        let runtime = build_tokio_runtime()?;
-        let PrimaryInstance {
-            initial_command,
-            commands,
-            ..
-        } = match runtime.block_on(single_instance::acquire(std::env::args_os())) {
-            Ok(InstanceStartup::Primary(instance)) => instance,
-            Ok(InstanceStartup::Forwarded) => {
-                runtime.shutdown_timeout(Duration::from_secs(2));
+        // Reuse the pre-logging arbitration when it ran: this process is
+        // already the primary (its listener is bound), and acquiring
+        // again would forward to itself. Without an early call, acquire
+        // here exactly as before.
+        let (runtime, primary) = match take_early_instance() {
+            Some(EarlyInstance::Primary(runtime, instance)) => (runtime, instance),
+            Some(EarlyInstance::Forwarded) => {
                 dispatch_ui_quit(receiver);
                 return Ok(Box::new(SessionHandle {
                     runtime: None,
@@ -2308,11 +2602,35 @@ mod bridge_impl {
                     image_tasks: Arc::new(Mutex::new(HashMap::new())),
                 }));
             }
-            Err(error) => {
-                runtime.shutdown_timeout(Duration::from_secs(2));
-                return Err(format!("failed to acquire single instance: {error}"));
+            None => {
+                let runtime = build_tokio_runtime()?;
+                let instance = match runtime.block_on(single_instance::acquire(std::env::args_os()))
+                {
+                    Ok(InstanceStartup::Primary(instance)) => instance,
+                    Ok(InstanceStartup::Forwarded) => {
+                        runtime.shutdown_timeout(Duration::from_secs(2));
+                        dispatch_ui_quit(receiver);
+                        return Ok(Box::new(SessionHandle {
+                            runtime: None,
+                            startup_task: None,
+                            ui_state: None,
+                            controllers: Arc::new(Mutex::new(None)),
+                            image_tasks: Arc::new(Mutex::new(HashMap::new())),
+                        }));
+                    }
+                    Err(error) => {
+                        runtime.shutdown_timeout(Duration::from_secs(2));
+                        return Err(format!("failed to acquire single instance: {error}"));
+                    }
+                };
+                (runtime, instance)
             }
         };
+        let PrimaryInstance {
+            initial_command,
+            commands,
+            ..
+        } = primary;
 
         let app_paths = match paths::initialize() {
             Ok(paths) => paths,
@@ -2321,7 +2639,15 @@ mod bridge_impl {
                 return Err(format!("failed to initialize paths: {error}"));
             }
         };
-        retain_logger_guards(app_paths);
+        if let Err(error) = retain_logger_guards(app_paths) {
+            #[expect(
+                clippy::print_stderr,
+                reason = "Logger unavailable; the session runs on the stderr fallback"
+            )]
+            {
+                eprintln!("failed to initialize logger: {error}");
+            }
+        }
 
         let navigation = NavigationController::new(0);
         let ui_state = Arc::new(AppUiState::default());
@@ -2403,6 +2729,35 @@ mod bridge_impl {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn qt_messages_are_sanitized_before_entering_the_shared_log() {
+            let sanitized = sanitize_qt_message(
+                "failed https://addons.example/KEY/manifest.json?token=sekrit at /x",
+            );
+            assert!(!sanitized.contains("sekrit"), "{sanitized}");
+            assert!(!sanitized.contains("token="), "{sanitized}");
+            assert!(!sanitized.contains("KEY"), "{sanitized}");
+            assert!(sanitized.contains("https://addons.example"), "{sanitized}");
+
+            let sanitized = sanitize_qt_message(
+                "https://user:pw@addons.example/KEY/manifest.json?token=sekrit \
+                 /home/alice/Movies/Film.mkv /var/lib/private/secret.mkv \
+                 C:\\Users\\alice\\secret.mkv image://stremio/b64/QUJDZA==?sig=sekrit",
+            );
+            assert!(!sanitized.contains("sekrit"), "{sanitized}");
+            assert!(!sanitized.contains("pw"), "{sanitized}");
+            assert!(!sanitized.contains("KEY"), "{sanitized}");
+            assert!(!sanitized.contains("/home/alice"), "{sanitized}");
+            assert!(!sanitized.contains("/var/lib"), "{sanitized}");
+            assert!(!sanitized.contains("Users\\alice"), "{sanitized}");
+            assert!(!sanitized.contains("QUJDZA"), "{sanitized}");
+            assert!(sanitized.contains("Film.mkv"), "{sanitized}");
+            assert!(sanitized.contains("secret.mkv"), "{sanitized}");
+            assert_eq!(sanitize_qt_category("stremio.bridge"), "stremio.bridge");
+            assert_eq!(sanitize_qt_category(""), "qt");
+            assert_eq!(sanitize_qt_category("bad\ncategory!"), "badcategory");
+        }
 
         #[test]
         fn qt_can_decode_bytes_matches_plugin_coverage() {

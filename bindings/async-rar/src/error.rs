@@ -72,6 +72,16 @@ pub enum RarError {
     #[error("Unknown error (code: {0})")]
     Unknown(i32),
 
+    /// The consumer callback aborted the operation (channel closed or the
+    /// caller returned false). Distinct from native failures: `UnRAR` itself
+    /// only sees the callback's -1 sentinel.
+    #[error("Operation aborted by consumer")]
+    AbortedByConsumer,
+
+    /// The requested entry does not exist in the archive.
+    #[error("Entry not found in archive")]
+    EntryNotFound,
+
     /// Standard I/O error.
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
@@ -103,13 +113,19 @@ impl RarError {
             RAR_SMALL_BUF, RAR_UNKNOWN_FORMAT,
         };
         match code {
+            // -1 is our own callback-abort sentinel (rar_callback returns
+            // it when the consumer stops accepting chunks), not a native
+            // UnRAR code — mapping it to Unknown misled diagnostics.
+            -1 => RarError::AbortedByConsumer,
             RAR_END_ARCHIVE => RarError::EndOfArchive,
             RAR_NO_MEMORY => RarError::NoMemory,
             RAR_BAD_DATA => RarError::BadData,
             RAR_BAD_ARCHIVE => RarError::BadArchive,
             RAR_UNKNOWN_FORMAT => RarError::UnknownFormat,
-            RAR_EOPEN => RarError::FileOpenError("unknown".into()),
-            RAR_ECREATE => RarError::FileCreateError("unknown".into()),
+            // UnRAR's silent mode reports no path for these; say so plainly
+            // instead of inventing an "unknown" filename.
+            RAR_EOPEN => RarError::FileOpenError("unspecified by UnRAR".into()),
+            RAR_ECREATE => RarError::FileCreateError("unspecified by UnRAR".into()),
             RAR_EREAD => RarError::ReadError,
             RAR_EWRITE => RarError::WriteError,
             RAR_SMALL_BUF => RarError::SmallBuffer,
@@ -118,5 +134,26 @@ impl RarError {
             RAR_BAD_PASSWORD => RarError::BadPassword,
             _ => RarError::Unknown(code),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RarError;
+
+    #[test]
+    fn callback_abort_sentinel_maps_to_aborted_not_unknown() {
+        assert!(matches!(
+            RarError::from_code(-1),
+            RarError::AbortedByConsumer
+        ));
+        assert!(matches!(RarError::from_code(9999), RarError::Unknown(9999)));
+        // Unrelated native code 21 stays Unknown; only a tracked
+        // callback cancellation in stream_entry maps to AbortedByConsumer.
+        assert!(matches!(RarError::from_code(21), RarError::Unknown(21)));
+        assert!(
+            RarError::EntryNotFound.to_string().contains("not found"),
+            "entry-not-found must be distinguishable from unknown codes"
+        );
     }
 }

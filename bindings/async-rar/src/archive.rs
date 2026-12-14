@@ -354,8 +354,20 @@ impl RarArchive {
     where
         F: FnMut(&[u8]) -> bool,
     {
+        // Track consumer cancellation ourselves: when the callback
+        // returns false, UnRAR translates the callback's -1 sentinel
+        // into its generic code 21 (ERAR_UNKNOWN), so the caller-visible
+        // classification must come from this flag, not the native code.
+        let mut cancelled = false;
+        let mut tracking_callback = |data: &[u8]| {
+            let accepted = callback(data);
+            if !accepted {
+                cancelled = true;
+            }
+            accepted
+        };
         // Trait object to pass safe pointer
-        let mut trait_obj: &mut dyn FnMut(&[u8]) -> bool = &mut callback;
+        let mut trait_obj: &mut dyn FnMut(&[u8]) -> bool = &mut tracking_callback;
         let user_data = &raw mut trait_obj as isize;
 
         // SAFETY: self.handle is valid, rar_callback matches signature, and user_data lives for the loop duration.
@@ -396,7 +408,14 @@ impl RarArchive {
                 };
 
                 if process_result != autocxx::c_int(ffi::RAR_SUCCESS) {
+                    if cancelled {
+                        return Err(RarError::AbortedByConsumer);
+                    }
                     return Err(RarError::from_code(process_result.into()));
+                }
+
+                if cancelled {
+                    return Err(RarError::AbortedByConsumer);
                 }
 
                 // We are done with this specific entry
@@ -418,7 +437,7 @@ impl RarArchive {
             }
         }
 
-        Err(RarError::Unknown(0)) // Entry not found
+        Err(RarError::EntryNotFound)
     }
 }
 
@@ -732,6 +751,30 @@ mod tests {
             "expected ArchiveTooLarge, got {error:?}"
         );
         assert!(!dest.join("huge.bin").exists(), "nothing may be extracted");
+    }
+
+    #[test]
+    fn stream_entry_callback_false_is_aborted_by_consumer() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let archive_path = write_archive(
+            dir.path(),
+            &make_rar(vec![file_entry(
+                "hello.txt",
+                b"hello rar",
+                false,
+                None,
+                None,
+            )]),
+        );
+
+        let mut archive = RarArchive::open(&archive_path, OpenMode::Extract).expect("open");
+        let error = archive
+            .stream_entry("hello.txt", |_data| false)
+            .expect_err("consumer cancellation must fail the stream");
+        assert!(
+            matches!(error, RarError::AbortedByConsumer),
+            "expected AbortedByConsumer (not Unknown(21)), got {error:?}"
+        );
     }
 
     #[tokio::test]

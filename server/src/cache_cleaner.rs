@@ -32,7 +32,7 @@ pub(crate) fn start(state: Arc<AppState>) -> JoinHandle<()> {
                             let _ = tx_clone.try_send(());
                         }
                     }
-                    Err(e) => error!("Watch error: {:?}", e),
+                    Err(e) => warn!("Watch error: {:?}", e),
                 }
             },
             notify::Config::default(),
@@ -210,7 +210,14 @@ async fn clean_cache(state: &Arc<AppState>) -> anyhow::Result<()> {
                                 if age > thirty_days {
                                     info!("File older than 30 days, deleting: {:?}", path);
                                     if let Err(e) = tokio::fs::remove_file(&path).await {
-                                        error!("Failed to delete file {:?}: {}", path, e);
+                                        error!(
+                                            "Failed to delete file {}: {}",
+                                            path.file_name().map_or_else(
+                                                || "<root>".to_owned(),
+                                                |name| name.to_string_lossy().into_owned()
+                                            ),
+                                            e
+                                        );
                                         // Count it in total size since we failed to delete?
                                         // Or ignore? Let's count it to be safe for cache limit.
                                         total_size += size;
@@ -270,7 +277,14 @@ async fn clean_cache(state: &Arc<AppState>) -> anyhow::Result<()> {
 
             debug!("Deleting old file (size limit): {:?}", path);
             if let Err(e) = tokio::fs::remove_file(&path).await {
-                error!("Failed to delete file {:?}: {}", path, e);
+                error!(
+                    "Failed to delete file {}: {}",
+                    path.file_name().map_or_else(
+                        || "<root>".to_owned(),
+                        |name| name.to_string_lossy().into_owned()
+                    ),
+                    e
+                );
             } else {
                 total_size = total_size.saturating_sub(size);
                 freed_space += size;

@@ -36,16 +36,16 @@ const PROFILE_SETTING_KEYS: [&str; 2] = ["stream-ranking-mode", "stream-show-fil
 /// hygiene, not part of the cloud delete succeeding.
 pub async fn cleanup_deleted_profile_scope(scope_id: &str) {
     if scope_id.trim().is_empty() || scope_id == DEFAULT_SCOPE {
-        tracing::warn!(%scope_id, "refusing to clean up the device/guest profile scope");
+        tracing::warn!(scope = %core_env::opaque_id_tag(scope_id), "refusing to clean up the device/guest profile scope");
         return;
     }
     for key in PROFILE_SETTING_KEYS {
         if let Err(error) = crate::db::delete_profile_setting(scope_id, key).await {
-            tracing::warn!(%error, %scope_id, key, "could not clean up deleted profile setting");
+            tracing::warn!(%error, scope = %core_env::opaque_id_tag(scope_id), key, "could not clean up deleted profile setting");
         }
     }
     if let Err(error) = crate::secure_settings::delete_scope_credentials(scope_id).await {
-        tracing::warn!(%error, %scope_id, "could not delete deleted profile's credential settings");
+        tracing::warn!(%error, scope = %core_env::opaque_id_tag(scope_id), "could not delete deleted profile's credential settings");
     }
 }
 

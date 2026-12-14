@@ -11,7 +11,8 @@ use chrono::Local;
 use tokio::task::JoinHandle;
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 
-static LOG_GUARDS: OnceLock<Vec<WorkerGuard>> = OnceLock::new();
+static LOG_GUARDS: OnceLock<std::sync::Mutex<Option<Vec<WorkerGuard>>>> = OnceLock::new();
+static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 static ACTIVE_DIRECT_STREAMS: AtomicU64 = AtomicU64::new(0);
 
@@ -57,6 +58,8 @@ fn format_headers(headers: &axum::http::HeaderMap) -> String {
             let _ = write!(out, "<redacted:{} bytes>", value.len());
         } else {
             match value.to_str() {
+                // Referrer headers carry the target URL incl. query tokens.
+                Ok(v) if name.as_str() == "referer" => out.push_str(strip_query(v)),
                 Ok(v) => out.push_str(v),
                 Err(_) => {
                     let _ = write!(out, "<binary:{} bytes>", value.len());
@@ -67,12 +70,45 @@ fn format_headers(headers: &axum::http::HeaderMap) -> String {
     out
 }
 
-/// Emit an ERROR log describing an unhandled route or request (a 404 fallback,
+/// File-name-only rendering of a path for log lines (see `strip_query`).
+fn path_name_for_log(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || "<root>".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn arg_flags_for_log(args: &[String]) -> Vec<String> {
+    args.iter()
+        .filter(|arg| arg.starts_with('-'))
+        .map(|arg| arg.split('=').next().unwrap_or(arg).to_owned())
+        .collect()
+}
+
+/// URL without its query string. Queries routinely carry credentials here
+/// (`authKey`, proxy target URLs, signed stream URLs) and any remote client
+/// can inject arbitrary text into them, so they never reach the log.
+fn strip_query(value: &str) -> &str {
+    value.split('?').next().unwrap_or(value)
+}
+
+/// Routine 404s (scanners, favicon probes) are WARN; everything else that
+/// fell through (405, catch-all serve failures) stays ERROR.
+fn unhandled_level(status: u16) -> tracing::Level {
+    if status == 404 {
+        tracing::Level::WARN
+    } else {
+        tracing::Level::ERROR
+    }
+}
+
+/// Emit a log describing an unhandled route or request (a 404 fallback,
 /// a 405 method mismatch, or a catch-all route that matched but could not be
 /// served) with as much request context as is available: peer address, method,
-/// full URI, HTTP version, the common diagnostic headers broken out as their
-/// own fields, and a dump of every header. Centralised so that every
-/// "we did not serve this" code path logs identically and greppably.
+/// path (never the query string), HTTP version, the common diagnostic
+/// headers broken out as their own fields, and a dump of every header.
+/// Centralised so that every "we did not serve this" code path logs
+/// identically and greppably.
 pub(crate) fn log_unhandled(
     reason: &str,
     status: u16,
@@ -91,27 +127,36 @@ pub(crate) fn log_unhandled(
             .to_string()
     };
     let peer = peer.map_or_else(|| "unknown".to_string(), |p| p.to_string());
+    let host = header_value(&header::HOST);
+    let user_agent = header_value(&header::USER_AGENT);
+    let referer = strip_query(&header_value(&header::REFERER)).to_owned();
+    let origin = strip_query(&header_value(&header::ORIGIN)).to_owned();
+    let range = header_value(&header::RANGE);
+    let content_type = header_value(&header::CONTENT_TYPE);
+    let content_length = header_value(&header::CONTENT_LENGTH);
+    let headers_dump = format_headers(headers);
+    let query_len = uri.query().map_or(0, str::len);
 
-    tracing::error!(
-        reason,
-        status,
-        peer = %peer,
-        method = %method,
-        uri = %uri,
-        path = uri.path(),
-        query = uri.query().unwrap_or(""),
-        version = ?version,
-        host = %header_value(&header::HOST),
-        user_agent = %header_value(&header::USER_AGENT),
-        referer = %header_value(&header::REFERER),
-        origin = %header_value(&header::ORIGIN),
-        range = %header_value(&header::RANGE),
-        content_type = %header_value(&header::CONTENT_TYPE),
-        content_length = %header_value(&header::CONTENT_LENGTH),
-        header_count = headers.len(),
-        headers = %format_headers(headers),
-        "unhandled request"
-    );
+    // `tracing::event!` needs a constant level, so branch on the helper.
+    if unhandled_level(status) == tracing::Level::WARN {
+        tracing::warn!(
+            reason, status, peer = %peer, method = %method, path = uri.path(),
+            query_len, version = ?version, host = %host, user_agent = %user_agent,
+            referer = %referer, origin = %origin, range = %range,
+            content_type = %content_type, content_length = %content_length,
+            header_count = headers.len(), headers = %headers_dump,
+            "unhandled request"
+        );
+    } else {
+        tracing::error!(
+            reason, status, peer = %peer, method = %method, path = uri.path(),
+            query_len, version = ?version, host = %host, user_agent = %user_agent,
+            referer = %referer, origin = %origin, range = %range,
+            content_type = %content_type, content_length = %content_length,
+            header_count = headers.len(), headers = %headers_dump,
+            "unhandled request"
+        );
+    }
 }
 
 pub(crate) fn active_direct_streams() -> u64 {
@@ -130,8 +175,66 @@ pub(crate) fn direct_stream_ended() {
         .ok();
 }
 
+/// Archived server logs older than this are deleted at startup; the
+/// append-only current log and hourly JSONL otherwise grow without bound.
+const LOG_RETENTION: std::time::Duration = std::time::Duration::from_hours(7 * 24);
+
+fn is_prunable_log_file(
+    file_name: &str,
+    modified: Option<std::time::SystemTime>,
+    cutoff: std::time::SystemTime,
+) -> bool {
+    // `server_current.log` is the live append target and is never pruned.
+    if file_name == "server_current.log" {
+        return false;
+    }
+    let extension = std::path::Path::new(file_name).extension();
+    let is_archive = file_name.starts_with("server_")
+        && extension.is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("log") || ext.eq_ignore_ascii_case("jsonl")
+        });
+    is_archive && modified.is_some_and(|time| time < cutoff)
+}
+
+fn prune_old_log_files(log_dir: &Path) {
+    let Some(cutoff) = std::time::SystemTime::now().checked_sub(LOG_RETENTION) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(log_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
+        if is_prunable_log_file(&file_name, modified, cutoff) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn open_log_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    // Logs can contain viewing history and local topology details;
+    // keep them owner-only where the platform supports modes. The mode
+    // only applies on creation, so existing files are tightened below.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
 pub(crate) fn open_log_writers(log_dir: &Path) -> std::io::Result<LogWriters> {
     std::fs::create_dir_all(log_dir)?;
+    prune_old_log_files(log_dir);
 
     let human_path = log_dir.join("server_current.log");
     let archive_path = log_dir.join(format!(
@@ -143,18 +246,9 @@ pub(crate) fn open_log_writers(log_dir: &Path) -> std::io::Result<LogWriters> {
         Local::now().format("%Y-%m-%d_%H")
     ));
 
-    let human_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&human_path)?;
-    let archive_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&archive_path)?;
-    let json_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&json_path)?;
+    let human_file = open_log_file(&human_path)?;
+    let archive_file = open_log_file(&archive_path)?;
+    let json_file = open_log_file(&json_path)?;
 
     let (human_writer, human_guard) = tracing_appender::non_blocking(human_file);
     let (archive_writer, archive_guard) = tracing_appender::non_blocking(archive_file);
@@ -172,14 +266,44 @@ pub(crate) fn open_log_writers(log_dir: &Path) -> std::io::Result<LogWriters> {
 }
 
 pub(crate) fn store_log_guards(guards: Vec<WorkerGuard>) {
-    let _ = LOG_GUARDS.set(guards);
+    let cell = LOG_GUARDS.get_or_init(|| std::sync::Mutex::new(None));
+    // Replacing drops (flushes) any previous guards.
+    *cell
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(guards);
 }
 
-pub(crate) fn install_panic_hook() {
+/// Mark shutdown in progress so `spawn_logged` cancellations from the
+/// abort sweep do not read as failures.
+pub(crate) fn begin_shutdown() {
+    SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Retain the stored guards for the process lifetime. The global
+/// subscriber installed from these writers stays installed after a
+/// server run ends (embedded/JNI hosts restart the server in-process),
+/// so dropping the guards here would silently kill file logging for
+/// every later run. The guards live in a static and are only dropped
+/// when the owning process finishes; the writers keep draining their
+/// queues into the files meanwhile.
+pub(crate) fn flush_log_guards() {
+    let Some(cell) = LOG_GUARDS.get() else {
+        return;
+    };
+    let _guard = cell
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Deliberately retain the guards: see the doc comment above.
+}
+
+pub(crate) fn install_panic_hook(log_dir: &Path) {
     static PANIC_HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
     if PANIC_HOOK_INSTALLED.set(()).is_err() {
         return;
     }
+    // Mirror the client logger: with `panic=abort` the lossy async writer
+    // may never drain, so the panic record is also appended synchronously.
+    let panic_log_path = log_dir.join("server_current.log");
 
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic_info| {
@@ -207,6 +331,17 @@ pub(crate) fn install_panic_hook() {
             "process panic captured"
         );
 
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&panic_log_path)
+        {
+            use std::io::Write as _;
+            let _ = writeln!(file, "PANIC: {message} at {location} thread={thread_name}");
+            let _ = writeln!(file, "BACKTRACE:\n{backtrace}");
+            let _ = file.flush();
+        }
+
         previous(panic_info);
     }));
 }
@@ -232,6 +367,9 @@ where
             Err(err) if err.is_panic() => {
                 tracing::error!(task = name, error = %err, "long-running task panicked");
             }
+            Err(err) if SHUTTING_DOWN.load(std::sync::atomic::Ordering::Relaxed) => {
+                tracing::debug!(task = name, error = %err, "long-running task cancelled during shutdown");
+            }
             Err(err) => tracing::warn!(task = name, error = %err, "long-running task cancelled"),
         }
     })
@@ -246,7 +384,7 @@ pub(crate) fn log_startup_context(
     json_log: &Path,
 ) {
     let exe_path = std::env::current_exe()
-        .map_or_else(|_| "unknown".to_string(), |path| path.display().to_string());
+        .map_or_else(|_| "unknown".to_owned(), |path| path_name_for_log(&path));
     let args = std::env::args().collect::<Vec<_>>();
 
     tracing::info!(
@@ -254,13 +392,15 @@ pub(crate) fn log_startup_context(
         git_sha = option_env!("GIT_SHA").unwrap_or("unknown"),
         process.id = std::process::id(),
         executable = %exe_path,
-        config_dir = %config_dir.display(),
-        cache_dir = %cache_dir.display(),
-        log_dir = %log_dir.display(),
-        human_log = %human_log.display(),
-        archive_log = %archive_log.display(),
-        json_log = %json_log.display(),
-        args = ?args,
+        config_dir = %path_name_for_log(config_dir),
+        cache_dir = %path_name_for_log(cache_dir),
+        log_dir = %path_name_for_log(log_dir),
+        human_log = %path_name_for_log(human_log),
+        archive_log = %path_name_for_log(archive_log),
+        json_log = %path_name_for_log(json_log),
+        // Flag names only: argument values can be paths or filter specs,
+        // and a future token-bearing flag must not leak by default.
+        arg_flags = ?arg_flags_for_log(&args),
         "server startup context"
     );
 }
@@ -268,7 +408,7 @@ pub(crate) fn log_startup_context(
 pub(crate) fn install_native_crash_handler(log_dir: &Path) {
     let crash_dir = log_dir.join("crashes");
     if let Err(err) = std::fs::create_dir_all(&crash_dir) {
-        tracing::warn!(error = %err, path = %crash_dir.display(), "failed to create crash dump directory");
+        tracing::warn!(error = %err, path = %path_name_for_log(&crash_dir), "failed to create crash dump directory");
         return;
     }
 
@@ -288,7 +428,7 @@ fn log_existing_crash_dumps(crash_dir: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) == Some("dmp") {
-            tracing::warn!(dump_path = %path.display(), "previous crash dump found");
+            tracing::warn!(dump_path = %path_name_for_log(&path), "previous crash dump found");
         }
     }
 }
@@ -354,9 +494,11 @@ unsafe extern "system" fn windows_exception_filter(
             };
 
             match result {
-                Ok(()) => tracing::error!(dump_path = %path.display(), "native crash dump written"),
+                Ok(()) => {
+                    tracing::error!(dump_path = %path_name_for_log(&path), "native crash dump written")
+                }
                 Err(err) => {
-                    tracing::error!(dump_path = %path.display(), error = %err, "failed to write native crash dump")
+                    tracing::error!(dump_path = %path_name_for_log(&path), error = %err, "failed to write native crash dump")
                 }
             }
         }
@@ -367,3 +509,86 @@ unsafe extern "system" fn windows_exception_filter(
 
 pub(crate) const MEMORY_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
 pub(crate) const MEMORY_GROWTH_ALERT_BYTES: u64 = 128 * 1024 * 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        arg_flags_for_log, format_headers, is_prunable_log_file, strip_query, unhandled_level,
+    };
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn unhandled_queries_never_reach_the_log() {
+        assert_eq!(
+            strip_query("https://x.test/movie.m3u8?token=sekrit"),
+            "https://x.test/movie.m3u8"
+        );
+        assert_eq!(
+            unhandled_level(404),
+            tracing::Level::WARN,
+            "routine 404s must not flood ERROR"
+        );
+        assert_eq!(unhandled_level(405), tracing::Level::ERROR);
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::REFERER,
+            axum::http::HeaderValue::from_static("https://x.test/watch?authKey=sekrit"),
+        );
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            axum::http::HeaderValue::from_static("Bearer sekrit"),
+        );
+        let rendered = format_headers(&headers);
+        assert!(
+            !rendered.contains("sekrit"),
+            "credential leaked: {rendered}"
+        );
+        assert!(rendered.contains("https://x.test/watch"), "{rendered}");
+    }
+
+    #[test]
+    fn argv_values_are_dropped_only_flag_names_logged() {
+        let args = vec![
+            "server".to_owned(),
+            "--log-level=debug".to_owned(),
+            "/home/alice/movie.mkv".to_owned(),
+        ];
+        assert_eq!(arg_flags_for_log(&args), ["--log-level"]);
+    }
+
+    #[test]
+    fn retention_prunes_only_stale_archives_never_the_current_log() {
+        let now = SystemTime::now();
+        let cutoff = now - super::LOG_RETENTION;
+        let stale = cutoff - Duration::from_hours(24);
+        let fresh = cutoff + Duration::from_hours(24);
+
+        assert!(is_prunable_log_file(
+            "server_2026-01-01_00-00-00.log",
+            Some(stale),
+            cutoff
+        ));
+        assert!(is_prunable_log_file(
+            "server_2026-01-01_00.jsonl",
+            Some(stale),
+            cutoff
+        ));
+        assert!(!is_prunable_log_file(
+            "server_2026-01-01_00-00-00.log",
+            Some(fresh),
+            cutoff
+        ));
+        assert!(!is_prunable_log_file(
+            "server_current.log",
+            Some(stale),
+            cutoff
+        ));
+        assert!(!is_prunable_log_file("unrelated.txt", Some(stale), cutoff));
+        assert!(!is_prunable_log_file(
+            "server_2026-01-01_00-00-00.log",
+            None,
+            cutoff
+        ));
+    }
+}

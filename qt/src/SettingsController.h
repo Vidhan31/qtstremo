@@ -78,6 +78,8 @@ class SettingsController final : public QObject {
     Q_PROPERTY(QStringList torrentProfileOptions READ torrentProfileOptions CONSTANT FINAL)
     Q_PROPERTY(QString streamingRemoteUrl READ streamingRemoteUrl NOTIFY settingsChanged FINAL)
     Q_PROPERTY(QString streamingLogsText READ streamingLogsText NOTIFY streamingChanged FINAL)
+    Q_PROPERTY(QString logLevel READ logLevel WRITE setLogLevel NOTIFY logLevelChanged FINAL)
+    Q_PROPERTY(QStringList logLevelOptions READ logLevelOptions CONSTANT FINAL)
     Q_PROPERTY(bool proxyStreamsEnabled READ proxyStreamsEnabled NOTIFY streamingChanged FINAL)
     Q_PROPERTY(QString btEncryptionMode READ btEncryptionMode NOTIFY streamingChanged FINAL)
     Q_PROPERTY(QStringList btEncryptionModeOptions READ btEncryptionModeOptions CONSTANT FINAL)
@@ -157,6 +159,8 @@ public:
     QStringList torrentProfileOptions() const;
     QString streamingRemoteUrl() const;
     QString streamingLogsText() const;
+    QString logLevel() const;
+    QStringList logLevelOptions() const;
     bool proxyStreamsEnabled() const;
     QString btEncryptionMode() const;
     QStringList btEncryptionModeOptions() const;
@@ -228,6 +232,7 @@ public:
     Q_INVOKABLE bool applyCacheSettingsText(const QString& text);
     Q_INVOKABLE void changeCacheSize(const QString& option);
     Q_INVOKABLE void copyRemoteUrl();
+    Q_INVOKABLE void setLogLevel(const QString& spec);
     Q_INVOKABLE void refreshLogs();
     Q_INVOKABLE void openLogsFolder();
     Q_INVOKABLE void changeTidbApiKey(const QString& value);
@@ -259,6 +264,7 @@ signals:
     void boardCatalogsChanged();
     void bootstrapChanged();
     void streamingChanged();
+    void logLevelChanged();
     void tidbChanged();
 
 private:
@@ -323,6 +329,7 @@ private:
                                            QStringLiteral("Ultra Fast"), QStringLiteral("Custom")};
     QString m_streamingRemoteUrl;
     QString m_streamingLogsText;
+    QString m_logLevel = QStringLiteral("info");
     bool m_proxyStreamsEnabled = false;
     QString m_btEncryptionMode = QStringLiteral("Allow");
     QStringList m_btEncryptionModeOptions = {QStringLiteral("Allow"), QStringLiteral("Require"),

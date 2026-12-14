@@ -45,6 +45,17 @@ SettingsController::SettingsController(BridgeClient* bridge, QObject* parent)
         connect(m_bridge, &BridgeClient::tidbSettingsUpdated, this, &SettingsController::handleTidbSettingsUpdated);
         connect(m_bridge, &BridgeClient::torrentCacheSizeUpdated, this, &SettingsController::handleTorrentCacheSize);
         connect(m_bridge, &BridgeClient::streamingLogsTextUpdated, this, &SettingsController::handleStreamingLogsText);
+        const QString currentSpec = m_bridge->logLevelSpec();
+        if (logLevelOptions().contains(currentSpec)) {
+            m_logLevel = currentSpec;
+        } else {
+            // A filtered spec (e.g. `info,enginefs=trace`) is not one of
+            // the bare levels: show the custom-filter state instead of
+            // pretending the level is the "info" default. The active
+            // spec itself is left untouched until the user picks a
+            // replacement level (see setLogLevel).
+            m_logLevel = QStringLiteral("custom");
+        }
         connect(m_bridge, &BridgeClient::profileSwitchedCleanup, this, &SettingsController::handleProfileReset);
         connect(m_bridge, &BridgeClient::loggedOut, this, &SettingsController::handleProfileReset);
         m_bridge->replaySettingsState();
@@ -255,6 +266,35 @@ QString SettingsController::streamingRemoteUrl() const {
 
 QString SettingsController::streamingLogsText() const {
     return m_streamingLogsText;
+}
+
+QString SettingsController::logLevel() const {
+    return m_logLevel;
+}
+
+QStringList SettingsController::logLevelOptions() const {
+    // "custom" is a display-only state for filtered specs; it is never
+    // applied as a filter (setLogLevel ignores it).
+    return {QStringLiteral("off"),   QStringLiteral("error"), QStringLiteral("warn"),  QStringLiteral("info"),
+            QStringLiteral("debug"), QStringLiteral("trace"), QStringLiteral("custom")};
+}
+
+void SettingsController::setLogLevel(const QString& spec) {
+    if (spec == QLatin1String("custom")) {
+        // Display-only: keep the active filtered spec unchanged until
+        // the user selects an actual bare level.
+        return;
+    }
+    if (!logLevelOptions().contains(spec)) {
+        return;
+    }
+    // Applies live through the reloadable tracing filter (also re-seeds
+    // Qt logging rules through the message handler path on next start).
+    const bool applied = m_bridge != nullptr && m_bridge->setLogLevel(spec);
+    if (applied && m_logLevel != spec) {
+        m_logLevel = spec;
+        emit logLevelChanged();
+    }
 }
 
 bool SettingsController::proxyStreamsEnabled() const {

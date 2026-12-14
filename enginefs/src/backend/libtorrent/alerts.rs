@@ -9,6 +9,104 @@ const ALERT_CHANNEL_CAPACITY: usize = 512;
 type PieceResult = Result<Arc<Vec<u8>>, Arc<str>>;
 type PieceKey = (String, i32);
 
+/// Allowlisted log rendering of a native alert message. libtorrent
+/// messages can embed tracker passkeys in URL paths, credentials, and
+/// full local file paths, none of which may reach shareable logs, so the
+/// arbitrary message text is never emitted: only a fixed failure
+/// classification derived from keywords, plus the sanitized origin
+/// (scheme/host/explicit port, no userinfo/path/query) of the first URL
+/// in the message when there is one.
+pub(crate) fn alert_message_for_log(message: &str) -> String {
+    let lowered = message.to_ascii_lowercase();
+    let classification = if lowered.contains("tracker") || lowered.contains("announce") {
+        "tracker_failure"
+    } else if lowered.contains("hash") {
+        "hash_failure"
+    } else if lowered.contains("metadata") {
+        "metadata_failure"
+    } else if lowered.contains("listen") {
+        "listen_failure"
+    } else if lowered.contains("disk") || lowered.contains("no space") {
+        "disk_failure"
+    } else if lowered.contains("out of memory") {
+        "out_of_memory"
+    } else if lowered.contains("piece") {
+        "piece_failure"
+    } else if lowered.contains("file") {
+        "file_failure"
+    } else if lowered.contains("peer") || lowered.contains("banned") {
+        "peer_failure"
+    } else if lowered.contains("performance") {
+        "performance_warning"
+    } else if lowered.contains("error") || lowered.contains("failed") || lowered.contains("failure")
+    {
+        "alert_error"
+    } else if lowered.contains("warning") || lowered.contains("warn") {
+        "alert_warning"
+    } else {
+        "alert"
+    };
+
+    let origin = message.split_whitespace().find_map(|raw| {
+        let token = raw.trim_matches(|ch: char| {
+            matches!(
+                ch,
+                '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';' | ':'
+            )
+        });
+        let parsed = url::Url::parse(token).ok()?;
+        let scheme = parsed.scheme();
+        if scheme.is_empty() || !token.contains("://") {
+            return None;
+        }
+        let origin = parsed.origin().ascii_serialization();
+        if origin != "null" {
+            return Some(origin);
+        }
+        let host = parsed.host_str()?;
+        let host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host.to_owned()
+        };
+        Some(match parsed.port() {
+            Some(port) => format!("{scheme}://{host}:{port}"),
+            None => format!("{scheme}://{host}"),
+        })
+    });
+
+    match origin {
+        Some(origin) => format!("{classification} ({origin})"),
+        None => classification.to_owned(),
+    }
+}
+
+/// Observability decision for alerts the pump does not otherwise handle.
+/// `None` means the pump's dedicated piece/hash/performance branches own
+/// the log line. Everything else (metadata, torrent/tracker errors,
+/// session errors with no info_hash) would otherwise vanish silently.
+pub(crate) fn summarize_alert(alert: &AlertInfo) -> Option<(tracing::Level, &'static str)> {
+    if alert.alert_type == libtorrent_sys::get_piece_finished_alert_type()
+        || alert.alert_type == libtorrent_sys::get_hash_failed_alert_type()
+        || alert.alert_type == libtorrent_sys::get_performance_alert_type()
+    {
+        return None;
+    }
+    let what = alert.what.as_str();
+    if alert.alert_type == libtorrent_sys::get_metadata_received_alert_type()
+        || what == "torrent_finished_alert"
+    {
+        Some((tracing::Level::INFO, "torrent lifecycle milestone"))
+    } else if what.contains("error") || what.contains("failed") {
+        Some((
+            tracing::Level::WARN,
+            "torrent/session alert needs attention",
+        ))
+    } else {
+        Some((tracing::Level::DEBUG, "libtorrent alert"))
+    }
+}
+
 /// Fan-out for torrent alerts consumed by latency-sensitive playback operations.
 ///
 /// Callers subscribe before submitting an asynchronous libtorrent operation, so
@@ -166,6 +264,64 @@ impl LibtorrentAlertHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_alert(alert_type: i32, what: &str, message: &str) -> AlertInfo {
+        AlertInfo {
+            alert_type,
+            category: 0,
+            what: what.to_owned(),
+            message: message.to_owned(),
+            timestamp: 0,
+            info_hash: String::new(),
+            piece_index: -1,
+            piece_data: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn alert_summaries_cover_session_errors_and_skip_pump_owned_types() {
+        // Session-level alerts have no info_hash and used to vanish.
+        let listen_failed = sample_alert(0, "listen_failed_alert", "failed to listen");
+        assert_eq!(
+            summarize_alert(&listen_failed),
+            Some((
+                tracing::Level::WARN,
+                "torrent/session alert needs attention"
+            ))
+        );
+        let metadata = sample_alert(
+            libtorrent_sys::get_metadata_received_alert_type(),
+            "metadata_received_alert",
+            "",
+        );
+        assert_eq!(
+            summarize_alert(&metadata),
+            Some((tracing::Level::INFO, "torrent lifecycle milestone"))
+        );
+        let piece = sample_alert(
+            libtorrent_sys::get_piece_finished_alert_type(),
+            "piece_finished_alert",
+            "",
+        );
+        assert_eq!(summarize_alert(&piece), None);
+
+        let rendered = alert_message_for_log("http://127.0.0.1/x?token=sekrit refused");
+        assert!(!rendered.contains("sekrit"), "{rendered}");
+        assert!(!rendered.contains("/x"), "{rendered}");
+
+        // Arbitrary native text (paths, passkeys, userinfo) never reaches
+        // the log; only the classification and sanitized origin do.
+        let rendered = alert_message_for_log(
+            "tracker error: udp://user:pw@tracker.example:1337/announce/sekrit failed",
+        );
+        assert_eq!(rendered, "tracker_failure (udp://tracker.example:1337)");
+        let rendered =
+            alert_message_for_log("failed to open /home/alice/Movies/Film.mkv: permission denied");
+        assert!(!rendered.contains("alice"), "{rendered}");
+        assert!(!rendered.contains("/home"), "{rendered}");
+        let rendered = alert_message_for_log("hash check failed for /secret/path piece 3");
+        assert_eq!(rendered, "hash_failure");
+    }
 
     #[tokio::test]
     async fn dispatch_routes_alert_to_matching_torrent() {

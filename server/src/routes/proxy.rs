@@ -218,7 +218,17 @@ async fn proxy_inner(
 
     let upstream_response = match req_builder.send().await {
         Ok(reply) => reply,
-        Err(e) => return (StatusCode::BAD_GATEWAY, format!("Proxy error: {e}")).into_response(),
+        Err(e) => {
+            // Origin only + url-stripped error: target URLs carry tokens.
+            let error = e.without_url();
+            tracing::warn!(
+                method = %method,
+                target_host = %target.url.origin().ascii_serialization(),
+                error = %error,
+                "proxy upstream request failed"
+            );
+            return (StatusCode::BAD_GATEWAY, format!("Proxy error: {error}")).into_response();
+        }
     };
 
     proxy_response(upstream_response, method, &target).await
@@ -277,6 +287,7 @@ async fn proxy_response(
         }
         return reply_builder.body(Body::empty()).map_or_else(
             |e| {
+                tracing::error!(error = %e, "failed to build proxy response");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("Failed to build proxy response: {e}"),
@@ -291,9 +302,15 @@ async fn proxy_response(
         let body = match upstream_response.text().await {
             Ok(body) => body,
             Err(e) => {
+                let error = e.without_url();
+                tracing::warn!(
+                    target_host = %target.url.origin().ascii_serialization(),
+                    error = %error,
+                    "failed to read upstream playlist through proxy"
+                );
                 return (
                     StatusCode::BAD_GATEWAY,
-                    format!("Failed to read upstream playlist: {e}"),
+                    format!("Failed to read upstream playlist: {error}"),
                 )
                     .into_response();
             }
@@ -302,6 +319,7 @@ async fn proxy_response(
         reply_builder = reply_builder.header(header::CONTENT_LENGTH, rewritten.len());
         return reply_builder.body(Body::from(rewritten)).map_or_else(
             |e| {
+                tracing::error!(error = %e, "failed to build proxy response");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("Failed to build proxy response: {e}"),
@@ -315,6 +333,7 @@ async fn proxy_response(
     let stream = upstream_response.bytes_stream();
     reply_builder.body(Body::from_stream(stream)).map_or_else(
         |e| {
+            tracing::error!(error = %e, "failed to build proxy response");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to build proxy response: {e}"),

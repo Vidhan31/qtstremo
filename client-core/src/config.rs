@@ -3,7 +3,8 @@ use std::sync::{OnceLock, RwLock};
 
 static APP_CONFIG: OnceLock<RwLock<AppConfig>> = OnceLock::new();
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` is hand-written below: `tidb_api_key` must never render.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -24,6 +25,12 @@ pub struct AppConfig {
     pub shaders_enabled: bool,
     pub active_shader_preset: u8,
     pub home_row_order: Vec<String>,
+}
+
+impl std::fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppConfig").finish_non_exhaustive()
+    }
 }
 
 impl Default for AppConfig {
@@ -64,21 +71,72 @@ impl AppConfig {
     }
 }
 
+/// Corrupt-config backup with the API key removed (the raw row may carry
+/// a legacy `tidb_api_key`).
+fn redacted_config_backup(raw: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(mut value) => {
+            if let Some(obj) = value.as_object_mut() {
+                obj.remove("tidb_api_key");
+            }
+            serde_json::to_string(&value).unwrap_or_else(|_| "<unparsable config>".to_owned())
+        }
+        Err(_) => "<unparsable config>".to_owned(),
+    }
+}
+
 pub async fn init_config() {
     let mut config = AppConfig::default();
 
-    // 1. Try to load from database settings table
+    // 1. Try to load from database settings table. Each failure stage is
+    // logged distinctly: a corrupt row must not silently overwrite the
+    // user's saved config with defaults (the backup below preserves a
+    // redacted copy first).
     let mut loaded_from_db = false;
-    if let Ok(conn) = crate::db::get_conn().await
-        && let Ok(mut rows) = conn
-            .query("SELECT value FROM settings WHERE key = 'app_config'", ())
-            .await
-        && let Ok(Some(row)) = rows.next().await
-        && let Ok(val_str) = row.get::<String>(0)
-        && let Ok(parsed) = serde_json::from_str::<AppConfig>(&val_str)
-    {
-        config = parsed;
-        loaded_from_db = true;
+    match crate::db::get_conn().await {
+        Ok(conn) => {
+            match conn
+                .query("SELECT value FROM settings WHERE key = 'app_config'", ())
+                .await
+            {
+                Ok(mut rows) => match rows.next().await {
+                    Ok(Some(row)) => match row.get::<String>(0) {
+                        Ok(val_str) => match serde_json::from_str::<AppConfig>(&val_str) {
+                            Ok(parsed) => {
+                                config = parsed;
+                                loaded_from_db = true;
+                            }
+                            Err(error) => {
+                                tracing::warn!(error = %error, "stored app_config is corrupt; backing up a redacted copy and using defaults");
+                                let backup = redacted_config_backup(&val_str);
+                                if let Err(error) = conn
+                                    .execute(
+                                        "INSERT OR REPLACE INTO settings (key, value) VALUES ('app_config_corrupt_backup', ?)",
+                                        [backup],
+                                    )
+                                    .await
+                                {
+                                    tracing::warn!(error = %error, "failed to back up corrupt app_config");
+                                }
+                            }
+                        },
+                        Err(error) => {
+                            tracing::warn!(error = %error, "failed to read stored app_config value; using defaults");
+                        }
+                    },
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(error = %error, "failed to read stored app_config row; using defaults");
+                    }
+                },
+                Err(error) => {
+                    tracing::warn!(error = %error, "app_config query failed; using defaults");
+                }
+            }
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "database unavailable while loading app_config; using defaults");
+        }
     }
 
     // A clean install starts from database-backed defaults. Legacy working-
@@ -87,12 +145,15 @@ pub async fn init_config() {
         && let Ok(conn) = crate::db::get_conn().await
         && let Ok(serialized) = serde_json::to_string(&config)
     {
-        let _ = conn
+        let persist_result = conn
             .execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES ('app_config', ?)",
                 [serialized],
             )
             .await;
+        if let Err(error) = persist_result {
+            tracing::warn!(error = %error, "failed to persist app_config");
+        }
     }
 
     let migrated = config.migrate();
@@ -101,12 +162,15 @@ pub async fn init_config() {
         && let Ok(conn) = crate::db::get_conn().await
         && let Ok(serialized) = serde_json::to_string(&config)
     {
-        let _ = conn
+        let persist_result = conn
             .execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES ('app_config', ?)",
                 [serialized],
             )
             .await;
+        if let Err(error) = persist_result {
+            tracing::warn!(error = %error, "failed to persist app_config");
+        }
     }
 
     let _ = APP_CONFIG.set(RwLock::new(config));
@@ -139,15 +203,18 @@ pub fn save_config(config: &AppConfig) {
 
     let config_cloned = config.clone();
     tokio::spawn(async move {
-        if let Ok(conn) = crate::db::get_conn().await
-            && let Ok(serialized) = serde_json::to_string(&config_cloned)
-        {
-            let _ = conn
-                .execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('app_config', ?)",
-                    [serialized],
-                )
-                .await;
+        let persist = async {
+            let conn = crate::db::get_conn().await?;
+            let serialized = serde_json::to_string(&config_cloned)?;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('app_config', ?)",
+                [serialized],
+            )
+            .await?;
+            Ok::<(), anyhow::Error>(())
+        };
+        if let Err(error) = persist.await {
+            tracing::warn!(error = %error, "failed to persist app_config");
         }
     });
 }
@@ -205,6 +272,20 @@ pub fn parse_rgba_hex(hex: &str) -> Option<RgbaColor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_backup_redacts_the_api_key_and_debug_never_renders_it() {
+        let raw = r#"{"tidb_api_key":"sekrit","server_url":"http://127.0.0.1:11470"}"#;
+        let backup = redacted_config_backup(raw);
+        assert!(!backup.contains("sekrit"), "{backup}");
+        assert!(backup.contains("server_url"), "{backup}");
+
+        let config = AppConfig {
+            tidb_api_key: "sekrit".to_owned(),
+            ..Default::default()
+        };
+        assert!(!format!("{config:?}").contains("sekrit"));
+    }
 
     #[test]
     fn parse_rgba_hex_accepts_six_and_eight_digit_forms() {

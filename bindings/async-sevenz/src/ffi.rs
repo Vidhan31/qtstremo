@@ -19,6 +19,7 @@ include_cpp! {
     // Allow types
     generate!("SevenZArchive")
     generate!("OpenArchive")
+    generate!("GetLastOpenArchiveError")
     generate!("CloseArchive")
     generate!("ExtractEntry")
     generate!("GetArchiveItemCount")
@@ -40,7 +41,9 @@ pub enum ReaderRequest {
 pub enum ReaderResponse {
     Read(Vec<u8>),
     Seek(u64),
-    Error,
+    /// Sanitized driver-side failure summary (io kind/os-error only;
+    /// never paths, which the underlying reader's errors may contain).
+    Error(String),
 }
 
 #[repr(C)]
@@ -75,6 +78,10 @@ pub unsafe extern "C" fn rust_read_cb(
             }
             0 // S_OK
         }
+        Ok(ReaderResponse::Error(summary)) => {
+            tracing::debug!(error = %summary, "7z reader read failed");
+            -1 // E_FAIL
+        }
         _ => -1, // Error
     }
 }
@@ -103,6 +110,10 @@ pub unsafe extern "C" fn rust_seek_cb(
                 *new_pos = pos;
             }
             0
+        }
+        Ok(ReaderResponse::Error(summary)) => {
+            tracing::debug!(error = %summary, "7z reader seek failed");
+            -1
         }
         _ => -1,
     }

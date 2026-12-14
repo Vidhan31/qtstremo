@@ -351,6 +351,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -373,6 +374,7 @@ dependencies = [
  "cc",
  "cxx",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1325,6 +1327,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -4263,6 +4266,7 @@ name = "qt-bridge"
 version = "1.0.6"
 dependencies = [
  "client-core",
+ "core-env",
  "cxx",
  "tokio",
  "tracing",
@@ -5237,6 +5241,7 @@ dependencies = [
  "server",
  "tokio",
  "tower",
+ "tracing",
 ]
 
 [[package]]
@@ -5458,6 +5463,7 @@ name = "stream-ranking"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "tracing",
 ]
 
 [[package]]

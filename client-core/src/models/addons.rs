@@ -380,17 +380,18 @@ impl AddonsController {
                             ui.emit(UiEvent::Loading(false));
                         }
                         Err(e) => {
-                            tracing::error!("Failed to fetch manifest: {:?}", e);
+                            tracing::error!("Failed to fetch manifest: {e}");
                             ui.emit(UiEvent::Loading(false));
                             ui.emit(UiEvent::ErrorMessage(format!(
-                                "Failed to fetch manifest: {e:?}"
+                                "Failed to fetch manifest: {e}"
                             )));
                         }
                     }
                 }
                 Ok(url) => {
-                    tracing::error!(
-                        "Rejected manifest URL with unsupported scheme or no host: {url}"
+                    tracing::warn!(
+                        "Rejected manifest URL with unsupported scheme or no host: {}",
+                        core_env::sanitized_url_for_log(url.as_str())
                     );
                     ui.emit(UiEvent::Loading(false));
                     ui.emit(UiEvent::ErrorMessage(
@@ -398,7 +399,7 @@ impl AddonsController {
                     ));
                 }
                 Err(e) => {
-                    tracing::error!("Invalid manifest URL: {:?}", e);
+                    tracing::warn!("Invalid manifest URL: {e}");
                     ui.emit(UiEvent::Loading(false));
                     ui.emit(UiEvent::ErrorMessage("Invalid URL format".to_owned()));
                 }
@@ -421,7 +422,7 @@ impl AddonsController {
             let model = match rt.model() {
                 Ok(model) => model,
                 Err(e) => {
-                    tracing::error!("Failed to read model for uninstall: {:?}", e);
+                    tracing::error!("Failed to read model for uninstall: {e}");
                     ui.emit(UiEvent::Loading(false));
                     ui.emit(UiEvent::ErrorMessage(
                         "Failed to uninstall add-on.".to_owned(),
@@ -493,7 +494,7 @@ impl AddonsController {
                         .find(|addon| addon.transport_url == url)
                         .cloned(),
                     Err(error) => {
-                        tracing::error!("Failed to read model for upgrade: {:?}", error);
+                        tracing::error!("Failed to read model for upgrade: {error}");
                         ui.emit(UiEvent::Loading(false));
                         ui.emit(UiEvent::ErrorMessage(
                             "Failed to upgrade add-on.".to_owned(),
@@ -541,7 +542,7 @@ impl AddonsController {
                     ui.emit(UiEvent::Loading(false));
                 }
                 Err(error) => {
-                    tracing::error!("Failed to fetch manifest for upgrade: {:?}", error);
+                    tracing::error!("Failed to fetch manifest for upgrade: {error}");
                     ui.emit(UiEvent::Loading(false));
                     ui.emit(UiEvent::ErrorMessage(format!(
                         "Failed to fetch manifest: {error:?}"
@@ -607,8 +608,11 @@ impl AddonsController {
         match arboard::Clipboard::new()
             .and_then(|mut clipboard| clipboard.set_text(transport_url.to_owned()))
         {
-            Ok(()) => tracing::info!(%transport_url, "addon link copied to clipboard"),
-            Err(error) => tracing::error!(%error, "failed to copy addon link"),
+            Ok(()) => tracing::info!(
+                url = %core_env::sanitized_url_for_log(transport_url),
+                "addon link copied to clipboard"
+            ),
+            Err(error) => tracing::warn!(%error, "failed to copy addon link"),
         }
     }
 
