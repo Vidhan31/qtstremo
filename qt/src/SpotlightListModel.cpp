@@ -40,16 +40,31 @@ QVariant SpotlightListModel::data(const QModelIndex& index, int role) const {
             return item.title;
         case LogoUrlRole:
             return item.logoUrl;
-        case LogoSourceRole:
-            return encodeMediaImageUrl(item.logoUrl);
+        case LogoSourceRole: {
+            if (item.logoSourceFor != item.logoUrl) {
+                item.logoSourceFor = item.logoUrl;
+                item.logoSource = encodeMediaImageUrl(item.logoUrl);
+            }
+            return item.logoSource;
+        }
         case BackgroundUrlRole:
             return item.backgroundUrl;
-        case BackgroundSourceRole:
-            return encodeMediaImageUrl(item.backgroundUrl);
+        case BackgroundSourceRole: {
+            if (item.backgroundSourceFor != item.backgroundUrl) {
+                item.backgroundSourceFor = item.backgroundUrl;
+                item.backgroundSource = encodeMediaImageUrl(item.backgroundUrl);
+            }
+            return item.backgroundSource;
+        }
         case PosterUrlRole:
             return item.posterUrl;
-        case PosterSourceRole:
-            return encodeMediaImageUrl(item.posterUrl);
+        case PosterSourceRole: {
+            if (item.posterSourceFor != item.posterUrl) {
+                item.posterSourceFor = item.posterUrl;
+                item.posterSource = encodeMediaImageUrl(item.posterUrl);
+            }
+            return item.posterSource;
+        }
         case DescriptionRole:
             return item.description;
         case ReleaseInfoRole:
@@ -60,8 +75,13 @@ QVariant SpotlightListModel::data(const QModelIndex& index, int role) const {
             return item.imdbRating;
         case GenresRole:
             return item.genres;
-        case GenresTextRole:
-            return item.genres.join(QStringLiteral(", "));
+        case GenresTextRole: {
+            if (item.genresTextFor != item.genres) {
+                item.genresTextFor = item.genres;
+                item.genresText = item.genres.join(QStringLiteral(", "));
+            }
+            return item.genresText;
+        }
         case InLibraryRole:
             return item.inLibrary;
         case WatchedRole:

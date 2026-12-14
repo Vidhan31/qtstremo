@@ -23,8 +23,13 @@ QVariant EpisodeListModel::data(const QModelIndex& index, int role) const {
             return ep.title;
         case ReleasedRole:
             return ep.released;
-        case ThumbnailSourceRole:
-            return encodeMediaImageUrl(ep.thumbnailUrl);
+        case ThumbnailSourceRole: {
+            if (ep.thumbnailSourceFor != ep.thumbnailUrl) {
+                ep.thumbnailSourceFor = ep.thumbnailUrl;
+                ep.thumbnailSource = encodeMediaImageUrl(ep.thumbnailUrl);
+            }
+            return ep.thumbnailSource;
+        }
         case SeasonRole:
             return ep.season;
         case EpisodeNumRole:

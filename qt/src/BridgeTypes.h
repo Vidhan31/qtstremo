@@ -69,6 +69,13 @@ struct MediaCardEntry {
     float progressValue = 0.0F;
     int newVideos = 0;
     bool canPlay = false;
+    // Cached encoded poster source, recomputed only when `posterUrl`
+    // changes: `data()` otherwise re-encodes (trim + UTF-8 + Base64)
+    // on every delegate fetch and dataChanged round. Cache fields sit
+    // at the struct end and are excluded from the models' explicit
+    // field-equality helpers.
+    mutable QString posterSourceFor {};
+    mutable QString posterSource {};
 };
 
 struct BoardSectionEntry {
@@ -102,6 +109,15 @@ struct SpotlightItemEntry {
     bool inLibrary = false;
     bool watched = false;
     bool hasTrailer = false;
+    // Cached encoded sources + joined genres (see MediaCardEntry).
+    mutable QString logoSourceFor {};
+    mutable QString logoSource {};
+    mutable QString backgroundSourceFor {};
+    mutable QString backgroundSource {};
+    mutable QString posterSourceFor {};
+    mutable QString posterSource {};
+    mutable QStringList genresTextFor {};
+    mutable QString genresText {};
 };
 
 struct BoardSyncState {
@@ -158,6 +174,8 @@ struct CalendarMediaItemEntry {
     QString videoId;
     QString title;
     QString posterUrl;
+    mutable QString posterSourceFor {};
+    mutable QString posterSource {};
 };
 
 struct CalendarCellEntry {
@@ -188,6 +206,8 @@ struct EpisodeEntry {
     bool isScheduled = false;
     float progress = 0.0F;
     bool canPlay = false;
+    mutable QString thumbnailSourceFor {};
+    mutable QString thumbnailSource {};
 };
 
 struct DetailsUserRatingState {
@@ -241,6 +261,12 @@ struct StreamEntry {
     QStringList scoreReasons;
     QString scoreSummary;
     bool filtered = false;
+    // Cached thumbnail source + formatted description (the latter
+    // re-runs a dozen QString::replace scans of `description`).
+    mutable QString thumbnailSourceFor {};
+    mutable QString thumbnailSource {};
+    mutable QString formattedDescriptionFor {};
+    mutable QString formattedDescription {};
 };
 
 struct SettingsSyncState {
@@ -330,6 +356,8 @@ struct SearchSuggestionEntry {
     QString posterUrl;
     QString query;
     std::uint64_t generation = 0;
+    mutable QString posterSourceFor {};
+    mutable QString posterSource {};
 };
 
 struct SearchResultsSyncState {
@@ -358,6 +386,8 @@ struct AddonItemEntry {
     bool p2p = false;
     bool official = false;
     bool protectedAddon = false;
+    mutable QString logoSourceFor {};
+    mutable QString logoSource {};
 };
 
 struct AddonsSyncState {
@@ -419,6 +449,10 @@ struct BoardCatalogEntry {
     QString previewLogoUrl;
     QString previewName;
     int previewCount = 0;
+    mutable QString previewBackgroundSourceFor {};
+    mutable QString previewBackgroundSource {};
+    mutable QString previewLogoSourceFor {};
+    mutable QString previewLogoSource {};
 };
 
 struct BoardCatalogsSyncState {

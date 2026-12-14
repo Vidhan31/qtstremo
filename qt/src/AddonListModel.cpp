@@ -42,8 +42,13 @@ QVariant AddonListModel::data(const QModelIndex& index, int role) const {
             return item.description;
         case LogoUrlRole:
             return item.logoUrl;
-        case LogoSourceRole:
-            return encodeMediaImageUrl(item.logoUrl);
+        case LogoSourceRole: {
+            if (item.logoSourceFor != item.logoUrl) {
+                item.logoSourceFor = item.logoUrl;
+                item.logoSource = encodeMediaImageUrl(item.logoUrl);
+            }
+            return item.logoSource;
+        }
         case IsInstalledRole:
             return item.isInstalled;
         case TransportUrlRole:

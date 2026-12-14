@@ -58,12 +58,22 @@ QVariant BoardCatalogListModel::data(const QModelIndex& index, int role) const {
             return entry.errorMessage;
         case PreviewBackgroundUrlRole:
             return entry.previewBackgroundUrl;
-        case PreviewBackgroundSourceRole:
-            return encodeMediaImageUrl(entry.previewBackgroundUrl);
+        case PreviewBackgroundSourceRole: {
+            if (entry.previewBackgroundSourceFor != entry.previewBackgroundUrl) {
+                entry.previewBackgroundSourceFor = entry.previewBackgroundUrl;
+                entry.previewBackgroundSource = encodeMediaImageUrl(entry.previewBackgroundUrl);
+            }
+            return entry.previewBackgroundSource;
+        }
         case PreviewLogoUrlRole:
             return entry.previewLogoUrl;
-        case PreviewLogoSourceRole:
-            return encodeMediaImageUrl(entry.previewLogoUrl);
+        case PreviewLogoSourceRole: {
+            if (entry.previewLogoSourceFor != entry.previewLogoUrl) {
+                entry.previewLogoSourceFor = entry.previewLogoUrl;
+                entry.previewLogoSource = encodeMediaImageUrl(entry.previewLogoUrl);
+            }
+            return entry.previewLogoSource;
+        }
         case PreviewNameRole:
             return entry.previewName;
         case PreviewCountRole:

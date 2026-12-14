@@ -39,8 +39,13 @@ QVariant MediaCardListModel::data(const QModelIndex& index, int role) const {
             return card.title;
         case PosterUrlRole:
             return card.posterUrl;
-        case PosterSourceRole:
-            return encodeMediaImageUrl(card.posterUrl);
+        case PosterSourceRole: {
+            if (card.posterSourceFor != card.posterUrl) {
+                card.posterSourceFor = card.posterUrl;
+                card.posterSource = encodeMediaImageUrl(card.posterUrl);
+            }
+            return card.posterSource;
+        }
         case DescriptionRole:
             return card.description;
         case ShowCheckmarkRole:

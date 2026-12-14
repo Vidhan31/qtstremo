@@ -25,8 +25,13 @@ QVariant SearchSuggestionModel::data(const QModelIndex& index, int role) const {
             return s.title;
         case ReleaseInfoRole:
             return s.releaseInfo;
-        case PosterSourceRole:
-            return encodeMediaImageUrl(s.posterUrl);
+        case PosterSourceRole: {
+            if (s.posterSourceFor != s.posterUrl) {
+                s.posterSourceFor = s.posterUrl;
+                s.posterSource = encodeMediaImageUrl(s.posterUrl);
+            }
+            return s.posterSource;
+        }
         default:
             return {};
     }
