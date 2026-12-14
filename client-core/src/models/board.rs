@@ -97,16 +97,18 @@ impl BoardController {
     }
 
     pub fn remove_continue_watching(&self, id: String) {
-        let rt = Arc::clone(&self.runtime);
-        tokio::spawn(async move {
-            rt.dispatch(RuntimeAction {
-                field: None,
-                action: Action::Ctx(ActionCtx::RewindLibraryItem(id.clone())),
-            });
-            rt.dispatch(RuntimeAction {
-                field: None,
-                action: Action::Ctx(ActionCtx::DismissNotificationItem(id)),
-            });
+        if id.is_empty() {
+            return;
+        }
+        // Synchronous dispatch, in order: a spawned task could run
+        // after a later re-add of the same title and rewind/remove it.
+        self.runtime.dispatch(RuntimeAction {
+            field: None,
+            action: Action::Ctx(ActionCtx::RewindLibraryItem(id.clone())),
+        });
+        self.runtime.dispatch(RuntimeAction {
+            field: None,
+            action: Action::Ctx(ActionCtx::DismissNotificationItem(id)),
         });
     }
 
@@ -165,15 +167,14 @@ impl BoardController {
                         item.library_item.behavior_hints.default_video_id.as_deref(),
                         false,
                     );
-                    let saved_stream = item
-                        .library_item
-                        .state
-                        .video_id
-                        .as_ref()
+                    // Resolve the saved stream for the projected resume
+                    // video, not the raw state video: a rewound item
+                    // (offset cleared) must not replay its stale episode.
+                    let saved_stream = video_id
                         .and_then(|video_id| {
                             model.ctx.streams.items.get(&StreamsItemKey {
                                 meta_id: item.library_item.id.clone(),
-                                video_id: video_id.clone(),
+                                video_id: video_id.to_owned(),
                             })
                         })
                         .cloned();
@@ -447,6 +448,23 @@ pub fn build_sync(
             }
         }
     }
+    // Fetched before fingerprinting: a streams-bucket-only change
+    // flips Continue Watching `can_play` without touching any
+    // library-item field, and must still re-emit the board.
+    let saved_stream_keys = runtime
+        .model()
+        .ok()
+        .map(|model| {
+            model
+                .ctx
+                .streams
+                .items
+                .keys()
+                .cloned()
+                .collect::<std::collections::HashSet<_>>()
+        })
+        .unwrap_or_default();
+
     let mut fingerprint = Fingerprint::new();
     fingerprint.bool(first_sync_complete);
     fingerprint.bool(show_server_warning);
@@ -483,6 +501,24 @@ pub fn build_sync(
         fingerprint.optional_str(library_item.poster.as_ref().map(Url::as_str));
         fingerprint.u64(library_item.progress().to_bits());
         fingerprint.usize(item.notifications);
+        // The projected resume video flips when the offset crosses
+        // zero at unchanged progress (zero duration), and can-play
+        // flips with the streams bucket alone.
+        fingerprint.u64(library_item.state.time_offset);
+        fingerprint.u64(library_item.state.duration);
+        let effective_video_id = library_details_video_id(
+            library_item.state.video_id.as_deref(),
+            library_item.state.time_offset,
+            library_item.behavior_hints.default_video_id.as_deref(),
+            false,
+        );
+        fingerprint.optional_str(effective_video_id);
+        fingerprint.bool(effective_video_id.is_some_and(|video_id| {
+            saved_stream_keys.contains(&StreamsItemKey {
+                meta_id: library_item.id.clone(),
+                video_id: video_id.to_owned(),
+            })
+        }));
     }
     // Custom titles and hidden state never reach the Core catalog model, so
     // they are fingerprinted from the bucket here: renaming a catalog, or
@@ -514,37 +550,22 @@ pub fn build_sync(
         return None;
     }
 
-    let saved_stream_keys = runtime
-        .model()
-        .ok()
-        .map(|model| {
-            model
-                .ctx
-                .streams
-                .items
-                .keys()
-                .cloned()
-                .collect::<std::collections::HashSet<_>>()
-        })
-        .unwrap_or_default();
-
     let continue_watching_items: Vec<MediaCardView> = continue_watching
         .items
         .iter()
         .map(|item| {
             let library_item = &item.library_item;
             let prog = library_item.progress();
+            let effective_video_id = library_details_video_id(
+                library_item.state.video_id.as_deref(),
+                library_item.state.time_offset,
+                library_item.behavior_hints.default_video_id.as_deref(),
+                false,
+            );
             MediaCardView {
                 id: library_item.id.clone(),
                 media_type: library_item.r#type.clone(),
-                video_id: library_details_video_id(
-                    library_item.state.video_id.as_deref(),
-                    library_item.state.time_offset,
-                    library_item.behavior_hints.default_video_id.as_deref(),
-                    false,
-                )
-                .unwrap_or_default()
-                .to_owned(),
+                video_id: effective_video_id.unwrap_or_default().to_owned(),
                 title: library_item.name.clone(),
                 poster_url: library_item
                     .poster
@@ -556,16 +577,12 @@ pub fn build_sync(
                 show_progress: prog > 0.0,
                 progress_value: crate::models::progress_to_f32((prog / 100.0).clamp(0.0, 1.0)),
                 new_videos: i32::try_from(item.notifications.min(99)).unwrap_or(99),
-                can_play: library_item
-                    .state
-                    .video_id
-                    .as_ref()
-                    .is_some_and(|video_id| {
-                        saved_stream_keys.contains(&StreamsItemKey {
-                            meta_id: library_item.id.clone(),
-                            video_id: video_id.clone(),
-                        })
-                    }),
+                can_play: effective_video_id.is_some_and(|video_id| {
+                    saved_stream_keys.contains(&StreamsItemKey {
+                        meta_id: library_item.id.clone(),
+                        video_id: video_id.to_owned(),
+                    })
+                }),
             }
         })
         .collect();
@@ -1196,5 +1213,120 @@ mod tests {
                 .is_empty()
         );
         drop(movie_item);
+    }
+
+    #[test]
+    fn continue_watching_projection_uses_effective_video_and_reemits_on_resume_change() {
+        use std::sync::Arc;
+
+        use stremio_core::{
+            models::continue_watching_preview::{ContinueWatchingPreview, Item as CwItem},
+            runtime::Runtime,
+            types::{
+                content_settings::ContentSettingsBucket,
+                library::{LibraryItem, LibraryItemState},
+                profile::Profile,
+                resource::{MetaItemBehaviorHints, PosterShape, Stream},
+                streams::{StreamsItem, StreamsItemKey},
+            },
+        };
+
+        use super::clear_sync_state;
+        use crate::ui_state::AppUiState;
+
+        let _board_guard = BOARD_SYNC_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_sync_state();
+
+        let cw_item = |time_offset: u64| CwItem {
+            library_item: LibraryItem {
+                id: "tt1".to_owned(),
+                name: "Show One".to_owned(),
+                r#type: "series".to_owned(),
+                poster: None,
+                poster_shape: PosterShape::default(),
+                removed: false,
+                temp: false,
+                ctime: None,
+                mtime: chrono::Utc::now(),
+                state: LibraryItemState {
+                    video_id: Some("stale-ep".to_owned()),
+                    time_offset,
+                    duration: 0,
+                    ..Default::default()
+                },
+                behavior_hints: MetaItemBehaviorHints {
+                    default_video_id: Some("default-ep".to_owned()),
+                    ..MetaItemBehaviorHints::default()
+                },
+            },
+            notifications: 0,
+        };
+
+        let stream: Stream = serde_json::from_value(serde_json::json!({
+            "url": "https://example.com/stream.mp4",
+        }))
+        .expect("stream fixture");
+        let transport: url::Url = "https://addon.example/manifest.json"
+            .parse()
+            .expect("valid url");
+        let mut model =
+            crate::app_model::test_model(Profile::default(), ContentSettingsBucket::default());
+        model.ctx.streams.items.insert(
+            StreamsItemKey {
+                meta_id: "tt1".to_owned(),
+                video_id: "default-ep".to_owned(),
+            },
+            StreamsItem {
+                stream,
+                r#type: "series".to_owned(),
+                meta_id: "tt1".to_owned(),
+                video_id: "default-ep".to_owned(),
+                meta_transport_url: transport.clone(),
+                stream_transport_url: transport,
+                state: None,
+                mtime: chrono::Utc::now(),
+            },
+        );
+        let (runtime, rx) = Runtime::<core_env::DesktopEnv, _>::new(model, vec![], 16);
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+        let ui_state = AppUiState::new();
+        let board = CatalogsWithExtra {
+            selected: Some(Selected {
+                r#type: None,
+                extra: vec![],
+            }),
+            ..Default::default()
+        };
+        let bucket = ContentSettingsBucket::default();
+
+        // Rewound (offset 0): the card projects the default video and
+        // is playable via that video's saved stream, not the stale one.
+        let cw = ContinueWatchingPreview {
+            items: vec![cw_item(0)],
+        };
+        let view = build_sync(&cw, &board, &[], &bucket, &runtime, &ui_state)
+            .expect("first board projection emits");
+        assert_eq!(view.continue_watching.len(), 1);
+        assert_eq!(view.continue_watching[0].video_id, "default-ep");
+        assert!(view.continue_watching[0].can_play);
+
+        assert!(
+            build_sync(&cw, &board, &[], &bucket, &runtime, &ui_state).is_none(),
+            "identical projection is deduplicated"
+        );
+
+        // Offset crosses zero at unchanged 0% progress (zero
+        // duration): the resume video becomes current and must
+        // re-emit even though progress did not move.
+        let cw = ContinueWatchingPreview {
+            items: vec![cw_item(5_000)],
+        };
+        let view = build_sync(&cw, &board, &[], &bucket, &runtime, &ui_state)
+            .expect("resume change re-emits despite unchanged progress");
+        assert_eq!(view.continue_watching[0].video_id, "stale-ep");
+        assert!(!view.continue_watching[0].can_play);
     }
 }

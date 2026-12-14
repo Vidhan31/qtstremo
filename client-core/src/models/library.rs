@@ -179,7 +179,6 @@ impl LibraryController {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         clear_sync_state();
-        let rt = Arc::clone(&self.runtime);
         let r_type = type_from_label(label);
         let sort_text = active_sort_slot()
             .lock()
@@ -188,23 +187,23 @@ impl LibraryController {
         let sort = sort_from_label(&sort_text);
         let continue_watching = self.ui_state.continue_watching_mode();
 
-        tokio::spawn(async move {
-            rt.dispatch(RuntimeAction {
-                field: Some(if continue_watching {
-                    AppModelField::ContinueWatching
-                } else {
-                    AppModelField::Library
-                }),
-                action: Action::Load(ActionLoad::LibraryWithFilters(Selected {
-                    request: LibraryRequest {
-                        r#type: r_type,
-                        sort,
-                        page:
-                            stremio_core::models::library_with_filters::LibraryRequestPage::default(
-                            ),
-                    },
-                })),
-            });
+        // Dispatch synchronously: `Runtime::dispatch` updates the model
+        // inline, so a spawned task could only reorder this selection
+        // against the next type/sort change and leave the library
+        // filtered by the older request.
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(if continue_watching {
+                AppModelField::ContinueWatching
+            } else {
+                AppModelField::Library
+            }),
+            action: Action::Load(ActionLoad::LibraryWithFilters(Selected {
+                request: LibraryRequest {
+                    r#type: r_type,
+                    sort,
+                    page: stremio_core::models::library_with_filters::LibraryRequestPage::default(),
+                },
+            })),
         });
     }
 
@@ -221,26 +220,23 @@ impl LibraryController {
             .clone();
         let r_type = type_from_label(&type_text);
         clear_sync_state();
-        let rt = Arc::clone(&self.runtime);
         let sort = sort_from_label(label);
         let continue_watching = self.ui_state.continue_watching_mode();
-        tokio::spawn(async move {
-            rt.dispatch(RuntimeAction {
-                field: Some(if continue_watching {
-                    AppModelField::ContinueWatching
-                } else {
-                    AppModelField::Library
-                }),
-                action: Action::Load(ActionLoad::LibraryWithFilters(Selected {
-                    request: LibraryRequest {
-                        r#type: r_type,
-                        sort,
-                        page:
-                            stremio_core::models::library_with_filters::LibraryRequestPage::default(
-                            ),
-                    },
-                })),
-            });
+        // Synchronous dispatch, as in `type_changed`: no spawned task
+        // may reorder this sort against a later filter change.
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(if continue_watching {
+                AppModelField::ContinueWatching
+            } else {
+                AppModelField::Library
+            }),
+            action: Action::Load(ActionLoad::LibraryWithFilters(Selected {
+                request: LibraryRequest {
+                    r#type: r_type,
+                    sort,
+                    page: stremio_core::models::library_with_filters::LibraryRequestPage::default(),
+                },
+            })),
         });
     }
 
@@ -281,6 +277,9 @@ impl LibraryController {
     }
 
     pub fn remove_item(&self, id: String) {
+        if id.is_empty() {
+            return;
+        }
         self.runtime.dispatch(RuntimeAction {
             field: None,
             action: Action::Ctx(ActionCtx::RemoveFromLibrary(id)),
@@ -292,6 +291,9 @@ impl LibraryController {
         reason = "the value is forwarded unchanged to stremio-core's watched-state action"
     )]
     pub fn set_watched(&self, id: String, is_watched: bool) {
+        if id.is_empty() {
+            return;
+        }
         self.runtime.dispatch(RuntimeAction {
             field: None,
             action: Action::Ctx(ActionCtx::LibraryItemMarkAsWatched { id, is_watched }),
@@ -299,6 +301,9 @@ impl LibraryController {
     }
 
     pub fn dismiss_item(&self, id: String) {
+        if id.is_empty() {
+            return;
+        }
         self.runtime.dispatch(RuntimeAction {
             field: None,
             action: Action::Ctx(ActionCtx::RewindLibraryItem(id.clone())),
@@ -310,16 +315,30 @@ impl LibraryController {
     }
 
     pub fn play_item(&self, id: &str) {
+        if id.is_empty() {
+            return;
+        }
+        // Play the saved stream for the same video the card projects:
+        // the resume video only while `time_offset > 0`, otherwise the
+        // metadata default. A stale `state.video_id` left behind by a
+        // rewind/mark-as-watched (both clear the offset) must not
+        // resurrect the old episode's stream.
+        let videos_first = !self.ui_state.continue_watching_mode();
         let saved_stream = self.runtime.model().ok().and_then(|model| {
             let item = model.ctx.library.items.get(id)?;
-            let video_id = item.state.video_id.as_ref()?;
+            let video_id = library_details_video_id(
+                item.state.video_id.as_deref(),
+                item.state.time_offset,
+                item.behavior_hints.default_video_id.as_deref(),
+                videos_first,
+            )?;
             model
                 .ctx
                 .streams
                 .items
                 .get(&StreamsItemKey {
                     meta_id: id.to_owned(),
-                    video_id: video_id.clone(),
+                    video_id: video_id.to_owned(),
                 })
                 .cloned()
         });
@@ -407,6 +426,26 @@ pub fn build_sync<F: LibraryFilter>(
         fingerprint.optional_str(item.behavior_hints.default_video_id.as_deref());
         fingerprint.bool(item.watched());
         fingerprint.u64(item.progress().to_bits());
+        // The projected video/can-play depend on the raw resume state
+        // and on the streams bucket, neither of which the percentage
+        // captures (a zero duration pins progress at 0 while the resume
+        // video changes; saving a stream flips can-play alone).
+        fingerprint.optional_str(item.state.video_id.as_deref());
+        fingerprint.u64(item.state.time_offset);
+        fingerprint.u64(item.state.duration);
+        let effective_video_id = library_details_video_id(
+            item.state.video_id.as_deref(),
+            item.state.time_offset,
+            item.behavior_hints.default_video_id.as_deref(),
+            !continue_watching_mode,
+        );
+        fingerprint.optional_str(effective_video_id);
+        fingerprint.bool(effective_video_id.is_some_and(|video_id| {
+            saved_stream_keys.contains(&StreamsItemKey {
+                meta_id: item.id.clone(),
+                video_id: video_id.to_owned(),
+            })
+        }));
         fingerprint.str(&item.name);
         fingerprint.optional_str(item.poster.as_ref().map(url::Url::as_str));
         fingerprint.usize(
@@ -446,17 +485,16 @@ pub fn build_sync<F: LibraryFilter>(
         .into_iter()
         .map(|item| {
             let progress = item.progress();
+            let effective_video_id = library_details_video_id(
+                item.state.video_id.as_deref(),
+                item.state.time_offset,
+                item.behavior_hints.default_video_id.as_deref(),
+                !continue_watching_mode,
+            );
             MediaCardView {
                 id: item.id.clone(),
                 media_type: item.r#type.clone(),
-                video_id: library_details_video_id(
-                    item.state.video_id.as_deref(),
-                    item.state.time_offset,
-                    item.behavior_hints.default_video_id.as_deref(),
-                    !continue_watching_mode,
-                )
-                .unwrap_or_default()
-                .to_owned(),
+                video_id: effective_video_id.unwrap_or_default().to_owned(),
                 title: item.name.clone(),
                 poster_url: item
                     .poster
@@ -475,10 +513,10 @@ pub fn build_sync<F: LibraryFilter>(
                         .min(99),
                 )
                 .unwrap_or(99),
-                can_play: item.state.video_id.as_ref().is_some_and(|video_id| {
+                can_play: effective_video_id.is_some_and(|video_id| {
                     saved_stream_keys.contains(&StreamsItemKey {
                         meta_id: item.id.clone(),
-                        video_id: video_id.clone(),
+                        video_id: video_id.to_owned(),
                     })
                 }),
             }
@@ -495,4 +533,133 @@ pub fn build_sync<F: LibraryFilter>(
             items: visible_items,
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use core_env::DesktopEnv;
+
+    use stremio_core::{
+        models::library_with_filters::{LibraryRequest, LibraryRequestPage, Selected, Sort},
+        runtime::Runtime,
+        types::{
+            content_settings::ContentSettingsBucket,
+            library::{LibraryItem, LibraryItemState},
+            profile::Profile,
+            resource::{MetaItemBehaviorHints, PosterShape, Stream},
+            streams::{StreamsItem, StreamsItemKey},
+        },
+    };
+
+    use super::{LibraryViewMode, build_sync, clear_sync_state};
+
+    fn library_item(time_offset: u64, video_id: &str) -> LibraryItem {
+        LibraryItem {
+            id: "tt1".to_owned(),
+            name: "Show One".to_owned(),
+            r#type: "series".to_owned(),
+            poster: None,
+            poster_shape: PosterShape::default(),
+            removed: false,
+            temp: false,
+            ctime: None,
+            mtime: chrono::Utc::now(),
+            state: LibraryItemState {
+                video_id: Some(video_id.to_owned()),
+                time_offset,
+                // Zero duration pins upstream progress at 0%, so only
+                // the raw resume fields distinguish these fixtures.
+                duration: 0,
+                ..Default::default()
+            },
+            behavior_hints: MetaItemBehaviorHints {
+                default_video_id: Some("default-ep".to_owned()),
+                ..MetaItemBehaviorHints::default()
+            },
+        }
+    }
+
+    fn saved_stream(video_id: &str) -> StreamsItem {
+        let stream: Stream = serde_json::from_value(serde_json::json!({
+            "url": "https://example.com/stream.mp4",
+        }))
+        .expect("stream fixture");
+        let transport: url::Url = "https://addon.example/manifest.json"
+            .parse()
+            .expect("valid url");
+        StreamsItem {
+            stream,
+            r#type: "series".to_owned(),
+            meta_id: "tt1".to_owned(),
+            video_id: video_id.to_owned(),
+            meta_transport_url: transport.clone(),
+            stream_transport_url: transport,
+            state: None,
+            mtime: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn rewound_item_plays_default_video_and_resume_changes_reemit() {
+        clear_sync_state();
+
+        let mut model =
+            crate::app_model::test_model(Profile::default(), ContentSettingsBucket::default());
+        // Only the default episode has a saved stream; the stale resume
+        // episode does not.
+        model.ctx.streams.items.insert(
+            StreamsItemKey {
+                meta_id: "tt1".to_owned(),
+                video_id: "default-ep".to_owned(),
+            },
+            saved_stream("default-ep"),
+        );
+        let (runtime, rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 16);
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+
+        // Rewound: offset cleared, stale resume video left behind.
+        let mut library: stremio_core::models::library_with_filters::LibraryWithFilters<
+            stremio_core::models::library_with_filters::NotRemovedFilter,
+        > = stremio_core::models::library_with_filters::LibraryWithFilters {
+            selected: Some(Selected {
+                request: LibraryRequest {
+                    r#type: None,
+                    sort: Sort::LastWatched,
+                    page: LibraryRequestPage::default(),
+                },
+            }),
+            catalog: vec![library_item(0, "stale-ep")],
+            ..Default::default()
+        };
+
+        let (_, view) = build_sync(&library, &runtime, LibraryViewMode::FullLibrary);
+        let view = view.expect("first projection emits");
+        assert_eq!(view.items[0].video_id, "default-ep");
+        assert!(
+            view.items[0].can_play,
+            "saved stream for the projected default video makes the card playable"
+        );
+
+        // In-progress in Continue Watching: the resume video wins, and
+        // it has no saved stream.
+        library.catalog = vec![library_item(5_000, "stale-ep")];
+        let (_, view) = build_sync(&library, &runtime, LibraryViewMode::ContinueWatching);
+        let view = view.expect("mode/progress change re-emits");
+        assert_eq!(view.items[0].video_id, "stale-ep");
+        assert!(!view.items[0].can_play);
+
+        // Identical projection deduplicates...
+        let (_, duplicate) = build_sync(&library, &runtime, LibraryViewMode::ContinueWatching);
+        assert!(duplicate.is_none(), "identical projection is deduplicated");
+
+        // ...but advancing the resume pointer at the same 0% progress
+        // (zero duration) must re-emit with the new video.
+        library.catalog = vec![library_item(5_000, "ep2")];
+        let (_, view) = build_sync(&library, &runtime, LibraryViewMode::ContinueWatching);
+        let view = view.expect("resume video change re-emits despite unchanged progress");
+        assert_eq!(view.items[0].video_id, "ep2");
+    }
 }

@@ -286,6 +286,34 @@ pub fn clamp_move_position(current: usize, target: usize, group_len: usize) -> O
     (clamped != current).then_some(clamped)
 }
 
+/// The normalized `(rank, group_len)` of `key` within its group, in
+/// exactly the order [`build_sync`] projects (stored position, then
+/// key string). Stored positions can be sparse or duplicated (e.g.
+/// after applying incomplete cloud weights); the UI only ever shows
+/// and targets normalized ranks, so move validation must compare
+/// against the rank — never the raw stored position, which would
+/// turn a UI no-op move into a spurious upstream reordering write.
+fn normalized_rank(
+    items: &HashMap<ContentSettingsKey, ContentSettings>,
+    key: &ContentSettingsKey,
+    group: &ContentSettingsGroup,
+) -> (usize, usize) {
+    let mut entries: Vec<(&ContentSettingsKey, &ContentSettings)> = items
+        .iter()
+        .filter(|(_, settings)| settings.group == *group)
+        .collect();
+    entries.sort_by(|(a_key, a), (b_key, b)| {
+        a.position
+            .cmp(&b.position)
+            .then_with(|| a_key.to_string().cmp(&b_key.to_string()))
+    });
+    let rank = entries
+        .iter()
+        .position(|(candidate, _)| *candidate == key)
+        .unwrap_or_default();
+    (rank, entries.len())
+}
+
 /// Normalizes user-entered title text: trimmed text, or `None` (the upstream
 /// reset state) when nothing but whitespace remains.
 #[must_use]
@@ -388,7 +416,12 @@ pub fn build_sync(
                 let default = catalog.name.clone().unwrap_or_else(|| id.clone());
                 (r#type.clone(), id.clone(), default)
             }
-            _ => (String::new(), String::new(), addon.manifest.name.clone()),
+            (None, None) => (String::new(), String::new(), addon.manifest.name.clone()),
+            // Half-formed keys (catalog id without type or vice versa)
+            // can only come from a corrupt bucket: upstream builds
+            // either both or neither. Drop them like orphans instead
+            // of projecting an editable pseudo-addon row.
+            _ => continue,
         };
         let custom_title = settings.title.clone().unwrap_or_default();
         let effective_title = if custom_title.is_empty() {
@@ -743,10 +776,10 @@ impl ContentSettingsController {
     /// ignoring no-op moves. Unknown keys and non-entitled profiles are
     /// rejected without dispatching.
     pub fn move_item(&self, key: &str, target_position: usize) {
-        let Some((key, item, group_len, target)) = self.validated_item(key) else {
+        let Some((key, _item, rank, group_len, target)) = self.validated_item(key) else {
             return;
         };
-        let Some(position) = clamp_move_position(item.position, target_position, group_len) else {
+        let Some(position) = clamp_move_position(rank, target_position, group_len) else {
             return;
         };
         match target {
@@ -768,7 +801,7 @@ impl ContentSettingsController {
         reason = "visible is the direct upstream visibility state for this item"
     )]
     pub fn set_visibility(&self, key: &str, visible: bool) {
-        let Some((key, item, _, target)) = self.validated_item(key) else {
+        let Some((key, item, _, _, target)) = self.validated_item(key) else {
             return;
         };
         if item.hidden != visible {
@@ -791,7 +824,7 @@ impl ContentSettingsController {
 
     /// Sets a custom title, treating blank input as a reset to the default.
     pub fn set_title(&self, key: &str, title: &str) {
-        let Some((key, item, _, target)) = self.validated_item(key) else {
+        let Some((key, item, _, _, target)) = self.validated_item(key) else {
             return;
         };
         let title = normalize_title(title);
@@ -927,13 +960,19 @@ impl ContentSettingsController {
     /// Resolves the opaque key string against the edit target's bucket
     /// (active profile, or the targeted sub-profile), confirming the
     /// target is entitled and still carries that entry. Returns the
-    /// issued key, the stored settings, the entry's group size for
-    /// bounds checks, and the target profile id (`None` for the active
-    /// profile).
+    /// issued key, the stored settings, the entry's normalized rank
+    /// and group size for bounds checks, and the target profile id
+    /// (`None` for the active profile).
     fn validated_item(
         &self,
         key: &str,
-    ) -> Option<(ContentSettingsKey, ContentSettings, usize, Option<UserId>)> {
+    ) -> Option<(
+        ContentSettingsKey,
+        ContentSettings,
+        usize,
+        usize,
+        Option<UserId>,
+    )> {
         let model = self.runtime.model().ok()?;
         if !can_customize(&model.ctx.profile) {
             tracing::debug!("ignoring content settings edit for a non-entitled profile");
@@ -957,23 +996,14 @@ impl ContentSettingsController {
             }
             let resolved = resolve_issued_key(&bucket.items, key)?.clone();
             let item = bucket.items.get(&resolved)?.clone();
-            let group_len = bucket
-                .items
-                .values()
-                .filter(|settings| settings.group == item.group)
-                .count();
-            return Some((resolved, item, group_len, Some(UserId(target_id))));
+            let (rank, group_len) = normalized_rank(&bucket.items, &resolved, &item.group);
+            return Some((resolved, item, rank, group_len, Some(UserId(target_id))));
         }
         let resolved = resolve_issued_key(&model.ctx.content_settings.items, key)?.clone();
         let item = model.ctx.content_settings.items.get(&resolved)?.clone();
-        let group_len = model
-            .ctx
-            .content_settings
-            .items
-            .values()
-            .filter(|settings| settings.group == item.group)
-            .count();
-        Some((resolved, item, group_len, None))
+        let (rank, group_len) =
+            normalized_rank(&model.ctx.content_settings.items, &resolved, &item.group);
+        Some((resolved, item, rank, group_len, None))
     }
 }
 
@@ -2343,6 +2373,139 @@ mod tests {
         let board = group_positions(&bucket, &ContentSettingsGroup::Board);
         assert_eq!(board[0].0, top_key.to_string(), "order unchanged");
         assert_eq!(board[1].0, shows_key.to_string(), "order unchanged");
+        clear_sync_state();
+    }
+
+    #[test]
+    fn build_sync_drops_half_formed_catalog_keys() {
+        let _sync_guard = SYNC_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_sync_state();
+        let addon = addon_descriptor(
+            "https://addon-a.example/manifest.json",
+            "Addon A",
+            serde_json::json!([{"id": "top", "type": "movie", "name": "Top Movies"}]),
+        );
+        let settings = |group: ContentSettingsGroup| ContentSettings {
+            group,
+            position: 0,
+            hidden: false,
+            title: None,
+        };
+        let valid_key = ContentSettingsKey::from((
+            &ContentSettingsGroup::Board,
+            &addon,
+            &addon.manifest.catalogs[0],
+        ));
+        // Corrupt-bucket shapes: catalog id without a type, and the
+        // reverse. Upstream only ever builds both-or-neither.
+        let id_only_key = ContentSettingsKey {
+            group: ContentSettingsGroup::Streams,
+            transport_url: addon.transport_url.clone(),
+            r#type: None,
+            id: Some("top".to_owned()),
+        };
+        let type_only_key = ContentSettingsKey {
+            group: ContentSettingsGroup::Streams,
+            transport_url: addon.transport_url.clone(),
+            r#type: Some("movie".to_owned()),
+            id: None,
+        };
+        let bucket = bucket_with(vec![
+            (valid_key.clone(), settings(ContentSettingsGroup::Board)),
+            (id_only_key, settings(ContentSettingsGroup::Streams)),
+            (type_only_key, settings(ContentSettingsGroup::Streams)),
+        ]);
+
+        let view = build_sync(std::slice::from_ref(&addon), &bucket, true, true, "", "")
+            .expect("projection emits");
+        assert_eq!(
+            view.items.len(),
+            1,
+            "only the well-formed catalog row projects"
+        );
+        assert_eq!(view.items[0].key, valid_key.to_string());
+        assert_eq!(view.streams_total, 0, "half-formed keys are not counted");
+    }
+
+    #[test]
+    fn sparse_stored_positions_move_by_normalized_rank() {
+        let _sync_guard = SYNC_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let addon = crate::models::fixture_addon(
+            "https://addon-a.example/manifest.json",
+            "Addon A",
+            serde_json::json!([
+                {"id": "top", "type": "movie", "name": "Top Movies"},
+                {"id": "shows", "type": "series", "name": "Shows"},
+            ]),
+        );
+        let top_key = ContentSettingsKey::from((
+            &ContentSettingsGroup::Board,
+            &addon,
+            &addon.manifest.catalogs[0],
+        ));
+        let shows_key = ContentSettingsKey::from((
+            &ContentSettingsGroup::Board,
+            &addon,
+            &addon.manifest.catalogs[1],
+        ));
+        let settings = |position: usize| ContentSettings {
+            group: ContentSettingsGroup::Board,
+            position,
+            hidden: false,
+            title: None,
+        };
+        // Sparse stored positions: the editor shows normalized ranks
+        // 0 (top) and 1 (shows).
+        let bucket = bucket_with(vec![
+            (top_key.clone(), settings(5)),
+            (shows_key.clone(), settings(9)),
+        ]);
+        let mut profile = entitled_profile(true);
+        profile.addons = vec![addon];
+        let (runtime, controller) = runtime_controller(profile, bucket);
+
+        // Moving "shows" to its displayed index (1) is a no-op and
+        // must dispatch nothing: stored positions stay [5, 9]. With
+        // the raw position as "current", this dispatched a
+        // renormalizing position write.
+        controller.move_item(&shows_key.to_string(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let bucket = runtime
+            .model()
+            .expect("runtime model readable")
+            .ctx
+            .content_settings
+            .clone();
+        let positions: Vec<usize> = ["top", "shows"]
+            .iter()
+            .map(|_| 0usize)
+            .zip([&top_key, &shows_key])
+            .map(|(_, key)| bucket.items.get(key).expect("entry present").position)
+            .collect();
+        assert_eq!(positions, [5, 9], "no-op move dispatches nothing");
+
+        // Moving "top" to index 1 is a real swap: upstream
+        // renormalizes, so shows lands at 0 and top at 1.
+        controller.move_item(&top_key.to_string(), 1);
+        let bucket = wait_for_bucket(&runtime, |bucket| {
+            bucket
+                .items
+                .get(&shows_key)
+                .is_some_and(|item| item.position == 0)
+                && bucket
+                    .items
+                    .get(&top_key)
+                    .is_some_and(|item| item.position == 1)
+        });
+        assert_eq!(
+            bucket.items.get(&shows_key).expect("shows entry").position,
+            0,
+            "shows promoted after the swap"
+        );
         clear_sync_state();
     }
 }

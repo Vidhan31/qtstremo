@@ -164,4 +164,38 @@ mod tests {
 
         assert!(!gate.try_begin(None));
     }
+
+    #[test]
+    fn scopes_gate_independently() {
+        let gate = PaginationGate::default();
+        let discover =
+            PaginationIdentity::new(PaginationScope::Discover, Some("catalog-a"), &2usize)
+                .expect("serializable pagination identity");
+        let library = PaginationIdentity::new(PaginationScope::Library, Some("catalog-a"), &2usize)
+            .expect("serializable pagination identity");
+
+        assert!(gate.try_begin(Some(discover)));
+        assert!(
+            gate.try_begin(Some(library)),
+            "a pending Discover page must not block the Library page"
+        );
+        assert!(!gate.try_begin(Some(discover)));
+        assert!(!gate.try_begin(Some(library)));
+    }
+
+    #[test]
+    fn observing_no_next_page_rearms_the_same_identity() {
+        let gate = PaginationGate::default();
+        let identity = identity("catalog-a", 2);
+
+        assert!(gate.try_begin(Some(identity)));
+        assert!(!gate.try_begin(Some(identity)));
+
+        // The next page vanished (selection cleared or the loading
+        // page exhausted the catalog): the gate forgets the pending
+        // request, so the same page can be begun again when it
+        // reappears instead of being blocked forever.
+        gate.observe(PaginationScope::Discover, None);
+        assert!(gate.try_begin(Some(identity)));
+    }
 }
