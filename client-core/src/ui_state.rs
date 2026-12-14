@@ -9,12 +9,18 @@ use std::{
     hash::{Hash, Hasher},
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use stremio_core::types::{api::AuthRequest, profile::AuthKey};
+
+const PROFILE_SWITCH_TIMEOUT_MS: i64 = 45_000;
+
+pub(crate) fn switch_in_flight_at(now_ms: i64, started_ms: i64) -> bool {
+    started_ms > 0 && now_ms.saturating_sub(started_ms) < PROFILE_SWITCH_TIMEOUT_MS
+}
 
 #[derive(Debug)]
 pub struct AppUiState {
@@ -24,6 +30,7 @@ pub struct AppUiState {
     guest_mode: AtomicBool,
     profile_addons_sync: Mutex<ProfileAddonsSyncState>,
     profile_manager_operation: Mutex<bool>,
+    profile_switch_started_ms: AtomicI64,
     profile_picker_open: AtomicBool,
     profile_picker_locked: AtomicBool,
     /// Latest user-activity timestamp (epoch ms) for the idle lock,
@@ -308,6 +315,7 @@ impl AppUiState {
             guest_mode: AtomicBool::new(false),
             profile_addons_sync: Mutex::new(ProfileAddonsSyncState::default()),
             profile_manager_operation: Mutex::new(false),
+            profile_switch_started_ms: AtomicI64::new(0),
             profile_picker_open: AtomicBool::new(false),
             profile_picker_locked: AtomicBool::new(false),
             profile_lock_last_activity_ms: Mutex::new(0),
@@ -535,6 +543,33 @@ impl AppUiState {
             .profile_manager_operation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn mark_profile_switch_started(&self) {
+        let now_ms = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis()),
+        )
+        .unwrap_or(i64::MAX);
+        self.profile_switch_started_ms
+            .store(now_ms, Ordering::Release);
+    }
+
+    pub fn clear_profile_switch_in_flight(&self) {
+        self.profile_switch_started_ms.store(0, Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn profile_switch_in_flight(&self) -> bool {
+        let started_ms = self.profile_switch_started_ms.load(Ordering::Acquire);
+        let now_ms = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis()),
+        )
+        .unwrap_or(i64::MAX);
+        switch_in_flight_at(now_ms, started_ms)
     }
 
     pub fn begin_profile_addons_sync(&self) {
@@ -1911,5 +1946,15 @@ mod tests {
         // (its completion is still coming) rather than double-dispatched.
         assert_eq!(ui_state.invalidate_inflight_addon_pull(None), None);
         assert!(ui_state.armed_addon_pull_in_flight());
+    }
+
+    #[test]
+    fn profile_switch_in_flight_lifecycle_is_isolated_and_clearable() {
+        let ui_state = AppUiState::new();
+        assert!(!ui_state.profile_switch_in_flight());
+        ui_state.mark_profile_switch_started();
+        assert!(ui_state.profile_switch_in_flight());
+        ui_state.clear_profile_switch_in_flight();
+        assert!(!ui_state.profile_switch_in_flight());
     }
 }

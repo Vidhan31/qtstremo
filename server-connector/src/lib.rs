@@ -949,4 +949,26 @@ mod tests {
         assert_eq!(camel.log_dir, "/var/log/stremio");
         assert_eq!(camel.current_human_log, None);
     }
+
+    #[test]
+    fn settings_snapshot_accepts_zero_limits_and_connector_reports_endpoint() {
+        let zero_limits = core_required_settings_with(&[
+            ("cacheSize", serde_json::json!(0.0)),
+            ("btDownloadSpeedSoftLimit", serde_json::json!(0.0)),
+            ("btDownloadSpeedHardLimit", serde_json::json!(0.0)),
+        ]);
+        let snapshot: SettingsSnapshot =
+            serde_json::from_str(&zero_limits).expect("0.0 limits are valid (unlimited)");
+        assert_eq!(snapshot.settings.cache_size, Some(0.0));
+        assert_eq!(snapshot.settings.bt_download_speed_soft_limit, 0.0);
+        assert_eq!(snapshot.settings.bt_download_speed_hard_limit, 0.0);
+
+        let connector = AppServerConnector::new("http://127.0.0.1:11470");
+        assert_eq!(
+            connector.server_url().as_deref(),
+            Some("http://127.0.0.1:11470")
+        );
+        #[cfg(feature = "in-process")]
+        assert!(!connector.is_embedded_endpoint());
+    }
 }

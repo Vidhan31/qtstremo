@@ -535,9 +535,7 @@ pub(crate) fn dispatch_sync_now_actions(
     // completion, stranding the refresh claim forever, and a delivered
     // completion would be misattributed to the manager operation. Retain
     // the request instead: the next manual/focus sync replays it.
-    if ui_state.profile_manager_operation_in_flight()
-        || crate::models::profiles_manager::profile_switch_in_flight()
-    {
+    if ui_state.profile_manager_operation_in_flight() || ui_state.profile_switch_in_flight() {
         ui_state.request_pending_sync();
         return;
     }
@@ -1905,14 +1903,6 @@ mod tests {
     fn sync_dispatch_is_retained_during_profile_switch() {
         use stremio_core::types::content_settings::ContentSettingsBucket;
 
-        struct ClearOnDrop;
-        impl Drop for ClearOnDrop {
-            fn drop(&mut self) {
-                crate::models::profiles_manager::clear_profile_switch_in_flight();
-            }
-        }
-        let _guard = ClearOnDrop;
-
         let model =
             crate::app_model::test_model(Profile::default(), ContentSettingsBucket::new(None));
         let (runtime, rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 16);
@@ -1920,7 +1910,7 @@ mod tests {
         let runtime = Arc::new(runtime);
         let ui_state = Arc::new(AppUiState::new());
 
-        crate::models::profiles_manager::mark_profile_switch_started();
+        ui_state.mark_profile_switch_started();
         dispatch_sync_now_actions(&runtime, &ui_state);
         assert!(ui_state.take_pending_sync());
         assert!(ui_state.try_claim_refresh_user_pull());

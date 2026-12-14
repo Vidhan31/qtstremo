@@ -4071,10 +4071,68 @@ mod tests {
             .send()
             .await
             .expect("request succeeds");
-        let read = super::read_response_body_capped(response, 8192)
+        let read = super::read_response_body_capped(response, 4096)
             .await
-            .expect("a body under the cap reads fully");
+            .expect("a body at the exact cap reads fully");
         assert_eq!(read, body.as_bytes());
         server.await.expect("capture server");
+
+        let (base, _captured, server) =
+            serve_once_capture(http_response("200 OK", "", &body)).await;
+        let response = reqwest::Client::new()
+            .get(format!("{base}/blob"))
+            .send()
+            .await
+            .expect("request succeeds");
+        let err = super::read_response_body_capped(response, 4095)
+            .await
+            .expect_err("a body 1 byte over the cap must be rejected");
+        assert!(format!("{err:?}").contains("exceeds 4095"));
+        server.await.expect("capture server");
+    }
+
+    #[tokio::test]
+    async fn corrupt_backup_key_empty_storage_and_load_profile_boundaries() {
+        use stremio_core::runtime::Env;
+        let _guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+
+        assert_eq!(
+            super::corrupt_backup_key("library"),
+            "corrupt-backup:library"
+        );
+        assert!(
+            !super::storage_has_any_row()
+                .await
+                .expect("empty storage query"),
+            "fresh DB must report no rows"
+        );
+        assert!(
+            super::load_profile()
+                .await
+                .expect("missing profile is Ok(None)")
+                .is_none()
+        );
+
+        let profile = stremio_core::types::profile::Profile::default();
+        super::DesktopEnv::set_storage(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            Some(&profile),
+        )
+        .await
+        .expect("set_storage profile succeeds");
+        let loaded = super::load_profile()
+            .await
+            .expect("load_profile succeeds")
+            .expect("saved profile is Some");
+        assert_eq!(loaded.uid(), profile.uid());
+        assert!(
+            super::storage_has_any_row()
+                .await
+                .expect("populated storage query"),
+            "populated DB must report rows"
+        );
+
+        super::shutdown_database().await;
     }
 }

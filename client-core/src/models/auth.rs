@@ -458,7 +458,7 @@ impl AuthController {
         // profile-manager operation does not block logout (its completion
         // is discarded by core's auth-key guard, and logout is the escape
         // hatch that releases a stranded operation claim upstream).
-        if crate::models::profiles_manager::profile_switch_in_flight() {
+        if self.ui_state.profile_switch_in_flight() {
             self.ui.emit(UiEvent::AuthError(
                 "Wait for the profile switch to finish before signing out.".to_owned(),
             ));
@@ -507,7 +507,7 @@ impl AuthController {
     }
 
     pub fn guest_login(&self) {
-        if crate::models::profiles_manager::profile_switch_in_flight() {
+        if self.ui_state.profile_switch_in_flight() {
             self.ui.emit(UiEvent::AuthError(
                 "Wait for the profile switch to finish before continuing as guest.".to_owned(),
             ));
@@ -953,17 +953,13 @@ mod tests {
 
     #[test]
     fn logout_refused_while_profile_switch_in_flight() {
-        struct ClearOnDrop;
-        impl Drop for ClearOnDrop {
-            fn drop(&mut self) {
-                crate::models::profiles_manager::clear_profile_switch_in_flight();
-            }
-        }
-        let _guard = ClearOnDrop;
         let AuthControllerFixture {
-            controller, events, ..
+            controller,
+            events,
+            ui_state,
+            ..
         } = make_controller_with_profile(signed_in_profile("viewer@example.com"));
-        crate::models::profiles_manager::mark_profile_switch_started();
+        ui_state.mark_profile_switch_started();
         controller.logout();
         let recorded = events
             .lock()

@@ -36,11 +36,6 @@ use crate::{
 /// backstop for a switch whose completion was suppressed by an account
 /// change, and it exceeds the worst-case upstream switch latency (two
 /// sequential 15s HTTP requests in `switch_to_master_account`).
-const PROFILE_SWITCH_TIMEOUT_MS: i64 = 45_000;
-
-/// Epoch-ms when the last profile switch was dispatched (`0` = none).
-static PROFILE_SWITCH_STARTED_MS: Mutex<i64> = Mutex::new(0);
-
 /// Serializes read-clone-dispatch sequences for whole-`Settings` writes
 /// (`UpdateSettings` replaces the whole settings object upstream, so two
 /// writers cloning from the same base would lose each other's fields).
@@ -53,40 +48,6 @@ fn settings_write_guard() -> MutexGuard<'static, ()> {
     settings_write_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Marks a profile switch as dispatched. Called by the profiles controller
-/// only; other controllers read it through [`profile_switch_in_flight`]
-/// because the single manager-operation flag in `AppUiState` cannot tell a
-/// switch (whose late completion reinstalls a profile upstream with no
-/// account guard) apart from a create/update/delete.
-pub(crate) fn mark_profile_switch_started() {
-    let mut started = PROFILE_SWITCH_STARTED_MS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *started = now_ms();
-}
-
-/// Clears the profile-switch in-flight marker after the switch settles.
-pub(crate) fn clear_profile_switch_in_flight() {
-    let mut started = PROFILE_SWITCH_STARTED_MS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *started = 0;
-}
-
-/// Whether a profile switch dispatched recently may still complete.
-/// Pure boundary logic lives in [`switch_in_flight_at`].
-#[must_use]
-pub fn profile_switch_in_flight() -> bool {
-    let started = *PROFILE_SWITCH_STARTED_MS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    switch_in_flight_at(now_ms(), started)
-}
-
-fn switch_in_flight_at(now_ms: i64, started_ms: i64) -> bool {
-    started_ms > 0 && now_ms.saturating_sub(started_ms) < PROFILE_SWITCH_TIMEOUT_MS
 }
 
 /// Normalized PIN for a switch attempt: surrounding whitespace is trimmed
@@ -132,7 +93,7 @@ impl ProfilesManagerController {
         // event loop) no longer blocks cross-controller operations, even if
         // no forced activity recorded the settlement (failed switch).
         if !self.ui_state.profile_manager_operation_in_flight() {
-            clear_profile_switch_in_flight();
+            self.ui_state.clear_profile_switch_in_flight();
         }
         let locked = self.ui_state.profile_picker_locked();
         if !locked {
@@ -325,7 +286,7 @@ impl ProfilesManagerController {
             ));
             return;
         }
-        mark_profile_switch_started();
+        self.ui_state.mark_profile_switch_started();
         // Account-bound link/export state must not survive into the next
         // profile: the link model has no upstream profile-change arm, and
         // an export URL minted for the outgoing account would otherwise be
@@ -853,7 +814,7 @@ pub fn record_profile_activity(
         // Forced activity is recorded by the event loop on profile-switch
         // and sign-in settlement, which is also where a dispatched switch
         // observably settles for the cross-controller guards.
-        clear_profile_switch_in_flight();
+        ui_state.clear_profile_switch_in_flight();
     }
     let stored_ms = ui_state.note_profile_activity(activity_now_ms);
     let last_persisted_ms = ui_state.profile_lock_last_persisted_ms();
@@ -1549,12 +1510,21 @@ mod tests {
     #[test]
     fn switch_in_flight_window_expires() {
         let started = 100_000;
-        assert!(!switch_in_flight_at(100_000, 0), "never started");
-        assert!(switch_in_flight_at(started, started));
-        assert!(switch_in_flight_at(started + 44_999, started));
-        assert!(!switch_in_flight_at(started + 45_000, started));
         assert!(
-            switch_in_flight_at(started - 1, started),
+            !crate::ui_state::switch_in_flight_at(100_000, 0),
+            "never started"
+        );
+        assert!(crate::ui_state::switch_in_flight_at(started, started));
+        assert!(crate::ui_state::switch_in_flight_at(
+            started + 44_999,
+            started
+        ));
+        assert!(!crate::ui_state::switch_in_flight_at(
+            started + 45_000,
+            started
+        ));
+        assert!(
+            crate::ui_state::switch_in_flight_at(started - 1, started),
             "a backwards clock keeps the marker (fail-safe refusal)"
         );
     }
