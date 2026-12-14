@@ -10,6 +10,14 @@ Item {
 
     readonly property bool showCalendarContent: AuthController.authenticated || CalendarController.cellsModel.count > 0
     property Item lastDayCell: null
+    readonly property Item pageHeading: monthTitleText
+
+    onVisibleChanged: {
+        if (visible) {
+            A11y.say(calendarPageRoot, qsTr("%1 page").arg(qsTr("Calendar")), false);
+            monthTitleText.forceActiveFocus();
+        }
+    }
 
     // Unauthenticated empty state
     ColumnLayout {
@@ -108,6 +116,8 @@ Item {
                     }
 
                     Text {
+                        id: monthTitleText
+
                         objectName: "calendarMonthTitle"
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
@@ -116,6 +126,8 @@ Item {
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontH1
                         font.weight: Font.Bold
+                        Accessible.role: Accessible.Heading
+                        focus: true
                     }
                 }
 
@@ -184,6 +196,7 @@ Item {
                         font.pixelSize: Theme.fontCaption
                         font.weight: Font.DemiBold
                         elide: Text.ElideRight
+                        Accessible.ignored: true
                     }
                 }
             }
@@ -235,7 +248,7 @@ Item {
                 columns: 7
                 columnSpacing: Theme.spaceXxs
                 rowSpacing: Theme.spaceXxs
-                visible: !CalendarController.loading
+                visible: !CalendarController.loading && CalendarController.cellsModel.count > 0
 
                 Repeater {
                     model: CalendarController.cellsModel
@@ -267,12 +280,12 @@ Item {
                             if (dayCellRoot.blank) {
                                 return "";
                             }
-                            var label = qsTr("%1 %2, %3").arg(CalendarController.selectedMonth).arg(dayCellRoot.day).arg(
-                                        CalendarController.selectedYear);
-                            if (dayCellRoot.today) {
-                                label += ", " + qsTr("Today");
-                            }
-                            return label + ", " + qsTr("%1 items").arg(dayCellRoot.itemCount);
+                            const date = qsTr("%1 %2, %3").arg(CalendarController.selectedMonth).arg(
+                                      dayCellRoot.day).arg(CalendarController.selectedYear);
+                            const items = dayCellRoot.itemCount === 1 ? qsTr("%1 item").arg(dayCellRoot.itemCount) : qsTr(
+                                                                            "%1 items").arg(dayCellRoot.itemCount);
+                            return dayCellRoot.today ? qsTr("%1, Today, %2").arg(date).arg(items) : qsTr("%1, %2").arg(
+                                                           date).arg(items);
                         }
                         onClicked: {
                             CalendarController.selectDay(dayCellRoot.day);
@@ -389,8 +402,10 @@ Item {
                                         visible: index < 3
                                         height: parent ? parent.height : 0
                                         width: height * 2 / 3
+                                        focusPolicy: Qt.NoFocus
                                         Accessible.role: Accessible.Button
                                         Accessible.name: posterButton.title
+                                        Accessible.ignored: true
                                         onClicked: CalendarController.selectItem(posterButton.metaId,
                                                                                  posterButton.mediaType,
                                                                                  posterButton.videoId)
@@ -420,6 +435,15 @@ Item {
                         }
                     }
                 }
+
+                PageState {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: AuthController.authenticated && !CalendarController.loading
+                             && CalendarController.cellsModel.count === 0
+                    iconName: "calendar-outline"
+                    title: qsTr("No calendar days available")
+                }
             }
         }
 
@@ -432,12 +456,12 @@ Item {
             Layout.fillHeight: true
             radius: Theme.radiusLg
             color: Theme.backgroundElevated
-            border.color: Theme.border
-            border.width: Theme.borderWidth
+            border.color: dayDrawer.activeFocus ? Theme.focusRingColor : Theme.border
+            border.width: dayDrawer.activeFocus ? Theme.focusRingWidth : Theme.borderWidth
             visible: CalendarController.selectedDay > 0 && !CalendarController.loading
             focus: true
             Accessible.role: Accessible.Grouping
-            Accessible.name: qsTr("Selected day schedule")
+            Accessible.labelledBy: dayDrawerHeading
 
             Keys.onEscapePressed: {
                 if (calendarPageRoot.lastDayCell !== null) {
@@ -455,6 +479,8 @@ Item {
                     spacing: Theme.spaceSm
 
                     Text {
+                        id: dayDrawerHeading
+
                         Layout.fillWidth: true
                         text: CalendarController.selectedDay > 0 ? qsTr("%1 %2, %3").arg(
                                                                        CalendarController.selectedMonth).arg(

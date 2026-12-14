@@ -11,11 +11,20 @@ Rectangle {
 
     color: Theme.playerBackdrop
     focus: true
+    Accessible.role: Accessible.Window
+    Accessible.name: qsTr("Player")
 
     Keys.onEscapePressed: NavigationState.back()
     onVisibleChanged: {
         if (visible) {
             forceActiveFocus();
+            const title = DetailsController.playerOpeningTitle.length > 0 ? DetailsController.playerOpeningTitle :
+                                                                            DetailsController.title;
+            A11y.say(playerPlaceholderPageRoot, title.length > 0 ? qsTr(
+                                                                       "%1 — video player integration pending. Press Escape to go back.").arg(
+                                                                       title) : qsTr(
+                                                                       "Video player integration pending. Press Escape to go back."),
+                     false);
         }
     }
 
