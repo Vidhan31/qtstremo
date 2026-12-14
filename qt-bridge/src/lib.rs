@@ -55,7 +55,10 @@ mod bridge_impl {
         ui::{UiEvent, UiHandle, UiSink},
         ui_state::AppUiState,
     };
-    use tokio::{runtime::Runtime, task::JoinHandle};
+    use tokio::{
+        runtime::Runtime,
+        task::{AbortHandle, JoinHandle},
+    };
 
     use crate::convert::{dispatch_initial_state, dispatch_ui_event};
 
@@ -509,6 +512,7 @@ mod bridge_impl {
             supports_series: bool,
             supports_anime: bool,
             supports_tv: bool,
+            background_url: String,
             adult: bool,
             p2p: bool,
             official: bool,
@@ -1040,7 +1044,7 @@ mod bridge_impl {
         ui_state: Option<Arc<AppUiState>>,
         controllers: Arc<Mutex<Option<ActiveControllers>>>,
         /// In-flight image fetches by request id, so Qt can cancel them.
-        image_tasks: Arc<Mutex<HashMap<u64, JoinHandle<()>>>>,
+        image_tasks: Arc<Mutex<HashMap<u64, AbortHandle>>>,
     }
 
     impl std::fmt::Debug for SessionHandle {
@@ -1221,6 +1225,15 @@ mod bridge_impl {
             let url = url.to_owned();
             let image_tasks = Arc::clone(&self.image_tasks);
             let task_image_tasks = Arc::clone(&image_tasks);
+            // The task's own abort handle, published by the spawner below
+            // while the task-map lock is held. The cleanup at the end of
+            // the task runs under the same lock, so by the time it can
+            // observe the slot it is always populated; it removes the map
+            // entry only when the entry still belongs to this task, so a
+            // superseded task finishing late cannot evict the entry of a
+            // newer fetch that reused the same request id.
+            let own_handle: Arc<Mutex<Option<AbortHandle>>> = Arc::new(Mutex::new(None));
+            let task_own_handle = Arc::clone(&own_handle);
             // Hold the task-map lock across spawn + insert: a fast fetch
             // can complete and reach its cleanup removal before this
             // function registers the handle, which would otherwise leave
@@ -1233,13 +1246,26 @@ mod bridge_impl {
                     fetch_image_result(request_id, url, max_width, max_height, qt_supports_webp)
                         .await;
                 crate::convert::dispatch_image_fetched(receiver, &result);
-                task_image_tasks
+                let mut tasks = task_image_tasks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let own = task_own_handle
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&request_id);
+                    .clone();
+                if let Some(own) = own {
+                    remove_image_task_if_current(&mut tasks, request_id, &own);
+                }
             });
-            let previous = tasks.insert(request_id, handle);
+            let abort_handle = handle.abort_handle();
+            *own_handle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(abort_handle.clone());
+            let previous = tasks.insert(request_id, abort_handle);
             drop(tasks);
+            // Detach the JoinHandle: the AbortHandle in the map (and the
+            // task's own copy) is the cancellation authority now.
+            drop(handle);
             if let Some(previous) = previous {
                 previous.abort();
             }
@@ -2030,6 +2056,27 @@ mod bridge_impl {
         false
     }
 
+    /// Removes the in-flight entry for `request_id` only when it still
+    /// belongs to the finishing task identified by `own`. A fetch that
+    /// reused the request id after this task was superseded keeps its
+    /// entry (and thus its cancellability) when the stale task's cleanup
+    /// runs late. Returns whether an entry was removed.
+    fn remove_image_task_if_current(
+        tasks: &mut HashMap<u64, AbortHandle>,
+        request_id: u64,
+        own: &AbortHandle,
+    ) -> bool {
+        if tasks
+            .get(&request_id)
+            .is_some_and(|current| current.id() == own.id())
+        {
+            tasks.remove(&request_id);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Fetches compressed bytes for `url` and shapes the FFI result: raw
     /// encoded bytes when Qt can decode them natively, otherwise RGBA
     /// decoded (bounded) on a blocking thread via the Rust `image` crate.
@@ -2359,6 +2406,46 @@ mod bridge_impl {
             // Unknown payloads fall back to the Rust decoder.
             assert!(!qt_can_decode_bytes(b"not an image", true));
             assert!(!qt_can_decode_bytes(&[], true));
+        }
+
+        #[test]
+        fn qt_can_decode_bytes_rejects_truncated_headers() {
+            // Truncated magics must not be handed to Qt as if decodable:
+            // they fall back to the Rust decoder, which fails cleanly.
+            assert!(!qt_can_decode_bytes(&[0x89, b'P', b'N'], false));
+            assert!(!qt_can_decode_bytes(&[0xFF, 0xD8], false));
+            assert!(!qt_can_decode_bytes(b"GIF89", false));
+            assert!(!qt_can_decode_bytes(b"B", false));
+            assert!(!qt_can_decode_bytes(b"RIFF\x00\x00\x00\x00WEB", true));
+            assert!(!qt_can_decode_bytes(b"II\x2A", false));
+        }
+
+        #[test]
+        fn image_task_cleanup_only_removes_its_own_entry() {
+            let runtime = build_tokio_runtime().expect("runtime");
+            let (current, stale) = runtime.block_on(async {
+                let current = tokio::spawn(std::future::pending::<()>()).abort_handle();
+                let stale = tokio::spawn(std::future::pending::<()>()).abort_handle();
+                (current, stale)
+            });
+
+            let mut tasks: HashMap<u64, AbortHandle> = HashMap::new();
+            tasks.insert(7, current.clone());
+
+            // The superseded fetch finishing late with the same request
+            // id must not evict the live fetch's entry: cancel_image
+            // would lose its handle.
+            assert!(!remove_image_task_if_current(&mut tasks, 7, &stale));
+            assert!(tasks.contains_key(&7));
+
+            // The owning fetch's own cleanup removes exactly its entry.
+            assert!(remove_image_task_if_current(&mut tasks, 7, &current));
+            assert!(tasks.is_empty());
+
+            // Cleanup for an unknown id (already cancelled or replaced)
+            // is a no-op, not a panic.
+            assert!(!remove_image_task_if_current(&mut tasks, 7, &current));
+            assert!(!remove_image_task_if_current(&mut tasks, 99, &stale));
         }
     }
 }

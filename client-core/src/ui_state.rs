@@ -477,12 +477,18 @@ impl AppUiState {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Marks `now_ms` as persisted into profile settings.
+    /// Marks `now_ms` as persisted into profile settings. Like the
+    /// activity timestamp itself this never moves backwards: a stale
+    /// writer finishing late (or a corrected clock) must not rewind the
+    /// throttle baseline and cause a redundant settings write.
     pub fn note_profile_lock_persisted(&self, now_ms: i64) {
-        *self
+        let mut last = self
             .profile_lock_last_persisted_ms
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = now_ms;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if now_ms > *last {
+            *last = now_ms;
+        }
     }
 
     /// Forgets all idle-lock activity timestamps (logout).
@@ -1725,5 +1731,185 @@ mod tests {
         ui_state.mark_sync_started();
         assert!(!ui_state.focus_sync_elapsed(Duration::from_secs(5)));
         assert!(ui_state.focus_sync_elapsed(Duration::from_secs(0)));
+    }
+
+    #[test]
+    fn profile_lock_activity_never_moves_backwards_and_resets_together() {
+        let ui_state = AppUiState::new();
+
+        // A corrected (earlier) system clock cannot extend the idle
+        // window by rewinding the activity timestamp.
+        assert_eq!(ui_state.note_profile_activity(5_000), 5_000);
+        assert_eq!(ui_state.note_profile_activity(3_000), 5_000);
+        assert_eq!(ui_state.profile_lock_last_activity_ms(), 5_000);
+        assert_eq!(ui_state.note_profile_activity(6_000), 6_000);
+
+        // The persisted marker is monotonic too: a stale writer marking
+        // an older stamp persisted must not rewind the throttle baseline.
+        ui_state.note_profile_lock_persisted(6_000);
+        ui_state.note_profile_lock_persisted(4_000);
+        assert_eq!(ui_state.profile_lock_last_persisted_ms(), 6_000);
+        ui_state.note_profile_lock_persisted(7_000);
+        assert_eq!(ui_state.profile_lock_last_persisted_ms(), 7_000);
+
+        // Logout forgets both together, so the next account starts its
+        // idle window from its own persisted stamp.
+        ui_state.reset_profile_lock_activity();
+        assert_eq!(ui_state.profile_lock_last_activity_ms(), 0);
+        assert_eq!(ui_state.profile_lock_last_persisted_ms(), 0);
+        assert_eq!(ui_state.note_profile_activity(1_000), 1_000);
+    }
+
+    #[test]
+    fn content_settings_cloud_save_queue_binds_completions_fifo() {
+        // Upstream cloud completions carry no profile id, so this queue
+        // alone binds each completion to its submitted profile: FIFO,
+        // exactly once, with the active-profile sentinel preserved.
+        let ui_state = AppUiState::new();
+        assert_eq!(ui_state.take_content_settings_cloud_save(), None);
+
+        ui_state.note_content_settings_cloud_save(Some("sub-1".to_owned()));
+        ui_state.note_content_settings_cloud_save(None);
+        ui_state.note_content_settings_cloud_save(Some("sub-2".to_owned()));
+
+        assert_eq!(
+            ui_state.take_content_settings_cloud_save(),
+            Some(Some("sub-1".to_owned()))
+        );
+        assert_eq!(ui_state.take_content_settings_cloud_save(), Some(None));
+        assert_eq!(
+            ui_state.take_content_settings_cloud_save(),
+            Some(Some("sub-2".to_owned()))
+        );
+        // Drained: a further completion falls back to the current editor
+        // target in the caller, never to a stale entry.
+        assert_eq!(ui_state.take_content_settings_cloud_save(), None);
+        assert_eq!(ui_state.take_content_settings_cloud_save(), None);
+    }
+
+    #[test]
+    fn local_search_currency_requires_query_and_generation() {
+        let ui_state = AppUiState::new();
+        // Default state is the empty query at generation 0.
+        assert!(ui_state.is_local_search_current("", 0));
+
+        ui_state.set_local_search_query("odyssey".to_owned(), 3);
+        assert!(ui_state.is_local_search_current("odyssey", 3));
+        // Same query, older generation: a stale suggestion batch.
+        assert!(!ui_state.is_local_search_current("odyssey", 2));
+        // Same generation, different query (e.g. cleared box): stale.
+        assert!(!ui_state.is_local_search_current("odyssey 2", 3));
+        assert!(!ui_state.is_local_search_current("", 3));
+
+        // A newer edit supersedes the previous generation entirely.
+        ui_state.set_local_search_query(String::new(), 4);
+        assert!(!ui_state.is_local_search_current("odyssey", 3));
+        assert!(ui_state.is_local_search_current("", 4));
+    }
+
+    #[test]
+    fn settling_a_cancelled_attempt_with_the_wrong_request_is_ignored() {
+        let ui_state = AppUiState::new();
+        let request = login_request();
+        let other = AuthRequest::Login {
+            email: "other@example.com".to_owned(),
+            password: "other-password".to_owned(),
+            facebook: false,
+        };
+
+        assert!(ui_state.begin_auth(request.clone()));
+        let _ = ui_state.cancel_auth_attempt();
+
+        // A settle naming a different attempt must not release the
+        // cancelled barrier, and finishing it must not retire it: the
+        // real completion is still the only thing that clears it.
+        ui_state.settle_cancelled_auth(&other);
+        assert!(ui_state.has_cancelled_auth());
+        ui_state.finish_cancelled_auth(&other);
+        assert!(ui_state.has_cancelled_auth());
+        assert!(!ui_state.begin_auth(request.clone()));
+
+        assert_eq!(
+            ui_state.take_auth_completion(&request),
+            AuthCompletion::Cancelled
+        );
+        ui_state.settle_cancelled_auth(&request);
+        assert!(!ui_state.has_cancelled_auth());
+        assert!(ui_state.begin_auth(request));
+    }
+
+    #[test]
+    fn unknown_auth_completion_is_stale_and_leaves_pending_alone() {
+        let ui_state = AppUiState::new();
+        let request = login_request();
+        let unrelated = AuthRequest::Facebook {
+            token: "some-token".to_owned(),
+        };
+
+        assert!(ui_state.begin_auth(request.clone()));
+        // A completion for an attempt this state never tracked (e.g.
+        // from a superseded future) must not settle the live attempt.
+        assert_eq!(
+            ui_state.take_auth_completion(&unrelated),
+            AuthCompletion::Stale
+        );
+        assert_eq!(ui_state.pending_auth_request(), Some(request.clone()));
+        assert_eq!(
+            ui_state.take_auth_completion(&request),
+            AuthCompletion::Active
+        );
+        assert_eq!(ui_state.pending_auth_request(), None);
+    }
+
+    #[test]
+    fn addon_pull_completion_without_any_pull_is_a_noop() {
+        // Completions can arrive for pulls this state never claimed
+        // (core-internal pulls): consuming one must not settle a sync
+        // that does not exist, queue a phantom pull, or panic.
+        let ui_state = AppUiState::new();
+        let outcome = ui_state.consume_addon_pull_completion(true);
+        assert!(!outcome.board_sync_needed);
+        assert_eq!(outcome.queued_pull, None);
+        let failed = ui_state.consume_addon_pull_completion(false);
+        assert!(!failed.board_sync_needed);
+        assert_eq!(failed.queued_pull, None);
+        assert!(!ui_state.profile_addons_sync_pending());
+        assert!(!ui_state.profile_addons_pull_completed());
+
+        // A standalone pull consumed twice: the second (duplicate)
+        // completion claims nothing new.
+        assert!(ui_state.try_claim_standalone_addon_pull(None));
+        let first = ui_state.consume_addon_pull_completion(true);
+        assert_eq!(first.queued_pull, None);
+        let second = ui_state.consume_addon_pull_completion(true);
+        assert!(!second.board_sync_needed);
+        assert_eq!(second.queued_pull, None);
+        assert!(ui_state.try_claim_standalone_addon_pull(None));
+    }
+
+    #[test]
+    fn invalidating_an_unknown_key_pull_still_hands_over_the_queue() {
+        // A queued pull claimed by a completion consumption sits in the
+        // in-flight slot with an Unknown key until the caller notes the
+        // dispatch. An account change in that window must not strand
+        // the sync: the unknown-key pull's completion will be
+        // suppressed or not, but the queued pull is handed over now.
+        let ui_state = AppUiState::new();
+        assert!(ui_state.try_claim_standalone_addon_pull(None));
+        ui_state.begin_profile_addons_sync();
+        assert!(!ui_state.arm_profile_addons_pull(None));
+        // Retire the standalone pull behind the profile pull (same
+        // guest key), then consume the retired completion: the queued
+        // profile pull is claimed with an Unknown key.
+        assert!(!ui_state.replace_inflight_addon_pull_with_profile(None));
+        let retired = ui_state.consume_addon_pull_completion(true);
+        assert_eq!(retired.queued_pull, Some(QueuedAddonPull::Profile));
+        assert!(ui_state.armed_addon_pull_in_flight());
+
+        // The guest pull's key was never noted, so invalidation cannot
+        // prove core will suppress it: the armed pull is left alone
+        // (its completion is still coming) rather than double-dispatched.
+        assert_eq!(ui_state.invalidate_inflight_addon_pull(None), None);
+        assert!(ui_state.armed_addon_pull_in_flight());
     }
 }

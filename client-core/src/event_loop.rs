@@ -37,7 +37,13 @@ use crate::{
     reason = "the progress is clamped to the UI's 0-100 display range"
 )]
 fn progress_for_ui(progress: f64) -> f32 {
-    progress.clamp(0.0, 100.0) as f32
+    // `f64::clamp` propagates NaN; a malformed server progress must read
+    // as 0% in the UI rather than poisoning the binding with NaN.
+    if progress.is_nan() {
+        0.0
+    } else {
+        progress.clamp(0.0, 100.0) as f32
+    }
 }
 
 /// Counts pending stream requests, mirroring the Streams-group
@@ -64,6 +70,31 @@ fn visible_stream_loading_count(
             .count(),
     )
     .unwrap_or(i32::MAX)
+}
+
+/// Fingerprints every field of the projected stream views, in order.
+/// The event loop re-emits the stream list only when this changes, so
+/// omitting a field (score, score reasons, filtered) would strand the
+/// UI on stale values when only that field moves — e.g. a ranking-mode
+/// rebuild that re-scores the same streams.
+fn stream_selections_fingerprint(stream_selection_views: &[StreamSelectionView]) -> [u8; 32] {
+    let mut fingerprint = models::Fingerprint::new();
+    fingerprint.usize(stream_selection_views.len());
+    for stream in stream_selection_views {
+        fingerprint.str(&stream.id);
+        fingerprint.str(&stream.name);
+        fingerprint.str(&stream.description);
+        fingerprint.str(&stream.provider);
+        fingerprint.optional_str(stream.thumbnail.as_deref());
+        fingerprint.u64(u64::from(stream.progress.to_bits()));
+        fingerprint.i64(i64::from(stream.score));
+        fingerprint.usize(stream.score_reasons.len());
+        for reason in &stream.score_reasons {
+            fingerprint.str(reason);
+        }
+        fingerprint.bool(stream.filtered);
+    }
+    fingerprint.finish()
 }
 
 /// Projects ranked stream selection views into UI-agnostic stream links + provider filters.
@@ -629,18 +660,8 @@ pub fn start_event_loop(
                     } else {
                         Vec::default()
                     };
-                    let stream_selection_fingerprint = details_stream_sync_needed.then(|| {
-                        let mut fingerprint = models::Fingerprint::new();
-                        for stream in &stream_selection_views {
-                            fingerprint.str(&stream.id);
-                            fingerprint.str(&stream.name);
-                            fingerprint.str(&stream.description);
-                            fingerprint.str(&stream.provider);
-                            fingerprint.optional_str(stream.thumbnail.as_deref());
-                            fingerprint.u64(u64::from(stream.progress.to_bits()));
-                        }
-                        fingerprint.finish()
-                    });
+                    let stream_selection_fingerprint = details_stream_sync_needed
+                        .then(|| stream_selections_fingerprint(&stream_selection_views));
                     let trailer_selection_id = details_stream_sync_needed
                         .then(|| playback_selections.trailer_id())
                         .flatten();
@@ -2673,5 +2694,241 @@ mod tests {
             "unrecorded completion clears the current target"
         );
         crate::models::content_settings::clear_sync_state();
+    }
+
+    #[test]
+    fn progress_for_ui_sanitizes_malformed_values() {
+        // NaN propagates through f64::clamp; it must not reach the UI.
+        assert_eq!(super::progress_for_ui(f64::NAN), 0.0);
+        assert_eq!(super::progress_for_ui(f64::NEG_INFINITY), 0.0);
+        assert_eq!(super::progress_for_ui(f64::INFINITY), 100.0);
+        assert_eq!(super::progress_for_ui(-25.0), 0.0);
+        assert_eq!(super::progress_for_ui(250.0), 100.0);
+        assert_eq!(super::progress_for_ui(42.5), 42.5);
+        assert_eq!(super::progress_for_ui(0.0), 0.0);
+    }
+
+    #[test]
+    fn stream_fingerprint_covers_score_reasons_and_filtered() {
+        use crate::playback::StreamSelectionView;
+
+        fn view() -> StreamSelectionView {
+            StreamSelectionView {
+                id: "s1".to_owned(),
+                name: "1080p".to_owned(),
+                description: "HDR".to_owned(),
+                provider: "Addon A".to_owned(),
+                thumbnail: None,
+                progress: 0.5,
+                score: 10,
+                score_reasons: vec!["1080p".to_owned()],
+                filtered: false,
+            }
+        }
+
+        let base = super::stream_selections_fingerprint(&[view()]);
+        assert_eq!(super::stream_selections_fingerprint(&[view()]), base);
+        assert_eq!(super::stream_selections_fingerprint(&[]), {
+            let mut fingerprint = crate::models::Fingerprint::new();
+            fingerprint.usize(0);
+            fingerprint.finish()
+        });
+
+        // Each projected field moving alone must change the fingerprint;
+        // otherwise the event loop suppresses the re-emit and the UI
+        // keeps the stale value (the ranking-mode rebuild case).
+        let mut score_only = view();
+        score_only.score = 99;
+        let mut reasons_only = view();
+        reasons_only.score_reasons = vec!["1080p".to_owned(), "HDR".to_owned()];
+        let mut filtered_only = view();
+        filtered_only.filtered = true;
+        let mut thumbnail_only = view();
+        thumbnail_only.thumbnail = Some("https://example.com/t.jpg".to_owned());
+        let mut progress_only = view();
+        progress_only.progress = 0.75;
+        let mut reordered_reasons = view();
+        reordered_reasons.score_reasons = vec!["HDR".to_owned(), "1080p".to_owned()];
+        let reasons_two = {
+            let mut two = view();
+            two.score_reasons = vec!["1080p".to_owned(), "HDR".to_owned()];
+            two
+        };
+        for (label, changed) in [
+            ("score", &score_only),
+            ("extra reason", &reasons_only),
+            ("filtered", &filtered_only),
+            ("thumbnail", &thumbnail_only),
+            ("progress", &progress_only),
+        ] {
+            assert_ne!(
+                super::stream_selections_fingerprint(std::slice::from_ref(changed)),
+                base,
+                "{label}-only change must re-emit the stream list"
+            );
+        }
+        // Reason order is user-visible (score summary), so it counts too.
+        assert_ne!(
+            super::stream_selections_fingerprint(&[reordered_reasons]),
+            super::stream_selections_fingerprint(&[reasons_two])
+        );
+    }
+
+    #[test]
+    fn stream_providers_start_with_all_and_dedupe_in_first_seen_order() {
+        use crate::playback::StreamSelectionView;
+
+        fn view(provider: &str) -> StreamSelectionView {
+            StreamSelectionView {
+                id: format!("id-{provider}"),
+                name: String::new(),
+                description: String::new(),
+                provider: provider.to_owned(),
+                thumbnail: None,
+                progress: 0.0,
+                score: 0,
+                score_reasons: Vec::new(),
+                filtered: false,
+            }
+        }
+
+        // No streams: the filter list is still well-formed.
+        match super::build_stream_selections_event(Vec::new()) {
+            UiEvent::StreamSelectionsSynced { streams, providers } => {
+                assert!(streams.is_empty());
+                assert_eq!(providers, ["All"]);
+            }
+            other => panic!("expected StreamSelectionsSynced, got {other:?}"),
+        }
+
+        match super::build_stream_selections_event(vec![
+            view("Addon B"),
+            view("Addon A"),
+            view("Addon B"),
+        ]) {
+            UiEvent::StreamSelectionsSynced { providers, .. } => {
+                assert_eq!(providers, ["All", "Addon B", "Addon A"]);
+            }
+            other => panic!("expected StreamSelectionsSynced, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ctx_error_with_blank_api_message_falls_back_to_the_code() {
+        let blank = CtxError::API(APIError {
+            code: 42,
+            message: "   ".to_owned(),
+        });
+        assert_eq!(format_ctx_error(&blank), "Request failed (error code 42)");
+
+        let empty = CtxError::API(APIError {
+            code: 7,
+            message: String::new(),
+        });
+        assert_eq!(format_ctx_error(&empty), "Request failed (error code 7)");
+    }
+
+    #[test]
+    fn auth_projection_propagates_avatar_only_changes() {
+        // The dedupe key is (email, avatar): a Gravatar/profile-picture
+        // change with the same email must still re-emit AuthUpdated so
+        // the new avatar reaches the UI instead of being suppressed.
+        let ui_state = AppUiState::new();
+        let mut last = Some(("viewer@example.com".to_owned(), Some("old.png".to_owned())));
+        let updated = super::auth_update_for_projection(
+            Some(("viewer@example.com".to_owned(), Some("new.png".to_owned()))),
+            &ui_state,
+            &mut last,
+        );
+        assert_eq!(
+            updated,
+            Some(("viewer@example.com".to_owned(), Some("new.png".to_owned())))
+        );
+        // An identical projection is suppressed exactly once.
+        assert_eq!(
+            super::auth_update_for_projection(
+                Some(("viewer@example.com".to_owned(), Some("new.png".to_owned()))),
+                &ui_state,
+                &mut last,
+            ),
+            None
+        );
+        // Signing out (empty email) propagates too.
+        assert_eq!(
+            super::auth_update_for_projection(Some((String::new(), None)), &ui_state, &mut last,),
+            Some((String::new(), None))
+        );
+    }
+
+    #[test]
+    fn guest_suppression_does_not_block_the_signed_out_projection() {
+        // The guest/cancelled suppression guards only a non-empty email:
+        // the signed-out projection must still propagate so the UI
+        // leaves the guest/authenticated presentation behind.
+        let ui_state = AppUiState::new();
+        ui_state.set_guest_mode(true);
+        let mut last = Some(("old@example.com".to_owned(), None));
+        assert_eq!(
+            super::auth_update_for_projection(Some((String::new(), None)), &ui_state, &mut last,),
+            Some((String::new(), None))
+        );
+    }
+
+    #[test]
+    fn stream_loading_count_ignores_non_loading_and_counts_unknown_addons() {
+        use stremio_core::{
+            models::common::{Loadable, ResourceError, ResourceLoadable},
+            types::{
+                addon::{ResourcePath, ResourceRequest},
+                content_settings::ContentSettingsBucket,
+                resource::Stream,
+            },
+        };
+
+        fn resource(
+            base: &str,
+            content: Option<Loadable<Vec<Stream>, ResourceError>>,
+        ) -> ResourceLoadable<Vec<Stream>> {
+            ResourceLoadable {
+                request: ResourceRequest {
+                    base: base.parse().expect("valid test base url"),
+                    path: ResourcePath {
+                        resource: "stream".to_owned(),
+                        r#type: "movie".to_owned(),
+                        id: "tt1".to_owned(),
+                        extra: vec![],
+                    },
+                },
+                content,
+            }
+        }
+
+        let streams = vec![
+            // Still loading, provider not in the installed list (e.g.
+            // the addon was just uninstalled): counted as visible so
+            // the spinner cannot strand on an unproven hidden claim.
+            resource(
+                "https://unknown.example/manifest.json",
+                Some(Loadable::Loading),
+            ),
+            resource(
+                "https://unknown.example/manifest.json",
+                Some(Loadable::Ready(Vec::new())),
+            ),
+            resource(
+                "https://unknown.example/manifest.json",
+                Some(Loadable::Err(ResourceError::EmptyContent)),
+            ),
+            resource("https://unknown.example/manifest.json", None),
+        ];
+        assert_eq!(
+            super::visible_stream_loading_count(&streams, &[], &ContentSettingsBucket::new(None),),
+            1,
+            "only the still-loading resource counts"
+        );
+        assert_eq!(
+            super::visible_stream_loading_count(&[], &[], &ContentSettingsBucket::new(None),),
+            0
+        );
     }
 }

@@ -56,6 +56,17 @@ pub(crate) fn to_navigation_state(snapshot: &NavigationSnapshot) -> ffi::Navigat
     }
 }
 
+/// Sanitizes a 0..=1 progress fraction at the FFI boundary: NaN (which
+/// `f32::clamp` propagates) becomes 0 and out-of-range values clamp, so a
+/// malformed upstream progress can never poison Qt progress bindings.
+fn finite_fraction(value: f32) -> f32 {
+    if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(0.0, 1.0)
+    }
+}
+
 pub(crate) fn to_media_card(card: &MediaCardView) -> ffi::MediaCardData {
     ffi::MediaCardData {
         id: card.id.clone(),
@@ -66,7 +77,7 @@ pub(crate) fn to_media_card(card: &MediaCardView) -> ffi::MediaCardData {
         description: card.description.clone(),
         show_checkmark: card.show_checkmark,
         show_progress: card.show_progress,
-        progress_value: card.progress_value,
+        progress_value: finite_fraction(card.progress_value),
         new_videos: card.new_videos,
         can_play: card.can_play,
     }
@@ -244,7 +255,7 @@ fn to_episode_item(ep: &EpisodeItemView) -> ffi::EpisodeItemData {
         is_upcoming: ep.is_upcoming,
         is_watched: ep.is_watched,
         is_scheduled: ep.is_scheduled,
-        progress: ep.progress,
+        progress: finite_fraction(ep.progress),
         can_play: ep.can_play,
     }
 }
@@ -309,7 +320,7 @@ pub(crate) fn to_stream_link(stream: &StreamLinkView) -> ffi::StreamLinkData {
         description: stream.description.clone(),
         provider: stream.provider.clone(),
         thumbnail_url: stream.thumbnail_url.clone(),
-        progress: stream.progress,
+        progress: finite_fraction(stream.progress),
         score: stream.score,
         score_reasons: stream.score_reasons.clone(),
         score_summary: stream.score_summary.clone(),
@@ -538,6 +549,7 @@ pub(crate) fn to_addon_item(view: &AddonItemView) -> ffi::AddonItemData {
         supports_series: view.supports_series,
         supports_anime: view.supports_anime,
         supports_tv: view.supports_tv,
+        background_url: view.background_url.clone(),
         adult: view.adult,
         p2p: view.p2p,
         official: view.official,
@@ -562,6 +574,7 @@ fn empty_addon_item_data() -> ffi::AddonItemData {
         supports_series: false,
         supports_anime: false,
         supports_tv: false,
+        background_url: String::new(),
         adult: false,
         p2p: false,
         official: false,
@@ -1049,11 +1062,12 @@ mod tests {
     };
 
     use super::{
-        AuthPresence, to_addon_details_sync, to_addons_sync, to_auth_state, to_board_catalogs_sync,
-        to_board_sync, to_calendar_sync, to_content_settings_sync, to_details_sync,
-        to_details_user_rating, to_discover_sync, to_library_sync, to_navigation_state,
-        to_player_opening, to_search_results, to_search_suggestion, to_settings_bootstrap,
-        to_settings_sync, to_stream_link, to_streaming_server_config, to_tidb_settings,
+        AuthPresence, to_addon_details_sync, to_addon_item, to_addons_sync, to_auth_state,
+        to_board_catalogs_sync, to_board_sync, to_calendar_sync, to_content_settings_sync,
+        to_details_sync, to_details_user_rating, to_discover_sync, to_library_sync, to_media_card,
+        to_navigation_state, to_player_opening, to_search_results, to_search_suggestion,
+        to_settings_bootstrap, to_settings_sync, to_stream_link, to_streaming_server_config,
+        to_tidb_settings,
     };
     use crate::bridge_impl::{QtUiSink, ping};
 
@@ -1707,5 +1721,261 @@ mod tests {
         assert_eq!(board_catalogs.catalogs[0].title, "Top Movies");
         assert!(board_catalogs.catalogs[0].selected);
         assert!(board_catalogs.catalogs[0].is_default);
+    }
+
+    #[test]
+    fn addon_background_url_survives_the_ffi_projection() {
+        // The manifest background is populated upstream into the view;
+        // dropping it here silently lost the addon-details backdrop.
+        let view = AddonItemView {
+            background_url: "https://example.com/bg.jpg".to_owned(),
+            ..sample_addon_view()
+        };
+        assert_eq!(
+            to_addon_item(&view).background_url,
+            "https://example.com/bg.jpg"
+        );
+
+        // A missing addon (loading/error state) projects an empty addon
+        // whose error text still reaches Qt verbatim.
+        let empty = to_addon_details_sync(&AddonDetailsSyncView {
+            loading: true,
+            error: "manifest fetch failed".to_owned(),
+            addon: None,
+            configurable: false,
+            configuration_required: true,
+        });
+        assert!(empty.loading);
+        assert!(!empty.has_addon);
+        assert_eq!(empty.error, "manifest fetch failed");
+        assert_eq!(empty.addon.background_url, "");
+        assert_eq!(empty.addon.name, "");
+        assert!(empty.configuration_required);
+    }
+
+    fn sample_addon_view() -> AddonItemView {
+        AddonItemView {
+            id: "com.example.addon".to_owned(),
+            name: "Example".to_owned(),
+            version: "v.1.0.0".to_owned(),
+            description: String::new(),
+            logo_url: String::new(),
+            is_installed: false,
+            transport_url: "https://example.com/manifest.json".to_owned(),
+            configuration_url: String::new(),
+            types_label: String::new(),
+            configurable: false,
+            configuration_required: false,
+            supports_movie: false,
+            supports_series: false,
+            supports_anime: false,
+            supports_tv: false,
+            background_url: String::new(),
+            adult: false,
+            p2p: false,
+            official: false,
+            protected: false,
+        }
+    }
+
+    #[test]
+    fn malformed_progress_values_are_sanitized_at_the_boundary() {
+        // NaN propagates through f32::clamp and poisons QML bindings;
+        // out-of-range fractions from stale upstream progress clamp.
+        // Every producer is exercised, not just one projection.
+        for (input, expected) in [
+            (f32::NAN, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+            (f32::INFINITY, 1.0),
+            (-0.5, 0.0),
+            (1.5, 1.0),
+            (0.25, 0.25),
+            (0.0, 0.0),
+            (1.0, 1.0),
+        ] {
+            let mut card = sample_card();
+            card.progress_value = input;
+            assert_eq!(
+                to_media_card(&card).progress_value,
+                expected,
+                "media card progress {input}"
+            );
+
+            let stream = StreamLinkView {
+                id: "s1".to_owned(),
+                name: String::new(),
+                description: String::new(),
+                provider: String::new(),
+                thumbnail_url: String::new(),
+                progress: input,
+                score: 0,
+                score_reasons: Vec::new(),
+                score_summary: String::new(),
+                filtered: false,
+            };
+            assert_eq!(
+                to_stream_link(&stream).progress,
+                expected,
+                "stream progress {input}"
+            );
+        }
+
+        // Episode progress rides the details projection.
+        let details = to_details_sync(&DetailsSyncView {
+            episodes: Some(vec![EpisodeItemView {
+                id: "tt1:1:1".to_owned(),
+                title: "Ep".to_owned(),
+                released: String::new(),
+                thumbnail_url: String::new(),
+                season: 1,
+                episode_num: 1,
+                is_upcoming: false,
+                is_watched: false,
+                is_scheduled: false,
+                progress: f32::NAN,
+                can_play: true,
+            }]),
+            ..sample_details_view()
+        });
+        assert_eq!(details.episodes[0].progress, 0.0);
+    }
+
+    fn sample_details_view() -> DetailsSyncView {
+        DetailsSyncView {
+            media_id: "tt01".to_owned(),
+            presentation: DetailsPresentation::Full,
+            share_url: String::new(),
+            title: String::new(),
+            description: String::new(),
+            year: String::new(),
+            runtime: String::new(),
+            rating: String::new(),
+            poster_url: String::new(),
+            logo_url: String::new(),
+            background_url: String::new(),
+            has_trailer: false,
+            genres: Vec::new(),
+            cast: Vec::new(),
+            directors: Vec::new(),
+            is_in_library: false,
+            is_watched: false,
+            notifications_enabled: false,
+            is_series: true,
+            route_reset: false,
+            seasons: Vec::new(),
+            active_season: 0,
+            episode_names: Vec::new(),
+            active_episode_idx: -1,
+            active_episode_id: String::new(),
+            episodes: None,
+            filter_revision: 0,
+            route_revision: 0,
+            user_rating: client_core::ui::DetailsUserRatingView::default(),
+        }
+    }
+
+    #[test]
+    fn details_episode_presence_distinguishes_unknown_from_empty() {
+        // `episodes: None` (not loaded / not a series) must not read as
+        // an empty episode list, and vice versa.
+        let unknown = to_details_sync(&sample_details_view());
+        assert!(!unknown.has_episodes);
+        assert_eq!(unknown.episodes.len(), 0);
+
+        let empty = to_details_sync(&DetailsSyncView {
+            episodes: Some(Vec::new()),
+            ..sample_details_view()
+        });
+        assert!(empty.has_episodes);
+        assert_eq!(empty.episodes.len(), 0);
+    }
+
+    #[test]
+    fn library_without_active_type_projects_the_absent_flag() {
+        // A missing (None) type filter must reach Qt as
+        // has_active_type=false with an empty label, distinct from a
+        // filter that is set.
+        let data = to_library_sync(&LibrarySyncView {
+            has_next_page: false,
+            authenticated: false,
+            active_type: None,
+            active_sort: "A–Z".to_owned(),
+            items: Vec::new(),
+        });
+        assert!(!data.has_active_type);
+        assert_eq!(data.active_type, "");
+        assert!(!data.authenticated);
+    }
+
+    #[test]
+    fn navigation_without_routes_projects_board_defaults() {
+        // A snapshot before any route lands (startup race) must map to
+        // the Board tab with no details/player/search claim, never to a
+        // phantom route.
+        let mapped = to_navigation_state(&NavigationSnapshot {
+            routes: Vec::new(),
+            revision: 0,
+            discover_preview_id: None,
+            can_go_forward: false,
+        });
+        assert_eq!(mapped.active_tab, 0);
+        assert!(!mapped.show_details);
+        assert!(!mapped.show_player);
+        assert!(!mapped.show_addon_details);
+        assert!(!mapped.can_go_back);
+        assert!(!mapped.can_go_forward);
+        assert_eq!(mapped.search_query, "");
+        assert_eq!(mapped.details_media_id, "");
+        assert_eq!(mapped.discover_preview_id, "");
+    }
+
+    #[test]
+    fn navigation_finds_newest_search_and_details_routes() {
+        // With stacked routes the newest wins; a stale older search
+        // query must not resurface after navigating deeper.
+        let mapped = to_navigation_state(&NavigationSnapshot {
+            routes: vec![
+                Route::Tab(Tab::Board),
+                Route::Search {
+                    query: "stale".to_owned(),
+                },
+                Route::Details {
+                    media_id: "tt111".to_owned(),
+                },
+                Route::Search {
+                    query: "fresh".to_owned(),
+                },
+                Route::Details {
+                    media_id: "tt222".to_owned(),
+                },
+            ],
+            revision: 9,
+            discover_preview_id: None,
+            can_go_forward: true,
+        });
+        assert_eq!(mapped.search_query, "fresh");
+        assert_eq!(mapped.details_media_id, "tt222");
+        assert_eq!(mapped.revision, 9);
+    }
+
+    #[test]
+    fn guest_auth_presence_is_distinct_from_signed_out_and_authenticated() {
+        let guest = to_auth_state(
+            AuthPresence::Guest,
+            String::new(),
+            String::new(),
+            String::new(),
+        );
+        assert!(!guest.authenticated);
+        assert!(guest.guest);
+
+        let authenticated = to_auth_state(
+            AuthPresence::Authenticated,
+            "user@example.com".to_owned(),
+            "U".to_owned(),
+            String::new(),
+        );
+        assert!(authenticated.authenticated);
+        assert!(!authenticated.guest);
     }
 }
