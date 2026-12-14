@@ -183,6 +183,9 @@ set_target_properties(qt_bridge_cxx PROPERTIES
 set(STREMIO_QML_FILES
     src/ui/Main.qml
     src/ui/theme/Theme.qml
+    src/ui/a11y/A11y.qml
+    src/ui/a11y/DialogShell.qml
+    src/ui/a11y/PageState.qml
     src/ui/components/AddonDetailsDialog.qml
     src/ui/components/AppAvatar.qml
     src/ui/components/AppBanner.qml
@@ -231,8 +234,13 @@ set_source_files_properties(src/ui/theme/Theme.qml PROPERTIES
     QT_RESOURCE_ALIAS Theme.qml
 )
 
+set_source_files_properties(src/ui/a11y/A11y.qml PROPERTIES
+    QT_QML_SINGLETON_TYPE TRUE
+    QT_RESOURCE_ALIAS A11y.qml
+)
+
 foreach(_qml_file IN LISTS STREMIO_QML_FILES)
-    if(NOT _qml_file STREQUAL "src/ui/theme/Theme.qml")
+    if(NOT _qml_file STREQUAL "src/ui/theme/Theme.qml" AND NOT _qml_file STREQUAL "src/ui/a11y/A11y.qml")
         get_filename_component(_qml_name "${_qml_file}" NAME)
         set_source_files_properties("${_qml_file}" PROPERTIES
             QT_RESOURCE_ALIAS "${_qml_name}"

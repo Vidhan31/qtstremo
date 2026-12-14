@@ -17,6 +17,10 @@ class ThemeHelper final : public QObject {
     Q_PROPERTY(bool systemHighContrast READ systemHighContrast NOTIFY systemHighContrastChanged FINAL)
     Q_PROPERTY(bool systemRightToLeft READ systemRightToLeft NOTIFY systemRightToLeftChanged FINAL)
     Q_PROPERTY(int avatarPresetCount READ avatarPresetCount CONSTANT FINAL)
+    // OS application-font point size relative to the bundled-font baseline
+    // (12pt), clamped to [0.85, 1.5]. Lets the OS text-size setting reach
+    // pixelSize-based QML typography. 1.0 when no GUI application exists.
+    Q_PROPERTY(double systemFontScale READ systemFontScale CONSTANT FINAL)
 
 public:
     explicit ThemeHelper(QObject* parent = nullptr);
@@ -25,9 +29,14 @@ public:
     bool systemHighContrast() const;
     bool systemRightToLeft() const;
 
+    double systemFontScale() const;
+
     // AOT-safe screen-reader announcement: QML calls this instead of newer
     // attached Accessibility methods that qmlcachegen may not support yet.
-    Q_INVOKABLE void announce(QObject* item, const QString& message, bool assertive = false) const;
+    // Returns false when the announcement was not handed to an assistive
+    // technology (no item, empty message, or accessibility inactive), so
+    // callers can avoid marking a message as already announced.
+    Q_INVOKABLE bool announce(QObject* item, const QString& message, bool assertive = false) const;
 
     Q_INVOKABLE QUrl iconUrl(const QString& name, const QColor& tintColor) const;
     Q_INVOKABLE QUrl mediaImageUrl(const QString& rawUrl) const;

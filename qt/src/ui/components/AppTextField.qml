@@ -15,6 +15,12 @@ ColumnLayout {
     property bool passwordVisible: false
     property bool clearable: false
     property bool hasError: false
+    // Spoken as the input's Accessible.description and shown under the
+    // field while hasError is set; helperText shows otherwise.
+    property string errorText: ""
+    property string helperText: ""
+    property string accessibleDescription: ""
+    property int inputMethodHints: Qt.ImhNoPredictiveText
     property string leadingIcon: ""
     property alias inputEnabled: input.enabled
     property alias textInputItem: input
@@ -48,6 +54,8 @@ ColumnLayout {
     function updateLabelledBy(): void {
         if (appTextFieldRoot.label.length > 0) {
             input.Accessible.labelledBy = fieldLabel;
+        } else {
+            input.Accessible.labelledBy = null;
         }
     }
 
@@ -59,7 +67,7 @@ ColumnLayout {
 
         visible: appTextFieldRoot.label.length > 0
         text: appTextFieldRoot.label
-        color: Theme.textSecondary
+        color: input.enabled ? Theme.textSecondary : Theme.textMuted
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontCaption
         font.weight: Font.Medium
@@ -67,10 +75,10 @@ ColumnLayout {
 
     Rectangle {
         Layout.fillWidth: true
-        implicitHeight: Theme.controlHeightLg
+        implicitHeight: Theme.controlHeightLgMin
         radius: Theme.radiusMd
         color: Theme.controlBackground
-        border.color: appTextFieldRoot.hasError ? Theme.danger : (input.activeFocus ? Theme.focusRing : Theme.border)
+        border.color: input.activeFocus ? Theme.focusRing : (appTextFieldRoot.hasError ? Theme.danger : Theme.border)
         border.width: input.activeFocus ? Theme.focusRingWidth : Theme.borderWidth
 
         RowLayout {
@@ -102,10 +110,14 @@ ColumnLayout {
                 verticalAlignment: TextInput.AlignVCenter
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
+                inputMethodHints: appTextFieldRoot.inputMethodHints
                 focus: true
                 Accessible.name: appTextFieldRoot.label.length > 0 ? appTextFieldRoot.label :
                                                                      appTextFieldRoot.placeholderText
+                Accessible.description: (appTextFieldRoot.hasError && appTextFieldRoot.errorText.length > 0)
+                                        ? appTextFieldRoot.errorText : appTextFieldRoot.accessibleDescription
                 Accessible.searchEdit: appTextFieldRoot.searchEdit
+                Accessible.passwordEdit: appTextFieldRoot.isPassword && !appTextFieldRoot.passwordVisible
                 onTextEdited: appTextFieldRoot.textEditedByUser(input.text)
                 onAccepted: appTextFieldRoot.submitted()
             }
@@ -124,6 +136,9 @@ ColumnLayout {
                     input.clear();
                     appTextFieldRoot.textEditedByUser("");
                     appTextFieldRoot.cleared();
+                    // The button hides itself once empty; hand focus
+                    // back to the input instead of dropping it.
+                    appTextFieldRoot.forceInputFocus();
                 }
             }
 
@@ -134,9 +149,39 @@ ColumnLayout {
                 buttonSize: 30
                 iconColor: Theme.textSecondary
                 tooltipText: appTextFieldRoot.passwordVisible ? qsTr("Hide password") : qsTr("Show password")
+                accessibleName: qsTr("Show password")
+                toggleControl: true
+                checkable: true
+                checked: appTextFieldRoot.passwordVisible
                 Layout.alignment: Qt.AlignVCenter
-                onClicked: appTextFieldRoot.passwordVisible = !appTextFieldRoot.passwordVisible
+                onClicked: {
+                    appTextFieldRoot.passwordVisible = !appTextFieldRoot.passwordVisible;
+                    A11y.say(appTextFieldRoot, appTextFieldRoot.passwordVisible ? qsTr("Password visible") : qsTr(
+                                                                                      "Password hidden"), false);
+                }
             }
         }
+    }
+
+    Text {
+        visible: appTextFieldRoot.hasError && appTextFieldRoot.errorText.length > 0
+        text: appTextFieldRoot.errorText
+        color: Theme.danger
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontCaption
+        wrapMode: Text.WordWrap
+        Layout.fillWidth: true
+        Accessible.ignored: true
+    }
+
+    Text {
+        visible: !appTextFieldRoot.hasError && appTextFieldRoot.helperText.length > 0
+        text: appTextFieldRoot.helperText
+        color: Theme.textMuted
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontCaption
+        wrapMode: Text.WordWrap
+        Layout.fillWidth: true
+        Accessible.ignored: true
     }
 }

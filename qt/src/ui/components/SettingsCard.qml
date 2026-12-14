@@ -14,6 +14,9 @@ ColumnLayout {
 
     spacing: Theme.spaceSm
 
+    Accessible.role: Accessible.Grouping
+    Accessible.name: title
+
     RowLayout {
         Layout.fillWidth: true
         visible: cardRoot.title.length > 0 || cardRoot.badgeText.length > 0
@@ -30,6 +33,7 @@ ColumnLayout {
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
                 font.weight: Font.DemiBold
+                Accessible.role: Accessible.Heading
             }
 
             Text {

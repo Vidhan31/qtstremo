@@ -17,13 +17,53 @@ T.Button {
     property int buttonRadius: Math.max(buttonSize, 36) / 2
     property string tooltipText: ""
     property string accessibleName: ""
+    // When true the button is a toggle: it reports the CheckBox role
+    // with checkable/checked bound to the Templates `checked` state.
+    property bool toggleControl: false
 
     // Interactive hit area never drops below 36x36 logical pixels.
     implicitWidth: Math.max(buttonSize, 36)
     implicitHeight: Math.max(buttonSize, 36)
     focusPolicy: Qt.StrongFocus
-    Accessible.role: Accessible.Button
+    hoverEnabled: true
+    Accessible.role: toggleControl ? Accessible.CheckBox : Accessible.Button
     Accessible.name: accessibleName.length > 0 ? accessibleName : (tooltipText.length > 0 ? tooltipText : iconName)
+    Accessible.description: (accessibleName.length > 0 && tooltipText.length > 0 && accessibleName !== tooltipText) ? tooltipText :
+                                                                                                                      ""
+    Accessible.checkable: toggleControl
+    Accessible.checked: toggleControl && checked
+
+    // Templates ships ToolTip unstyled; render it here so every
+    // tooltipText call site shows a label on hover *and* keyboard
+    // focus, instead of only feeding the accessible name.
+    T.ToolTip {
+        id: appToolTip
+
+        readonly property string shownText: appIconButtonRoot.tooltipText.length > 0 ? appIconButtonRoot.tooltipText :
+                                                                                       appIconButtonRoot.accessibleName
+
+        text: shownText
+        visible: shownText.length > 0 && appIconButtonRoot.enabled && (appIconButtonRoot.hovered
+                                                                       || appIconButtonRoot.visualFocus)
+        delay: 400
+        timeout: 10000
+        x: 0
+        y: appIconButtonRoot.height + 6
+
+        background: Rectangle {
+            radius: Theme.radiusSm
+            color: Theme.surfacePressed
+            border.color: Theme.borderStrong
+            border.width: Theme.borderWidth
+        }
+
+        contentItem: Text {
+            text: appToolTip.text
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontCaption
+        }
+    }
 
     background: Rectangle {
         radius: appIconButtonRoot.buttonRadius

@@ -9,14 +9,16 @@ T.ComboBox {
     id: appComboBoxRoot
 
     property string prefixText: ""
+    property string accessibleDescription: ""
 
     implicitWidth: Math.max(150, implicitContentWidth + leftPadding + rightPadding)
-    implicitHeight: Theme.controlHeight
+    implicitHeight: Theme.controlHeightMin
     leftPadding: Theme.spaceLg
     rightPadding: Theme.spaceMd
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.ComboBox
-    Accessible.name: prefixText.length > 0 ? (prefixText + " " + currentText) : currentText
+    Accessible.name: prefixText.length > 0 ? qsTr("%1: %2").arg(prefixText).arg(currentText) : currentText
+    Accessible.description: accessibleDescription
     Accessible.expandable: true
     Accessible.expanded: popup.visible
 
@@ -38,8 +40,8 @@ T.ComboBox {
 
         Text {
             Layout.fillWidth: true
-            text: appComboBoxRoot.prefixText.length > 0 ? (appComboBoxRoot.prefixText + ": " + appComboBoxRoot.displayText) :
-                                                          appComboBoxRoot.displayText
+            text: appComboBoxRoot.prefixText.length > 0 ? qsTr("%1: %2").arg(appComboBoxRoot.prefixText).arg(
+                                                              appComboBoxRoot.displayText) : appComboBoxRoot.displayText
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody
@@ -63,9 +65,13 @@ T.ComboBox {
         required property int index
 
         width: ListView.view ? ListView.view.width : 0
-        implicitHeight: 36
+        implicitHeight: Math.max(36, Math.round(36 * Theme.uiScale))
         highlighted: appComboBoxRoot.highlightedIndex === index
         hoverEnabled: true
+        Accessible.role: Accessible.ListItem
+        Accessible.name: modelData
+        Accessible.selected: appComboBoxRoot.currentIndex === index
+        Accessible.description: appComboBoxRoot.currentIndex === index ? qsTr("Selected") : ""
 
         background: Rectangle {
             radius: Theme.radiusSm
@@ -98,7 +104,7 @@ T.ComboBox {
 
     popup: T.Popup {
         y: appComboBoxRoot.height + 6
-        width: Math.max(appComboBoxRoot.width, 200)
+        width: Math.max(appComboBoxRoot.width, Math.round(260 * Theme.uiScale))
         implicitHeight: Math.min(contentItem.implicitHeight + 12, 340)
         padding: 6
 

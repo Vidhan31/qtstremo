@@ -7,30 +7,33 @@ import Stremio
 T.Switch {
     id: appSwitchRoot
 
+    property string accessibleDescription: ""
+
     implicitWidth: Math.max(implicitIndicatorWidth, implicitIndicatorWidth + (text.length > 0 ? spacing + implicitContentWidth :
                                                                                                 0))
-    implicitHeight: Math.max(implicitIndicatorHeight, implicitContentHeight)
+    implicitHeight: Math.max(36, implicitIndicatorHeight, implicitContentHeight)
     spacing: Theme.spaceSm
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.CheckBox
     Accessible.name: text
+    Accessible.description: accessibleDescription
     Accessible.checkable: true
     Accessible.checked: checked
 
     indicator: Rectangle {
         id: track
 
-        implicitWidth: 44
-        implicitHeight: 24
+        implicitWidth: Math.round(44 * Theme.uiScale)
+        implicitHeight: Math.max(24, Math.round(24 * Theme.uiScale))
         x: appSwitchRoot.text.length > 0 ? 0 : (appSwitchRoot.width - width) / 2
         y: (appSwitchRoot.height - height) / 2
-        radius: 12
+        radius: implicitHeight / 2
         color: {
             if (!appSwitchRoot.enabled) {
                 return Theme.surface;
             }
             if (appSwitchRoot.checked) {
-                return appSwitchRoot.hovered ? "#29c772" : Theme.success;
+                return appSwitchRoot.hovered ? "#1d8a52" : Theme.successFill;
             }
             return appSwitchRoot.hovered ? Theme.controlHover : Theme.controlBackground;
         }

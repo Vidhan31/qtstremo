@@ -21,8 +21,9 @@ Rectangle {
         if (!announceOnShow || !visible || message.length === 0 || message === lastAnnouncedMessage) {
             return;
         }
-        lastAnnouncedMessage = message;
-        ThemeHelper.announce(appBannerRoot, message, severity === "error");
+        if (A11y.say(appBannerRoot, message, severity === "error")) {
+            lastAnnouncedMessage = message;
+        }
     }
 
     signal primaryActionTriggered
@@ -79,7 +80,8 @@ Rectangle {
         spacing: Theme.spaceMd
 
         AppIcon {
-            iconName: appBannerRoot.severity === "info" ? "checkmark" : "warning"
+            visible: appBannerRoot.severity !== "info"
+            iconName: "warning"
             iconSize: 18
             tintColor: appBannerRoot.toneColor
             Layout.alignment: Qt.AlignVCenter
@@ -100,7 +102,7 @@ Rectangle {
             textFormat: Text.PlainText
             color: Theme.textPrimary
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontCaption
+            font.pixelSize: Theme.fontBody
             wrapMode: Text.WordWrap
             Layout.alignment: Qt.AlignVCenter
         }
@@ -109,7 +111,6 @@ Rectangle {
             visible: appBannerRoot.primaryActionLabel.length > 0
             text: appBannerRoot.primaryActionLabel
             variant: "secondary"
-            implicitHeight: 32
             onClicked: appBannerRoot.primaryActionTriggered()
         }
 
@@ -117,7 +118,6 @@ Rectangle {
             visible: appBannerRoot.secondaryActionLabel.length > 0
             text: appBannerRoot.secondaryActionLabel
             variant: "ghost"
-            implicitHeight: 32
             onClicked: appBannerRoot.secondaryActionTriggered()
         }
 
