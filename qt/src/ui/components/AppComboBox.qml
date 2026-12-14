@@ -105,8 +105,14 @@ T.ComboBox {
     popup: T.Popup {
         y: appComboBoxRoot.height + 6
         width: Math.max(appComboBoxRoot.width, Math.round(260 * Theme.uiScale))
-        implicitHeight: Math.min(contentItem.implicitHeight + 12, 340)
+        // Stays an item popup like Qt's own combo style (a window
+        // popup breaks click-to-open: the opening click lands
+        // outside the popup window and closes it). margins keep it
+        // fully inside the window instead of clipped at the edge,
+        // and height is clamped to the window like the Basic style.
+        height: Math.max(2, Math.min(contentItem.implicitHeight + 12, 340, contentItem.Window.height - 12))
         padding: 6
+        margins: 4
 
         background: Rectangle {
             radius: Theme.radiusMd
