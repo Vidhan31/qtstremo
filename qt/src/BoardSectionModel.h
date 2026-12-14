@@ -29,6 +29,8 @@ public:
         PosterShapeRole,
         HasItemsRole,
         CardsModelRole,
+        HasNextPageRole,
+        LoadingNextPageRole,
     };
     Q_ENUM(Role)
 

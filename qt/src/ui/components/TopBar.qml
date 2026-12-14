@@ -14,6 +14,9 @@ Rectangle {
     property string highlightedSuggestionMediaId: ""
     property string highlightedSuggestionMediaType: ""
 
+    readonly property bool showRecentSearches: searchField.activeFocus && searchField.text.length === 0
+                                               && SearchController.hasRecentSearches && !SearchController.hasSuggestions
+
     signal fullscreenToggleRequested
     signal quitRequested
 
@@ -41,6 +44,10 @@ Rectangle {
             const mediaType = topBarRoot.highlightedSuggestionMediaType;
             suggestionPopup.close();
             SearchController.openItem(mediaId, mediaType, "");
+        } else if (topBarRoot.showRecentSearches && recentList.currentIndex >= 0) {
+            const recentQuery = SearchController.recentSearches[recentList.currentIndex];
+            suggestionPopup.close();
+            SearchController.submitSearch(recentQuery);
         } else {
             suggestionPopup.close();
             SearchController.submitSearch(searchField.text);
@@ -147,6 +154,7 @@ Rectangle {
                     Accessible.expanded: suggestionPopup.visible
                     onTextEdited: {
                         suggestionList.currentIndex = -1;
+                        recentList.currentIndex = -1;
                         SearchController.editQuery(searchField.text);
                     }
                     onAccepted: topBarRoot.submitSearchOrOpenSuggestion()
@@ -157,6 +165,11 @@ Rectangle {
                                                                    SearchController.suggestionsModel.count - 1);
                             suggestionList.positionViewAtIndex(suggestionList.currentIndex, ListView.Contain);
                             event.accepted = true;
+                        } else if (topBarRoot.showRecentSearches) {
+                            recentList.currentIndex = Math.min(recentList.currentIndex + 1,
+                                                               SearchController.recentSearches.length - 1);
+                            recentList.positionViewAtIndex(recentList.currentIndex, ListView.Contain);
+                            event.accepted = true;
                         }
                     }
                     Keys.onUpPressed: event => {
@@ -164,6 +177,12 @@ Rectangle {
                             suggestionList.currentIndex = Math.max(suggestionList.currentIndex - 1, -1);
                             if (suggestionList.currentIndex >= 0) {
                                 suggestionList.positionViewAtIndex(suggestionList.currentIndex, ListView.Contain);
+                            }
+                            event.accepted = true;
+                        } else if (topBarRoot.showRecentSearches) {
+                            recentList.currentIndex = Math.max(recentList.currentIndex - 1, -1);
+                            if (recentList.currentIndex >= 0) {
+                                recentList.positionViewAtIndex(recentList.currentIndex, ListView.Contain);
                             }
                             event.accepted = true;
                         }
@@ -213,13 +232,18 @@ Rectangle {
                 x: 0
                 y: searchPill.height + 6
                 width: searchPill.width
-                height: Math.min(260, SearchController.suggestionsModel.count * 58 + 16)
+                height: SearchController.hasSuggestions ? Math.min(260, SearchController.suggestionsModel.count * 58
+                                                                   + 16) : Math.min(260,
+                                                                                    SearchController.recentSearches.length
+                                                                                    * 42 + 44)
                 padding: 8
-                visible: topBarRoot.showSearchBar && searchField.activeFocus && SearchController.hasSuggestions
+                visible: topBarRoot.showSearchBar && searchField.activeFocus && (SearchController.hasSuggestions
+                                                                                 || topBarRoot.showRecentSearches)
                 closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutsideParent
                 onVisibleChanged: {
                     if (!visible) {
                         suggestionList.currentIndex = -1;
+                        recentList.currentIndex = -1;
                         topBarRoot.highlightedSuggestionMediaId = "";
                         topBarRoot.highlightedSuggestionMediaType = "";
                     }
@@ -232,113 +256,200 @@ Rectangle {
                     border.width: Theme.borderWidth
                 }
 
-                contentItem: ListView {
-                    id: suggestionList
-
-                    clip: true
+                contentItem: ColumnLayout {
                     spacing: 4
-                    currentIndex: -1
-                    highlightFollowsCurrentItem: true
-                    model: SearchController.suggestionsModel
-                    boundsBehavior: Flickable.StopAtBounds
 
-                    delegate: T.ItemDelegate {
-                        id: suggestionItem
+                    Text {
+                        visible: topBarRoot.showRecentSearches
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Theme.spaceSm
+                        Layout.rightMargin: Theme.spaceSm
+                        text: qsTr("Recent searches")
+                        textFormat: Text.PlainText
+                        color: Theme.textMuted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontCaption
+                        font.weight: Font.Medium
+                    }
 
-                        required property int index
-                        required property string mediaId
-                        required property string mediaType
-                        required property string title
-                        required property string releaseInfo
-                        required property string posterSource
+                    ListView {
+                        id: suggestionList
 
-                        readonly property bool isHighlighted: suggestionList.currentIndex === suggestionItem.index
+                        visible: SearchController.hasSuggestions
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        spacing: 4
+                        currentIndex: -1
+                        highlightFollowsCurrentItem: true
+                        model: SearchController.suggestionsModel
+                        boundsBehavior: Flickable.StopAtBounds
 
-                        width: ListView.view.width
-                        implicitHeight: 54
-                        hoverEnabled: true
-                        Accessible.role: Accessible.Button
-                        Accessible.name: suggestionItem.releaseInfo.length > 0 ? qsTr("%1, %2").arg(
-                                                                                     suggestionItem.title).arg(
-                                                                                     suggestionItem.releaseInfo) :
-                                                                                 suggestionItem.title
-                        Accessible.selected: suggestionItem.isHighlighted
-                        onHoveredChanged: {
-                            if (suggestionItem.hovered) {
-                                suggestionList.currentIndex = suggestionItem.index;
-                            }
-                        }
-                        onIsHighlightedChanged: {
-                            if (suggestionItem.isHighlighted) {
-                                topBarRoot.highlightedSuggestionMediaId = suggestionItem.mediaId;
-                                topBarRoot.highlightedSuggestionMediaType = suggestionItem.mediaType;
-                            }
-                        }
-                        onClicked: {
-                            suggestionList.currentIndex = suggestionItem.index;
-                            suggestionPopup.close();
-                            SearchController.openItem(mediaId, mediaType, "");
-                        }
+                        delegate: T.ItemDelegate {
+                            id: suggestionItem
 
-                        background: Rectangle {
-                            radius: Theme.radiusSm
-                            color: suggestionItem.hovered || suggestionItem.visualFocus || suggestionItem.isHighlighted
-                                   ? Theme.surfaceHover : "transparent"
-                        }
+                            required property int index
+                            required property string mediaId
+                            required property string mediaType
+                            required property string title
+                            required property string releaseInfo
+                            required property string posterSource
 
-                        contentItem: RowLayout {
-                            spacing: Theme.spaceMd
+                            readonly property bool isHighlighted: suggestionList.currentIndex === suggestionItem.index
 
-                            Rectangle {
-                                Layout.preferredWidth: 32
-                                Layout.preferredHeight: 44
-                                radius: 4
-                                color: Theme.surface
-
-                                Image {
-                                    anchors.fill: parent
-                                    source: suggestionItem.posterSource
-                                    fillMode: Image.PreserveAspectCrop
-                                    asynchronous: true
-                                    cache: true
-                                    mipmap: false
-                                    sourceSize.width: ThemeHelper.cappedLogicalSize(32, Screen.devicePixelRatio, 128)
-                                    sourceSize.height: ThemeHelper.cappedLogicalSize(44, Screen.devicePixelRatio, 128)
-                                    visible: status === Image.Ready
-                                    Accessible.ignored: true
+                            width: ListView.view.width
+                            implicitHeight: 54
+                            hoverEnabled: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: suggestionItem.releaseInfo.length > 0 ? qsTr("%1, %2").arg(
+                                                                                         suggestionItem.title).arg(
+                                                                                         suggestionItem.releaseInfo) :
+                                                                                     suggestionItem.title
+                            Accessible.selected: suggestionItem.isHighlighted
+                            onHoveredChanged: {
+                                if (suggestionItem.hovered) {
+                                    suggestionList.currentIndex = suggestionItem.index;
                                 }
                             }
+                            onIsHighlightedChanged: {
+                                if (suggestionItem.isHighlighted) {
+                                    topBarRoot.highlightedSuggestionMediaId = suggestionItem.mediaId;
+                                    topBarRoot.highlightedSuggestionMediaType = suggestionItem.mediaType;
+                                }
+                            }
+                            onClicked: {
+                                suggestionList.currentIndex = suggestionItem.index;
+                                suggestionPopup.close();
+                                SearchController.openItem(mediaId, mediaType, "");
+                            }
 
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
+                            background: Rectangle {
+                                radius: Theme.radiusSm
+                                color: suggestionItem.hovered || suggestionItem.visualFocus
+                                       || suggestionItem.isHighlighted ? Theme.surfaceHover : "transparent"
+                            }
+
+                            contentItem: RowLayout {
+                                spacing: Theme.spaceMd
+
+                                Rectangle {
+                                    Layout.preferredWidth: 32
+                                    Layout.preferredHeight: 44
+                                    radius: 4
+                                    color: Theme.surface
+
+                                    Image {
+                                        anchors.fill: parent
+                                        source: suggestionItem.posterSource
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        cache: true
+                                        mipmap: false
+                                        sourceSize.width: ThemeHelper.cappedLogicalSize(32, Screen.devicePixelRatio,
+                                                                                        128)
+                                        sourceSize.height: ThemeHelper.cappedLogicalSize(44, Screen.devicePixelRatio,
+                                                                                         128)
+                                        visible: status === Image.Ready
+                                        Accessible.ignored: true
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: suggestionItem.title
+                                        textFormat: Text.PlainText
+                                        Accessible.ignored: true
+                                        color: Theme.textPrimary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontBody
+                                        font.weight: Font.Medium
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        visible: suggestionItem.releaseInfo.length > 0
+                                                 || suggestionItem.mediaType.length > 0
+                                        text: suggestionItem.releaseInfo.length > 0 && suggestionItem.mediaType.length
+                                              > 0 ? qsTr("%1, %2").arg(suggestionItem.mediaType).arg(
+                                                        suggestionItem.releaseInfo) : (
+                                                        suggestionItem.releaseInfo.length > 0
+                                                        ? suggestionItem.releaseInfo : suggestionItem.mediaType)
+                                        textFormat: Text.PlainText
+                                        Accessible.ignored: true
+                                        color: Theme.textMuted
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontCaption
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ListView {
+                        id: recentList
+
+                        visible: topBarRoot.showRecentSearches
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        spacing: 4
+                        currentIndex: -1
+                        highlightFollowsCurrentItem: true
+                        model: SearchController.recentSearches
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        delegate: T.ItemDelegate {
+                            id: recentItem
+
+                            required property int index
+                            required property string modelData
+
+                            width: ListView.view.width
+                            implicitHeight: 38
+                            hoverEnabled: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("Recent search: %1").arg(recentItem.modelData)
+                            Accessible.selected: recentList.currentIndex === recentItem.index
+                            onHoveredChanged: {
+                                if (recentItem.hovered) {
+                                    recentList.currentIndex = recentItem.index;
+                                }
+                            }
+                            onClicked: {
+                                recentList.currentIndex = recentItem.index;
+                                suggestionPopup.close();
+                                SearchController.submitSearch(recentItem.modelData);
+                            }
+
+                            background: Rectangle {
+                                radius: Theme.radiusSm
+                                color: recentItem.hovered || recentItem.visualFocus || recentList.currentIndex
+                                       === recentItem.index ? Theme.surfaceHover : "transparent"
+                            }
+
+                            contentItem: RowLayout {
+                                spacing: Theme.spaceMd
+
+                                AppIcon {
+                                    iconName: "search"
+                                    iconSize: 16
+                                    tintColor: Theme.textMuted
+                                }
 
                                 Text {
                                     Layout.fillWidth: true
-                                    text: suggestionItem.title
+                                    text: recentItem.modelData
                                     textFormat: Text.PlainText
                                     Accessible.ignored: true
                                     color: Theme.textPrimary
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontBody
-                                    font.weight: Font.Medium
-                                    elide: Text.ElideRight
-                                }
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    visible: suggestionItem.releaseInfo.length > 0 || suggestionItem.mediaType.length
-                                             > 0
-                                    text: suggestionItem.releaseInfo.length > 0 && suggestionItem.mediaType.length > 0
-                                          ? qsTr("%1, %2").arg(suggestionItem.mediaType).arg(
-                                                suggestionItem.releaseInfo) : (suggestionItem.releaseInfo.length > 0
-                                                                               ? suggestionItem.releaseInfo :
-                                                                                 suggestionItem.mediaType)
-                                    textFormat: Text.PlainText
-                                    Accessible.ignored: true
-                                    color: Theme.textMuted
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontCaption
                                     elide: Text.ElideRight
                                 }
                             }

@@ -115,6 +115,8 @@ QVector<BoardSectionEntry> convertBoardSections(const rust::Vec<stremio::bridge:
             .items = convertMediaCards(sec.items),
             .isContinueWatching = sec.is_continue_watching,
             .posterShape = toQString(sec.poster_shape),
+            .hasNextPage = sec.has_next_page,
+            .loadingNextPage = sec.loading_next_page,
         });
     }
     return out;
@@ -394,6 +396,10 @@ struct CallbackAccess {
         postToReceiver(receiver, [state](BridgeClient* client) { client->handleRustSearchResultsSynced(state); });
     }
 
+    static void onSearchHistorySynced(std::size_t receiver, const QStringList& queries) {
+        postToReceiver(receiver, [queries](BridgeClient* client) { client->handleRustSearchHistorySynced(queries); });
+    }
+
     static void onContentSettingsSynced(std::size_t receiver, const ContentSettingsSyncState& state) {
         postToReceiver(receiver, [state](BridgeClient* client) { client->handleRustContentSettingsSynced(state); });
     }
@@ -507,6 +513,7 @@ struct BridgeClient::Impl {
     QStringList lastProviders;
     std::optional<std::pair<QString, bool>> lastRankingSettings;
     std::optional<SearchResultsSyncState> lastSearchResults;
+    std::optional<QStringList> lastSearchHistory;
     std::optional<AddonsSyncState> lastAddons;
     std::optional<AddonDetailsSyncState> lastAddonDetails;
     std::optional<ContentSettingsSyncState> lastContentSettings;
@@ -960,6 +967,9 @@ void BridgeClient::replaySearchState() const {
     if (m_impl->lastSearchResults.has_value()) {
         emit const_cast<BridgeClient*>(this)->searchResultsSynced(*m_impl->lastSearchResults);
     }
+    if (m_impl->lastSearchHistory.has_value()) {
+        emit const_cast<BridgeClient*>(this)->searchHistorySynced(*m_impl->lastSearchHistory);
+    }
 }
 
 void BridgeClient::replayAddonsState() const {
@@ -1062,6 +1072,7 @@ void BridgeClient::handleRustProfileSwitchedCleanup() {
     m_impl->lastStreams.reset();
     m_impl->lastProviders.clear();
     m_impl->lastSearchResults.reset();
+    m_impl->lastSearchHistory.reset();
     m_impl->lastContentSettings.reset();
     m_impl->lastContentSettingsError.clear();
     m_impl->lastSettings.reset();
@@ -1143,6 +1154,7 @@ void BridgeClient::handleRustLoggedOut() {
     m_impl->lastProviders.clear();
     m_impl->lastRankingSettings.reset();
     m_impl->lastSearchResults.reset();
+    m_impl->lastSearchHistory.reset();
     m_impl->lastAddons.reset();
     m_impl->lastAddonDetails.reset();
     // Startup snapshots (bootstrap options, streaming-server config)
@@ -1293,6 +1305,11 @@ void BridgeClient::handleRustSearchSubmitted(const QString& query) {
 void BridgeClient::handleRustSearchResultsSynced(const SearchResultsSyncState& state) {
     m_impl->lastSearchResults = state;
     emit searchResultsSynced(state);
+}
+
+void BridgeClient::handleRustSearchHistorySynced(const QStringList& queries) {
+    m_impl->lastSearchHistory = queries;
+    emit searchHistorySynced(queries);
 }
 
 void BridgeClient::handleRustContentSettingsSynced(const ContentSettingsSyncState& state) {
@@ -1830,6 +1847,15 @@ void on_search_results_synced(std::size_t receiver, const SearchResultsSyncData&
                                                            .loading = data.loading,
                                                            .sections = stremio::qt::convertBoardSections(data.sections),
                                                        });
+}
+
+void on_search_history_synced(std::size_t receiver, rust::Slice<const SearchHistoryEntryData> entries) {
+    QStringList queries;
+    queries.reserve(static_cast<qsizetype>(entries.size()));
+    for (const auto& entry : entries) {
+        queries.append(stremio::qt::toQString(entry.query));
+    }
+    stremio::qt::CallbackAccess::onSearchHistorySynced(receiver, queries);
 }
 
 void on_content_settings_synced(std::size_t receiver, const BridgeContentSettingsSync& data) {

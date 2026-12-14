@@ -738,10 +738,8 @@ mod tests {
                 stremio_core::models::continue_watching_preview::ContinueWatchingPreview::default(),
             board: stremio_core::models::catalogs_with_extra::CatalogsWithExtra::default(),
             board_catalogs: stremio_core::models::board_catalogs::BoardCatalogs::default(),
-            discover:
-                stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
-            library:
-                stremio_core::models::library_with_filters::LibraryWithFilters::default(),
+            discover: stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
+            library: stremio_core::models::library_with_filters::LibraryWithFilters::default(),
             continue_watching:
                 stremio_core::models::library_with_filters::LibraryWithFilters::default(),
             search: stremio_core::models::catalogs_with_extra::CatalogsWithExtra::default(),
@@ -749,10 +747,8 @@ mod tests {
             calendar: stremio_core::models::calendar::Calendar::default(),
             meta_details: stremio_core::models::meta_details::MetaDetails::default(),
             player: stremio_core::models::player::Player::default(),
-            remote_addons:
-                stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
-            installed_addons:
-                stremio_core::models::installed_addons_with_filters::InstalledAddonsWithFilters::default(),
+            remote_addons: stremio_core::models::catalog_with_filters::CatalogWithFilters::default(
+            ),
             addon_details: stremio_core::models::addon_details::AddonDetails::default(),
             streaming_server,
             profiles_manager: stremio_core::models::profiles_manager::ProfilesManager::default(),

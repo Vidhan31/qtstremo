@@ -171,6 +171,7 @@ signals:
     void searchLocalSynced(const QVector<stremio::qt::SearchSuggestionEntry>& suggestions);
     void searchSubmitted(const QString& query);
     void searchResultsSynced(const stremio::qt::SearchResultsSyncState& state);
+    void searchHistorySynced(const QStringList& queries);
 
     void contentSettingsSynced(const stremio::qt::ContentSettingsSyncState& state);
     void contentSettingsSyncError(const QString& message);
@@ -237,6 +238,7 @@ private:
     void handleRustSearchLocalSynced(const QVector<SearchSuggestionEntry>& suggestions);
     void handleRustSearchSubmitted(const QString& query);
     void handleRustSearchResultsSynced(const SearchResultsSyncState& state);
+    void handleRustSearchHistorySynced(const QStringList& queries);
     void handleRustContentSettingsSynced(const ContentSettingsSyncState& state);
     void handleRustContentSettingsSyncError(const QString& message);
     void handleRustSettingsSynced(const SettingsSyncState& state);

@@ -785,6 +785,7 @@ Item {
                             required property string released
                             required property string thumbnailSource
                             required property int episodeNum
+                            required property int season
                             required property bool isUpcoming
                             required property bool isWatched
                             required property real progress
@@ -792,6 +793,8 @@ Item {
                             width: episodesList.width
                             implicitHeight: 68
                             focusPolicy: Qt.StrongFocus
+
+                            readonly property bool crossSeason: epItem.season !== DetailsController.activeSeason
 
                             readonly property string accessibleDescription: {
                                 var text = epItem.released;
@@ -809,7 +812,10 @@ Item {
                             }
 
                             Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Episode %1: %2").arg(epItem.episodeNum).arg(epItem.title)
+                            Accessible.name: epItem.crossSeason ? qsTr("Season %1 episode %2: %3").arg(
+                                                                      epItem.season).arg(epItem.episodeNum).arg(
+                                                                      epItem.title) : qsTr("Episode %1: %2").arg(
+                                                                      epItem.episodeNum).arg(epItem.title)
                             Accessible.description: epItem.accessibleDescription
                             Accessible.selectable: true
                             Accessible.selected: DetailsController.activeEpisodeId === epItem.episodeId
@@ -877,7 +883,10 @@ Item {
 
                                     Text {
                                         Layout.fillWidth: true
-                                        text: qsTr("%1. %2").arg(epItem.episodeNum).arg(epItem.title)
+                                        text: epItem.crossSeason ? qsTr("S%1 · %2. %3").arg(epItem.season).arg(
+                                                                       epItem.episodeNum).arg(epItem.title) : qsTr(
+                                                                       "%1. %2").arg(epItem.episodeNum).arg(
+                                                                       epItem.title)
                                         textFormat: Text.PlainText
                                         color: Theme.textPrimary
                                         font.family: Theme.fontFamily

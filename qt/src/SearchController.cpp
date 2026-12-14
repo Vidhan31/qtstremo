@@ -17,6 +17,7 @@ SearchController::SearchController(BridgeClient* bridge, QObject* parent)
         connect(m_bridge, &BridgeClient::searchLocalSynced, this, &SearchController::handleLocalSynced);
         connect(m_bridge, &BridgeClient::searchSubmitted, this, &SearchController::handleSearchSubmitted);
         connect(m_bridge, &BridgeClient::searchResultsSynced, this, &SearchController::handleResultsSynced);
+        connect(m_bridge, &BridgeClient::searchHistorySynced, this, &SearchController::handleHistorySynced);
         connect(m_bridge, &BridgeClient::profileSwitchedCleanup, this, &SearchController::handleProfileSwitchedCleanup);
         m_bridge->replaySearchState();
     }
@@ -52,6 +53,14 @@ bool SearchController::loading() const {
 
 bool SearchController::hasSuggestions() const {
     return m_suggestionsModel->count() > 0;
+}
+
+QStringList SearchController::recentSearches() const {
+    return m_recentSearches;
+}
+
+bool SearchController::hasRecentSearches() const {
+    return !m_recentSearches.isEmpty();
 }
 
 SearchSuggestionModel* SearchController::suggestionsModel() const {
@@ -119,6 +128,13 @@ void SearchController::catalogVisible(int index) {
     m_bridge->withActiveSession([index](const auto& session) { session.search_catalog_visible(index); });
 }
 
+void SearchController::loadNextPage(int index) {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    m_bridge->withActiveSession([index](const auto& session) { session.search_catalog_load_next_page(index); });
+}
+
 void SearchController::clearSuggestions() {
     if (m_suggestionsModel->count() > 0) {
         m_suggestionsModel->clear();
@@ -169,6 +185,13 @@ void SearchController::handleResultsSynced(const SearchResultsSyncState& state) 
     emit resultsChanged();
 }
 
+void SearchController::handleHistorySynced(const QStringList& queries) {
+    if (m_recentSearches != queries) {
+        m_recentSearches = queries;
+        emit recentSearchesChanged();
+    }
+}
+
 void SearchController::handleProfileSwitchedCleanup() {
     ++m_queryGeneration;
     m_query.clear();
@@ -177,12 +200,14 @@ void SearchController::handleProfileSwitchedCleanup() {
     m_catalogsWithResults = 0;
     m_failedCatalogCount = 0;
     m_loading = false;
+    m_recentSearches.clear();
     m_suggestionsModel->clear();
     m_resultsModel->clear();
     emit queryChanged();
     emit submittedQueryChanged();
     emit suggestionsChanged();
     emit resultsChanged();
+    emit recentSearchesChanged();
 }
 
 } // namespace stremio::qt

@@ -39,6 +39,15 @@ fn get_search_query() -> &'static Mutex<String> {
     SEARCH_QUERY.get_or_init(|| Mutex::new(String::new()))
 }
 
+/// Whether another page exists and how many items are loaded, for
+/// either library projection (full library or Continue Watching).
+fn library_page_state<F: LibraryFilter>(library: &LibraryWithFilters<F>) -> (bool, usize) {
+    (
+        library.selectable.next_page.is_some(),
+        library.catalog.len(),
+    )
+}
+
 fn active_type_slot() -> &'static Mutex<String> {
     ACTIVE_TYPE_LABEL.get_or_init(|| Mutex::new("All".to_owned()))
 }
@@ -240,6 +249,42 @@ impl LibraryController {
         });
     }
 
+    /// Pages through the whole library while a search query is active,
+    /// so the projection filter sees every item rather than only the
+    /// pages the scroll position happened to load. Library pages are
+    /// cumulative slices of the on-disk bucket, so exhausting them is
+    /// local work with no network involved. The loop stops as soon as
+    /// a dispatch fails to grow the catalog (last page reached, or the
+    /// pagination gate refused a duplicate dispatch).
+    fn load_all_pages_for_search(&self, query: &str) {
+        if query.trim().is_empty() {
+            return;
+        }
+        while let Some((has_next_page, loaded_count)) = self.runtime.model().ok().map(|model| {
+            if self.ui_state.continue_watching_mode() {
+                library_page_state(&model.continue_watching)
+            } else {
+                library_page_state(&model.library)
+            }
+        }) {
+            if !has_next_page {
+                break;
+            }
+            self.load_next_page();
+            let grown = self.runtime.model().is_ok_and(|model| {
+                let loaded_now = if self.ui_state.continue_watching_mode() {
+                    model.continue_watching.catalog.len()
+                } else {
+                    model.library.catalog.len()
+                };
+                loaded_now > loaded_count
+            });
+            if !grown {
+                break;
+            }
+        }
+    }
+
     pub fn search_changed(&self, query: &str) {
         self.ui.emit(crate::ui::UiEvent::LibraryResetScroll);
         clear_sync_state();
@@ -248,6 +293,7 @@ impl LibraryController {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        self.load_all_pages_for_search(query);
 
         if let Ok(model) = self.runtime.model() {
             let sync_view = if self.ui_state.continue_watching_mode() {
@@ -675,5 +721,111 @@ mod tests {
         let (_, view) = build_sync(&library, &runtime, LibraryViewMode::ContinueWatching);
         let view = view.expect("resume video change re-emits despite unchanged progress");
         assert_eq!(view.items[0].video_id, "ep2");
+    }
+
+    #[test]
+    fn active_search_pages_until_the_whole_library_is_loaded() {
+        use std::sync::Arc;
+
+        use stremio_core::{
+            runtime::{
+                RuntimeAction,
+                msg::{Action, ActionLoad},
+            },
+            types::{
+                content_settings::ContentSettingsBucket,
+                library::{LibraryBucket, LibraryItem},
+                profile::Profile,
+            },
+        };
+
+        use crate::{
+            app_model::{AppModelField, test_model},
+            navigation::NavigationController,
+            ui::{UiEvent, UiHandle, UiSink},
+            ui_state::AppUiState,
+        };
+
+        use super::LibraryController;
+
+        struct NullSink;
+        impl UiSink for NullSink {
+            fn send(&self, _event: UiEvent) {}
+            fn quit(&self) {}
+        }
+
+        fn named_item(id: String, name: String) -> LibraryItem {
+            let mut item = library_item(0, "ep1");
+            item.id = id;
+            item.name = name;
+            item
+        }
+
+        // 250 items at the upstream page size of 100: the needle sorts
+        // last by name, so it sits on the third page.
+        let mut items: Vec<LibraryItem> = (0..249)
+            .map(|index| named_item(format!("tt{index:04}"), format!("Item {index:03}")))
+            .collect();
+        items.push(named_item("tt9999".to_owned(), "Needle Title".to_owned()));
+
+        let profile = Profile::default();
+        let uid = profile.uid();
+        let mut model = test_model(profile, ContentSettingsBucket::new(uid.clone()));
+        model.ctx.library = LibraryBucket::new(uid, items);
+
+        let (runtime, rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 16);
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+        runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Library),
+            action: Action::Load(ActionLoad::LibraryWithFilters(Selected {
+                request: LibraryRequest {
+                    r#type: None,
+                    sort: Sort::Name,
+                    page: LibraryRequestPage::default(),
+                },
+            })),
+        });
+
+        let controller = LibraryController::new(
+            Arc::clone(&runtime),
+            NavigationController::new(0),
+            UiHandle::new(NullSink),
+            Arc::new(AppUiState::new()),
+        );
+
+        let loaded = runtime
+            .model()
+            .expect("model readable")
+            .library
+            .catalog
+            .len();
+        assert_eq!(loaded, 100, "only the first page loads before searching");
+
+        // An empty query must not page anything.
+        controller.load_all_pages_for_search("");
+        let loaded = runtime
+            .model()
+            .expect("model readable")
+            .library
+            .catalog
+            .len();
+        assert_eq!(loaded, 100);
+
+        controller.load_all_pages_for_search("needle");
+        let model = runtime.model().expect("model readable");
+        assert_eq!(
+            model.library.catalog.len(),
+            250,
+            "active search must page until the library is exhausted"
+        );
+        assert!(
+            model.library.catalog.iter().any(|item| item.id == "tt9999"),
+            "the third-page needle must be among the loaded items"
+        );
+        assert!(
+            model.library.selectable.next_page.is_none(),
+            "no further page may remain after exhausting the library"
+        );
     }
 }

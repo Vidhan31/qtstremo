@@ -159,6 +159,8 @@ mod bridge_impl {
             items: Vec<MediaCardData>,
             is_continue_watching: bool,
             poster_shape: String,
+            has_next_page: bool,
+            loading_next_page: bool,
         }
 
         /// Board Spotlight hero item projected for Qt.
@@ -486,6 +488,12 @@ mod bridge_impl {
             generation: u64,
         }
 
+        /// One recent search query shown in the top Search bar.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct SearchHistoryEntryData {
+            query: String,
+        }
+
         /// Search results page snapshot.
         #[derive(Debug, Clone, PartialEq)]
         struct SearchResultsSyncData {
@@ -652,6 +660,7 @@ mod bridge_impl {
             fn on_search_local_synced(receiver: usize, suggestions: &[SearchSuggestionData]);
             fn on_search_submitted(receiver: usize, query: &str);
             fn on_search_results_synced(receiver: usize, data: &SearchResultsSyncData);
+            fn on_search_history_synced(receiver: usize, entries: &[SearchHistoryEntryData]);
 
             fn on_content_settings_synced(receiver: usize, data: &BridgeContentSettingsSync);
             fn on_content_settings_sync_error(receiver: usize, message: &str);
@@ -938,6 +947,7 @@ mod bridge_impl {
                 generation: u64,
             ) -> Result<()>;
             fn search_catalog_visible(&self, index: i32) -> Result<()>;
+            fn search_catalog_load_next_page(&self, index: i32) -> Result<()>;
 
             // Content Settings (catalog & stream-addon customization)
             fn move_content_item(&self, key: &str, target_position: u32) -> Result<()>;
@@ -1984,6 +1994,10 @@ mod bridge_impl {
 
         fn search_catalog_visible(&self, index: i32) -> Result<(), String> {
             self.with_controllers(|c| c.search.catalog_visible(index))
+        }
+
+        fn search_catalog_load_next_page(&self, index: i32) -> Result<(), String> {
+            self.with_controllers(|c| c.search.catalog_load_next_page(index))
         }
 
         fn move_content_item(&self, key: &str, target_position: u32) -> Result<(), String> {

@@ -25,7 +25,7 @@ bool sectionFieldsEqual(const BoardSectionEntry& a, const BoardSectionEntry& b) 
     return a.title == b.title && a.rType == b.rType && a.catalogId == b.catalogId && a.addonBase == b.addonBase &&
            a.catalogIndex == b.catalogIndex && a.loading == b.loading && a.errorMessage == b.errorMessage &&
            a.isContinueWatching == b.isContinueWatching && a.posterShape == b.posterShape &&
-           cardsEqual(a.items, b.items);
+           a.hasNextPage == b.hasNextPage && a.loadingNextPage == b.loadingNextPage && cardsEqual(a.items, b.items);
 }
 
 } // namespace
@@ -65,6 +65,10 @@ QVariant BoardSectionModel::data(const QModelIndex& index, int role) const {
             return !row.entry.items.isEmpty();
         case CardsModelRole:
             return QVariant::fromValue(row.cardsModel);
+        case HasNextPageRole:
+            return row.entry.hasNextPage;
+        case LoadingNextPageRole:
+            return row.entry.loadingNextPage;
         default:
             return {};
     }
@@ -72,12 +76,19 @@ QVariant BoardSectionModel::data(const QModelIndex& index, int role) const {
 
 QHash<int, QByteArray> BoardSectionModel::roleNames() const {
     return {
-        {TitleRole, "sectionTitle"},        {MediaTypeRole, "rType"},
-        {CatalogIdRole, "catalogId"},       {AddonBaseRole, "addonBase"},
-        {CatalogIndexRole, "catalogIndex"}, {LoadingRole, "loading"},
-        {ErrorMessageRole, "errorMessage"}, {IsContinueWatchingRole, "isContinueWatching"},
-        {PosterShapeRole, "posterShape"},   {HasItemsRole, "hasItems"},
+        {TitleRole, "sectionTitle"},
+        {MediaTypeRole, "rType"},
+        {CatalogIdRole, "catalogId"},
+        {AddonBaseRole, "addonBase"},
+        {CatalogIndexRole, "catalogIndex"},
+        {LoadingRole, "loading"},
+        {ErrorMessageRole, "errorMessage"},
+        {IsContinueWatchingRole, "isContinueWatching"},
+        {PosterShapeRole, "posterShape"},
+        {HasItemsRole, "hasItems"},
         {CardsModelRole, "cardsModel"},
+        {HasNextPageRole, "hasNextPage"},
+        {LoadingNextPageRole, "loadingNextPage"},
     };
 }
 

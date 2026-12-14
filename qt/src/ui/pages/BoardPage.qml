@@ -259,6 +259,8 @@ Item {
                             posterShape: "poster"
                             isContinueWatching: true
                             cardsModel: BoardController.continueWatchingModel
+                            hasNextPage: false
+                            loadingNextPage: false
                             showSeeAll: true
                             onSeeAllTriggered: BoardController.seeAllContinueWatching()
                             onItemFocused: {
