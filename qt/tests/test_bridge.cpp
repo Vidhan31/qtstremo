@@ -1985,16 +1985,24 @@ private slots:
         QVERIFY(!settings.isDefaultStreamingServerUrl(QStringLiteral("not a url")));
         QVERIFY(!settings.isDefaultStreamingServerUrl(QString()));
 
-        // Cache root: file:// URLs normalize to local paths, blanks drop.
+        // Cache root: file:// URLs normalize to local paths and blanks
+        // drop, but the displayed root is never optimistic: it retains
+        // the last server-confirmed value until a config echo arrives.
+        config.cacheRoot = QStringLiteral("/previous/cache");
+        emit bridge.streamingServerConfigUpdated(config);
+        QCOMPARE(settings.cacheRoot(), QStringLiteral("/previous/cache"));
         settings.changeCacheRoot(QStringLiteral("file:///tmp/cache"));
-        QCOMPARE(settings.cacheRoot(), QStringLiteral("/tmp/cache"));
+        QCOMPARE(settings.cacheRoot(), QStringLiteral("/previous/cache"));
         settings.changeCacheRoot(QString());
-        QCOMPARE(settings.cacheRoot(), QStringLiteral("/tmp/cache"));
+        QCOMPARE(settings.cacheRoot(), QStringLiteral("/previous/cache"));
         settings.changeCacheRoot(QStringLiteral("   "));
-        QCOMPARE(settings.cacheRoot(), QStringLiteral("/tmp/cache"));
+        QCOMPARE(settings.cacheRoot(), QStringLiteral("/previous/cache"));
         settings.changeCacheRoot(QStringLiteral(" /var/cache "));
-        QCOMPARE(settings.cacheRoot(), QStringLiteral("/var/cache"));
+        QCOMPARE(settings.cacheRoot(), QStringLiteral("/previous/cache"));
         settings.changeCacheRootUrl(QUrl(QStringLiteral("file:///tmp/other")));
+        QCOMPARE(settings.cacheRoot(), QStringLiteral("/previous/cache"));
+        config.cacheRoot = QStringLiteral("/tmp/other");
+        emit bridge.streamingServerConfigUpdated(config);
         QCOMPARE(settings.cacheRoot(), QStringLiteral("/tmp/other"));
 
         // Proxy port clamps into the u16 range at this boundary.

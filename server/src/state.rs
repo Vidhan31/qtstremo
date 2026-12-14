@@ -41,7 +41,10 @@ pub struct AppState {
     pub devices: Arc<RwLock<Vec<crate::ssdp::Device>>>,
     /// Serializes whole settings updates (snapshot → patch → save →
     /// apply/rollback) so overlapping failed updates cannot roll a
-    /// rejected patch back over a newer one. Lock order: update → save.
+    /// rejected patch back over a newer one. Also shared with
+    /// `TrackerStorageBridge` (the server wiring swaps in the same
+    /// lock) so tracker saves cannot overwrite an accepted update
+    /// with the pre-update snapshot. Lock order: update → save.
     pub settings_update_lock: Arc<tokio::sync::Mutex<()>>,
     /// Serializes `save_settings` snapshot + file write so an older
     /// snapshot can never overwrite a newer one on disk. Always acquired
@@ -359,13 +362,23 @@ impl AppState {
 pub(crate) struct TrackerStorageBridge {
     settings: Arc<RwLock<ServerSettings>>,
     settings_path: PathBuf,
+    /// The same lock `update_settings` holds across its whole
+    /// snapshot → save → publish transaction, so a tracker refresh
+    /// cannot snapshot the pre-update settings and persist them over
+    /// an accepted update (which would silently revert on restart).
+    settings_update_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl TrackerStorageBridge {
-    pub(crate) fn new(settings: Arc<RwLock<ServerSettings>>, settings_path: PathBuf) -> Self {
+    pub(crate) fn new(
+        settings: Arc<RwLock<ServerSettings>>,
+        settings_path: PathBuf,
+        settings_update_lock: Arc<tokio::sync::Mutex<()>>,
+    ) -> Self {
         Self {
             settings,
             settings_path,
+            settings_update_lock,
         }
     }
 }
@@ -421,9 +434,15 @@ impl enginefs::TrackerStorage for TrackerStorageBridge {
     fn save_trackers(&self, trackers: Vec<String>, timestamp: i64) {
         let settings = Arc::clone(&self.settings);
         let settings_path = self.settings_path.clone();
+        let settings_update_lock = Arc::clone(&self.settings_update_lock);
 
         // Spawn async task to update and save
         tokio::spawn(async move {
+            // Share the settings route's transaction lock: hold it
+            // across snapshot, file write, and the in-memory update so
+            // this writer serializes with `update_settings` instead of
+            // racing its save-then-publish window with a stale snapshot.
+            let _update_guard = settings_update_lock.lock().await;
             let mut guard = settings.write().await;
             guard.cached_trackers = trackers;
             guard.trackers_last_updated = timestamp;
@@ -478,6 +497,58 @@ mod tests {
         }
         entries.sort();
         assert_eq!(entries, ["settings.json"], "no temp files left behind");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tracker_save_waits_for_the_settings_update_lock() {
+        use enginefs::TrackerStorage as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let settings = Arc::new(RwLock::new(ServerSettings::default()));
+        write_settings_atomic(
+            &path,
+            &serde_json::to_string_pretty(&*settings.read().await).expect("seed serializes"),
+        )
+        .await
+        .expect("seed write");
+
+        let update_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let bridge = TrackerStorageBridge::new(
+            Arc::clone(&settings),
+            path.clone(),
+            Arc::clone(&update_lock),
+        );
+        // Hold the lock the way `update_settings` does across its
+        // snapshot → save → publish window: the tracker writer must
+        // not snapshot the pre-update settings and overwrite the file.
+        let held = update_lock.lock().await;
+        bridge.save_trackers(vec!["udp://tracker.example".to_owned()], 42);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let on_disk: ServerSettings =
+            serde_json::from_str(&tokio::fs::read_to_string(&path).await.expect("read back"))
+                .expect("seed parses");
+        assert!(
+            on_disk.cached_trackers.is_empty(),
+            "tracker save must wait for the settings transaction"
+        );
+
+        drop(held);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let on_disk: ServerSettings =
+                serde_json::from_str(&tokio::fs::read_to_string(&path).await.expect("read back"))
+                    .expect("saved settings parse");
+            if on_disk.cached_trackers == ["udp://tracker.example"] {
+                assert_eq!(on_disk.trackers_last_updated, 42);
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "tracker save never landed after the lock was released"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -155,7 +155,12 @@ Item {
                         width: parent.width
                         height: boardPageRoot.spotlightHeroHeight
                         visible: boardPageRoot.spotlightActive
-                        activeOnScreen: boardPageRoot.visible && boardPageRoot.spotlightActive
+                        // The hero sits at the top of the list content;
+                        // it intersects the viewport while the scroll
+                        // offset is above its bottom edge and the
+                        // viewport bottom is below the content top.
+                        inViewport: boardPageRoot.visible && boardPageRoot.spotlightActive && boardList.contentY
+                                    < boardPageRoot.spotlightHeroHeight && boardList.contentY + boardList.height > 0
                     }
 
                     Item {

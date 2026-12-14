@@ -426,9 +426,15 @@ async fn run_inner(
     let settings = AppState::load_settings(&config_dir, &default_settings);
     let settings_arc = Arc::new(tokio::sync::RwLock::new(settings.clone()));
     let settings_path = config_dir.join("settings.json");
+    // Created before `AppState` (which builds its own lock) so the
+    // tracker bridge and the settings route can share this one lock;
+    // `state.settings_update_lock` is swapped for it below, before the
+    // state is published in `GLOBAL_STATE`.
+    let settings_update_lock = Arc::new(tokio::sync::Mutex::new(()));
     let tracker_storage = Arc::new(state::TrackerStorageBridge::new(
         Arc::clone(&settings_arc),
         settings_path.clone(),
+        Arc::clone(&settings_update_lock),
     ));
 
     #[expect(
@@ -521,6 +527,7 @@ async fn run_inner(
     );
     state.base_url = base_url.clone();
     state.http_addr = public_http_addr;
+    state.settings_update_lock = settings_update_lock;
     state.update_install_exit_enabled = cfg.enable_update_exit;
 
     if let Ok(mut guard) = GLOBAL_STATE.write() {

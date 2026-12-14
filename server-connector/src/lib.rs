@@ -194,6 +194,12 @@ pub trait ServerConnector: Send + Sync + 'static {
     async fn get_logs(&self) -> Result<LogsSnapshot>;
     /// Fetches the tail of the current server log.
     async fn get_current_log(&self) -> Result<CurrentLogTail>;
+    /// Endpoint URL this connector targets, when it knows one.
+    /// `None` for connectors that cannot report it (callers that need
+    /// the destination must keep their current connector unchanged).
+    fn server_url(&self) -> Option<String> {
+        None
+    }
     /// Fetches release changelog details, optionally bypassing cache when `force` is true.
     #[expect(
         clippy::fn_params_excessive_bools,
@@ -347,7 +353,14 @@ impl AppServerConnector {
     pub fn new(server_url: impl AsRef<str>) -> Self {
         Self {
             server_url: server_url.as_ref().trim_end_matches('/').to_string(),
-            http_client: reqwest::Client::new(),
+            // A finite total timeout bounds the whole request including
+            // response-body completion; a connect timeout alone would
+            // let a stalled remote body hang the caller indefinitely.
+            http_client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .build()
+                .unwrap_or_default(),
         }
     }
 
@@ -439,6 +452,10 @@ impl AppServerConnector {
 
 #[async_trait::async_trait]
 impl ServerConnector for AppServerConnector {
+    fn server_url(&self) -> Option<String> {
+        Some(self.server_url.clone())
+    }
+
     async fn get_settings_snapshot(&self) -> Result<SettingsSnapshot> {
         #[cfg(feature = "in-process")]
         if self.is_embedded_endpoint() {

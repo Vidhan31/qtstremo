@@ -607,6 +607,16 @@ fn update_streaming_server_settings(
     let Loadable::Ready(mut settings) = model.streaming_server.settings.clone() else {
         return false;
     };
+    // Upstream drops `UpdateSettings` while a cache-root update is in
+    // flight, so reporting acceptance here would start callers polling
+    // for a dispatch that never happened. Report busy instead; the
+    // same edit is accepted once the root update settles.
+    if matches!(
+        model.streaming_server.cache_root_update,
+        Some(Loadable::Loading)
+    ) {
+        return false;
+    }
     drop(model);
     update(&mut settings);
     runtime.dispatch(RuntimeAction {
@@ -614,6 +624,27 @@ fn update_streaming_server_settings(
         action: Action::StreamingServer(ActionStreamingServer::UpdateSettings(settings)),
     });
     true
+}
+
+/// Whether a newer cache-size edit has superseded the attempt waiting
+/// for `bytes` to be confirmed. `seen_target` records that this
+/// attempt's own dispatch was observed in the model, so a model that
+/// has not applied the dispatch yet never counts as superseded.
+fn cache_size_attempt_superseded(
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    bytes: Option<f64>,
+    seen_target: &mut bool,
+) -> bool {
+    runtime
+        .model()
+        .is_ok_and(|model| match &model.streaming_server.settings {
+            Loadable::Ready(s) if s.cache_size == bytes => {
+                *seen_target = true;
+                false
+            }
+            Loadable::Ready(_) => *seen_target,
+            _ => false,
+        })
 }
 
 /// Controller managing user profile settings, streaming server settings, and spatial audio configuration.
@@ -697,6 +728,24 @@ impl SettingsController {
         set_connector_url_on(&self.connector, url);
     }
 
+    /// Points the connector at the profile's currently selected server
+    /// when it targets a different endpoint, so the next write cannot
+    /// go to a stale destination. Connectors that cannot report their
+    /// URL are left untouched rather than replaced blindly.
+    fn rebind_connector_to_profile_server(&self) {
+        let selected = match self.runtime.model() {
+            Ok(model) => model.ctx.profile.settings.streaming_server_url.to_string(),
+            Err(_) => return,
+        };
+        let stale = self
+            .current_connector()
+            .server_url()
+            .is_some_and(|url| url.trim_end_matches('/') != selected.trim_end_matches('/'));
+        if stale {
+            self.set_connector_url(selected);
+        }
+    }
+
     fn spawn_initial_sync(&self, initial_spatial_audio_mode: SpatialAudioMode) {
         {
             let ui = self.ui.clone();
@@ -748,7 +797,10 @@ impl SettingsController {
     }
 
     pub fn apply_cache_settings(&self, val_gb: f32) {
-        let bytes = if val_gb < 0.0 || val_gb >= 50.0 {
+        // Only the negative sentinel (the "Infinite" combo entry) and
+        // non-finite input clear the limit; every positive custom size
+        // stays a finite cap, however large.
+        let bytes = if val_gb < 0.0 || !val_gb.is_finite() {
             None
         } else if val_gb == 0.0 {
             Some(0.0)
@@ -759,10 +811,11 @@ impl SettingsController {
             settings.cache_size = bytes;
         });
         if !accepted {
-            // Nothing was dispatched (server settings not Ready): keep
-            // the last confirmed size on screen and say why.
+            // Nothing was dispatched (server settings not Ready, or a
+            // cache-root update is in flight): keep the last confirmed
+            // size on screen and say why.
             self.ui.emit(UiEvent::CoreError(
-                "Streaming server is not ready; cache size unchanged. \
+                "Streaming server is busy or not ready; cache size unchanged. \
                  Try again when the server is online."
                     .to_owned(),
             ));
@@ -790,18 +843,7 @@ impl SettingsController {
                 // attempt was superseded before the server confirmed it.
                 // Only once the optimistic target has been observed: the
                 // dispatch may not have been applied to the model yet.
-                let superseded =
-                    runtime
-                        .model()
-                        .is_ok_and(|model| match &model.streaming_server.settings {
-                            Loadable::Ready(s) if s.cache_size == bytes => {
-                                seen_target = true;
-                                false
-                            }
-                            Loadable::Ready(_) => seen_target,
-                            _ => false,
-                        });
-                if superseded {
+                if cache_size_attempt_superseded(&runtime, bytes, &mut seen_target) {
                     return;
                 }
                 // A server switch replaced the connector: this attempt's
@@ -813,6 +855,14 @@ impl SettingsController {
                     && let Ok(settings) = conn.get_settings().await
                     && settings.cache_size == bytes
                 {
+                    // The GET was in flight while the user may have
+                    // edited the size again or switched servers; only
+                    // publish when this attempt still owns the edit.
+                    if cache_size_attempt_superseded(&runtime, bytes, &mut seen_target)
+                        || !Arc::ptr_eq(&conn, &current_connector_from(&connector))
+                    {
+                        return;
+                    }
                     ui.emit(UiEvent::TorrentCacheSize(cache_size_str.clone()));
                     let _ = crate::db::insert_log(
                         "INFO",
@@ -825,6 +875,14 @@ impl SettingsController {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            // Discard the failure too when a newer edit or a server
+            // switch owns the outcome now (checked at loop top, but
+            // the final GET/sleep may have raced either change).
+            if cache_size_attempt_superseded(&runtime, bytes, &mut seen_target)
+                || !Arc::ptr_eq(&conn, &current_connector_from(&connector))
+            {
+                return;
             }
             ui.emit(UiEvent::CoreError(
                 "Cache size could not be saved; showing the last saved size. \
@@ -884,7 +942,7 @@ impl SettingsController {
         let Some(preset) = find_torrent_profile_preset(profile) else {
             return;
         };
-        update_streaming_server_settings(&self.runtime, move |settings| {
+        let accepted = update_streaming_server_settings(&self.runtime, move |settings| {
             settings.bt_download_speed_hard_limit = preset.bt_download_speed_hard_limit;
             settings.bt_download_speed_soft_limit = preset.bt_download_speed_soft_limit;
             settings.bt_handshake_timeout = preset.bt_handshake_timeout;
@@ -892,12 +950,53 @@ impl SettingsController {
             settings.bt_min_peers_for_stable = preset.bt_min_peers_for_stable;
             settings.bt_request_timeout = preset.bt_request_timeout;
         });
+        let runtime = Arc::clone(&self.runtime);
+        let connector = Arc::clone(&self.connector);
+        let ui = self.ui.clone();
         tokio::spawn(async move {
             let _ = crate::db::insert_log(
                 "INFO",
                 &format!("Torrent connections profile set to: {}", preset.label),
             )
             .await;
+            // The profile label is derived from the connector config
+            // snapshot, so refresh it once the core dispatch settles:
+            // wait until the model shows all six preset fields (or the
+            // dispatch failed / timed out), then project the
+            // authoritative snapshot, which updates `torrentProfile`.
+            if accepted {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                loop {
+                    let settled =
+                        runtime
+                            .model()
+                            .is_ok_and(|model| match &model.streaming_server.settings {
+                                Loadable::Ready(settings) => {
+                                    (settings.bt_download_speed_hard_limit
+                                        - preset.bt_download_speed_hard_limit)
+                                        .abs()
+                                        < 1e-6
+                                        && (settings.bt_download_speed_soft_limit
+                                            - preset.bt_download_speed_soft_limit)
+                                            .abs()
+                                            < 1e-6
+                                        && settings.bt_handshake_timeout
+                                            == preset.bt_handshake_timeout
+                                        && settings.bt_max_connections == preset.bt_max_connections
+                                        && settings.bt_min_peers_for_stable
+                                            == preset.bt_min_peers_for_stable
+                                        && settings.bt_request_timeout == preset.bt_request_timeout
+                                }
+                                Loadable::Err(_) => true,
+                                Loadable::Loading => false,
+                            });
+                    if settled || std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+            }
+            spawn_streaming_server_config_sync_guarded(&connector, ui);
         });
     }
 
@@ -1259,10 +1358,20 @@ impl SettingsController {
     pub fn delete_streaming_server_url(&self, value: &str) {
         if let Ok(url) = url::Url::parse(value.trim()) {
             let deleted = url.to_string();
+            // Only deleting the actively selected URL changes the
+            // endpoint. Deleting an unused URL must leave the active
+            // connector (and any in-flight confirmation guarding on
+            // its identity) untouched.
+            let was_selected = self.runtime.model().is_ok_and(|model| {
+                model.ctx.profile.settings.streaming_server_url.to_string() == deleted
+            });
             self.runtime.dispatch(RuntimeAction {
                 field: Some(AppModelField::Ctx),
                 action: Action::Ctx(ActionCtx::DeleteServerUrl(url)),
             });
+            if !was_selected {
+                return;
+            }
             // Deleting the selected URL restores the default selection
             // asynchronously; rebind the connector once the live
             // selection no longer points at the deleted server, so
@@ -1314,12 +1423,17 @@ impl SettingsController {
             // Wait for the core cache-root POST to settle before
             // refreshing: an immediate GET can return the old root and
             // briefly (or permanently) overwrite the confirmed value.
+            // The deadline only bounds waiting for the core to accept
+            // the request; once the update is in flight, keep waiting
+            // for its terminal result so a slow-but-successful POST
+            // still reconciles instead of being reported as failed.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             loop {
                 let outcome = runtime
                     .model()
                     .ok()
                     .map(|model| model.streaming_server.cache_root_update.clone());
+                let in_flight = matches!(outcome, Some(Some(Loadable::Loading)));
                 match outcome {
                     Some(Some(Loadable::Ready(root))) if root == trimmed => {
                         let _ = crate::db::insert_log(
@@ -1334,7 +1448,7 @@ impl SettingsController {
                     // own completion flow will refresh the display.
                     Some(Some(Loadable::Ready(_))) => return,
                     Some(Some(Loadable::Err(_))) => break,
-                    _ if std::time::Instant::now() >= deadline => break,
+                    _ if !in_flight && std::time::Instant::now() >= deadline => break,
                     _ => {}
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -1800,6 +1914,11 @@ impl SettingsController {
     /// Saves proxy credentials in a single settings write for the same
     /// reason as [`Self::change_bt_proxy_host_port`].
     pub fn change_bt_proxy_credentials(&self, username: &str, password: &str) {
+        // Bind the destination from the selected profile server first:
+        // credentials must never be sent to wherever a stale connector
+        // happens to point, and select/reload/delete rebinding cannot
+        // be relied on to have run.
+        self.rebind_connector_to_profile_server();
         let username = username.trim().to_owned();
         let password = password.to_owned();
         update_connector_settings(
@@ -1974,7 +2093,6 @@ fn update_connector_settings(
             }
             Err(error) => Err(error),
         };
-        drop(guard);
         if let Err(error) = outcome {
             tracing::warn!(%error, %log_msg, "streaming server settings write failed");
             ui.emit(UiEvent::CoreError(
@@ -1986,7 +2104,16 @@ fn update_connector_settings(
         // Re-project the authoritative server settings so the UI keeps
         // the requested values on success and drops any optimistic
         // values on failure (guarded against a server switch in flight).
-        spawn_streaming_server_config_sync_guarded(&connector, ui);
+        // The refresh runs under the write lock: releasing it first
+        // would let the next edit's write and refresh overtake this
+        // GET, and the older snapshot would then overwrite the newer
+        // display when it finally landed.
+        if let Ok(snapshot) = conn.get_settings_snapshot().await
+            && Arc::ptr_eq(&conn, &current_connector_from(&connector))
+        {
+            emit_streaming_server_config(&ui, snapshot);
+        }
+        drop(guard);
     });
 }
 
@@ -3951,14 +4078,17 @@ mod tests {
         // settings page displays from the same call.
         // Each change is confirmed before the next is issued: the UI
         // label is only published once the server reports the new size.
-        let expect_cache_label = |label: &'static str| {
+        // Each expectation only accepts events recorded after the
+        // offset captured before its edit, so a repeated label (the
+        // second "Infinite") cannot pass on an earlier edit's event.
+        let expect_cache_label = |label: &'static str, offset: usize| {
             let events = Arc::clone(&events);
             async move {
                 // Matches the production confirmation budget; the shared
                 // 10s event wait is too tight under parallel test load.
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
                 loop {
-                    if recorded(&events).iter().any(
+                    if recorded(&events).iter().skip(offset).any(
                         |event| matches!(event, UiEvent::TorrentCacheSize(text) if text == label),
                     ) {
                         return;
@@ -3972,21 +4102,30 @@ mod tests {
                 }
             }
         };
+        let mut offset = recorded(&events).len();
         controller.apply_cache_settings(-1.0);
         wait_for_streaming_settings(&runtime, |settings| settings.cache_size.is_none()).await;
-        expect_cache_label("Infinite").await;
+        expect_cache_label("Infinite", offset).await;
+        offset = recorded(&events).len();
         controller.apply_cache_settings(0.0);
         wait_for_streaming_settings(&runtime, |settings| settings.cache_size == Some(0.0)).await;
-        expect_cache_label("No Caching").await;
+        expect_cache_label("No Caching", offset).await;
+        offset = recorded(&events).len();
         controller.apply_cache_settings(2.5);
         wait_for_streaming_settings(&runtime, |settings| {
             settings.cache_size == Some(2_684_354_560.0)
         })
         .await;
-        expect_cache_label("2.5 GB").await;
+        expect_cache_label("2.5 GB", offset).await;
+        // A large positive custom size stays a finite cap; only the
+        // negative sentinel above selects Infinite.
+        offset = recorded(&events).len();
         controller.apply_cache_settings(50.0);
-        wait_for_streaming_settings(&runtime, |settings| settings.cache_size.is_none()).await;
-        expect_cache_label("Infinite").await;
+        wait_for_streaming_settings(&runtime, |settings| {
+            settings.cache_size == Some(53_687_091_200.0)
+        })
+        .await;
+        expect_cache_label("50.0 GB", offset).await;
         controller.apply_cache_settings(49.5);
         wait_for_streaming_settings(&runtime, |settings| {
             settings.cache_size == Some(53_150_220_288.0)

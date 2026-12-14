@@ -684,12 +684,11 @@ void SettingsController::changeCacheRoot(const QString& path) {
     if (normalized.isEmpty()) {
         return;
     }
-    if (dispatchString(m_bridge.data(), normalized,
-                       [](const auto& session, rust::Str dir) { session.settings_change_cache_root(dir); }) &&
-        m_cacheRoot != normalized) {
-        m_cacheRoot = normalized;
-        emit streamingChanged();
-    }
+    // Dispatch only: m_cacheRoot moves when the server confirms the
+    // new root through handleStreamingServerConfigUpdated, never
+    // optimistically on selection.
+    dispatchString(m_bridge.data(), normalized,
+                   [](const auto& session, rust::Str dir) { session.settings_change_cache_root(dir); });
 }
 
 void SettingsController::changeCacheRootUrl(const QUrl& url) {

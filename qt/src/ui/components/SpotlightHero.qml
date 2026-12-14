@@ -8,11 +8,15 @@ import Stremio
 Item {
     id: spotlightHeroRoot
 
-    property bool activeOnScreen: true
+    // True only while the hero actually intersects the viewport (the
+    // parent supplies this from its scroll position). Page visibility
+    // alone is not enough: a hero scrolled away must not keep
+    // auto-advancing slides nobody can see.
+    property bool inViewport: true
     property int currentIndex: 0
     property bool paused: false
 
-    readonly property bool autoAdvanceAllowed: spotlightHeroRoot.activeOnScreen && !spotlightHeroRoot.paused &&
+    readonly property bool autoAdvanceAllowed: spotlightHeroRoot.inViewport && !spotlightHeroRoot.paused &&
                                                !Theme.reducedMotion && spotlightHeroRoot.slideCount > 1
     readonly property int slideCount: BoardController.spotlightModel.count
 
@@ -371,7 +375,11 @@ Item {
 
                     AppIconButton {
                         objectName: slideItem.isActive ? "spotlightTrailerButton" : ""
-                        visible: slideItem.hasTrailer
+                        // Hidden until a route can actually play
+                        // trailers: the player route is still the
+                        // non-playing placeholder, and there is no
+                        // trailer-preview surface to send this to yet.
+                        visible: false
                         iconName: "trailer"
                         iconSize: 18
                         buttonSize: 42
