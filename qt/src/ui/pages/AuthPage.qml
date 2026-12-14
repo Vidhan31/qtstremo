@@ -40,9 +40,15 @@ Rectangle {
         }
     }
 
+    onVisibleChanged: {
+        if (visible) {
+            emailField.forceInputFocus();
+        }
+    }
+
     onLocalValidationErrorChanged: {
         if (localValidationError.length > 0) {
-            ThemeHelper.announce(authPageRoot, localValidationError, true);
+            A11y.say(authPageRoot, localValidationError, true);
         }
     }
 
@@ -51,7 +57,7 @@ Rectangle {
 
         function onAuthErrorChanged(): void {
             if (AuthController.errorMessage.length > 0) {
-                ThemeHelper.announce(authPageRoot, AuthController.errorMessage, true);
+                A11y.say(authPageRoot, AuthController.errorMessage, true);
             }
         }
 
@@ -146,6 +152,7 @@ Rectangle {
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontH2
                         font.weight: Font.Bold
+                        Accessible.role: Accessible.Heading
                     }
 
                     // Mode switcher
@@ -167,10 +174,16 @@ Rectangle {
                                 Layout.fillHeight: true
                                 variant: !authPageRoot.registerMode ? "primary" : "ghost"
                                 text: qsTr("Sign in")
+                                checkable: true
+                                checked: !authPageRoot.registerMode
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checkable: true
+                                Accessible.checked: !authPageRoot.registerMode
                                 onClicked: {
                                     authPageRoot.registerMode = false;
                                     authPageRoot.localValidationError = "";
                                     AuthController.clearError();
+                                    A11y.say(authPageRoot, qsTr("Sign in form"), false);
                                 }
                             }
 
@@ -179,10 +192,16 @@ Rectangle {
                                 Layout.fillHeight: true
                                 variant: authPageRoot.registerMode ? "primary" : "ghost"
                                 text: qsTr("Sign up")
+                                checkable: true
+                                checked: authPageRoot.registerMode
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checkable: true
+                                Accessible.checked: authPageRoot.registerMode
                                 onClicked: {
                                     authPageRoot.registerMode = true;
                                     authPageRoot.localValidationError = "";
                                     AuthController.clearError();
+                                    A11y.say(authPageRoot, qsTr("Sign up form"), false);
                                 }
                             }
                         }
@@ -207,8 +226,8 @@ Rectangle {
                         Layout.fillWidth: true
                         label: qsTr("Email")
                         placeholderText: qsTr("you@example.com")
+                        inputMethodHints: Qt.ImhEmailCharactersOnly | Qt.ImhNoAutoUppercase
                         inputEnabled: !AuthController.loading
-                        hasError: AuthController.errorMessage.length > 0
                         onTextEditedByUser: {
                             authPageRoot.localValidationError = "";
                             AuthController.clearError();
@@ -223,8 +242,9 @@ Rectangle {
                         label: qsTr("Password")
                         placeholderText: qsTr("Enter your password")
                         isPassword: true
+                        inputMethodHints: Qt.ImhSensitiveData | Qt.ImhHiddenText | Qt.ImhNoPredictiveText
                         inputEnabled: !AuthController.loading
-                        hasError: AuthController.errorMessage.length > 0 || authPageRoot.localValidationError.length > 0
+                        hasError: authPageRoot.localValidationError.length > 0
                         onTextEditedByUser: {
                             authPageRoot.localValidationError = "";
                             AuthController.clearError();
@@ -246,8 +266,10 @@ Rectangle {
                         label: qsTr("Confirm password")
                         placeholderText: qsTr("Re-enter your password")
                         isPassword: true
+                        inputMethodHints: Qt.ImhSensitiveData | Qt.ImhHiddenText | Qt.ImhNoPredictiveText
                         inputEnabled: !AuthController.loading
                         hasError: authPageRoot.localValidationError.length > 0
+                        errorText: authPageRoot.localValidationError
                         onTextEditedByUser: authPageRoot.localValidationError = ""
                         onSubmitted: authPageRoot.submitActiveForm()
                     }
@@ -261,6 +283,7 @@ Rectangle {
                             Layout.fillWidth: true
                             text: qsTr("I accept the")
                             linkText: qsTr("Terms & Conditions")
+                            fullLabel: qsTr("I accept the Terms & Conditions")
                             checked: authPageRoot.tosAccepted
                             enabled: !AuthController.loading
                             onToggled: {
@@ -274,6 +297,7 @@ Rectangle {
                             Layout.fillWidth: true
                             text: qsTr("I accept the")
                             linkText: qsTr("Privacy Policy")
+                            fullLabel: qsTr("I accept the Privacy Policy")
                             checked: authPageRoot.privacyAccepted
                             enabled: !AuthController.loading
                             onToggled: {
@@ -304,7 +328,6 @@ Rectangle {
                             id: forgotBtn
 
                             variant: "ghost"
-                            implicitHeight: 28
                             leftPadding: Theme.spaceSm
                             rightPadding: Theme.spaceSm
                             text: qsTr("Forgot password?")
@@ -318,7 +341,6 @@ Rectangle {
                         variant: "primary"
                         implicitHeight: Theme.controlHeightLg
                         busy: AuthController.loading
-                        enabled: !AuthController.loading
                         text: authPageRoot.registerMode ? qsTr("Create account") : qsTr("Sign in")
                         Accessible.defaultButton: true
                         onClicked: authPageRoot.submitActiveForm()

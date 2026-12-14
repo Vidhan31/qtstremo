@@ -5,26 +5,21 @@ import QtQuick.Layouts
 import QtQuick.Templates as T
 import Stremio
 
-T.Popup {
+DialogShell {
     id: addonDetailsDialogRoot
 
-    modal: true
-    focus: true
+    property bool confirmUninstall: false
+    property bool detailsWereLoading: false
+
+    titleText: AddonsController.addMode ? qsTr("Add Addon") : qsTr("Addon Details")
+    firstFocusItem: AddonsController.addMode ? manifestUrlField.textInputItem : primaryActionButton
+    firstTrapItem: manifestUrlField.textInputItem
+    lastTrapItem: closeAddonButton
     anchors.centerIn: T.Overlay.overlay
     width: Math.min(540, parent ? parent.width - Theme.spaceXl * 2 : 540)
     height: Math.min(contentItem.implicitHeight + padding * 2, parent ? parent.height - Theme.spaceXl * 2 : contentItem.implicitHeight
                                                                         + padding * 2)
     padding: Theme.spaceXl
-    closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
-
-    property Item previouslyFocusedItem: null
-
-    function capturePreviousFocus(): void {
-        const focused = Window.window.activeFocusItem;
-        addonDetailsDialogRoot.previouslyFocusedItem = (focused !== null && focused !== addonDetailsDialogRoot
-                                                        && focused !== addonDetailsDialogRoot.contentItem) ? focused :
-                                                                                                             null;
-    }
 
     // Forward Tab from the manifest input goes to the visible Clear
     // button when the field has text, then to the first enabled action
@@ -39,32 +34,42 @@ T.Popup {
                                                                                      nextAction);
         manifestUrlField.clearButtonItem.KeyNavigation.tab = nextAction;
         manifestUrlField.clearButtonItem.KeyNavigation.backtab = manifestUrlField.textInputItem;
-    }
-
-    function restorePreviousFocus(): void {
-        if (addonDetailsDialogRoot.previouslyFocusedItem !== null) {
-            addonDetailsDialogRoot.previouslyFocusedItem.forceActiveFocus();
-            addonDetailsDialogRoot.previouslyFocusedItem = null;
+        if (AddonsController.addMode) {
+            closeAddonButton.KeyNavigation.tab = manifestUrlField.textInputItem;
+        } else {
+            closeAddonButton.KeyNavigation.tab = configureAddonButton.visible ? configureAddonButton :
+                                                                                primaryActionButton;
         }
     }
 
     Component.onCompleted: addonDetailsDialogRoot.updateManifestInputTab()
 
-    onOpened: {
-        addonDetailsDialogRoot.capturePreviousFocus();
-        if (AddonsController.addMode) {
-            manifestUrlField.clearInput();
-            addonDetailsDialogRoot.updateManifestInputTab();
-            manifestUrlField.forceInputFocus();
-        } else if (AddonsController.detailsHasAddon) {
-            primaryActionButton.forceActiveFocus();
-        }
+    Timer {
+        id: uninstallConfirmTimer
+
+        interval: 5000
+        repeat: false
+        onTriggered: addonDetailsDialogRoot.confirmUninstall = false
     }
 
-    onClosed: {
-        addonDetailsDialogRoot.restorePreviousFocus();
-        if (AddonsController.detailsOpen) {
-            AddonsController.closeDetails();
+    Connections {
+        target: addonDetailsDialogRoot
+
+        function onOpened(): void {
+            addonDetailsDialogRoot.confirmUninstall = false;
+            uninstallConfirmTimer.stop();
+            if (AddonsController.addMode) {
+                manifestUrlField.clearInput();
+                addonDetailsDialogRoot.updateManifestInputTab();
+            }
+        }
+
+        function onClosed(): void {
+            addonDetailsDialogRoot.confirmUninstall = false;
+            uninstallConfirmTimer.stop();
+            if (AddonsController.detailsOpen) {
+                AddonsController.closeDetails();
+            }
         }
     }
 
@@ -72,6 +77,12 @@ T.Popup {
         target: AddonsController
 
         function onDetailsChanged(): void {
+            if (addonDetailsDialogRoot.detailsWereLoading && !AddonsController.detailsLoading
+                    && AddonsController.detailsHasAddon && AddonsController.detailsName.length > 0) {
+                A11y.say(addonDetailsDialogRoot.contentItem, qsTr("%1 loaded").arg(AddonsController.detailsName),
+                         false);
+            }
+            addonDetailsDialogRoot.detailsWereLoading = AddonsController.detailsLoading;
             // detailsLoading toggles the Load button's enabled state.
             addonDetailsDialogRoot.updateManifestInputTab();
             if (AddonsController.detailsOpen && !addonDetailsDialogRoot.opened) {
@@ -103,6 +114,7 @@ T.Popup {
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontH2
                 font.weight: Font.Bold
+                Accessible.ignored: true
             }
 
             AppIconButton {
@@ -176,14 +188,12 @@ T.Popup {
         }
 
         // Error message
-        Text {
+        PageState {
             visible: AddonsController.detailsError.length > 0
             Layout.fillWidth: true
-            text: AddonsController.detailsError
-            color: Theme.danger
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontBody
-            wrapMode: Text.WordWrap
+            title: qsTr("Could not load addon details")
+            description: AddonsController.detailsError
+            severity: "error"
         }
 
         // Addon details preview
@@ -195,6 +205,17 @@ T.Popup {
             contentHeight: detailsContent.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            focus: true
+            Keys.onUpPressed: {
+                if (contentHeight > height) {
+                    contentY = Math.max(0, contentY - 40);
+                }
+            }
+            Keys.onDownPressed: {
+                if (contentHeight > height) {
+                    contentY = Math.min(Math.max(0, contentHeight - height), contentY + 40);
+                }
+            }
 
             ColumnLayout {
                 id: detailsContent
@@ -303,6 +324,18 @@ T.Popup {
                     wrapMode: Text.WordWrap
                 }
 
+                Text {
+                    visible: AddonsController.detailsTransportUrl.length > 0
+                    Layout.fillWidth: true
+                    text: qsTr("Manifest URL: %1").arg(AddonsController.detailsTransportUrl)
+                    textFormat: Text.PlainText
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontCaption
+                    wrapMode: Text.WrapAnywhere
+                    Accessible.selectableText: true
+                }
+
                 Rectangle {
                     visible: AddonsController.detailsConfigurationRequired
                     Layout.fillWidth: true
@@ -345,6 +378,8 @@ T.Popup {
             spacing: Theme.spaceMd
 
             AppButton {
+                id: configureAddonButton
+
                 visible: AddonsController.detailsConfigurable
                 variant: "secondary"
                 iconName: "settings"
@@ -372,13 +407,28 @@ T.Popup {
                                         && AddonsController.detailsConfigurationUrl.length === 0 ? qsTr(
                                                                                                        "Configuration is required, but this addon's configuration URL is missing or untrusted, so it cannot be configured or installed.") :
                                                                                                    ""
-                text: AddonsController.detailsIsInstalled ? qsTr("Uninstall") : (
-                                                                AddonsController.detailsConfigurationRequired ? qsTr(
-                                                                                                                    "Configure") :
-                                                                                                                qsTr("Install"))
+                text: AddonsController.detailsIsInstalled ? (addonDetailsDialogRoot.confirmUninstall ? qsTr(
+                                                                                                           "Confirm uninstall?") :
+                                                                                                       qsTr("Uninstall")) :
+                                                            (AddonsController.detailsConfigurationRequired ? qsTr(
+                                                                                                                 "Configure") :
+                                                                                                             qsTr("Install"))
+                accessibleName: AddonsController.detailsIsInstalled ? (addonDetailsDialogRoot.confirmUninstall ? qsTr(
+                                                                                                                     "Confirm uninstall?") :
+                                                                                                                 qsTr("Uninstall")) :
+                                                                      ""
                 onClicked: {
                     if (AddonsController.detailsIsInstalled) {
-                        AddonsController.uninstallAddon(AddonsController.detailsTransportUrl);
+                        if (!addonDetailsDialogRoot.confirmUninstall) {
+                            addonDetailsDialogRoot.confirmUninstall = true;
+                            uninstallConfirmTimer.restart();
+                            A11y.say(addonDetailsDialogRoot.contentItem, qsTr("Press again to uninstall %1").arg(
+                                         AddonsController.detailsName), false);
+                        } else {
+                            uninstallConfirmTimer.stop();
+                            addonDetailsDialogRoot.confirmUninstall = false;
+                            AddonsController.uninstallAddon(AddonsController.detailsTransportUrl);
+                        }
                     } else if (AddonsController.detailsConfigurationRequired) {
                         AddonsController.configureAddon(AddonsController.detailsConfigurationUrl);
                     } else {

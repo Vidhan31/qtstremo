@@ -5,43 +5,28 @@ import QtQuick.Layouts
 import QtQuick.Templates as T
 import Stremio
 
-T.Popup {
+DialogShell {
     id: spotlightDialogRoot
 
-    property Item previouslyFocusedItem: null
-
-    function capturePreviousFocus(): void {
-        const host = spotlightDialogRoot.parent !== null ? spotlightDialogRoot.parent :
-                                                           spotlightDialogRoot.T.Overlay.overlay;
-        const win = host !== null ? host.Window.window : null;
-        const focused = win !== null ? win.activeFocusItem : null;
-        spotlightDialogRoot.previouslyFocusedItem = (focused !== null && focused !== spotlightDialogRoot && focused
-                                                     !== spotlightDialogRoot.contentItem) ? focused : null;
-    }
-
-    function restorePreviousFocus(): void {
-        if (spotlightDialogRoot.previouslyFocusedItem !== null) {
-            spotlightDialogRoot.previouslyFocusedItem.forceActiveFocus();
-            spotlightDialogRoot.previouslyFocusedItem = null;
-        }
-    }
-
-    modal: true
-    focus: true
+    titleText: qsTr("Spotlight Catalogs")
+    firstFocusItem: doneButton
+    firstTrapItem: closeSpotlightButton
+    lastTrapItem: doneButton
     anchors.centerIn: T.Overlay.overlay
     width: Math.min(720, parent ? parent.width - Theme.spaceXl * 2 : 720)
     height: Math.min(640, parent ? parent.height - Theme.spaceXl * 2 : 640)
     padding: Theme.spaceXl
-    closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
 
-    onOpened: {
-        spotlightDialogRoot.capturePreviousFocus();
-        SettingsController.loadBoardCatalogs(true);
-    }
+    Connections {
+        target: spotlightDialogRoot
 
-    onClosed: {
-        spotlightDialogRoot.restorePreviousFocus();
-        SettingsController.loadBoardCatalogs(false);
+        function onOpened(): void {
+            SettingsController.loadBoardCatalogs(true);
+        }
+
+        function onClosed(): void {
+            SettingsController.loadBoardCatalogs(false);
+        }
     }
 
     background: Rectangle {
@@ -69,6 +54,7 @@ T.Popup {
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontH2
                     font.weight: Font.Bold
+                    Accessible.ignored: true
                 }
 
                 Text {
@@ -85,6 +71,8 @@ T.Popup {
             }
 
             AppIconButton {
+                id: closeSpotlightButton
+
                 iconName: "close"
                 iconSize: 16
                 buttonSize: 32
@@ -259,16 +247,49 @@ T.Popup {
                 readonly property bool lastSelected: catalogRow.selected
                                                      && SettingsController.boardSpotlightSelectedCount <= 1
                 readonly property string displayTitle: catalogRow.title.length > 0 ? catalogRow.title : catalogRow.name
+                readonly property string rowAccessibleDescription: {
+                    var text = catalogRow.addonName;
+                    if (catalogRow.catalogType.length > 0) {
+                        text = text.length > 0 ? qsTr("%1, %2").arg(text).arg(catalogRow.catalogType) :
+                                                 catalogRow.catalogType;
+                    }
+                    if (catalogRow.isDefault) {
+                        text = text.length > 0 ? qsTr("%1. %2").arg(text).arg(qsTr("Default")) : qsTr("Default");
+                    }
+                    if (catalogRow.errorMessage.length > 0) {
+                        const failedText = qsTr("Failed to load");
+                        text = text.length > 0 ? qsTr("%1. %2").arg(text).arg(failedText) : failedText;
+                    } else if (catalogRow.previewCount > 0) {
+                        const itemsText = qsTr("%1 items").arg(catalogRow.previewCount);
+                        text = text.length > 0 ? qsTr("%1. %2").arg(text).arg(itemsText) : itemsText;
+                    }
+                    if (catalogRow.atLimit) {
+                        const limitText = qsTr("Maximum catalogs selected");
+                        text = text.length > 0 ? qsTr("%1. %2").arg(text).arg(limitText) : limitText;
+                    }
+                    if (catalogRow.lastSelected) {
+                        const lastText = qsTr("At least one catalog must stay selected");
+                        text = text.length > 0 ? qsTr("%1. %2").arg(text).arg(lastText) : lastText;
+                    }
+                    return text;
+                }
 
                 width: ListView.view.width
                 implicitHeight: 68
                 enabled: !catalogRow.atLimit && !catalogRow.lastSelected
                 focusPolicy: Qt.StrongFocus
                 Accessible.role: Accessible.CheckBox
+                Accessible.checkable: true
                 Accessible.name: catalogRow.displayTitle
+                Accessible.description: catalogRow.rowAccessibleDescription
                 Accessible.checked: catalogRow.selected
-                onClicked: SettingsController.toggleBoardSpotlightCatalog(catalogRow.addonBase, catalogRow.catalogType,
-                                                                          catalogRow.catalogId)
+                onClicked: {
+                    SettingsController.toggleBoardSpotlightCatalog(catalogRow.addonBase, catalogRow.catalogType,
+                                                                   catalogRow.catalogId);
+                    A11y.say(spotlightDialogRoot.contentItem, qsTr("%1 of %2 catalogs selected").arg(
+                                 SettingsController.boardSpotlightSelectedCount).arg(
+                                 SettingsController.boardSpotlightMaxCatalogs), false);
+                }
 
                 background: Rectangle {
                     radius: Theme.radiusMd
@@ -426,6 +447,8 @@ T.Popup {
             }
 
             AppButton {
+                id: doneButton
+
                 variant: "primary"
                 text: qsTr("Done")
                 onClicked: spotlightDialogRoot.close()
