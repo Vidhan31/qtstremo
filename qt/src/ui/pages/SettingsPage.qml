@@ -11,11 +11,36 @@ Item {
 
     property int activeSection: 0
     property bool showAdvancedTorrent: false
-    readonly property bool compactLayout: width < 840
+    property bool confirmClearSearchHistory: false
+    property int lastAnnouncedInterfaceScale: SettingsController.interfaceScale
+    readonly property bool compactLayout: width < Math.round(840 * Theme.uiScale)
+    readonly property Item pageHeading: sectionHeadingText
 
     onVisibleChanged: {
         if (visible && BridgeClient.sessionReady && !SettingsController.boardCatalogsLoaded) {
             SettingsController.loadBoardCatalogs(false);
+        }
+    }
+
+    onActiveSectionChanged: {
+        settingsFlickable.contentY = 0;
+        A11y.say(settingsPageRoot, sectionTitle(activeSection), false);
+        if (activeSection === 2) {
+            catalogsHeadingText.forceActiveFocus();
+        } else if (sectionHeadingText !== null) {
+            sectionHeadingText.forceActiveFocus();
+        }
+    }
+
+    Connections {
+        target: SettingsController
+
+        function onSettingsChanged() {
+            if (SettingsController.interfaceScale !== settingsPageRoot.lastAnnouncedInterfaceScale) {
+                settingsPageRoot.lastAnnouncedInterfaceScale = SettingsController.interfaceScale;
+                A11y.say(settingsPageRoot, qsTr("Interface scale %1 percent").arg(SettingsController.interfaceScale),
+                         false);
+            }
         }
     }
 
@@ -94,10 +119,10 @@ Item {
         leftPadding: Theme.spaceMd
         rightPadding: Theme.spaceMd
         focusPolicy: Qt.StrongFocus
-        Accessible.role: Accessible.Button
+        Accessible.role: Accessible.PageTab
         Accessible.name: text
-        Accessible.checkable: true
-        Accessible.checked: isActive
+        Accessible.selectable: true
+        Accessible.selected: isActive
         onClicked: settingsPageRoot.activeSection = sectionIndex
 
         background: Rectangle {
@@ -149,7 +174,7 @@ Item {
         // Wide-screen left navigation sidebar
         Rectangle {
             visible: !settingsPageRoot.compactLayout
-            Layout.preferredWidth: 256
+            Layout.preferredWidth: Math.round(256 * Theme.uiScale)
             Layout.fillHeight: true
             color: Theme.backgroundElevated
 
@@ -214,6 +239,7 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: Theme.spaceXxs
+                    Accessible.role: Accessible.PageTabList
 
                     Text {
                         Layout.leftMargin: Theme.spaceMd
@@ -227,19 +253,26 @@ Item {
                     }
 
                     SidebarNavButton {
+                        id: navGeneralButton
                         sectionIndex: 0
+                        KeyNavigation.down: navPlayerButton
                         iconName: "settings-outline"
                         text: qsTr("General")
                     }
 
                     SidebarNavButton {
+                        id: navPlayerButton
                         sectionIndex: 1
+                        KeyNavigation.up: navGeneralButton
+                        KeyNavigation.down: navCatalogsButton
                         iconName: "play"
                         text: qsTr("Player & Integrations")
                     }
 
                     SidebarNavButton {
+                        id: navCatalogsButton
                         sectionIndex: 2
+                        KeyNavigation.up: navPlayerButton
                         iconName: "filters"
                         text: qsTr("Catalogs & Streams")
                     }
@@ -248,6 +281,7 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: Theme.spaceXxs
+                    Accessible.role: Accessible.PageTabList
 
                     Text {
                         Layout.leftMargin: Theme.spaceMd
@@ -261,19 +295,26 @@ Item {
                     }
 
                     SidebarNavButton {
+                        id: navStreamingButton
                         sectionIndex: 3
+                        KeyNavigation.down: navShortcutsButton
                         iconName: "download"
                         text: qsTr("Streaming")
                     }
 
                     SidebarNavButton {
+                        id: navShortcutsButton
                         sectionIndex: 4
+                        KeyNavigation.up: navStreamingButton
+                        KeyNavigation.down: navAboutButton
                         iconName: "settings"
                         text: qsTr("Shortcuts")
                     }
 
                     SidebarNavButton {
+                        id: navAboutButton
                         sectionIndex: 5
+                        KeyNavigation.up: navShortcutsButton
                         iconName: "notifications-outline"
                         text: qsTr("About")
                     }
@@ -317,47 +358,94 @@ Item {
                     RowLayout {
                         id: compactTabRow
 
+                        Accessible.role: Accessible.PageTabList
                         spacing: Theme.spaceSm
 
                         AppChip {
+                            id: compactGeneralChip
                             text: qsTr("General")
                             selectionControl: true
                             selected: settingsPageRoot.activeSection === 0
+                            Accessible.role: Accessible.PageTab
+                            Accessible.selectable: true
+                            Accessible.selected: settingsPageRoot.activeSection === 0
+                            Accessible.checkable: false
+                            Accessible.checked: false
+                            KeyNavigation.right: compactPlayerChip
                             onClicked: settingsPageRoot.activeSection = 0
                         }
 
                         AppChip {
+                            id: compactPlayerChip
                             text: qsTr("Player & Integrations")
                             selectionControl: true
                             selected: settingsPageRoot.activeSection === 1
+                            Accessible.role: Accessible.PageTab
+                            Accessible.selectable: true
+                            Accessible.selected: settingsPageRoot.activeSection === 1
+                            Accessible.checkable: false
+                            Accessible.checked: false
+                            KeyNavigation.left: compactGeneralChip
+                            KeyNavigation.right: compactCatalogsChip
                             onClicked: settingsPageRoot.activeSection = 1
                         }
 
                         AppChip {
+                            id: compactCatalogsChip
                             text: qsTr("Catalogs & Streams")
                             selectionControl: true
                             selected: settingsPageRoot.activeSection === 2
+                            Accessible.role: Accessible.PageTab
+                            Accessible.selectable: true
+                            Accessible.selected: settingsPageRoot.activeSection === 2
+                            Accessible.checkable: false
+                            Accessible.checked: false
+                            KeyNavigation.left: compactPlayerChip
+                            KeyNavigation.right: compactStreamingChip
                             onClicked: settingsPageRoot.activeSection = 2
                         }
 
                         AppChip {
+                            id: compactStreamingChip
                             text: qsTr("Streaming")
                             selectionControl: true
                             selected: settingsPageRoot.activeSection === 3
+                            Accessible.role: Accessible.PageTab
+                            Accessible.selectable: true
+                            Accessible.selected: settingsPageRoot.activeSection === 3
+                            Accessible.checkable: false
+                            Accessible.checked: false
+                            KeyNavigation.left: compactCatalogsChip
+                            KeyNavigation.right: compactShortcutsChip
                             onClicked: settingsPageRoot.activeSection = 3
                         }
 
                         AppChip {
+                            id: compactShortcutsChip
                             text: qsTr("Shortcuts")
                             selectionControl: true
                             selected: settingsPageRoot.activeSection === 4
+                            Accessible.role: Accessible.PageTab
+                            Accessible.selectable: true
+                            Accessible.selected: settingsPageRoot.activeSection === 4
+                            Accessible.checkable: false
+                            Accessible.checked: false
+                            KeyNavigation.left: compactStreamingChip
+                            KeyNavigation.right: compactAboutChip
                             onClicked: settingsPageRoot.activeSection = 4
                         }
 
                         AppChip {
+                            id: compactAboutChip
                             text: qsTr("About")
                             selectionControl: true
                             selected: settingsPageRoot.activeSection === 5
+                            Accessible.role: Accessible.PageTab
+                            Accessible.selectable: true
+                            Accessible.selected: settingsPageRoot.activeSection === 5
+                            Accessible.checkable: false
+                            Accessible.checked: false
+                            KeyNavigation.left: compactShortcutsChip
                             onClicked: settingsPageRoot.activeSection = 5
                         }
                     }
@@ -386,6 +474,10 @@ Item {
                     spacing: Theme.spaceXxs
 
                     Text {
+                        id: catalogsHeadingText
+
+                        focus: true
+                        Accessible.role: Accessible.Heading
                         text: settingsPageRoot.sectionTitle(2)
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
@@ -424,6 +516,43 @@ Item {
 
                 T.ScrollBar.vertical: AppScrollBar {}
 
+                function ensureVisible(item: Item): void {
+                    if (item === null) {
+                        return;
+                    }
+                    var offsetY = 0;
+                    var current = item;
+                    while (current !== null && current !== contentItem) {
+                        offsetY += current.y;
+                        current = current.parent;
+                    }
+                    if (current !== contentItem) {
+                        return;
+                    }
+                    if (offsetY < contentY) {
+                        contentY = offsetY;
+                    } else if (offsetY + item.height > contentY + height) {
+                        contentY = offsetY + item.height - height;
+                    }
+                    const maxY = Math.max(0, contentHeight - height);
+                    contentY = Math.max(0, Math.min(contentY, maxY));
+                }
+
+                Connections {
+                    target: Window.window
+
+                    function onActiveFocusItemChanged() {
+                        var current = Window.window.activeFocusItem;
+                        while (current !== null) {
+                            if (current === contentWrapper) {
+                                settingsFlickable.ensureVisible(Window.window.activeFocusItem);
+                                break;
+                            }
+                            current = current.parent;
+                        }
+                    }
+                }
+
                 Item {
                     id: contentWrapper
 
@@ -446,6 +575,10 @@ Item {
                             spacing: Theme.spaceXxs
 
                             Text {
+                                id: sectionHeadingText
+
+                                focus: true
+                                Accessible.role: Accessible.Heading
                                 text: settingsPageRoot.sectionTitle(settingsPageRoot.activeSection)
                                 color: Theme.textPrimary
                                 font.family: Theme.fontFamily
@@ -485,12 +618,12 @@ Item {
                                         // retranslate the UI. Keep the picker visible but
                                         // disabled until translations are wired up.
                                         enabled: false
-                                        Layout.preferredWidth: 200
+                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
                                         model: SettingsController.interfaceLanguageOptions
                                         currentIndex: Math.max(0, SettingsController.interfaceLanguageOptions.indexOf(
                                                                    SettingsController.interfaceLanguage))
                                         objectName: "settingsInterfaceLanguageCombo"
-                                        Accessible.name: qsTr("Interface language")
+                                        prefixText: qsTr("Interface language")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.interfaceLanguageOptions.length) {
                                                 SettingsController.changeInterfaceLanguage(
@@ -505,12 +638,12 @@ Item {
                                     description: qsTr("Default preferred language for subtitles.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: 200
+                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
                                         model: SettingsController.interfaceLanguageOptions
                                         currentIndex: Math.max(0, SettingsController.interfaceLanguageOptions.indexOf(
                                                                    SettingsController.subtitlesLanguage))
                                         objectName: "settingsSubtitlesLanguageCombo"
-                                        Accessible.name: qsTr("Subtitles language")
+                                        prefixText: qsTr("Subtitles language")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.interfaceLanguageOptions.length) {
                                                 SettingsController.changeSubtitlesLanguage(
@@ -525,12 +658,12 @@ Item {
                                     description: qsTr("Default preferred audio track language.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: 200
+                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
                                         model: SettingsController.interfaceLanguageOptions
                                         currentIndex: Math.max(0, SettingsController.interfaceLanguageOptions.indexOf(
                                                                    SettingsController.audioLanguage))
                                         objectName: "settingsAudioLanguageCombo"
-                                        Accessible.name: qsTr("Audio language")
+                                        prefixText: qsTr("Audio language")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.interfaceLanguageOptions.length) {
                                                 SettingsController.changeAudioLanguage(
@@ -575,7 +708,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchHideSpoilers"
                                         checked: SettingsController.hideSpoilers
-                                        Accessible.name: qsTr("Hide spoilers")
                                         onToggled: SettingsController.setHideSpoilers(checked)
                                     }
                                 }
@@ -587,7 +719,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchGamepadSupport"
                                         checked: SettingsController.gamepadSupport
-                                        Accessible.name: qsTr("Gamepad support")
                                         onToggled: SettingsController.setGamepadSupport(checked)
                                     }
                                 }
@@ -599,7 +730,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchPlayInBackground"
                                         checked: SettingsController.playInBackground
-                                        Accessible.name: qsTr("Play in background")
                                         onToggled: SettingsController.setPlayInBackground(checked)
                                     }
                                 }
@@ -611,7 +741,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchPauseOnMinimize"
                                         checked: SettingsController.pauseOnMinimize
-                                        Accessible.name: qsTr("Pause on minimize")
                                         onToggled: SettingsController.setPauseOnMinimize(checked)
                                     }
                                 }
@@ -624,7 +753,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchEscExitFullscreen"
                                         checked: SettingsController.escExitFullscreen
-                                        Accessible.name: qsTr("Escape key exits full screen")
                                         onToggled: SettingsController.setEscExitFullscreen(checked)
                                     }
                                 }
@@ -646,7 +774,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchBoardSpotlightEnabled"
                                         checked: SettingsController.boardSpotlightEnabled
-                                        Accessible.name: qsTr("Board spotlight")
                                         onToggled: SettingsController.setBoardSpotlightEnabled(checked)
                                     }
                                 }
@@ -659,7 +786,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchBoardSpotlightShowCatalogRows"
                                         checked: SettingsController.boardSpotlightShowCatalogRows
-                                        Accessible.name: qsTr("Show spotlight catalog rows")
                                         onToggled: SettingsController.setBoardSpotlightShowCatalogRows(checked)
                                     }
                                 }
@@ -706,7 +832,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchHardwareAcceleration"
                                         checked: SettingsController.hardwareAcceleration
-                                        Accessible.name: qsTr("Hardware acceleration")
                                         onToggled: SettingsController.setHardwareAcceleration(checked)
                                     }
                                 }
@@ -719,7 +844,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchBingeWatching"
                                         checked: SettingsController.bingeWatching
-                                        Accessible.name: qsTr("Binge watching")
                                         onToggled: SettingsController.setBingeWatching(checked)
                                     }
                                 }
@@ -736,7 +860,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchDiscordRpcEnabled"
                                         checked: SettingsController.discordRpcEnabled
-                                        Accessible.name: qsTr("Discord rich presence")
                                         onToggled: SettingsController.setDiscordRpcEnabled(checked)
                                     }
                                 }
@@ -808,17 +931,25 @@ Item {
                                         AppTextField {
                                             id: tidbApiKeyField
 
-                                            Layout.preferredWidth: 200
+                                            Layout.preferredWidth: Math.round(200 * Theme.uiScale)
+                                            accessibleName: qsTr("TheIntroDB (TIDB) API key")
                                             isPassword: true
                                             placeholderText: SettingsController.tidbHasApiKey ? "••••••••••••" : qsTr(
                                                                                                     "Enter TIDB API key")
-                                            onSubmitted: SettingsController.changeTidbApiKey(text)
+                                            onSubmitted: {
+                                                SettingsController.changeTidbApiKey(text);
+                                                A11y.say(settingsPageRoot, qsTr("TIDB API key saved"), false);
+                                            }
                                         }
 
                                         AppButton {
                                             variant: "secondary"
                                             text: qsTr("Save")
-                                            onClicked: SettingsController.changeTidbApiKey(tidbApiKeyField.text)
+                                            accessibleName: qsTr("Save TIDB API key")
+                                            onClicked: {
+                                                SettingsController.changeTidbApiKey(tidbApiKeyField.text);
+                                                A11y.say(settingsPageRoot, qsTr("TIDB API key saved"), false);
+                                            }
                                         }
                                     }
                                 }
@@ -830,7 +961,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchTidbShowIntro"
                                         checked: SettingsController.tidbShowIntro
-                                        Accessible.name: qsTr("TIDB: Intro markers")
                                         onToggled: SettingsController.setTidbShowIntro(checked)
                                     }
                                 }
@@ -842,7 +972,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchTidbShowRecap"
                                         checked: SettingsController.tidbShowRecap
-                                        Accessible.name: qsTr("TIDB: Recap markers")
                                         onToggled: SettingsController.setTidbShowRecap(checked)
                                     }
                                 }
@@ -854,7 +983,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchTidbShowCredits"
                                         checked: SettingsController.tidbShowCredits
-                                        Accessible.name: qsTr("TIDB: Credits markers")
                                         onToggled: SettingsController.setTidbShowCredits(checked)
                                     }
                                 }
@@ -867,7 +995,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchTidbShowPreview"
                                         checked: SettingsController.tidbShowPreview
-                                        Accessible.name: qsTr("TIDB: Preview markers")
                                         onToggled: SettingsController.setTidbShowPreview(checked)
                                     }
                                 }
@@ -883,8 +1010,26 @@ Item {
 
                                     AppButton {
                                         variant: "secondary"
-                                        text: qsTr("Clear search history")
-                                        onClicked: SettingsController.clearSearchHistory()
+                                        text: settingsPageRoot.confirmClearSearchHistory ? qsTr(
+                                                                                               "Click again to clear search history") :
+                                                                                           qsTr("Clear search history")
+                                        accessibleName: settingsPageRoot.confirmClearSearchHistory ? qsTr(
+                                                                                                         "Confirm clear search history") :
+                                                                                                     qsTr("Clear search history")
+                                        onClicked: {
+                                            if (!settingsPageRoot.confirmClearSearchHistory) {
+                                                settingsPageRoot.confirmClearSearchHistory = true;
+                                                clearSearchConfirmTimer.restart();
+                                                A11y.say(settingsPageRoot, qsTr(
+                                                             "Search history will be permanently deleted. Activate again to confirm."),
+                                                         false);
+                                            } else {
+                                                settingsPageRoot.confirmClearSearchHistory = false;
+                                                clearSearchConfirmTimer.stop();
+                                                SettingsController.clearSearchHistory();
+                                                A11y.say(settingsPageRoot, qsTr("Search history cleared"), false);
+                                            }
+                                        }
                                     }
                                 }
 
@@ -996,6 +1141,7 @@ Item {
                                             id: serverUrlRow
 
                                             required property string modelData
+                                            property bool awaitingRemoveConfirm: false
                                             readonly property bool isSelected: serverUrlRow.modelData
                                                                                === SettingsController.streamingServerUrl
                                             readonly property bool isDefaultUrl:
@@ -1008,6 +1154,25 @@ Item {
                                             border.color: isSelected ? Theme.accent : Theme.borderSubtle
                                             border.width: Theme.borderWidth
 
+                                            Timer {
+                                                id: removeConfirmTimer
+
+                                                interval: 4000
+                                                repeat: false
+                                                onTriggered: serverUrlRow.awaitingRemoveConfirm = false
+                                            }
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                onClicked: {
+                                                    if (!serverUrlRow.isSelected) {
+                                                        SettingsController.selectStreamingServerUrl(
+                                                                    serverUrlRow.modelData);
+                                                    }
+                                                    serverUrlRadio.forceActiveFocus();
+                                                }
+                                            }
+
                                             RowLayout {
                                                 anchors.fill: parent
                                                 anchors.leftMargin: Theme.spaceMd
@@ -1015,28 +1180,36 @@ Item {
                                                 spacing: Theme.spaceMd
 
                                                 T.RadioButton {
+                                                    id: serverUrlRadio
                                                     // No text content: derive the control size
                                                     // from the indicator plus padding so the
                                                     // layout gives it a real hit target.
                                                     implicitWidth: indicator.implicitWidth + leftPadding + rightPadding
-                                                    implicitHeight: indicator.implicitHeight + topPadding
-                                                                    + bottomPadding
+                                                    implicitHeight: Math.max(Theme.controlHeightMin,
+                                                                             indicator.implicitHeight + topPadding
+                                                                             + bottomPadding)
                                                     checked: serverUrlRow.isSelected
-                                                    enabled: !serverUrlRow.isSelected
                                                     focusPolicy: Qt.StrongFocus
                                                     objectName: "settingsServerUrlSelectRadio"
                                                     Accessible.name: qsTr("Select %1").arg(serverUrlRow.modelData)
-                                                    onClicked: SettingsController.selectStreamingServerUrl(
-                                                                   serverUrlRow.modelData)
+                                                    onClicked: {
+                                                        if (!serverUrlRow.isSelected) {
+                                                            SettingsController.selectStreamingServerUrl(
+                                                                        serverUrlRow.modelData);
+                                                        }
+                                                    }
 
                                                     indicator: Rectangle {
                                                         implicitWidth: 18
                                                         implicitHeight: 18
                                                         radius: 9
                                                         color: "transparent"
-                                                        border.color: serverUrlRow.isSelected ? Theme.accent :
-                                                                                                Theme.borderStrong
-                                                        border.width: 2
+                                                        border.color: serverUrlRadio.visualFocus ? Theme.focusRingColor :
+                                                                                                   (serverUrlRow.isSelected
+                                                                                                    ? Theme.accent :
+                                                                                                      Theme.borderStrong)
+                                                        border.width: serverUrlRadio.visualFocus ? Theme.focusRingWidth :
+                                                                                                   2
 
                                                         Rectangle {
                                                             anchors.centerIn: parent
@@ -1109,12 +1282,31 @@ Item {
                                                     iconName: "close"
                                                     iconSize: 15
                                                     buttonSize: 32
-                                                    tooltipText: qsTr("Remove server URL")
+                                                    tooltipText: serverUrlRow.awaitingRemoveConfirm ? qsTr(
+                                                                                                          "Click again to confirm removal") :
+                                                                                                      qsTr("Remove server URL")
                                                     objectName: "settingsServerUrlDeleteButton"
-                                                    accessibleName: qsTr("Remove %1").arg(serverUrlRow.modelData)
+                                                    accessibleName: serverUrlRow.awaitingRemoveConfirm ? qsTr(
+                                                                                                             "Confirm remove %1").arg(
+                                                                                                             serverUrlRow.modelData) :
+                                                                                                         qsTr("Remove %1").arg(
+                                                                                                             serverUrlRow.modelData)
                                                     enabled: !serverUrlRow.isDefaultUrl
-                                                    onClicked: SettingsController.deleteStreamingServerUrl(
-                                                                   serverUrlRow.modelData)
+                                                    onClicked: {
+                                                        if (!serverUrlRow.awaitingRemoveConfirm) {
+                                                            serverUrlRow.awaitingRemoveConfirm = true;
+                                                            removeConfirmTimer.restart();
+                                                            A11y.say(serverUrlRow, qsTr(
+                                                                         "%1 will be removed. Activate remove again to confirm.").arg(
+                                                                         serverUrlRow.modelData), false);
+                                                        } else {
+                                                            serverUrlRow.awaitingRemoveConfirm = false;
+                                                            removeConfirmTimer.stop();
+                                                            SettingsController.deleteStreamingServerUrl(
+                                                                        serverUrlRow.modelData);
+                                                            newServerUrlField.forceInputFocus();
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1128,10 +1320,14 @@ Item {
                                             id: newServerUrlField
 
                                             Layout.fillWidth: true
+                                            accessibleName: qsTr("Streaming server URL")
+                                            inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
                                             placeholderText: qsTr("https://server.example:11470")
                                             onSubmitted: {
                                                 if (text.length > 0) {
                                                     SettingsController.addStreamingServerUrl(text);
+                                                    A11y.say(settingsPageRoot, qsTr("Streaming server URL added"),
+                                                             false);
                                                     text = "";
                                                 }
                                             }
@@ -1144,6 +1340,8 @@ Item {
                                             onClicked: {
                                                 if (newServerUrlField.text.length > 0) {
                                                     SettingsController.addStreamingServerUrl(newServerUrlField.text);
+                                                    A11y.say(settingsPageRoot, qsTr("Streaming server URL added"),
+                                                             false);
                                                     newServerUrlField.text = "";
                                                 }
                                             }
@@ -1167,12 +1365,12 @@ Item {
                                     description: qsTr("Balances download speed against network resource usage.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: 200
+                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
                                         model: SettingsController.torrentProfileOptions
                                         currentIndex: Math.max(0, SettingsController.torrentProfileOptions.indexOf(
                                                                    SettingsController.torrentProfile))
                                         objectName: "settingsTorrentProfileCombo"
-                                        Accessible.name: qsTr("Torrent profile")
+                                        prefixText: qsTr("Torrent profile")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.torrentProfileOptions.length) {
                                                 SettingsController.changeTorrentProfile(
@@ -1187,13 +1385,13 @@ Item {
                                     description: qsTr("Optional network interface for remote HTTPS access.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: 200
+                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
                                         model: SettingsController.streamingHttpsEndpointOptions
                                         currentIndex: Math.max(0,
                                                                SettingsController.streamingHttpsEndpointOptions.indexOf(
                                                                    SettingsController.streamingHttpsEndpoint))
                                         objectName: "settingsHttpsEndpointCombo"
-                                        Accessible.name: qsTr("Remote HTTPS endpoint")
+                                        prefixText: qsTr("Remote HTTPS endpoint")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx
                                                     < SettingsController.streamingHttpsEndpointOptions.length) {
@@ -1209,13 +1407,13 @@ Item {
                                     description: qsTr("Hardware acceleration profile used when transcoding.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: 200
+                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
                                         model: SettingsController.streamingTranscodeProfileOptions
                                         currentIndex: Math.max(0,
                                                                SettingsController.streamingTranscodeProfileOptions.indexOf(
                                                                    SettingsController.streamingTranscodeProfile))
                                         objectName: "settingsTranscodeProfileCombo"
-                                        Accessible.name: qsTr("Transcode profile")
+                                        prefixText: qsTr("Transcode profile")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx
                                                     < SettingsController.streamingTranscodeProfileOptions.length) {
@@ -1231,12 +1429,12 @@ Item {
                                     description: qsTr("Maximum disk space reserved for torrent caching.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: 170
+                                        Layout.preferredWidth: Math.round(170 * Theme.uiScale)
                                         model: SettingsController.cacheSizeOptions
                                         currentIndex: Math.max(0, SettingsController.cacheSizeOptions.indexOf(
                                                                    SettingsController.cacheSize))
                                         objectName: "settingsCacheSizeCombo"
-                                        Accessible.name: qsTr("Cache size")
+                                        prefixText: qsTr("Cache size")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.cacheSizeOptions.length) {
                                                 SettingsController.changeCacheSize(
@@ -1248,19 +1446,27 @@ Item {
                                     AppTextField {
                                         id: customCacheSizeField
 
-                                        Layout.preferredWidth: 100
+                                        Layout.preferredWidth: Math.round(100 * Theme.uiScale)
                                         objectName: "settingsCacheSizeCustomField"
-                                        Accessible.name: qsTr("Custom cache size in gigabytes")
+                                        accessibleName: qsTr("Custom cache size in gigabytes")
+                                        inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhNoPredictiveText
                                         placeholderText: qsTr("Custom GB")
-                                        onSubmitted: SettingsController.applyCacheSettingsText(text)
+                                        onSubmitted: {
+                                            SettingsController.applyCacheSettingsText(text);
+                                            A11y.say(settingsPageRoot, qsTr("Custom cache size applied"), false);
+                                        }
                                     }
 
                                     AppButton {
                                         variant: "secondary"
                                         text: qsTr("Apply")
+                                        accessibleName: qsTr("Apply custom cache size")
                                         objectName: "settingsCacheSizeCustomApplyButton"
                                         enabled: customCacheSizeField.text.length > 0
-                                        onClicked: SettingsController.applyCacheSettingsText(customCacheSizeField.text)
+                                        onClicked: {
+                                            SettingsController.applyCacheSettingsText(customCacheSizeField.text);
+                                            A11y.say(settingsPageRoot, qsTr("Custom cache size applied"), false);
+                                        }
                                     }
                                 }
 
@@ -1284,7 +1490,10 @@ Item {
                                     AppButton {
                                         variant: "secondary"
                                         text: qsTr("Copy URL")
-                                        onClicked: SettingsController.copyRemoteUrl()
+                                        onClicked: {
+                                            SettingsController.copyRemoteUrl();
+                                            A11y.say(settingsPageRoot, qsTr("Remote access URL copied"), false);
+                                        }
                                     }
                                 }
 
@@ -1295,7 +1504,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchProxyStreamsEnabled"
                                         checked: SettingsController.proxyStreamsEnabled
-                                        Accessible.name: qsTr("Proxy streams")
                                         onToggled: SettingsController.setProxyStreamsEnabled(checked)
                                     }
                                 }
@@ -1340,6 +1548,7 @@ Item {
                                         TextEdit {
                                             width: parent.width
                                             readOnly: true
+                                            Accessible.name: qsTr("Server logs")
                                             selectByMouse: true
                                             wrapMode: TextEdit.WrapAnywhere
                                             text: SettingsController.streamingLogsText
@@ -1362,7 +1571,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchSeedingEnabled"
                                         checked: SettingsController.seedingEnabled
-                                        Accessible.name: qsTr("Seeding")
                                         onToggled: SettingsController.setSeedingEnabled(checked)
                                     }
                                 }
@@ -1374,7 +1582,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchDhtEnabled"
                                         checked: SettingsController.dhtEnabled
-                                        Accessible.name: qsTr("DHT")
                                         onToggled: SettingsController.setDhtEnabled(checked)
                                     }
                                 }
@@ -1386,7 +1593,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchPexEnabled"
                                         checked: SettingsController.pexEnabled
-                                        Accessible.name: qsTr("PEX")
                                         onToggled: SettingsController.setPexEnabled(checked)
                                     }
                                 }
@@ -1399,7 +1605,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchLsdEnabled"
                                         checked: SettingsController.lsdEnabled
-                                        Accessible.name: qsTr("LSD")
                                         onToggled: SettingsController.setLsdEnabled(checked)
                                     }
                                 }
@@ -1419,7 +1624,8 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchShowAdvancedTorrent"
                                         checked: settingsPageRoot.showAdvancedTorrent
-                                        Accessible.name: qsTr("Show advanced torrent and proxy options")
+                                        Accessible.expandable: true
+                                        Accessible.expanded: settingsPageRoot.showAdvancedTorrent
                                         onToggled: settingsPageRoot.showAdvancedTorrent = checked
                                     }
                                 }
@@ -1430,12 +1636,12 @@ Item {
                                     description: qsTr("Controls peer connection encryption negotiation.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: 200
+                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
                                         model: SettingsController.btEncryptionModeOptions
                                         currentIndex: Math.max(0, SettingsController.btEncryptionModeOptions.indexOf(
                                                                    SettingsController.btEncryptionMode))
                                         objectName: "settingsBtEncryptionCombo"
-                                        Accessible.name: qsTr("Protocol encryption")
+                                        prefixText: qsTr("Protocol encryption")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.btEncryptionModeOptions.length) {
                                                 SettingsController.changeBtEncryptionMode(
@@ -1453,7 +1659,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchBtAnonymousMode"
                                         checked: SettingsController.btAnonymousMode
-                                        Accessible.name: qsTr("Anonymous mode")
                                         onToggled: SettingsController.setBtAnonymousMode(checked)
                                     }
                                 }
@@ -1466,7 +1671,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchBtAllowMultipleConnectionsPerIp"
                                         checked: SettingsController.btAllowMultipleConnectionsPerIp
-                                        Accessible.name: qsTr("Multiple connections per IP")
                                         onToggled: SettingsController.setBtAllowMultipleConnectionsPerIp(checked)
                                     }
                                 }
@@ -1479,7 +1683,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchBtValidateHttpsTrackers"
                                         checked: SettingsController.btValidateHttpsTrackers
-                                        Accessible.name: qsTr("Validate HTTPS trackers")
                                         onToggled: SettingsController.setBtValidateHttpsTrackers(checked)
                                     }
                                 }
@@ -1493,7 +1696,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchBtSsrfMitigation"
                                         checked: SettingsController.btSsrfMitigation
-                                        Accessible.name: qsTr("SSRF mitigation")
                                         onToggled: SettingsController.setBtSsrfMitigation(checked)
                                     }
                                 }
@@ -1505,12 +1707,12 @@ Item {
                                     showDivider: SettingsController.btProxyType !== "None"
 
                                     AppComboBox {
-                                        Layout.preferredWidth: 200
+                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
                                         model: SettingsController.btProxyTypeOptions
                                         currentIndex: Math.max(0, SettingsController.btProxyTypeOptions.indexOf(
                                                                    SettingsController.btProxyType))
                                         objectName: "settingsBtProxyTypeCombo"
-                                        Accessible.name: qsTr("BitTorrent proxy")
+                                        prefixText: qsTr("BitTorrent proxy")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.btProxyTypeOptions.length) {
                                                 SettingsController.changeBtProxyType(
@@ -1532,26 +1734,37 @@ Item {
                                         AppTextField {
                                             id: btProxyHostField
 
-                                            Layout.preferredWidth: 160
+                                            Layout.preferredWidth: Math.round(160 * Theme.uiScale)
                                             text: SettingsController.btProxyHost
+                                            accessibleName: qsTr("Proxy host")
+                                            inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
                                             placeholderText: qsTr("127.0.0.1")
-                                            onSubmitted: SettingsController.changeBtProxyHost(text)
+                                            onSubmitted: {
+                                                SettingsController.changeBtProxyHost(text);
+                                                A11y.say(settingsPageRoot, qsTr("Proxy host saved"), false);
+                                            }
                                         }
 
                                         AppTextField {
                                             id: btProxyPortField
 
-                                            Layout.preferredWidth: 80
+                                            Layout.preferredWidth: Math.round(80 * Theme.uiScale)
                                             text: SettingsController.btProxyPort > 0 ? (""
                                                                                         + SettingsController.btProxyPort) :
                                                                                        ""
+                                            accessibleName: qsTr("Proxy port")
+                                            inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhNoPredictiveText
                                             placeholderText: qsTr("1080")
-                                            onSubmitted: SettingsController.changeBtProxyPortText(text)
+                                            onSubmitted: {
+                                                SettingsController.changeBtProxyPortText(text);
+                                                A11y.say(settingsPageRoot, qsTr("Proxy port saved"), false);
+                                            }
                                         }
 
                                         AppButton {
                                             variant: "secondary"
                                             text: qsTr("Save")
+                                            accessibleName: qsTr("Save proxy host and port")
                                             onClicked: {
                                                 // Capture both values before saving:
                                                 // saving the host refreshes the port
@@ -1559,6 +1772,7 @@ Item {
                                                 const host = btProxyHostField.text;
                                                 const portText = btProxyPortField.text;
                                                 SettingsController.changeBtProxyHostPort(host, portText);
+                                                A11y.say(settingsPageRoot, qsTr("Proxy host and port saved"), false);
                                             }
                                         }
                                     }
@@ -1578,29 +1792,39 @@ Item {
                                         AppTextField {
                                             id: btProxyUsernameField
 
-                                            Layout.preferredWidth: 120
+                                            Layout.preferredWidth: Math.round(120 * Theme.uiScale)
                                             text: SettingsController.btProxyUsername
+                                            accessibleName: qsTr("Proxy username")
                                             placeholderText: qsTr("Username")
-                                            onSubmitted: SettingsController.changeBtProxyUsername(text)
+                                            onSubmitted: {
+                                                SettingsController.changeBtProxyUsername(text);
+                                                A11y.say(settingsPageRoot, qsTr("Proxy username saved"), false);
+                                            }
                                         }
 
                                         AppTextField {
                                             id: btProxyPasswordField
 
-                                            Layout.preferredWidth: 140
+                                            Layout.preferredWidth: Math.round(140 * Theme.uiScale)
                                             isPassword: true
                                             text: SettingsController.btProxyPassword
+                                            accessibleName: qsTr("Proxy password")
                                             placeholderText: qsTr("Password")
-                                            onSubmitted: SettingsController.changeBtProxyPassword(text)
+                                            onSubmitted: {
+                                                SettingsController.changeBtProxyPassword(text);
+                                                A11y.say(settingsPageRoot, qsTr("Proxy password saved"), false);
+                                            }
                                         }
 
                                         AppButton {
                                             variant: "secondary"
                                             text: qsTr("Save")
+                                            accessibleName: qsTr("Save proxy credentials")
                                             onClicked: {
                                                 const username = btProxyUsernameField.text;
                                                 const password = btProxyPasswordField.text;
                                                 SettingsController.changeBtProxyCredentials(username, password);
+                                                A11y.say(settingsPageRoot, qsTr("Proxy credentials saved"), false);
                                             }
                                         }
                                     }
@@ -1615,7 +1839,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchBtProxyHostnames"
                                         checked: SettingsController.btProxyHostnames
-                                        Accessible.name: qsTr("Proxy hostnames")
                                         onToggled: SettingsController.setBtProxyHostnames(checked)
                                     }
                                 }
@@ -1629,7 +1852,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchBtProxyPeerConnections"
                                         checked: SettingsController.btProxyPeerConnections
-                                        Accessible.name: qsTr("Proxy peer connections")
                                         onToggled: SettingsController.setBtProxyPeerConnections(checked)
                                     }
                                 }
@@ -1643,7 +1865,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchBtProxyTrackerConnections"
                                         checked: SettingsController.btProxyTrackerConnections
-                                        Accessible.name: qsTr("Proxy tracker connections")
                                         onToggled: SettingsController.setBtProxyTrackerConnections(checked)
                                     }
                                 }
@@ -1658,7 +1879,6 @@ Item {
                                     AppSwitch {
                                         objectName: "settingsSwitchBtProxySendHostInConnect"
                                         checked: SettingsController.btProxySendHostInConnect
-                                        Accessible.name: qsTr("Send host in CONNECT")
                                         onToggled: SettingsController.setBtProxySendHostInConnect(checked)
                                     }
                                 }
@@ -1784,7 +2004,10 @@ Item {
                                     AppButton {
                                         variant: "secondary"
                                         text: qsTr("Copy details")
-                                        onClicked: SettingsController.copyVersionDetails()
+                                        onClicked: {
+                                            SettingsController.copyVersionDetails();
+                                            A11y.say(settingsPageRoot, qsTr("Version details copied"), false);
+                                        }
                                     }
                                 }
                             }
@@ -1800,6 +2023,7 @@ Item {
                                     AppButton {
                                         variant: "secondary"
                                         text: qsTr("Open")
+                                        accessibleName: qsTr("Open Contact support")
                                         onClicked: Qt.openUrlExternally("https://stremio.zendesk.com/hc/en-us")
                                     }
                                 }
@@ -1811,6 +2035,7 @@ Item {
                                     AppButton {
                                         variant: "secondary"
                                         text: qsTr("Open")
+                                        accessibleName: qsTr("Open Source code")
                                         onClicked: Qt.openUrlExternally("https://github.com/stremio/stremio-web")
                                     }
                                 }
@@ -1822,6 +2047,7 @@ Item {
                                     AppButton {
                                         variant: "secondary"
                                         text: qsTr("Open")
+                                        accessibleName: qsTr("Open Terms of Service")
                                         onClicked: Qt.openUrlExternally("https://www.stremio.com/tos")
                                     }
                                 }
@@ -1834,6 +2060,7 @@ Item {
                                     AppButton {
                                         variant: "secondary"
                                         text: qsTr("Open")
+                                        accessibleName: qsTr("Open Privacy Policy")
                                         onClicked: Qt.openUrlExternally("https://www.stremio.com/privacy")
                                     }
                                 }
@@ -1843,6 +2070,14 @@ Item {
                 }
             }
         }
+    }
+
+    Timer {
+        id: clearSearchConfirmTimer
+
+        interval: 4000
+        repeat: false
+        onTriggered: settingsPageRoot.confirmClearSearchHistory = false
     }
 
     DeleteAccountDialog {
