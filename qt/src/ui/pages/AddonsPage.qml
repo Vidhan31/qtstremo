@@ -9,6 +9,46 @@ Item {
     id: addonsPageRoot
 
     property string lastSyncedSearch: ""
+    property string lastAnnouncedAddonFilter: ""
+    property bool addonCountAnnounceReady: false
+
+    function addonFilterKey(): string {
+        return AddonsController.activeSource + "|" + AddonsController.activeType + "|"
+                + AddonsController.activeCommunitySort + "|" + AddonsController.searchQuery;
+    }
+
+    function announceAddonCount(): void {
+        if (!addonsPageRoot.addonCountAnnounceReady) {
+            return;
+        }
+        if (AddonsController.activeSource === "Community" && AddonsController.communityLoading) {
+            return;
+        }
+        const filterKey = addonsPageRoot.addonFilterKey();
+        if (filterKey === addonsPageRoot.lastAnnouncedAddonFilter) {
+            return;
+        }
+        addonsPageRoot.lastAnnouncedAddonFilter = filterKey;
+        const count = addonsListView.count;
+        // The zero-with-search message matches PageState's announcement
+        // below so A11y dedupes it instead of speaking it twice.
+        const message = count === 0 ? (AddonsController.searchQuery.length > 0 ? qsTr("%1: %2").arg(qsTr(
+                                                                                                        "No addons found")).arg(
+                                                                                     qsTr("Try clearing your search or switching filters.")) :
+                                                                                 qsTr("No addons found")) : (count
+                                                                                                             === 1 ? qsTr(
+                                                                                                                         "%1 addon").arg(
+                                                                                                                         count) : qsTr(
+                                                                                                                         "%1 addons").arg(
+                                                                                                                         count));
+        A11y.say(addonsPageRoot, message, false);
+    }
+
+    Component.onCompleted: {
+        addonsPageRoot.lastAnnouncedAddonFilter = addonsPageRoot.addonFilterKey();
+        addonsPageRoot.addonCountAnnounceReady = true;
+    }
+
     Timer {
         id: addonsSearchDebounce
 
@@ -22,6 +62,10 @@ Item {
 
     Connections {
         target: AddonsController
+
+        function onAddonsChanged(): void {
+            addonsPageRoot.announceAddonCount();
+        }
 
         function onSearchQueryChanged(): void {
             if (AddonsController.searchQuery !== addonsPageRoot.lastSyncedSearch) {
@@ -110,7 +154,7 @@ Item {
             AppTextField {
                 id: addonsSearchField
 
-                Layout.preferredWidth: 260
+                Layout.preferredWidth: Math.round(260 * Theme.uiScale)
                 leadingIcon: "search"
                 clearable: true
                 searchEdit: true
@@ -133,6 +177,11 @@ Item {
 
         // Add-on mutation lock notice (restricted sub-profile)
         Rectangle {
+            id: addonsLockedNotice
+
+            property string noticeText: AddonsController.addonsLocked ? qsTr("Add-ons are locked for this profile.") :
+                                                                        qsTr("This profile cannot manage add-ons.")
+
             visible: !AddonsController.canMutateAddons
             Layout.fillWidth: true
             implicitHeight: addonsLockedRow.implicitHeight + Theme.spaceMd * 2
@@ -140,6 +189,13 @@ Item {
             color: Theme.surface
             border.color: Theme.warning
             border.width: Theme.borderWidth
+            Accessible.role: Accessible.StaticText
+            Accessible.name: addonsLockedNotice.noticeText
+            onVisibleChanged: {
+                if (visible) {
+                    A11y.say(addonsLockedNotice, addonsLockedNotice.noticeText, false);
+                }
+            }
 
             RowLayout {
                 id: addonsLockedRow
@@ -156,18 +212,24 @@ Item {
 
                 Text {
                     Layout.fillWidth: true
-                    text: AddonsController.addonsLocked ? qsTr("Add-ons are locked for this profile.") : qsTr(
-                                                              "This profile cannot manage add-ons.")
+                    text: addonsLockedNotice.noticeText
+
                     color: Theme.textPrimary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontBody
                     wrapMode: Text.WordWrap
+                    Accessible.ignored: true
                 }
             }
         }
 
         // Community unavailable notice
         Rectangle {
+            id: communityUnavailableNotice
+
+            property string noticeText: AddonsController.communityError.length > 0 ? AddonsController.communityError :
+                                                                                     qsTr("Community addons directory is temporarily unavailable.")
+
             visible: AddonsController.activeSource === "Community" && !AddonsController.communityAvailable
             Layout.fillWidth: true
             implicitHeight: communityErrorRow.implicitHeight + Theme.spaceMd * 2
@@ -175,6 +237,13 @@ Item {
             color: Theme.surface
             border.color: Theme.warning
             border.width: Theme.borderWidth
+            Accessible.role: Accessible.StaticText
+            Accessible.name: communityUnavailableNotice.noticeText
+            onVisibleChanged: {
+                if (visible) {
+                    A11y.say(communityUnavailableNotice, communityUnavailableNotice.noticeText, false);
+                }
+            }
 
             RowLayout {
                 id: communityErrorRow
@@ -191,12 +260,13 @@ Item {
 
                 Text {
                     Layout.fillWidth: true
-                    text: AddonsController.communityError.length > 0 ? AddonsController.communityError : qsTr(
-                                                                           "Community addons directory is temporarily unavailable.")
+                    text: communityUnavailableNotice.noticeText
+
                     color: Theme.textPrimary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontBody
                     wrapMode: Text.WordWrap
+                    Accessible.ignored: true
                 }
 
                 AppButton {
@@ -220,6 +290,7 @@ Item {
                 model: AddonsController.itemsModel
                 spacing: Theme.spaceMd
                 clip: true
+                keyNavigationEnabled: true
 
                 onAtYEndChanged: {
                     if (addonsListView.atYEnd && AddonsController.hasNextPage) {
@@ -268,6 +339,9 @@ Item {
                     required property bool official
                     required property bool protectedAddon
 
+                    readonly property bool currentCard: ListView.isCurrentItem
+                    property bool confirmUninstallPending: false
+
                     width: addonsListView.width - 14
                     implicitHeight: Math.max(96, cardRow.implicitHeight + Theme.spaceLg * 2)
                     radius: Theme.radiusLg
@@ -275,14 +349,45 @@ Item {
                     border.color: addonCard.activeFocus ? Theme.focusRingColor : (cardMouseArea.containsMouse
                                                                                   ? Theme.borderStrong : Theme.border)
                     border.width: addonCard.activeFocus ? Theme.focusRingWidth : Theme.borderWidth
-                    focus: true
-                    activeFocusOnTab: true
+                    focusPolicy: addonCard.currentCard ? Qt.StrongFocus : Qt.NoFocus
+                    activeFocusOnTab: addonCard.currentCard
                     Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("Addon %1").arg(addonCard.name)
-                    Accessible.description: addonCard.description.length > 0 ? addonCard.typesLabel + ", "
-                                                                               + addonCard.description :
-                                                                               addonCard.typesLabel
+                    Accessible.name: qsTr("%1, addon %2 of %3").arg(addonCard.name).arg(addonCard.index + 1).arg(
+                                         addonsListView.count)
+                    Accessible.description: {
+                        var text = addonCard.typesLabel;
+                        if (addonCard.version.length > 0) {
+                            text = text.length > 0 ? qsTr("%1, %2").arg(text).arg(qsTr("Version %1").arg(
+                                                                                      addonCard.version)) : qsTr(
+                                                         "Version %1").arg(addonCard.version);
+                        }
+                        if (addonCard.official) {
+                            text = text.length > 0 ? qsTr("%1, %2").arg(text).arg(qsTr("Official")) : qsTr("Official");
+                        }
+                        if (addonCard.isInstalled) {
+                            text = text.length > 0 ? qsTr("%1, %2").arg(text).arg(qsTr("Installed")) : qsTr(
+                                                         "Installed");
+                        }
+                        if (addonCard.description.length > 0) {
+                            text = text.length > 0 ? qsTr("%1, %2").arg(text).arg(addonCard.description) :
+                                                     addonCard.description;
+                        }
+                        return text;
+                    }
                     Accessible.onPressAction: AddonsController.openDetails(addonCard.transportUrl)
+
+                    onTransportUrlChanged: {
+                        addonCard.confirmUninstallPending = false;
+                        uninstallConfirmTimer.stop();
+                    }
+
+                    Timer {
+                        id: uninstallConfirmTimer
+
+                        interval: 5000
+                        repeat: false
+                        onTriggered: addonCard.confirmUninstallPending = false
+                    }
 
                     Keys.onReturnPressed: AddonsController.openDetails(addonCard.transportUrl)
                     Keys.onEnterPressed: AddonsController.openDetails(addonCard.transportUrl)
@@ -358,13 +463,13 @@ Item {
                                     font.pixelSize: Theme.fontH2
                                     font.weight: Font.Bold
                                     elide: Text.ElideRight
-                                    Layout.maximumWidth: 360
+                                    Layout.maximumWidth: Math.round(360 * Theme.uiScale)
                                 }
 
                                 Rectangle {
                                     visible: addonCard.version.length > 0
                                     implicitWidth: versionLabel.implicitWidth + Theme.spaceSm * 2
-                                    implicitHeight: 22
+                                    implicitHeight: Math.max(22, Math.round(22 * Theme.uiScale))
                                     radius: Theme.radiusSm
                                     color: Theme.controlBackground
                                     border.color: Theme.border
@@ -386,7 +491,7 @@ Item {
                                 Rectangle {
                                     visible: addonCard.official
                                     implicitWidth: officialBadgeText.implicitWidth + Theme.spaceSm * 2
-                                    implicitHeight: 22
+                                    implicitHeight: Math.max(22, Math.round(22 * Theme.uiScale))
                                     radius: Theme.radiusSm
                                     color: Theme.accentSoft
 
@@ -395,7 +500,7 @@ Item {
 
                                         anchors.centerIn: parent
                                         text: qsTr("Official")
-                                        color: Theme.accentHover
+                                        color: Theme.accentBright
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.fontMicro
                                         font.weight: Font.DemiBold
@@ -426,7 +531,7 @@ Item {
                                 color: Theme.textMuted
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontBody
-                                wrapMode: Text.WordWrap
+                                wrapMode: Text.Wrap
                                 maximumLineCount: 2
                                 elide: Text.ElideRight
                             }
@@ -443,11 +548,16 @@ Item {
                                 iconSize: 18
                                 buttonSize: 38
                                 iconColor: Theme.textOnAccent
-                                fillColor: Theme.success
+                                fillColor: Theme.successFill
                                 hoverColor: "#28c973"
                                 pressedColor: "#1d9956"
                                 tooltipText: qsTr("Configure")
-                                accessibleName: qsTr("Configure %1").arg(addonCard.name)
+                                activeFocusOnTab: addonCard.currentCard
+                                accessibleName: !addonCard.isInstalled && addonCard.configurationRequired ? qsTr(
+                                                                                                                "Settings for %1").arg(
+                                                                                                                addonCard.name) :
+                                                                                                            qsTr("Configure %1").arg(
+                                                                                                                addonCard.name)
                                 onClicked: AddonsController.configureAddon(addonCard.configurationUrl)
                             }
 
@@ -458,16 +568,28 @@ Item {
                                                                      addonCard.configurationRequired
                                                                      ? addonCard.configurationUrl.length > 0 :
                                                                        AddonsController.canMutateAddons)
-                                Accessible.description: !addonCard.isInstalled && addonCard.configurationRequired
-                                                        && addonCard.configurationUrl.length === 0 ? qsTr(
-                                                                                                         "Configuration is required, but this addon's configuration URL is missing or untrusted, so it cannot be configured or installed.") :
-                                                                                                     ""
-                                Accessible.name: addonCard.isInstalled ? qsTr("Uninstall %1").arg(addonCard.name) : (
-                                                                             addonCard.configurationRequired ? qsTr(
-                                                                                                                   "Configure %1").arg(
-                                                                                                                   addonCard.name) :
-                                                                                                               qsTr("Install %1").arg(
-                                                                                                                   addonCard.name))
+                                activeFocusOnTab: addonCard.currentCard
+                                accessibleDescription: !addonCard.isInstalled && addonCard.configurationRequired
+                                                       && addonCard.configurationUrl.length === 0 ? qsTr(
+                                                                                                        "Configuration is required, but this addon's configuration URL is missing or untrusted, so it cannot be configured or installed.") :
+                                                                                                    addonCard.isInstalled
+                                                                                                    && addonCard.protectedAddon
+                                                                                                    ? qsTr("This addon cannot be removed") :
+                                                                                                      !AddonsController.canMutateAddons
+                                                                                                      ? (AddonsController.addonsLocked
+                                                                                                         ? qsTr("Add-ons are locked for this profile.") :
+                                                                                                           qsTr("This profile cannot manage add-ons.")) :
+                                                                                                        ""
+                                accessibleName: addonCard.isInstalled ? (addonCard.confirmUninstallPending ? qsTr(
+                                                                                                                 "Confirm uninstall %1?").arg(
+                                                                                                                 addonCard.name) :
+                                                                                                             qsTr("Uninstall %1").arg(
+                                                                                                                 addonCard.name)) :
+                                                                        (addonCard.configurationRequired ? qsTr(
+                                                                                                               "Configure %1").arg(
+                                                                                                               addonCard.name) :
+                                                                                                           qsTr("Install %1").arg(
+                                                                                                               addonCard.name))
                                 text: {
                                     if (addonCard.isInstalled) {
                                         return qsTr("Uninstall");
@@ -479,11 +601,23 @@ Item {
                                 }
                                 onClicked: {
                                     if (addonCard.isInstalled) {
-                                        AddonsController.uninstallAddon(addonCard.transportUrl);
+                                        if (addonCard.confirmUninstallPending) {
+                                            uninstallConfirmTimer.stop();
+                                            addonCard.confirmUninstallPending = false;
+                                            AddonsController.uninstallAddon(addonCard.transportUrl);
+                                            A11y.say(addonCard, qsTr("Uninstalled %1").arg(addonCard.name), false);
+                                        } else {
+                                            addonCard.confirmUninstallPending = true;
+                                            uninstallConfirmTimer.restart();
+                                            A11y.say(addonCard, qsTr(
+                                                         "%1 will be uninstalled. Press again within 5 seconds to confirm.").arg(
+                                                         addonCard.name), false);
+                                        }
                                     } else if (addonCard.configurationRequired) {
                                         AddonsController.configureAddon(addonCard.configurationUrl);
                                     } else {
                                         AddonsController.installAddon(addonCard.transportUrl);
+                                        A11y.say(addonCard, qsTr("Installed %1").arg(addonCard.name), false);
                                     }
                                 }
                             }
@@ -493,6 +627,7 @@ Item {
                                 iconSize: 18
                                 buttonSize: 38
                                 tooltipText: qsTr("Share addon")
+                                activeFocusOnTab: addonCard.currentCard
                                 accessibleName: qsTr("Share %1").arg(addonCard.name)
                                 onClicked: {
                                     addonShareDialog.shareUrl = addonCard.transportUrl;
@@ -506,37 +641,17 @@ Item {
             }
 
             // Empty / loading placeholder
-            ColumnLayout {
+            PageState {
                 anchors.centerIn: parent
                 visible: addonsListView.count === 0
-                spacing: Theme.spaceMd
-
-                AppIcon {
-                    Layout.alignment: Qt.AlignHCenter
-                    iconName: "addons-outline"
-                    iconSize: 48
-                    tintColor: Theme.textMuted
-                }
-
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: (AddonsController.activeSource === "Community" && AddonsController.communityLoading) ? qsTr(
-                                                                                                                     "Loading community addons...") :
-                                                                                                                 qsTr("No addons found")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontH2
-                    font.weight: Font.DemiBold
-                }
-
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    visible: AddonsController.searchQuery.length > 0
-                    text: qsTr("Try clearing your search or switching filters.")
-                    color: Theme.textMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                }
+                title: (AddonsController.activeSource === "Community" && AddonsController.communityLoading) ? qsTr(
+                                                                                                                  "Loading community addons...") :
+                                                                                                              qsTr("No addons found")
+                description: AddonsController.searchQuery.length > 0 ? qsTr(
+                                                                           "Try clearing your search or switching filters.") :
+                                                                       ""
+                iconName: "addons-outline"
+                announceOnShow: true
             }
         }
     }
