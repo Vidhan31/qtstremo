@@ -168,11 +168,15 @@ impl SevenZ {
 
         // Call OpenArchive in blocking task
         // We cast the result to usize to make it Send-safe to pass back from spawn_blocking
-        let archive_addr = task::spawn_blocking(move || {
+        let (archive_addr, hr) = task::spawn_blocking(move || {
             // SAFETY: ffi_ctx_addr points to the live Box<RustReaderContext> allocated above.
             unsafe {
                 let ptr = ffi::OpenArchive(ffi_ctx_addr as *mut autocxx::c_void);
-                ptr as usize
+                // The error is thread-local: read it on this blocking
+                // thread immediately after the open, not later on the
+                // async executor thread that happens to await the task.
+                let hr = ffi::GetLastOpenArchiveError().0;
+                (ptr as usize, hr)
             }
         })
         .await?;
@@ -180,7 +184,6 @@ impl SevenZ {
         let archive = archive_addr as *mut ffi::SevenZArchive;
 
         if archive.is_null() {
-            let hr = ffi::GetLastOpenArchiveError().0;
             tracing::warn!(hresult = format!("0x{hr:08x}"), "7z archive open failed");
             return Err(format!("Failed to open archive (HRESULT 0x{hr:08x})").into());
         }

@@ -83,27 +83,120 @@ impl<S: futures_util::Stream + Unpin> futures_util::Stream for ProcessStream<S> 
     }
 }
 
-/// One sanitized ffmpeg stderr line: query strings (tokens live there) are
-/// cut and the line is bounded so a chatty ffmpeg cannot flood the log.
-fn sanitize_ffmpeg_line(line: &str) -> String {
-    let without_query = match line.find('?') {
-        Some(idx) if line[..idx].contains("://") => &line[..idx],
-        _ => line,
+/// Origin-only rendering of a URL token (scheme/host/explicit port, no
+/// userinfo, path or query); opaque origins render scheme/host/port too.
+fn url_origin_for_log(token: &str) -> Option<String> {
+    let parsed = url::Url::parse(token).ok()?;
+    let origin = parsed.origin().ascii_serialization();
+    if origin != "null" {
+        return Some(origin);
+    }
+    let host = parsed.host_str()?;
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
     };
-    without_query.chars().take(300).collect()
+    Some(match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
+    })
+}
+
+/// Redact one whitespace-delimited token: URLs collapse to their origin,
+/// absolute local paths to their basename, everything else is kept.
+fn sanitize_ffmpeg_token(token: &str) -> String {
+    let prefix_len = token.len().saturating_sub(
+        token
+            .trim_start_matches(['"', '\'', '(', '[', '{', '<'])
+            .len(),
+    );
+    let suffix_len = token[prefix_len..].len().saturating_sub(
+        token[prefix_len..]
+            .trim_end_matches(['"', '\'', ')', ']', '}', '>', ',', ';', ':'])
+            .len(),
+    );
+    let (prefix, core, suffix) = (
+        &token[..prefix_len],
+        &token[prefix_len..token.len() - suffix_len],
+        &token[token.len() - suffix_len..],
+    );
+    // URL check first: a query `?token=...` is not a `key=value` token.
+    // The scheme-start scan preserves a `key=` prefix when one precedes
+    // the URL.
+    let redacted = if let Some(scheme_end) = core.find("://") {
+        let scheme_start = core[..scheme_end]
+            .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')))
+            .map_or(0, |idx| idx + 1);
+        format!(
+            "{}{}",
+            &core[..scheme_start],
+            url_origin_for_log(&core[scheme_start..])
+                .unwrap_or_else(|| "<redacted-url>".to_owned())
+        )
+    } else if let Some((head, rest)) = core
+        .split_once('=')
+        .filter(|(head, _)| !head.contains(['/', '?', ':', '\\']))
+    {
+        if rest.starts_with('/') || rest.starts_with('\\') {
+            format!("{head}={}", sanitize_ffmpeg_token(rest))
+        } else {
+            core.to_owned()
+        }
+    } else if core.starts_with('/') || core.starts_with('\\') {
+        let without_query = core.split('?').next().unwrap_or(core);
+        std::path::Path::new(without_query).file_name().map_or_else(
+            || "<path>".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    } else if core.len() >= 3
+        && core.as_bytes()[1] == b':'
+        && (core.as_bytes()[2] == b'/' || core.as_bytes()[2] == b'\\')
+    {
+        let without_query = core.split('?').next().unwrap_or(core);
+        without_query
+            .split(['/', '\\'])
+            .rfind(|part| !part.is_empty())
+            .unwrap_or("<path>")
+            .to_owned()
+    } else {
+        core.to_owned()
+    };
+    format!("{prefix}{redacted}{suffix}")
+}
+
+/// One sanitized ffmpeg stderr line: the exact input (URL or local path)
+/// is replaced by its sanitized rendering, any remaining URL/path tokens
+/// are redacted token-wise, and the line is bounded so a chatty ffmpeg
+/// cannot flood the log.
+fn sanitize_ffmpeg_line(line: &str) -> String {
+    line.split_whitespace()
+        .map(sanitize_ffmpeg_token)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect()
 }
 
 fn spawn_stderr_drain(
     mut stderr: tokio::process::ChildStderr,
     tail: std::sync::Arc<std::sync::Mutex<String>>,
+    input: String,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         use tokio::io::{AsyncBufReadExt, BufReader};
+        let input_for_log = video_host_for_log(&input);
         let mut lines = BufReader::new(&mut stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             if line.trim().is_empty() {
                 continue;
             }
+            let line = if input.is_empty() {
+                line
+            } else {
+                line.replace(&input, &input_for_log)
+            };
             if let Ok(mut slot) = tail.lock() {
                 *slot = sanitize_ffmpeg_line(&line);
             }
@@ -204,7 +297,13 @@ pub(crate) async fn transcode(Query(params): Query<TranscodeParams>) -> AppResul
     let stderr_tail = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let _stderr_drain = child.stderr.take().map_or_else(
         || tokio::task::spawn(async {}),
-        |stderr| spawn_stderr_drain(stderr, std::sync::Arc::clone(&stderr_tail)),
+        |stderr| {
+            spawn_stderr_drain(
+                stderr,
+                std::sync::Arc::clone(&stderr_tail),
+                video_url.clone(),
+            )
+        },
     );
     let stream = ProcessStream {
         inner: ReaderStream::new(stdout),
@@ -263,6 +362,17 @@ mod tests {
     fn ffmpeg_lines_and_video_urls_are_sanitized_for_logs() {
         let line = sanitize_ffmpeg_line("http://127.0.0.1:11470/x.mkv?token=sekrit failed");
         assert!(!line.contains("sekrit"), "{line}");
+        assert!(!line.contains("x.mkv"), "{line}");
+        let line =
+            sanitize_ffmpeg_line("Input #0 from '/home/alice/Movies/Film.mkv?token=sekrit':");
+        assert!(!line.contains("alice"), "{line}");
+        assert!(!line.contains("sekrit"), "{line}");
+        assert!(line.contains("Film.mkv"), "{line}");
+        let line =
+            sanitize_ffmpeg_line("https://user:pw@cdn.example/KEY/movie.mkv?sig=sekrit failed");
+        assert!(!line.contains("sekrit"), "{line}");
+        assert!(!line.contains("KEY"), "{line}");
+        assert!(!line.contains("pw"), "{line}");
         assert_eq!(
             video_host_for_log("https://user:pw@cdn.example:8443/movie.mkv?sig=sekrit"),
             "https://cdn.example:8443"

@@ -148,6 +148,9 @@ mod tests {
             RarError::AbortedByConsumer
         ));
         assert!(matches!(RarError::from_code(9999), RarError::Unknown(9999)));
+        // Unrelated native code 21 stays Unknown; only a tracked
+        // callback cancellation in stream_entry maps to AbortedByConsumer.
+        assert!(matches!(RarError::from_code(21), RarError::Unknown(21)));
         assert!(
             RarError::EntryNotFound.to_string().contains("not found"),
             "entry-not-found must be distinguishable from unknown codes"

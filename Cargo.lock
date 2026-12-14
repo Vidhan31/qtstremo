@@ -4266,6 +4266,7 @@ name = "qt-bridge"
 version = "1.0.6"
 dependencies = [
  "client-core",
+ "core-env",
  "cxx",
  "tokio",
  "tracing",

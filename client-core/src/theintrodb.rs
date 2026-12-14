@@ -85,7 +85,7 @@ async fn request_segments(
         }
     }
 
-    tracing::debug!(%url, "fetching TheIntroDB segments");
+    tracing::debug!(url = %core_env::sanitized_url_for_log(url.as_str()), "fetching TheIntroDB segments");
     let mut request = client()
         .get(url)
         .header("User-Agent", "TheIntroDB Stremio Native Client");

@@ -106,7 +106,7 @@ pub fn trigger_action(
         }
         VerifiedEventAction::OpenExternal(url) => {
             if let Err(error) = open::that(&url) {
-                tracing::warn!(%error, url = %core_env::sanitized_url_for_log(&url), "failed to open event URL");
+                tracing::warn!(error_kind = ?error.kind(), url = %core_env::sanitized_url_for_log(&url), "failed to open event URL");
             }
         }
     }

@@ -75,6 +75,7 @@ type LogFilterSetter = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 pub struct LoggerGuards {
     _crash_reporter: Option<crate::crash_handler::CrashReporter>,
     _file_guard: tracing_appender::non_blocking::WorkerGuard,
+    log_path: std::path::PathBuf,
     #[cfg(any(debug_assertions, feature = "profiling"))]
     _chrome_guard: Option<tracing_chrome::FlushGuard>,
     set_log_filter: LogFilterSetter,
@@ -86,6 +87,21 @@ impl LoggerGuards {
     /// Invalid directives are ignored by `parse_lossy`, matching startup.
     pub fn set_log_level(&self, spec: &str) -> Result<(), String> {
         (self.set_log_filter)(spec)
+    }
+
+    /// Synchronously append one line to the log file. Used for fatal Qt
+    /// messages: the process aborts right after the message handler
+    /// returns, so the non-blocking writer's queue may never drain and
+    /// guard-drop flushing never happens.
+    pub fn append_emergency_log_line(&self, line: &str) {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log_path)
+        {
+            let _ = writeln!(file, "{line}");
+            let _ = file.flush();
+        }
     }
 
     /// The spec currently in effect (startup resolution or last set).
@@ -220,6 +236,7 @@ pub fn init_logger(profile: &ProfileConfig, paths: &AppPaths) -> anyhow::Result<
     Ok(LoggerGuards {
         _crash_reporter: crash_reporter,
         _file_guard: file_guard,
+        log_path,
         #[cfg(any(debug_assertions, feature = "profiling"))]
         _chrome_guard: chrome_guard,
         set_log_filter,

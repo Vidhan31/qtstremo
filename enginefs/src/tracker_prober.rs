@@ -6,8 +6,27 @@ const UDP_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Origin only: private-tracker announce URLs embed passkeys in the path.
+/// Tuple origins (http/https) serialize directly; opaque origins (udp)
+/// would render as bare `null`, so render scheme/host/explicit port
+/// instead. Userinfo, path, query and fragment are always omitted.
 fn tracker_host_for_log(url: &Url) -> String {
-    url.origin().ascii_serialization()
+    match url.origin() {
+        url::Origin::Tuple(_, _, _) => url.origin().ascii_serialization(),
+        url::Origin::Opaque(_) => {
+            let Some(host) = url.host_str() else {
+                return "<unknown-host>".to_owned();
+            };
+            let host = if host.contains(':') && !host.starts_with('[') {
+                format!("[{host}]")
+            } else {
+                host.to_owned()
+            };
+            match url.port() {
+                Some(port) => format!("{}://{host}:{port}", url.scheme()),
+                None => format!("{}://{host}", url.scheme()),
+            }
+        }
+    }
 }
 
 /// Probes HTTP and UDP torrent trackers by round-trip latency.
@@ -173,5 +192,21 @@ impl TrackerProber {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tracker_host_for_log;
+
+    #[test]
+    fn tracker_origins_omit_credentials_and_paths() {
+        let udp = url::Url::parse("udp://user:pw@tracker.example:1337/announce?passkey=sekrit")
+            .expect("valid udp tracker url");
+        assert_eq!(tracker_host_for_log(&udp), "udp://tracker.example:1337");
+
+        let http = url::Url::parse("https://user:pw@tracker.example:8443/announce?passkey=sekrit")
+            .expect("valid https tracker url");
+        assert_eq!(tracker_host_for_log(&http), "https://tracker.example:8443");
     }
 }

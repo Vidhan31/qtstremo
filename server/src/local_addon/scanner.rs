@@ -36,7 +36,12 @@ pub(crate) fn scan_background(root: String, index: LocalIndex, client: Client) -
                         let name = error
                             .path()
                             .map_or_else(|| "<unknown>".to_owned(), path_name_for_log);
-                        tracing::warn!(path = %name, error = %error, "local library walk failed for an entry");
+                        // `error` itself embeds the full path; log only the
+                        // I/O kind and the sanitized basename above.
+                        let error_kind = error
+                            .io_error()
+                            .map_or_else(|| "non-io".to_owned(), |io| format!("{:?}", io.kind()));
+                        tracing::warn!(path = %name, error_kind = %error_kind, "local library walk failed for an entry");
                     }
                 }
             }

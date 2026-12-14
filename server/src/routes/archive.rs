@@ -164,7 +164,7 @@ async fn resolve_path(client: &reqwest::Client, url: &str) -> Result<(PathBuf, b
         let log_url = archive_url_for_log(url);
         tracing::info!("Downloading archive from URL: {log_url}");
         let response = client.get(url).send().await.map_err(|e| {
-            tracing::error!("Failed to fetch URL {log_url}: {e}");
+            tracing::error!("Failed to fetch URL {log_url}: {}", e.without_url());
             StatusCode::BAD_REQUEST
         })?;
 

@@ -9,15 +9,76 @@ const ALERT_CHANNEL_CAPACITY: usize = 512;
 type PieceResult = Result<Arc<Vec<u8>>, Arc<str>>;
 type PieceKey = (String, i32);
 
-/// Bounded, query-stripped alert message for logs. libtorrent messages can
-/// embed file paths and tracker URLs; 200 chars is plenty to identify the
-/// failure class without shipping the whole string into shareable logs.
+/// Allowlisted log rendering of a native alert message. libtorrent
+/// messages can embed tracker passkeys in URL paths, credentials, and
+/// full local file paths, none of which may reach shareable logs, so the
+/// arbitrary message text is never emitted: only a fixed failure
+/// classification derived from keywords, plus the sanitized origin
+/// (scheme/host/explicit port, no userinfo/path/query) of the first URL
+/// in the message when there is one.
 pub(crate) fn alert_message_for_log(message: &str) -> String {
-    let without_query = match message.find('?') {
-        Some(idx) if message[..idx].contains("://") => &message[..idx],
-        _ => message,
+    let lowered = message.to_ascii_lowercase();
+    let classification = if lowered.contains("tracker") || lowered.contains("announce") {
+        "tracker_failure"
+    } else if lowered.contains("hash") {
+        "hash_failure"
+    } else if lowered.contains("metadata") {
+        "metadata_failure"
+    } else if lowered.contains("listen") {
+        "listen_failure"
+    } else if lowered.contains("disk") || lowered.contains("no space") {
+        "disk_failure"
+    } else if lowered.contains("out of memory") {
+        "out_of_memory"
+    } else if lowered.contains("piece") {
+        "piece_failure"
+    } else if lowered.contains("file") {
+        "file_failure"
+    } else if lowered.contains("peer") || lowered.contains("banned") {
+        "peer_failure"
+    } else if lowered.contains("performance") {
+        "performance_warning"
+    } else if lowered.contains("error") || lowered.contains("failed") || lowered.contains("failure")
+    {
+        "alert_error"
+    } else if lowered.contains("warning") || lowered.contains("warn") {
+        "alert_warning"
+    } else {
+        "alert"
     };
-    without_query.chars().take(200).collect()
+
+    let origin = message.split_whitespace().find_map(|raw| {
+        let token = raw.trim_matches(|ch: char| {
+            matches!(
+                ch,
+                '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';' | ':'
+            )
+        });
+        let parsed = url::Url::parse(token).ok()?;
+        let scheme = parsed.scheme();
+        if scheme.is_empty() || !token.contains("://") {
+            return None;
+        }
+        let origin = parsed.origin().ascii_serialization();
+        if origin != "null" {
+            return Some(origin);
+        }
+        let host = parsed.host_str()?;
+        let host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host.to_owned()
+        };
+        Some(match parsed.port() {
+            Some(port) => format!("{scheme}://{host}:{port}"),
+            None => format!("{scheme}://{host}"),
+        })
+    });
+
+    match origin {
+        Some(origin) => format!("{classification} ({origin})"),
+        None => classification.to_owned(),
+    }
 }
 
 /// Observability decision for alerts the pump does not otherwise handle.
@@ -246,6 +307,20 @@ mod tests {
 
         let rendered = alert_message_for_log("http://127.0.0.1/x?token=sekrit refused");
         assert!(!rendered.contains("sekrit"), "{rendered}");
+        assert!(!rendered.contains("/x"), "{rendered}");
+
+        // Arbitrary native text (paths, passkeys, userinfo) never reaches
+        // the log; only the classification and sanitized origin do.
+        let rendered = alert_message_for_log(
+            "tracker error: udp://user:pw@tracker.example:1337/announce/sekrit failed",
+        );
+        assert_eq!(rendered, "tracker_failure (udp://tracker.example:1337)");
+        let rendered =
+            alert_message_for_log("failed to open /home/alice/Movies/Film.mkv: permission denied");
+        assert!(!rendered.contains("alice"), "{rendered}");
+        assert!(!rendered.contains("/home"), "{rendered}");
+        let rendered = alert_message_for_log("hash check failed for /secret/path piece 3");
+        assert_eq!(rendered, "hash_failure");
     }
 
     #[tokio::test]

@@ -216,13 +216,20 @@ fn open_log_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
     // Logs can contain viewing history and local topology details;
-    // keep them owner-only where the platform supports modes.
+    // keep them owner-only where the platform supports modes. The mode
+    // only applies on creation, so existing files are tightened below.
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
 }
 
 pub(crate) fn open_log_writers(log_dir: &Path) -> std::io::Result<LogWriters> {
@@ -272,17 +279,21 @@ pub(crate) fn begin_shutdown() {
     SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Drop the stored guards, flushing the non-blocking writers' queues.
-/// Without this the tail of the log is lost when the process exits.
+/// Retain the stored guards for the process lifetime. The global
+/// subscriber installed from these writers stays installed after a
+/// server run ends (embedded/JNI hosts restart the server in-process),
+/// so dropping the guards here would silently kill file logging for
+/// every later run. The guards live in a static and are only dropped
+/// when the owning process finishes; the writers keep draining their
+/// queues into the files meanwhile.
 pub(crate) fn flush_log_guards() {
     let Some(cell) = LOG_GUARDS.get() else {
         return;
     };
-    let guards = cell
+    let _guard = cell
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    drop(guards);
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Deliberately retain the guards: see the doc comment above.
 }
 
 pub(crate) fn install_panic_hook(log_dir: &Path) {

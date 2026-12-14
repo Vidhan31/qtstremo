@@ -47,8 +47,14 @@ In the desktop app you can also change the level at runtime from
 server reads its spec at startup only.
 
 Qt categories (`stremio.main`, `stremio.bridge`, …) are controlled with
-`QT_LOGGING_RULES="stremio.*=debug"`, and are forwarded into the same
-`stremio.log` file. When `QT_LOGGING_RULES` is unset, it is seeded from
+`QT_LOGGING_RULES="stremio.*.debug=true
+stremio.*.info=true
+stremio.*.warning=true
+stremio.*.critical=true"`, and are forwarded into the same
+`stremio.log` file. Because forwarded messages pass through the Rust
+tracing filter, a debug-level capture also needs a Rust filter that
+permits debug messages, e.g. `STREMIO_LOG=debug`. When
+`QT_LOGGING_RULES` is unset, it is seeded from
 `STREMIO_LOG`/`RUST_LOG` for `stremio.*` categories.
 
 > Note: release builds compile `debug!`/`trace!` callsites out entirely

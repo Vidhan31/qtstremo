@@ -710,6 +710,54 @@ pub struct SettingsController {
 
 impl_opaque_debug!(SettingsController);
 
+/// Read only the last `max_lines` lines of `path`, scanning backward
+/// from EOF in chunks instead of loading the whole (potentially large
+/// and actively appended) log file into memory.
+fn read_last_lines(path: &std::path::Path, max_lines: usize) -> std::io::Result<Vec<String>> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    const CHUNK: u64 = 8192;
+    if max_lines == 0 {
+        return Ok(Vec::new());
+    }
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut chunks: Vec<Vec<u8>> = Vec::new();
+    let mut newlines = 0usize;
+    let mut end = len;
+    while end > 0 {
+        let start = end.saturating_sub(CHUNK);
+        let mut buf = vec![0u8; usize::try_from(end - start).unwrap_or(0)];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut buf)?;
+        // `split` yields one more part than there are separators.
+        newlines += buf.split(|byte| *byte == b'\n').count() - 1;
+        chunks.push(buf);
+        end = start;
+        // One extra newline covers a trailing newline at EOF, which
+        // does not start a new line.
+        if newlines > max_lines {
+            break;
+        }
+    }
+
+    chunks.reverse();
+    let mut bytes = Vec::new();
+    for chunk in chunks {
+        bytes.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
+    if lines.len() > max_lines {
+        lines.drain(..lines.len() - max_lines);
+    }
+    Ok(lines)
+}
+
 fn open_folder(path: &std::path::Path) {
     #[cfg(target_os = "windows")]
     {
@@ -1880,20 +1928,20 @@ impl SettingsController {
             }
 
             // The application log itself (the file this process writes):
-            // last 200 lines, read best-effort while the writer appends.
+            // last 200 lines only, read backward from EOF on a blocking
+            // task (never the whole file on the async worker), best
+            // effort while the writer appends.
             let app_log = crate::paths::try_get().map(|paths| paths.logs().join("stremio.log"));
-            let app_log_file = app_log
-                .as_deref()
-                .and_then(|path| std::fs::File::open(path).ok());
-            if let Some(file) = app_log_file {
-                use std::io::BufRead as _;
-                let lines: Vec<String> = std::io::BufReader::new(file)
-                    .lines()
-                    .map_while(Result::ok)
-                    .collect();
-                let tail_start = lines.len().saturating_sub(200);
+            let app_lines = match app_log {
+                Some(path) => tokio::task::spawn_blocking(move || read_last_lines(&path, 200))
+                    .await
+                    .ok()
+                    .and_then(Result::ok),
+                None => None,
+            };
+            if let Some(lines) = app_lines {
                 logs_combined.push_str("--- Application Log (stremio.log) ---\n");
-                for line in &lines[tail_start..] {
+                for line in &lines {
                     logs_combined.push_str(line);
                     logs_combined.push('\n');
                 }
@@ -2694,7 +2742,7 @@ pub fn build_data_export_sync(
                     detail: Some(String::new()),
                 },
                 Err(error) => {
-                    tracing::error!(%error, url = %core_env::sanitized_url_for_log(url.as_str()), "failed to open data export");
+                    tracing::error!(error_kind = ?error.kind(), url = %core_env::sanitized_url_for_log(url.as_str()), "failed to open data export");
                     DataExportSyncView {
                         loading: false,
                         state: Some(4),
@@ -2733,6 +2781,32 @@ pub fn sync_data_export(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_last_lines_keeps_only_the_tail() {
+        let dir = std::env::temp_dir().join(format!("stremio-tail-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("stremio.log");
+        let mut content = String::new();
+        {
+            use std::fmt::Write as _;
+            for index in 0..250 {
+                let _ = writeln!(content, "line {index}");
+            }
+        }
+        content.push_str("final line without newline");
+        std::fs::write(&path, &content).expect("write log");
+
+        let lines = read_last_lines(&path, 200).expect("read tail");
+        assert_eq!(lines.len(), 200);
+        assert_eq!(lines.first().map(String::as_str), Some("line 51"));
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("final line without newline")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn color_to_hex_formats_upper_rgba() {

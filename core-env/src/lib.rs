@@ -365,6 +365,12 @@ pub(crate) fn http_error_message(status: u16, body_len: usize) -> String {
     format!("HTTP {status} (error body {body_len} bytes, content redacted)")
 }
 
+/// Like [`http_error_message`], but for when the capped error-body read
+/// itself failed: the length is unknown, not zero.
+pub(crate) fn http_error_message_unknown_body_len(status: u16) -> String {
+    format!("HTTP {status} (error body length unknown, content redacted)")
+}
+
 const SENSITIVE_LOG_MARKERS: &[&str] = &[
     "auth_key", "authkey", "api_key", "apikey", "password", "secret", "bearer",
 ];
@@ -498,15 +504,12 @@ impl DesktopEnv {
             let status = resp.status();
             // Only the byte count is used, so cap the read: an oversized
             // error body must not be loaded whole just for an error message.
-            let body_len = match read_response_body_capped(resp, 8192).await {
-                Ok(body) => body.len(),
-                Err(_) => 0,
+            let message = match read_response_body_capped(resp, 8192).await {
+                Ok(body) => http_error_message(status.as_u16(), body.len()),
+                Err(_) => http_error_message_unknown_body_len(status.as_u16()),
             };
             tracing::error!(url = %log_url, %status, "Core API request failed with error status");
-            return Err(EnvError::Fetch(http_error_message(
-                status.as_u16(),
-                body_len,
-            )));
+            return Err(EnvError::Fetch(message));
         }
 
         let body = read_response_body_capped(resp, MAX_HTTP_BODY_BYTES).await?;
@@ -1553,6 +1556,10 @@ mod tests {
         assert_eq!(
             http_error_message(503, 42),
             "HTTP 503 (error body 42 bytes, content redacted)"
+        );
+        assert_eq!(
+            super::http_error_message_unknown_body_len(503),
+            "HTTP 503 (error body length unknown, content redacted)"
         );
     }
 

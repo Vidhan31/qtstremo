@@ -48,6 +48,13 @@ SettingsController::SettingsController(BridgeClient* bridge, QObject* parent)
         const QString currentSpec = m_bridge->logLevelSpec();
         if (logLevelOptions().contains(currentSpec)) {
             m_logLevel = currentSpec;
+        } else {
+            // A filtered spec (e.g. `info,enginefs=trace`) is not one of
+            // the bare levels: show the custom-filter state instead of
+            // pretending the level is the "info" default. The active
+            // spec itself is left untouched until the user picks a
+            // replacement level (see setLogLevel).
+            m_logLevel = QStringLiteral("custom");
         }
         connect(m_bridge, &BridgeClient::profileSwitchedCleanup, this, &SettingsController::handleProfileReset);
         connect(m_bridge, &BridgeClient::loggedOut, this, &SettingsController::handleProfileReset);
@@ -266,11 +273,18 @@ QString SettingsController::logLevel() const {
 }
 
 QStringList SettingsController::logLevelOptions() const {
-    return {QStringLiteral("off"),  QStringLiteral("error"), QStringLiteral("warn"),
-            QStringLiteral("info"), QStringLiteral("debug"), QStringLiteral("trace")};
+    // "custom" is a display-only state for filtered specs; it is never
+    // applied as a filter (setLogLevel ignores it).
+    return {QStringLiteral("off"),   QStringLiteral("error"), QStringLiteral("warn"),  QStringLiteral("info"),
+            QStringLiteral("debug"), QStringLiteral("trace"), QStringLiteral("custom")};
 }
 
 void SettingsController::setLogLevel(const QString& spec) {
+    if (spec == QLatin1String("custom")) {
+        // Display-only: keep the active filtered spec unchanged until
+        // the user selects an actual bare level.
+        return;
+    }
     if (!logLevelOptions().contains(spec)) {
         return;
     }

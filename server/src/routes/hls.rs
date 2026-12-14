@@ -740,6 +740,10 @@ fn transcode_input_for_log(input: &str) -> String {
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Segment startup orchestration: hardware fallback and first-output peek share one flow"
+)]
 async fn spawn_segment_transcode(
     transcode_input_path: &str,
     start: f64,
@@ -814,6 +818,7 @@ async fn spawn_segment_transcode(
         }
 
         if startup_failed {
+            child.log_failure_if_exited().await;
             tracing::warn!("Hardware transcoding crashed on startup, retrying with software");
             config.force_software_encoder("hardware process crashed on startup");
             child = enginefs::hls::HlsEngine::transcode_video_segment(
@@ -830,9 +835,16 @@ async fn spawn_segment_transcode(
     // successfully without output. Peek at the first bytes: an empty
     // stream is an error (or one software retry for hardware), never a
     // cacheable empty segment.
-    let mut prefix = peek_first_chunk(&mut child).await?;
+    let mut prefix = match peek_first_chunk(&mut child).await {
+        Ok(prefix) => prefix,
+        Err(error) => {
+            child.log_failure_if_exited().await;
+            return Err(error);
+        }
+    };
     if prefix.is_empty() {
         if audio_track_idx.is_none() && config.uses_hardware_encoder() {
+            child.log_failure_if_exited().await;
             tracing::warn!("Hardware transcoding produced no output, retrying with software");
             config.force_software_encoder("hardware produced no output");
             child = enginefs::hls::HlsEngine::transcode_video_segment(
@@ -842,9 +854,16 @@ async fn spawn_segment_transcode(
                 config,
             )
             .map_err(|e| e.to_string())?;
-            prefix = peek_first_chunk(&mut child).await?;
+            prefix = match peek_first_chunk(&mut child).await {
+                Ok(prefix) => prefix,
+                Err(error) => {
+                    child.log_failure_if_exited().await;
+                    return Err(error);
+                }
+            };
         }
         if prefix.is_empty() {
+            child.log_failure_if_exited().await;
             return Err("ffmpeg produced no output".to_string());
         }
     }

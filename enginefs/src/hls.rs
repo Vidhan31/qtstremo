@@ -193,6 +193,7 @@ pub struct TranscodeProcess {
     pub inner: tokio::process::Child,
     stderr_tail: std::sync::Arc<std::sync::Mutex<String>>,
     kind: &'static str,
+    failure_logged: bool,
 }
 
 impl Drop for TranscodeProcess {
@@ -211,6 +212,51 @@ impl TranscodeProcess {
     /// Returns an `std::io::Error` if waiting on the child process fails.
     pub async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
         self.inner.wait().await
+    }
+
+    /// Emit the sanitized stderr-tail diagnostic for a process that has
+    /// already exited, exactly once per process. Callers that reject a
+    /// segment at startup (before a [`TranscodeStream`] is ever built)
+    /// use this so the failure reason is not lost with the dropped
+    /// handle; [`TranscodeStream`] honours the same flag, so a process
+    /// is never logged twice.
+    pub async fn log_failure_if_exited(&mut self) -> bool {
+        if self.failure_logged {
+            return false;
+        }
+        let status = match self.inner.try_wait() {
+            Ok(Some(status)) => status,
+            Ok(None) => return false,
+            Err(error) => {
+                self.failure_logged = true;
+                tracing::warn!(kind = self.kind, error = %error, "ffmpeg segment exit status unavailable");
+                return false;
+            }
+        };
+        self.failure_logged = true;
+        // The stderr drain task may still be delivering the final lines
+        // from the pipe; give it a brief chance to land the tail.
+        for _ in 0..20 {
+            let has_tail = self
+                .stderr_tail
+                .lock()
+                .is_ok_and(|tail| !tail.trim().is_empty());
+            if has_tail {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let tail = self
+            .stderr_tail
+            .lock()
+            .map_or_else(|_| String::new(), |tail| tail.clone());
+        tracing::warn!(
+            kind = self.kind,
+            status = %status,
+            ffmpeg_tail = %tail,
+            "ffmpeg segment process exited with failure"
+        );
+        true
     }
 }
 
@@ -234,10 +280,12 @@ impl TranscodeStream {
     }
 
     fn log_exit_once(&mut self) {
-        if self.exit_logged {
+        if self.exit_logged || self.process.failure_logged {
+            self.exit_logged = true;
             return;
         }
         self.exit_logged = true;
+        self.process.failure_logged = true;
         match self.process.inner.try_wait() {
             Ok(Some(status)) if !status.success() => {
                 let tail = self
@@ -300,8 +348,18 @@ fn summarize_ffmpeg_command(kind: &str, input: &str, start: f64, duration: f64) 
     )
 }
 
-/// One sanitized ffmpeg stderr line (query strings cut, length bounded).
-fn sanitize_ffmpeg_line(line: &str) -> String {
+/// One sanitized ffmpeg stderr line. Any occurrence of the exact input
+/// (a full local path or a credential-bearing URL) is first replaced by
+/// its sanitized rendering (basename / URL origin), then URL queries are
+/// cut and the result length-bounded.
+fn sanitize_ffmpeg_line(line: &str, input: &str) -> String {
+    let replaced;
+    let line = if input.is_empty() {
+        line
+    } else {
+        replaced = line.replace(input, &ffmpeg_input_for_log(input));
+        &replaced
+    };
     let without_query = match line.find('?') {
         Some(idx) if line[..idx].contains("://") => &line[..idx],
         _ => line,
@@ -314,6 +372,7 @@ fn sanitize_ffmpeg_line(line: &str) -> String {
 /// segment, and the tail is surfaced once if the process fails.
 fn spawn_ffmpeg_stderr_tail(
     stderr: tokio::process::ChildStderr,
+    input: String,
 ) -> std::sync::Arc<std::sync::Mutex<String>> {
     let tail = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let slot = std::sync::Arc::clone(&tail);
@@ -327,7 +386,7 @@ fn spawn_ffmpeg_stderr_tail(
                         continue;
                     }
                     if let Ok(mut slot) = slot.lock() {
-                        *slot = sanitize_ffmpeg_line(line.trim());
+                        *slot = sanitize_ffmpeg_line(line.trim(), &input);
                     }
                 }
                 Ok(None) => break,
@@ -413,10 +472,14 @@ impl HlsEngine {
         let mut streams = Vec::new();
 
         let mut last_stderr_line = String::new();
+        let mut saw_no_output_exit = false;
         while let Ok(Some(line)) = reader.next_line().await {
             let line = line.trim();
+            if line.contains("At least one output file must be specified") {
+                saw_no_output_exit = true;
+            }
             if !line.is_empty() {
-                last_stderr_line = sanitize_ffmpeg_line(line);
+                last_stderr_line = sanitize_ffmpeg_line(line, file_path);
             }
 
             if let Some(caps) = RE_INPUT.captures(line)
@@ -494,7 +557,21 @@ impl HlsEngine {
             }
         }
 
+        // The probe passes only `-i <input>` with no output, so ffmpeg
+        // exits non-zero with "At least one output file must be
+        // specified" once metadata discovery succeeds. That expected
+        // termination (streams + container parsed) is not a failure;
+        // anything else (input open errors, unusable results) still is.
+        let expected_input_only_exit =
+            saw_no_output_exit && !streams.is_empty() && container != "unknown";
         match child.wait().await {
+            Ok(status) if !status.success() && expected_input_only_exit => {
+                tracing::debug!(
+                    status = %status,
+                    streams_parsed = streams.len(),
+                    "ffmpeg probe exited input-only after metadata discovery (expected)"
+                );
+            }
             Ok(status) if !status.success() => {
                 // A crashed probe otherwise returns Ok(empty) and is
                 // retried at higher budgets with no visible reason.
@@ -838,13 +915,14 @@ impl HlsEngine {
 
         let stderr_tail = child.stderr.take().map_or_else(
             || std::sync::Arc::new(std::sync::Mutex::new(String::new())),
-            spawn_ffmpeg_stderr_tail,
+            |stderr| spawn_ffmpeg_stderr_tail(stderr, input_path.to_owned()),
         );
 
         Ok(TranscodeProcess {
             inner: child,
             stderr_tail,
             kind: "video",
+            failure_logged: false,
         })
     }
 
@@ -936,13 +1014,14 @@ impl HlsEngine {
 
         let stderr_tail = child.stderr.take().map_or_else(
             || std::sync::Arc::new(std::sync::Mutex::new(String::new())),
-            spawn_ffmpeg_stderr_tail,
+            |stderr| spawn_ffmpeg_stderr_tail(stderr, input_path.to_owned()),
         );
 
         Ok(TranscodeProcess {
             inner: child,
             stderr_tail,
             kind: "audio",
+            failure_logged: false,
         })
     }
 }
@@ -1116,8 +1195,15 @@ mod tests {
         assert!(summary.contains("Film.mkv"), "{summary}");
         assert!(!summary.contains("/home/alice"), "{summary}");
 
-        let line = sanitize_ffmpeg_line("http://127.0.0.1/x.mkv?sig=sekrit :: error");
+        let line = sanitize_ffmpeg_line("http://127.0.0.1/x.mkv?sig=sekrit :: error", "");
         assert!(!line.contains("sekrit"), "{line}");
+
+        let line = sanitize_ffmpeg_line(
+            "Input #0, from '/home/alice/Movies/Film.mkv': Invalid data",
+            "/home/alice/Movies/Film.mkv",
+        );
+        assert!(!line.contains("/home/alice"), "{line}");
+        assert!(line.contains("Film.mkv"), "{line}");
     }
 
     fn video_stream(profile: Option<&str>, pix_fmt: Option<&str>) -> VideoStream {

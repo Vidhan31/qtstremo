@@ -257,7 +257,8 @@ pub async fn run(
     run_inner(cfg, external_shutdown_rx, ready_tx).await
 }
 
-const DEFAULT_LOG_FILTER: &str = "server=info,stream_server=info,tower_http=info,enginefs=info";
+const DEFAULT_LOG_FILTER: &str =
+    "info,server=info,stream_server=info,tower_http=info,enginefs=info";
 
 /// Filter spec from `STREMIO_LOG`, then `RUST_LOG`, then the historical
 /// default. Keep in sync with `client-core`'s logger resolution.
@@ -306,6 +307,10 @@ fn dir_name_for_log(path: &std::path::Path) -> String {
 fn span_path(path: &str) -> String {
     if path.starts_with("/proxy/") {
         "/proxy/<redacted>".to_owned()
+    } else if path.starts_with("/tracks/") {
+        // `/tracks/{*url}` embeds the percent-encoded media URL (tokens
+        // included) in the path, so it collapses like `/proxy/…`.
+        "/tracks/<redacted>".to_owned()
     } else {
         path.to_owned()
     }
@@ -974,6 +979,11 @@ mod log_filter_tests {
 
     #[test]
     fn target_only_specs_keep_other_targets_at_info() {
+        assert!(
+            super::DEFAULT_LOG_FILTER.starts_with("info,"),
+            "default filter must carry a global info directive: {}",
+            super::DEFAULT_LOG_FILTER
+        );
         assert_eq!(
             normalize_log_directives("enginefs=trace"),
             "info,enginefs=trace"
@@ -991,5 +1001,9 @@ mod log_filter_tests {
             "/proxy/<redacted>"
         );
         assert_eq!(span_path("/stream/movie.mkv"), "/stream/movie.mkv");
+        assert_eq!(
+            span_path("/tracks/https%3A%2F%2Fcdn.example%2Fmovie.mkv%3Ftoken%3Dsekrit"),
+            "/tracks/<redacted>"
+        );
     }
 }

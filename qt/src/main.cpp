@@ -44,12 +44,51 @@ namespace {
 
 Q_LOGGING_CATEGORY(lcMain, "stremio.main")
 
+// Drop `image://stremio/b64/` payloads (base64 image bytes, possibly
+// with query credentials attached) before forwarding, retaining the
+// prefix so the log still shows an image load failed. All other tokens
+// keep flowing to the Rust-side sanitizer, which applies the shared
+// URL/path policy.
+QString sanitizeQtMessage(const QString& message) {
+    QString sanitized = message;
+    const QString prefix = QStringLiteral("image://stremio/b64/");
+    qsizetype searchFrom = 0;
+    qsizetype index = -1;
+    while ((index = sanitized.indexOf(prefix, searchFrom)) >= 0) {
+        const qsizetype payloadStart = index + prefix.size();
+        qsizetype payloadEnd = payloadStart;
+        while (payloadEnd < sanitized.size() && !sanitized.at(payloadEnd).isSpace()) {
+            ++payloadEnd;
+        }
+        while (payloadEnd > payloadStart) {
+            const QChar last = sanitized.at(payloadEnd - 1);
+            if (last == QLatin1Char(',') || last == QLatin1Char(';') || last == QLatin1Char(':') ||
+                last == QLatin1Char(')') || last == QLatin1Char(']') || last == QLatin1Char('}') ||
+                last == QLatin1Char('"') || last == QLatin1Char('\'')) {
+                --payloadEnd;
+            } else {
+                break;
+            }
+        }
+        if (payloadEnd > payloadStart) {
+            sanitized.replace(payloadStart, payloadEnd - payloadStart, QStringLiteral("<redacted>"));
+        }
+        searchFrom = payloadStart + 10;
+    }
+    return sanitized;
+}
+
 // Single sink: every Qt/QML message is forwarded into the Rust tracing
 // pipeline (stderr + stremio.log) instead of Qt's default stderr-only
-// handler. Sanitization (URL queries, home prefix) happens Rust-side.
+// handler. Sanitization (URL queries, credentials, local paths, image
+// payloads) happens C++-side above and again Rust-side. For QtFatalMsg
+// the Rust forwarder appends the record to stremio.log synchronously
+// before returning, because std::abort() below skips guard destruction
+// and the non-blocking writer may never drain.
 void loggingMessageHandler(QtMsgType type, const QMessageLogContext& context, const QString& message) {
     stremio::bridge::log_from_qt(static_cast<std::int32_t>(type),
-                                 context.category != nullptr ? context.category : "default", message.toStdString());
+                                 context.category != nullptr ? context.category : "default",
+                                 sanitizeQtMessage(message).toStdString());
     if (type == QtFatalMsg) {
         std::abort();
     }
@@ -69,15 +108,37 @@ void seedQtLoggingRulesFromEnv() {
     if (spec.isEmpty()) {
         return;
     }
-    const auto mapLevel = [](const QString& raw) -> QString {
-        const QString level = raw.trimmed().toLower();
-        if (level == QLatin1String("trace")) {
-            return QStringLiteral("debug");
+    // Expand one Rust level threshold into valid Qt Boolean rules: one
+    // `<pattern>.<type>=true|false` rule per Qt message type at or above
+    // the threshold (false below it), e.g. `stremio.*.debug=true`.
+    const auto rulesForLevel = [](const QString& pattern, const QString& rawLevel) {
+        QString level = rawLevel.trimmed().toLower();
+        const qsizetype spanStart = level.indexOf(QLatin1Char('['));
+        if (spanStart >= 0) {
+            level = level.left(spanStart).trimmed();
         }
-        if (level == QLatin1String("warn")) {
-            return QStringLiteral("warning");
+        struct TypeRule {
+            const char* type;
+            int severity; // debug=0 info=1 warning=2 critical=3
+        };
+        const TypeRule types[] = {{"debug", 0}, {"info", 1}, {"warning", 2}, {"critical", 3}};
+        int threshold = 1; // info: the historical default for unknown levels
+        if (level == QLatin1String("off")) {
+            threshold = 4;
+        } else if (level == QLatin1String("error")) {
+            threshold = 3;
+        } else if (level == QLatin1String("warn") || level == QLatin1String("warning")) {
+            threshold = 2;
+        } else if (level == QLatin1String("debug") || level == QLatin1String("trace")) {
+            threshold = 0;
         }
-        return level;
+        QStringList expanded;
+        for (const TypeRule& type : types) {
+            expanded << QStringLiteral("%1.%2=%3")
+                            .arg(pattern, QLatin1String(type.type),
+                                 type.severity >= threshold ? QStringLiteral("true") : QStringLiteral("false"));
+        }
+        return expanded;
     };
     QStringList rules;
     for (const QString& directive : spec.split(QLatin1Char(','))) {
@@ -89,14 +150,16 @@ void seedQtLoggingRulesFromEnv() {
         if (eq > 0) {
             const QString target = trimmed.left(eq).replace(QStringLiteral("::"), QStringLiteral("."));
             if (target.startsWith(QStringLiteral("stremio"))) {
-                rules << (target + QStringLiteral(".") + mapLevel(trimmed.mid(eq + 1)));
+                rules << rulesForLevel(target, trimmed.mid(eq + 1));
             }
         } else {
-            rules << (QStringLiteral("stremio.*.") + mapLevel(trimmed));
+            rules << rulesForLevel(QStringLiteral("stremio.*"), trimmed);
         }
     }
     if (!rules.isEmpty()) {
-        QLoggingCategory::setFilterRules(rules.join(QStringLiteral(" ")));
+        // Newline-separated: the form setFilterRules parses as separate
+        // rules, later rules overriding earlier category restrictions.
+        QLoggingCategory::setFilterRules(rules.join(QLatin1Char('\n')));
     }
 }
 
@@ -190,6 +253,19 @@ int main(int argc, char* argv[]) {
     } catch (const std::exception& error) {
         std::fprintf(stderr, "failed to run crash reporter: %s\n", error.what());
         return 1;
+    }
+
+    // Single-instance arbitration BEFORE opening/rotating the shared
+    // log: a secondary launch must forward its command to the primary
+    // and exit without rotating or truncating the primary's stremio.log
+    // out from under its writer. The primary result is stored in the
+    // bridge and reused by start_session instead of acquiring again.
+    try {
+        if (stremio::bridge::acquire_instance_early()) {
+            return 0;
+        }
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "failed to acquire single instance early: %s\n", error.what());
     }
 
     // Logging before QGuiApplication/QML load: the worst startup failures
