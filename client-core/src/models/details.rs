@@ -560,19 +560,27 @@ impl DetailsController {
         // Reject an episode ID that does not belong to the currently
         // selected title: reloading would combine whatever title is
         // selected by then with this foreign video ID.
-        let Some((episode_idx, selected_id, meta_path)) =
+        let Some((episode_idx, video_season, selected_id, meta_path)) =
             self.runtime.model().ok().and_then(|model| {
                 let selected = model.meta_details.selected.as_ref()?;
                 let selected_id = selected.meta_path.id.clone();
                 let meta_path = selected.meta_path.clone();
                 let meta_item = find_ready_meta_item(&model.meta_details.meta_items, &selected_id)?;
-                let videos = series_videos(meta_item, active_season);
-                episode_index_by_id(videos.iter().map(|video| video.id.as_str()), &video_id)
-                    .map(|idx| (idx, selected_id, meta_path))
+                // Resolve across all seasons: a filtered episode list
+                // may show a match from another season than the active
+                // one, and selecting it switches the active season.
+                let (episode_idx, video_season) = resolve_episode_in_meta(meta_item, &video_id)?;
+                Some((episode_idx, video_season, selected_id, meta_path))
             })
         else {
             return;
         };
+        if video_season != active_season {
+            *get_active_season()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = video_season;
+            self.ui.emit(UiEvent::DetailsActiveSeason(video_season));
+        }
         *get_active_episode_idx()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = episode_idx;
@@ -1093,6 +1101,60 @@ fn episode_index_by_id<'a>(
         .position(|episode_id| episode_id == selected_id)
 }
 
+/// Whether an episode matches the (already lowercased, non-empty)
+/// filter query by title, episode number, release date, or season.
+fn episode_matches_search(video: &Video, season: i32, released_str: &str, query: &str) -> bool {
+    let ep_num = video.series_info.as_ref().map_or(0, |info| info.episode);
+    video.title.to_lowercase().contains(query)
+        || ep_num.to_string().contains(query)
+        || released_str.to_lowercase().contains(query)
+        || season.to_string().contains(query)
+}
+
+/// The episodes the details list may show, each with its own season.
+/// Without a filter query this is the active season only; while
+/// filtering, every season is flattened in order so a match in another
+/// season is still reachable (selection switches season to it).
+#[must_use]
+fn filtered_episode_candidates<'a>(
+    meta: &'a MetaItem,
+    seasons: &[i32],
+    active_season: i32,
+    query: &str,
+) -> Vec<(&'a Video, i32)> {
+    if query.is_empty() {
+        return series_videos(meta, active_season)
+            .into_iter()
+            .map(|video| (video, active_season))
+            .collect();
+    }
+    let mut candidates = Vec::new();
+    for season in seasons {
+        for video in series_videos(meta, *season) {
+            let released_str = video
+                .released
+                .map(|dt| dt.format("%b %d, %Y").to_string())
+                .unwrap_or_default();
+            if episode_matches_search(video, *season, &released_str, query) {
+                candidates.push((video, *season));
+            }
+        }
+    }
+    candidates
+}
+
+/// Resolves a clicked episode anywhere in the meta item to its index
+/// within its own season (and that season), so selecting a
+/// cross-season filter result can switch the active season to it.
+#[must_use]
+fn resolve_episode_in_meta(meta: &MetaItem, video_id: &str) -> Option<(usize, i32)> {
+    let video = meta.videos.iter().find(|video| video.id == video_id)?;
+    let season = i32::try_from(video.series_info.as_ref()?.season).ok()?;
+    let videos = series_videos(meta, season);
+    let episode_idx = episode_index_by_id(videos.iter().map(|video| video.id.as_str()), video_id)?;
+    Some((episode_idx, season))
+}
+
 fn category_matches(category: &str, candidates: &[&str]) -> bool {
     candidates
         .iter()
@@ -1561,21 +1623,16 @@ pub fn build_sync(
             .filter(|_| meta_item.preview.id == resolved_library_id)
             .map(|state| state.watched_bitfield(&meta_item.videos));
 
-        for video in &videos_for_active_season {
+        // While filtering, candidates span every season (each entry
+        // carries its own season); otherwise only the active season.
+        let candidates =
+            filtered_episode_candidates(meta_item, &seasons, active_season, &search_query);
+        for (video, video_season) in &candidates {
             let ep_num = video.series_info.as_ref().map_or(0, |info| info.episode);
             let released_str = video
                 .released
                 .map(|dt| dt.format("%b %d, %Y").to_string())
                 .unwrap_or_default();
-
-            if !search_query.is_empty() {
-                let matches_title = video.title.to_lowercase().contains(&search_query);
-                let matches_num = ep_num.to_string().contains(&search_query);
-                let matches_released = released_str.to_lowercase().contains(&search_query);
-                if !matches_title && !matches_num && !matches_released {
-                    continue;
-                }
-            }
 
             let is_ep_watched = saved_bitfield.as_ref().map_or_else(
                 || {
@@ -1607,7 +1664,7 @@ pub fn build_sync(
             episode_fingerprint.str(&video.title);
             episode_fingerprint.str(&released_str);
             episode_fingerprint.optional_str(thumb_url.as_ref().map(url::Url::as_str));
-            episode_fingerprint.i64(i64::from(active_season));
+            episode_fingerprint.i64(i64::from(*video_season));
             episode_fingerprint.u64(u64::from(ep_num));
             episode_fingerprint.bool(is_upcoming);
             episode_fingerprint.bool(is_ep_watched);
@@ -1623,7 +1680,7 @@ pub fn build_sync(
                     .map(url::Url::as_str)
                     .unwrap_or_default()
                     .to_owned(),
-                season: active_season,
+                season: *video_season,
                 episode_num: i32::try_from(ep_num).unwrap_or(i32::MAX),
                 is_upcoming,
                 is_watched: is_ep_watched,
@@ -2440,9 +2497,8 @@ mod tests {
                 ..Default::default()
             },
             player: stremio_core::models::player::Player::default(),
-            remote_addons: stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
-            installed_addons:
-                stremio_core::models::installed_addons_with_filters::InstalledAddonsWithFilters::default(),
+            remote_addons: stremio_core::models::catalog_with_filters::CatalogWithFilters::default(
+            ),
             addon_details: stremio_core::models::addon_details::AddonDetails::default(),
             streaming_server,
             profiles_manager: stremio_core::models::profiles_manager::ProfilesManager::default(),
@@ -2657,8 +2713,6 @@ mod tests {
                 player: stremio_core::models::player::Player::default(),
                 remote_addons:
                     stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
-                installed_addons:
-                    stremio_core::models::installed_addons_with_filters::InstalledAddonsWithFilters::default(),
                 addon_details: stremio_core::models::addon_details::AddonDetails::default(),
                 streaming_server,
                 profiles_manager: stremio_core::models::profiles_manager::ProfilesManager::default(),
@@ -3035,5 +3089,89 @@ mod tests {
             !bitfield.get_video("ep1"),
             "ep1 toggled off from the saved record's watched state"
         );
+    }
+
+    #[test]
+    fn episode_filter_searches_all_seasons_and_resolves_own_season() {
+        use stremio_core::types::resource::{MetaItem, MetaItemPreview, SeriesInfo, Video};
+
+        fn video(id: &str, title: &str, season: u32, episode: u32) -> Video {
+            Video {
+                id: id.to_owned(),
+                title: title.to_owned(),
+                released: None,
+                overview: None,
+                thumbnail: None,
+                streams: vec![],
+                series_info: Some(SeriesInfo { season, episode }),
+                epg_info: None,
+                trailer_streams: vec![],
+            }
+        }
+
+        let meta = MetaItem {
+            preview: MetaItemPreview {
+                id: "tt123456".to_owned(),
+                r#type: "series".to_owned(),
+                name: "Show".to_owned(),
+                poster: None,
+                background: None,
+                logo: None,
+                description: None,
+                release_info: None,
+                runtime: None,
+                released: None,
+                poster_shape: stremio_core::types::resource::PosterShape::default(),
+                links: vec![],
+                trailer_streams: vec![],
+                behavior_hints: stremio_core::types::resource::MetaItemBehaviorHints::default(),
+            },
+            videos: vec![
+                video("s1e1", "Alpha", 1, 1),
+                video("s1e2", "Beta", 1, 2),
+                video("s2e1", "Gamma", 2, 1),
+                video("s2e2", "Needle", 2, 2),
+            ],
+        };
+        let seasons = [1, 2];
+
+        let ids = |query: &str, active_season: i32| {
+            filtered_episode_candidates(&meta, &seasons, active_season, query)
+                .into_iter()
+                .map(|(video, season)| (video.id.clone(), season))
+                .collect::<Vec<_>>()
+        };
+
+        // No query: the active season only, as before.
+        assert_eq!(
+            ids("", 1),
+            vec![("s1e1".to_owned(), 1), ("s1e2".to_owned(), 1)]
+        );
+        assert_eq!(
+            ids("", 2),
+            vec![("s2e1".to_owned(), 2), ("s2e2".to_owned(), 2)]
+        );
+
+        // A title match in a non-active season is found, carrying its
+        // own season for display and selection.
+        assert_eq!(ids("needle", 1), vec![("s2e2".to_owned(), 2)]);
+        assert_eq!(ids("gamma", 1), vec![("s2e1".to_owned(), 2)]);
+
+        // Season-number and episode-number matches also span seasons.
+        assert_eq!(
+            ids("2", 1),
+            vec![
+                ("s1e2".to_owned(), 1),
+                ("s2e1".to_owned(), 2),
+                ("s2e2".to_owned(), 2),
+            ]
+        );
+        assert_eq!(ids("zzz", 1), Vec::<(String, i32)>::new());
+
+        // Clicking a cross-season result resolves to its index within
+        // its own season.
+        assert_eq!(resolve_episode_in_meta(&meta, "s2e2"), Some((1, 2)));
+        assert_eq!(resolve_episode_in_meta(&meta, "s1e1"), Some((0, 1)));
+        assert_eq!(resolve_episode_in_meta(&meta, "foreign"), None);
     }
 }

@@ -9,7 +9,7 @@ use stremio_core::{
     },
     runtime::{
         Runtime, RuntimeAction, RuntimeEvent,
-        msg::{Action, ActionCatalogsWithExtra, ActionCtx, Event},
+        msg::{Action, ActionCatalogsWithExtra, ActionCtx, ActionLoad, ActionSearch, Event},
     },
     types::{
         addon::Descriptor,
@@ -25,8 +25,8 @@ use crate::{
     navigation::{NavigationController, NavigationIntent, Tab},
     playback::{PlaybackSelections, StreamSelectionView},
     ui::{
-        CastDeviceView, CloudProfilesSnapshot, EventModalView, StreamLinkView, StreamingStatsView,
-        UiEvent, UiHandle,
+        CastDeviceView, CloudProfilesSnapshot, EventModalView, RecentSearchView, StreamLinkView,
+        StreamingStatsView, UiEvent, UiHandle,
     },
     ui_state::{AppUiState, AuthCompletion},
 };
@@ -284,6 +284,9 @@ pub fn start_event_loop(
         let mut last_discord_enabled: Option<bool> = None;
         let mut last_profile_catalogs_fingerprint = None;
         let mut last_trakt_state: Option<(String, bool)> = None;
+        let mut local_search_was_ready = false;
+        let mut local_search_retry_done = false;
+        let mut last_recent_searches: Option<Vec<RecentSearchView>> = None;
         let mut last_profile_addons_fingerprint = None;
         let mut last_auth_projection: Option<(String, Option<String>)> = None;
         let mut last_profiles_snapshot: Option<CloudProfilesSnapshot> = None;
@@ -489,7 +492,6 @@ pub fn start_event_loop(
                         && active_tab == 2;
                     let addons_sync_needed = (first_render
                         || fields.contains(&AppModelField::RemoteAddons)
-                        || fields.contains(&AppModelField::InstalledAddons)
                         || profile_addons_changed)
                         && active_tab == 3;
                     let addon_details_sync_needed = fields.contains(&AppModelField::AddonDetails);
@@ -600,6 +602,12 @@ pub fn start_event_loop(
                         || profile_catalogs_changed
                         || content_settings_changed)
                         && active_tab == 6;
+                    // Recent searches ride Ctx updates (history writes,
+                    // clears, and profile-scoped resets all land there),
+                    // independent of the active tab: the search box is
+                    // part of the top bar on every tab.
+                    let search_history_sync_needed =
+                        first_render || fields.contains(&AppModelField::Ctx);
                     let player_sync_needed = fields.contains(&AppModelField::Player);
                     let streaming_stats_sync_needed =
                         first_render || fields.contains(&AppModelField::StreamingServer);
@@ -685,6 +693,25 @@ pub fn start_event_loop(
                         data_export_sync_needed.then(|| model.data_export.clone());
                     let calendar_cloned = calendar_sync_needed.then(|| model.calendar.clone());
                     let search_cloned = search_sync_needed.then(|| model.search.clone());
+                    // Decide the index-refresh action and readiness
+                    // while the model guard is held; carrying only
+                    // those out avoids cloning the LocalSearch model
+                    // (and its feed vectors) on every query edit.
+                    let local_search_refresh_cloned =
+                        fields.contains(&AppModelField::LocalSearch).then(|| {
+                            (
+                                models::search::local_search_refresh(
+                                    &model.local_search,
+                                    models::search::LocalSearchRefreshState {
+                                        index_was_ready: local_search_was_ready,
+                                        retry_done: local_search_retry_done,
+                                    },
+                                ),
+                                model.local_search.searcher.is_some(),
+                            )
+                        });
+                    let search_history_cloned =
+                        search_history_sync_needed.then(|| model.ctx.search_history.clone());
                     let search_addons_cloned =
                         search_sync_needed.then(|| model.ctx.profile.addons.clone());
                     let content_settings_cloned = (board_sync_needed || search_sync_needed)
@@ -787,6 +814,61 @@ pub fn start_event_loop(
                     let calendar_refresh_started = calendar_context_refresh_needed
                         && models::calendar::ensure_loaded(&runtime);
                     let _ = &player_cloned;
+
+                    // A query typed before the local-search index
+                    // finished loading dispatched against a missing
+                    // index and produced no suggestions; re-run it when
+                    // the index becomes ready instead of waiting for
+                    // the next keystroke. A feed that failed before
+                    // indexing anything gets one reload.
+                    if let Some((refresh, index_ready)) = &local_search_refresh_cloned {
+                        match refresh {
+                            models::search::LocalSearchRefresh::RunCurrentQuery => {
+                                local_search_retry_done = false;
+                                let (query, generation) = ui_state.local_search_query();
+                                let trimmed = query.trim().to_owned();
+                                if !trimmed.is_empty()
+                                    && ui_state.is_local_search_current(&query, generation)
+                                {
+                                    runtime.dispatch(RuntimeAction {
+                                        field: Some(AppModelField::LocalSearch),
+                                        action: Action::Search(ActionSearch::Search {
+                                            search_query: trimmed,
+                                            max_results: models::search::LOCAL_SEARCH_MAX_RESULTS,
+                                        }),
+                                    });
+                                    if let Ok(model) = runtime.model()
+                                        && ui_state.is_local_search_current(&query, generation)
+                                        && let Some(suggestions) =
+                                            models::search::build_local_search_sync(
+                                                &model.local_search,
+                                                &query,
+                                                generation,
+                                            )
+                                    {
+                                        ui.emit(UiEvent::SearchLocalSynced(suggestions));
+                                    }
+                                }
+                            }
+                            models::search::LocalSearchRefresh::RetryFeedLoad => {
+                                local_search_retry_done = true;
+                                runtime.dispatch(RuntimeAction {
+                                    field: Some(AppModelField::LocalSearch),
+                                    action: Action::Load(ActionLoad::LocalSearch),
+                                });
+                            }
+                            models::search::LocalSearchRefresh::None => {}
+                        }
+                        local_search_was_ready = *index_ready;
+                    }
+
+                    if let Some(history) = &search_history_cloned {
+                        let recents = models::search::build_recent_searches(history);
+                        if last_recent_searches.as_ref() != Some(&recents) {
+                            last_recent_searches = Some(recents.clone());
+                            ui.emit(UiEvent::SearchHistorySynced(recents));
+                        }
+                    }
 
                     if let Some(snapshot) = &profiles_snapshot {
                         if last_profiles_snapshot.as_ref() != Some(snapshot) {
@@ -1412,6 +1494,16 @@ fn handle_core_event(
             ui_state.set_guest_mode(false);
             let _ = ui_state.consume_profile_manager_operation();
             ui.emit(UiEvent::ProfileSwitchedCleanup);
+            // The cleanup also clears the frontend's recent searches.
+            // Core preserves the bucket for a same-profile switch
+            // (unlock), so the model-change sync's dedupe cache would
+            // suppress re-emitting the unchanged list; publish the
+            // incoming profile's history unconditionally here.
+            if let Ok(model) = runtime.model() {
+                let recents = models::search::build_recent_searches(&model.ctx.search_history);
+                drop(model);
+                ui.emit(UiEvent::SearchHistorySynced(recents));
+            }
             // The cleanup clears the frontend's auth state; re-emit the
             // incoming identity's auth unconditionally (see
             // `emit_auth_updated_for_current`) so it cannot strand the
@@ -1877,10 +1969,8 @@ mod tests {
                 stremio_core::models::continue_watching_preview::ContinueWatchingPreview::default(),
             board,
             board_catalogs: stremio_core::models::board_catalogs::BoardCatalogs::default(),
-            discover:
-                stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
-            library:
-                stremio_core::models::library_with_filters::LibraryWithFilters::default(),
+            discover: stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
+            library: stremio_core::models::library_with_filters::LibraryWithFilters::default(),
             continue_watching:
                 stremio_core::models::library_with_filters::LibraryWithFilters::default(),
             search: stremio_core::models::catalogs_with_extra::CatalogsWithExtra::default(),
@@ -1888,10 +1978,8 @@ mod tests {
             calendar: stremio_core::models::calendar::Calendar::default(),
             meta_details: stremio_core::models::meta_details::MetaDetails::default(),
             player: stremio_core::models::player::Player::default(),
-            remote_addons:
-                stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
-            installed_addons:
-                stremio_core::models::installed_addons_with_filters::InstalledAddonsWithFilters::default(),
+            remote_addons: stremio_core::models::catalog_with_filters::CatalogWithFilters::default(
+            ),
             addon_details: stremio_core::models::addon_details::AddonDetails::default(),
             streaming_server,
             profiles_manager: stremio_core::models::profiles_manager::ProfilesManager::default(),
@@ -3104,7 +3192,13 @@ mod tests {
             ..stremio_core::types::profile::Profile::default()
         };
         let uid = profile.uid();
-        let model = crate::app_model::test_model(profile, ContentSettingsBucket::new(uid.clone()));
+        let mut model =
+            crate::app_model::test_model(profile, ContentSettingsBucket::new(uid.clone()));
+        model
+            .ctx
+            .search_history
+            .items
+            .insert("dune".to_owned(), chrono::Utc::now());
         let (runtime, rx) = Runtime::<core_env::DesktopEnv, _>::new(model, vec![], 16);
         std::mem::forget(rx);
         let runtime = Arc::new(runtime);
@@ -3136,10 +3230,23 @@ mod tests {
             let auth_idx = recorded.iter().position(|e| {
                 matches!(e, UiEvent::AuthUpdated { email, .. } if email == "viewer@example.com")
             });
+            // The cleanup clears the frontend's recent searches, so
+            // the preserved bucket must be re-published right after
+            // it even though the profile (and its history) may be
+            // unchanged by a same-profile unlock.
+            let history_idx = recorded.iter().position(|e| {
+                matches!(e, UiEvent::SearchHistorySynced(entries)
+                    if entries.len() == 1 && entries[0].query == "dune")
+            });
+            assert_eq!(
+                history_idx,
+                Some(cleanup_idx + 1),
+                "preserved search history must follow cleanup immediately: {recorded:?}"
+            );
             assert_eq!(
                 auth_idx,
-                Some(cleanup_idx + 1),
-                "auth recovery must follow cleanup immediately: {recorded:?}"
+                Some(cleanup_idx + 2),
+                "auth recovery must follow cleanup and history republication: {recorded:?}"
             );
         }
 

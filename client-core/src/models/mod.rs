@@ -350,11 +350,15 @@ fn bounded_catalog_load_range(
         .then_some(start..end.saturating_add(1))
 }
 
-pub fn fingerprint_catalog_projection(fingerprint: &mut Fingerprint, catalogs: &CatalogsWithExtra) {
+pub fn fingerprint_catalog_projection(
+    fingerprint: &mut Fingerprint,
+    catalogs: &CatalogsWithExtra,
+    item_limit: Option<usize>,
+) {
     fingerprint.usize(catalogs.catalogs.len());
     for catalog in &catalogs.catalogs {
         fingerprint.usize(catalog.len());
-        let mut remaining_items = CATALOG_PREVIEW_SIZE;
+        let mut remaining_items = item_limit.unwrap_or(usize::MAX);
         for page in catalog {
             fingerprint.str(page.request.base.as_str());
             fingerprint.str(&page.request.path.r#type);
@@ -389,31 +393,65 @@ pub fn fingerprint_catalog_projection(fingerprint: &mut Fingerprint, catalogs: &
 }
 
 /// Projects one UI-agnostic catalog section for one Core catalog.
+/// `item_limit` caps the cards across all loaded pages (`Some` for
+/// Board previews, `None` for Search where every loaded page shows);
+/// paging flags are only advertised for uncapped sections.
 pub fn project_catalog_section(
     catalog_index: usize,
     catalog: &Catalog<MetaItemPreview>,
     catalog_name: &str,
+    item_limit: Option<usize>,
 ) -> Option<BoardSectionView> {
     let first_page = catalog.first()?;
     let request = &first_page.request;
-    let (loading, error_message, project_items) = match &first_page.content {
+    let (loading, mut error_message, project_items) = match &first_page.content {
         None | Some(Loadable::Loading) => (true, String::new(), false),
         Some(Loadable::Ready(_)) => (false, String::new(), true),
         Some(Loadable::Err(ResourceError::EmptyContent)) => return None,
         Some(Loadable::Err(error)) => (false, error.to_string(), false),
     };
 
+    // A failed later page (e.g. page two of a paged search) must not
+    // blank the successfully loaded cards, but it has to be visible:
+    // surface the first non-empty-content error so the shelf can
+    // offer a retry for the missing results.
+    if project_items {
+        for page in catalog.iter().skip(1) {
+            if let Some(Loadable::Err(error)) = &page.content
+                && !matches!(error, ResourceError::EmptyContent)
+            {
+                error_message = error.to_string();
+                break;
+            }
+        }
+    }
+
     let mut cards = Vec::with_capacity(CATALOG_PREVIEW_SIZE);
     if project_items {
+        // Pages may overlap (an addon ignoring `skip` repeats the
+        // first page); keep the first occurrence of each identity.
+        let mut seen: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
         for item in catalog
             .iter()
             .filter_map(|page| page.content.as_ref().and_then(Loadable::ready))
             .flatten()
-            .take(CATALOG_PREVIEW_SIZE)
         {
-            cards.push(catalog_media_card(item));
+            if item_limit.is_some_and(|limit| cards.len() >= limit) {
+                break;
+            }
+            if seen.insert((item.id.as_str(), item.r#type.as_str())) {
+                cards.push(catalog_media_card(item));
+            }
         }
     }
+
+    let paging_advertised = item_limit.is_none();
+    let (has_next_page, loading_next_page) =
+        match catalog.last().and_then(|page| page.content.as_ref()) {
+            Some(Loadable::Ready(items)) => (paging_advertised && !items.is_empty(), false),
+            Some(Loadable::Loading) => (false, paging_advertised && catalog.len() > 1),
+            _ => (false, false),
+        };
 
     let mut media_type = request.path.r#type.clone();
     if let Some(first) = media_type.get_mut(0..1) {
@@ -442,6 +480,8 @@ pub fn project_catalog_section(
         items: cards,
         is_continue_watching: false,
         poster_shape: poster_shape.to_owned(),
+        has_next_page,
+        loading_next_page,
     })
 }
 
@@ -654,5 +694,98 @@ mod tests {
             library_details_video_id(Some("stale-video"), 0, Some("default-video"), false),
             Some("default-video")
         );
+    }
+
+    #[test]
+    fn uncapped_projection_shows_all_pages_deduped_and_advertises_paging() {
+        use stremio_core::{
+            models::common::{Loadable, ResourceLoadable},
+            types::{
+                addon::{ResourcePath, ResourceRequest},
+                resource::MetaItemPreview,
+            },
+        };
+
+        fn item(id: &str) -> MetaItemPreview {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "type": "movie", "name": id,
+            }))
+            .expect("meta fixture")
+        }
+        fn page(ids: &[&str]) -> ResourceLoadable<Vec<MetaItemPreview>> {
+            ResourceLoadable {
+                request: ResourceRequest {
+                    base: url::Url::parse("https://addon-a.example/manifest.json")
+                        .expect("valid url"),
+                    path: ResourcePath {
+                        resource: "catalog".to_owned(),
+                        r#type: "movie".to_owned(),
+                        id: "top".to_owned(),
+                        extra: vec![],
+                    },
+                },
+                content: Some(Loadable::Ready(ids.iter().map(|id| item(id)).collect())),
+            }
+        }
+
+        // Page two repeats m1 (an addon ignoring `skip`); the repeat
+        // must not produce a duplicate card.
+        let catalog = vec![page(&["m1", "m2"]), page(&["m1", "m3"])];
+
+        let uncapped = project_catalog_section(0, &catalog, "Top", None).expect("section");
+        let ids: Vec<&str> = uncapped.items.iter().map(|card| card.id.as_str()).collect();
+        assert_eq!(ids, vec!["m1", "m2", "m3"]);
+        assert!(
+            uncapped.has_next_page,
+            "non-empty last page advertises paging"
+        );
+        assert!(!uncapped.loading_next_page);
+
+        let capped = project_catalog_section(0, &catalog, "Top", Some(2)).expect("section");
+        let ids: Vec<&str> = capped.items.iter().map(|card| card.id.as_str()).collect();
+        assert_eq!(ids, vec!["m1", "m2"]);
+        assert!(
+            !capped.has_next_page,
+            "preview sections never advertise paging"
+        );
+
+        // An exhausted (empty) last page ends paging; a loading later
+        // page reports as loading-next instead.
+        let exhausted = vec![page(&["m1"]), page(&[])];
+        let section = project_catalog_section(0, &exhausted, "Top", None).expect("section");
+        assert!(!section.has_next_page);
+        assert!(!section.loading_next_page);
+
+        let mut loading_last = vec![page(&["m1"]), page(&["m2"])];
+        loading_last[1].content = Some(Loadable::Loading);
+        let section = project_catalog_section(0, &loading_last, "Top", None).expect("section");
+        assert!(!section.has_next_page);
+        assert!(section.loading_next_page);
+
+        // A failed later page keeps the loaded cards, surfaces its
+        // error for the shelf retry, and advertises no next page.
+        let mut failed_last = vec![page(&["m1"]), page(&["m2"])];
+        failed_last[1].content = Some(Loadable::Err(
+            stremio_core::models::common::ResourceError::UnexpectedResponse("boom".to_owned()),
+        ));
+        let section = project_catalog_section(0, &failed_last, "Top", None).expect("section");
+        let ids: Vec<&str> = section.items.iter().map(|card| card.id.as_str()).collect();
+        assert_eq!(ids, vec!["m1"], "loaded cards survive a later-page failure");
+        assert!(
+            section.error_message.contains("boom"),
+            "later-page failure must surface as the section error: {:?}",
+            section.error_message
+        );
+        assert!(!section.has_next_page);
+        assert!(!section.loading_next_page);
+
+        // An empty-content later page is exhaustion, not an error.
+        let mut empty_last = vec![page(&["m1"]), page(&["m2"])];
+        empty_last[1].content = Some(Loadable::Err(
+            stremio_core::models::common::ResourceError::EmptyContent,
+        ));
+        let section = project_catalog_section(0, &empty_last, "Top", None).expect("section");
+        assert_eq!(section.error_message, String::new());
+        assert!(!section.has_next_page);
     }
 }

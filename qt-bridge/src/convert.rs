@@ -7,8 +7,8 @@ use client_core::{
         BoardSectionView, BoardSyncView, CalendarCellView, CalendarMediaItemView, CalendarRowView,
         CalendarSyncView, ContentSettingsItemView, ContentSettingsSyncView, DetailsSyncView,
         DetailsUserRatingView, DiscoverSyncView, EpisodeItemView, LibrarySyncView, MediaCardView,
-        PlayerOpeningView, SearchResultsSyncView, SearchSuggestionView, SettingsSyncView,
-        SpotlightItemView, StreamLinkView, UiEvent,
+        PlayerOpeningView, RecentSearchView, SearchResultsSyncView, SearchSuggestionView,
+        SettingsSyncView, SpotlightItemView, StreamLinkView, UiEvent,
     },
     ui_state::AppUiState,
 };
@@ -95,6 +95,8 @@ pub(crate) fn to_board_section(section: &BoardSectionView) -> ffi::BoardSectionD
         items: section.items.iter().map(to_media_card).collect(),
         is_continue_watching: section.is_continue_watching,
         poster_shape: section.poster_shape.clone(),
+        has_next_page: section.has_next_page,
+        loading_next_page: section.loading_next_page,
     }
 }
 
@@ -337,6 +339,12 @@ pub(crate) fn to_search_suggestion(s: &SearchSuggestionView) -> ffi::SearchSugge
         poster_url: s.poster_url.clone(),
         query: s.query.clone(),
         generation: s.generation,
+    }
+}
+
+pub(crate) fn to_search_history_entry(entry: &RecentSearchView) -> ffi::SearchHistoryEntryData {
+    ffi::SearchHistoryEntryData {
+        query: entry.query.clone(),
     }
 }
 
@@ -802,6 +810,11 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
             let data = to_search_results(view);
             ffi::on_search_results_synced(receiver, &data);
         }
+        UiEvent::SearchHistorySynced(entries) => {
+            let converted: Vec<ffi::SearchHistoryEntryData> =
+                entries.iter().map(to_search_history_entry).collect();
+            ffi::on_search_history_synced(receiver, &converted);
+        }
         UiEvent::ContentSettingsSynced(view) => {
             let data = to_content_settings_sync(view);
             ffi::on_content_settings_synced(receiver, &data);
@@ -1055,7 +1068,7 @@ mod tests {
             BoardSectionView, BoardSyncView, CalendarCellView, CalendarMediaItemView,
             CalendarRowView, CalendarSyncView, ContentSettingsItemView, ContentSettingsSyncView,
             DetailsSyncView, DetailsUserRatingView, DiscoverFilterOptionView, DiscoverSyncView,
-            EpisodeItemView, LibrarySyncView, MediaCardView, PlayerOpeningView,
+            EpisodeItemView, LibrarySyncView, MediaCardView, PlayerOpeningView, RecentSearchView,
             SearchResultsSyncView, SearchSuggestionView, SettingsSyncView, SpotlightItemView,
             StreamLinkView, UiEvent, UiHandle,
         },
@@ -1065,9 +1078,9 @@ mod tests {
         AuthPresence, to_addon_details_sync, to_addon_item, to_addons_sync, to_auth_state,
         to_board_catalogs_sync, to_board_sync, to_calendar_sync, to_content_settings_sync,
         to_details_sync, to_details_user_rating, to_discover_sync, to_library_sync, to_media_card,
-        to_navigation_state, to_player_opening, to_search_results, to_search_suggestion,
-        to_settings_bootstrap, to_settings_sync, to_stream_link, to_streaming_server_config,
-        to_tidb_settings,
+        to_navigation_state, to_player_opening, to_search_history_entry, to_search_results,
+        to_search_suggestion, to_settings_bootstrap, to_settings_sync, to_stream_link,
+        to_streaming_server_config, to_tidb_settings,
     };
     use crate::bridge_impl::{QtUiSink, ping};
 
@@ -1429,6 +1442,8 @@ mod tests {
                 items: vec![card.clone()],
                 is_continue_watching: false,
                 poster_shape: "poster".to_owned(),
+                has_next_page: true,
+                loading_next_page: false,
             }],
         });
         assert!(board.spotlight_enabled);
@@ -1439,6 +1454,8 @@ mod tests {
         assert!(board.spotlight[0].has_trailer);
         assert_eq!(board.continue_watching.len(), 1);
         assert_eq!(board.sections[0].items[0].title, "Odyssey");
+        assert!(board.sections[0].has_next_page);
+        assert!(!board.sections[0].loading_next_page);
 
         let discover = to_discover_sync(&DiscoverSyncView {
             loading: false,
@@ -1569,6 +1586,11 @@ mod tests {
             generation: 1,
         });
         assert_eq!(suggestion.release_info, "2026");
+
+        let history_entry = to_search_history_entry(&RecentSearchView {
+            query: "odyssey".to_owned(),
+        });
+        assert_eq!(history_entry.query, "odyssey");
 
         let search_results = to_search_results(&SearchResultsSyncView {
             catalog_count: 1,

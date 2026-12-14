@@ -15,6 +15,8 @@ ColumnLayout {
     required property string posterShape
     required property bool isContinueWatching
     required property MediaCardListModel cardsModel
+    required property bool hasNextPage
+    required property bool loadingNextPage
 
     property bool showSeeAll: true
     // False where the host page has no reload action to offer (yet);
@@ -27,6 +29,7 @@ ColumnLayout {
     required property int index
 
     signal visibleTriggered(int index)
+    signal endReached(int catalogIndex)
     signal itemFocused(int index)
     signal seeAllTriggered
     signal retryTriggered(int catalogIndex)
@@ -50,12 +53,29 @@ ColumnLayout {
         }
     }
 
+    function checkEndReached(): void {
+        if (!catalogShelfRoot.hasNextPage || catalogShelfRoot.loadingNextPage || catalogShelfRoot.loading
+                || catalogShelfRoot.catalogIndex < 0 || catalogShelfRoot.cardsModel === null
+                || catalogShelfRoot.cardsModel.count === 0) {
+            return;
+        }
+        if (shelfList.contentWidth <= shelfList.width || shelfList.contentX + shelfList.width >= shelfList.contentWidth
+                - 400) {
+            catalogShelfRoot.endReached(catalogShelfRoot.catalogIndex);
+        }
+    }
+
     spacing: Theme.spaceMd
     Component.onCompleted: {
         catalogShelfRoot.shelfCompleted = true;
         catalogShelfRoot.emitVisibleIfNeeded();
     }
     onCatalogIndexChanged: catalogShelfRoot.emitVisibleIfNeeded()
+    onHasNextPageChanged: {
+        if (catalogShelfRoot.hasNextPage) {
+            catalogShelfRoot.checkEndReached();
+        }
+    }
     onLoadingChanged: {
         if (catalogShelfRoot.loading) {
             catalogShelfRoot.emitVisibleIfNeeded();
@@ -191,6 +211,9 @@ ColumnLayout {
         boundsBehavior: Flickable.StopAtBounds
         highlightFollowsCurrentItem: true
         keyNavigationEnabled: true
+        onContentXChanged: catalogShelfRoot.checkEndReached()
+        onContentWidthChanged: catalogShelfRoot.checkEndReached()
+        onCountChanged: catalogShelfRoot.checkEndReached()
         Accessible.role: Accessible.List
         Accessible.name: catalogShelfRoot.sectionTitle
         model: catalogShelfRoot.cardsModel
@@ -218,6 +241,27 @@ ColumnLayout {
                 }
             }
             onDismissRequested: catalogShelfRoot.itemDismissed(mediaId)
+        }
+    }
+
+    RowLayout {
+        visible: catalogShelfRoot.loadingNextPage && catalogShelfRoot.cardsModel !== null
+                 && catalogShelfRoot.cardsModel.count > 0
+
+        Layout.alignment: Qt.AlignHCenter
+        spacing: Theme.spaceSm
+
+        AppBusyIndicator {
+            implicitWidth: 16
+            implicitHeight: 16
+        }
+
+        Text {
+            text: qsTr("Loading more results...")
+            textFormat: Text.PlainText
+            color: Theme.textMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontMicro
         }
     }
 }

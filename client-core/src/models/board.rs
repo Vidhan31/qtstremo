@@ -24,7 +24,7 @@ use url::Url;
 use crate::{
     app_model::AppModel,
     models::{
-        CatalogScope, Fingerprint, SyncFingerprint, catalog_effective_titles,
+        CATALOG_PREVIEW_SIZE, CatalogScope, Fingerprint, SyncFingerprint, catalog_effective_titles,
         fingerprint_catalog_projection, library_details_video_id, project_catalog_section,
         queue_visible_catalog, spawn_catalog_visibility_loader, sync_fingerprint_changed,
     },
@@ -545,7 +545,7 @@ pub fn build_sync(
         }
     }
     fingerprint.usize(board_hidden_count);
-    fingerprint_catalog_projection(&mut fingerprint, board);
+    fingerprint_catalog_projection(&mut fingerprint, board, Some(CATALOG_PREVIEW_SIZE));
     if !sync_fingerprint_changed(&LAST_SYNC_STATE, fingerprint.finish()) {
         return None;
     }
@@ -602,6 +602,8 @@ pub fn build_sync(
             items: continue_watching_items.clone(),
             is_continue_watching: true,
             poster_shape: "poster".to_owned(),
+            has_next_page: false,
+            loading_next_page: false,
         });
     }
     for (catalog_index, catalog) in board.catalogs.iter().enumerate() {
@@ -615,7 +617,12 @@ pub fn build_sync(
                 page.request.path.r#type.clone(),
             ))
             .map_or(page.request.path.id.as_str(), String::as_str);
-        if let Some(section) = project_catalog_section(catalog_index, catalog, catalog_name) {
+        if let Some(section) = project_catalog_section(
+            catalog_index,
+            catalog,
+            catalog_name,
+            Some(CATALOG_PREVIEW_SIZE),
+        ) {
             sections.push(section);
         }
     }
@@ -910,10 +917,8 @@ mod tests {
             calendar: stremio_core::models::calendar::Calendar::default(),
             meta_details: stremio_core::models::meta_details::MetaDetails::default(),
             player: stremio_core::models::player::Player::default(),
-            remote_addons:
-                stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
-            installed_addons:
-                stremio_core::models::installed_addons_with_filters::InstalledAddonsWithFilters::default(),
+            remote_addons: stremio_core::models::catalog_with_filters::CatalogWithFilters::default(
+            ),
             addon_details: stremio_core::models::addon_details::AddonDetails::default(),
             streaming_server,
             profiles_manager: stremio_core::models::profiles_manager::ProfilesManager::default(),
@@ -1116,10 +1121,8 @@ mod tests {
             calendar: stremio_core::models::calendar::Calendar::default(),
             meta_details: stremio_core::models::meta_details::MetaDetails::default(),
             player: stremio_core::models::player::Player::default(),
-            remote_addons:
-                stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
-            installed_addons:
-                stremio_core::models::installed_addons_with_filters::InstalledAddonsWithFilters::default(),
+            remote_addons: stremio_core::models::catalog_with_filters::CatalogWithFilters::default(
+            ),
             addon_details: stremio_core::models::addon_details::AddonDetails::default(),
             streaming_server,
             profiles_manager: stremio_core::models::profiles_manager::ProfilesManager::default(),

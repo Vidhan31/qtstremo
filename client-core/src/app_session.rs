@@ -26,7 +26,6 @@ use stremio_core::{
         common::Loadable,
         continue_watching_preview::ContinueWatchingPreview,
         ctx::Ctx,
-        installed_addons_with_filters::{InstalledAddonsRequest, InstalledAddonsWithFilters},
         library_with_filters::{
             ContinueWatchingFilter, LibraryRequest, LibraryWithFilters, NotRemovedFilter, Sort,
         },
@@ -709,8 +708,6 @@ impl AppSession {
             LibraryWithFilters::<ContinueWatchingFilter>::new(&library, &notifications);
         let (remote_addons, remote_addons_effects) =
             CatalogWithFilters::<Descriptor>::new(&profile);
-        let (installed_addons, installed_addons_effects) =
-            InstalledAddonsWithFilters::new(&profile);
         let (streaming_server, streaming_server_effects) =
             StreamingServer::new::<DesktopEnv>(&profile);
         let (local_search, local_search_effects) = LocalSearch::new::<DesktopEnv>();
@@ -746,7 +743,6 @@ impl AppSession {
                 ..Default::default()
             },
             remote_addons,
-            installed_addons,
             addon_details: stremio_core::models::addon_details::AddonDetails::default(),
             streaming_server,
             profiles_manager,
@@ -758,7 +754,6 @@ impl AppSession {
         all_effects.extend(library_effects);
         all_effects.extend(continue_watching_effects);
         all_effects.extend(remote_addons_effects);
-        all_effects.extend(installed_addons_effects);
         all_effects.extend(streaming_server_effects);
         all_effects.extend(local_search_effects);
         all_effects.extend(profiles_manager_effects);
@@ -1067,14 +1062,6 @@ pub fn trigger_initial_load(runtime: &Arc<Runtime<DesktopEnv, AppModel>>) {
                             stremio_core::models::library_with_filters::LibraryRequestPage::default(
                             ),
                     },
-                },
-            )),
-        });
-        rt.dispatch(RuntimeAction {
-            field: None,
-            action: Action::Load(ActionLoad::InstalledAddonsWithFilters(
-                stremio_core::models::installed_addons_with_filters::Selected {
-                    request: InstalledAddonsRequest { r#type: None },
                 },
             )),
         });

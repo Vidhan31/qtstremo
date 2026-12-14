@@ -29,6 +29,10 @@ pub struct MediaCardView {
 
 /// UI-agnostic catalog section view model for Board and Search.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "loading, paging, and continue-watching flags are independent frontend protocol flags"
+)]
 pub struct BoardSectionView {
     pub title: String,
     pub r_type: String,
@@ -40,6 +44,11 @@ pub struct BoardSectionView {
     pub items: Vec<MediaCardView>,
     pub is_continue_watching: bool,
     pub poster_shape: String,
+    /// Another page may be loaded for this section (search paging);
+    /// always false for capped preview sections such as Board.
+    pub has_next_page: bool,
+    /// A subsequent page is currently loading.
+    pub loading_next_page: bool,
 }
 
 /// UI-agnostic Board Spotlight hero item view model.
@@ -209,6 +218,12 @@ pub struct SearchSuggestionView {
     pub poster_url: String,
     pub query: String,
     pub generation: u64,
+}
+
+/// One recent search query from the upstream search-history bucket.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentSearchView {
+    pub query: String,
 }
 
 /// UI-agnostic Search results projection snapshot.
@@ -779,6 +794,8 @@ pub enum UiEvent {
     },
     /// Search catalog results updated.
     SearchResultsSynced(SearchResultsSyncView),
+    /// Recent search queries updated (newest first).
+    SearchHistorySynced(Vec<RecentSearchView>),
 
     /// Installed + remote addons list updated.
     AddonsSynced {

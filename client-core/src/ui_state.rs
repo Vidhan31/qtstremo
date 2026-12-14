@@ -1345,6 +1345,18 @@ impl AppUiState {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.query == query && state.generation == generation
     }
+
+    /// The query and generation most recently recorded by a search edit
+    /// or submission, for re-running autocomplete when the local index
+    /// finishes loading after the keystrokes that produced it.
+    #[must_use]
+    pub fn local_search_query(&self) -> (String, u64) {
+        let state = self
+            .local_search
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (state.query.clone(), state.generation)
+    }
 }
 
 #[derive(Debug, Default)]

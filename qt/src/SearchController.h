@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QtQml/qqmlregistration.h>
 
 #include <cstdint>
@@ -30,6 +31,8 @@ class SearchController final : public QObject {
     Q_PROPERTY(int failedCatalogCount READ failedCatalogCount NOTIFY resultsChanged FINAL)
     Q_PROPERTY(bool loading READ loading NOTIFY resultsChanged FINAL)
     Q_PROPERTY(bool hasSuggestions READ hasSuggestions NOTIFY suggestionsChanged FINAL)
+    Q_PROPERTY(QStringList recentSearches READ recentSearches NOTIFY recentSearchesChanged FINAL)
+    Q_PROPERTY(bool hasRecentSearches READ hasRecentSearches NOTIFY recentSearchesChanged FINAL)
     Q_PROPERTY(stremio::qt::SearchSuggestionModel* suggestionsModel READ suggestionsModel CONSTANT FINAL)
     Q_PROPERTY(stremio::qt::BoardSectionModel* resultsModel READ resultsModel CONSTANT FINAL)
 
@@ -44,6 +47,8 @@ public:
     int failedCatalogCount() const;
     bool loading() const;
     bool hasSuggestions() const;
+    QStringList recentSearches() const;
+    bool hasRecentSearches() const;
     SearchSuggestionModel* suggestionsModel() const;
     BoardSectionModel* resultsModel() const;
 
@@ -51,6 +56,8 @@ public:
     Q_INVOKABLE void submitSearch(const QString& query);
     Q_INVOKABLE void openItem(const QString& mediaId, const QString& mediaType, const QString& videoId);
     Q_INVOKABLE void catalogVisible(int index);
+    Q_INVOKABLE void loadNextPage(int index);
+    Q_INVOKABLE void catalogRetry(int index);
     Q_INVOKABLE void clearSuggestions();
 
 signals:
@@ -58,11 +65,13 @@ signals:
     void submittedQueryChanged();
     void suggestionsChanged();
     void resultsChanged();
+    void recentSearchesChanged();
 
 private:
     void handleLocalSynced(const QVector<SearchSuggestionEntry>& suggestions);
     void handleSearchSubmitted(const QString& query);
     void handleResultsSynced(const SearchResultsSyncState& state);
+    void handleHistorySynced(const QStringList& queries);
     void handleProfileSwitchedCleanup();
 
     QPointer<BridgeClient> m_bridge;
@@ -74,6 +83,7 @@ private:
     int m_catalogsWithResults = 0;
     int m_failedCatalogCount = 0;
     bool m_loading = false;
+    QStringList m_recentSearches;
     std::uint64_t m_queryGeneration = 0;
 };
 

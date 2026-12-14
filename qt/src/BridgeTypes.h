@@ -82,6 +82,8 @@ struct BoardSectionEntry {
     QVector<MediaCardEntry> items;
     bool isContinueWatching = false;
     QString posterShape;
+    bool hasNextPage = false;
+    bool loadingNextPage = false;
 };
 
 struct SpotlightItemEntry {
