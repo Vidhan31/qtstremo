@@ -649,6 +649,13 @@ pub fn build_sync(
         fingerprint.optional_str(item.release_info.as_deref());
         fingerprint.optional_str(item.behavior_hints.default_video_id.as_deref());
         fingerprint.bool(watched);
+        // The grid poster shape derives from the first item's shape:
+        // a shape-only addon update must still re-emit.
+        fingerprint.str(match item.poster_shape {
+            PosterShape::Landscape => "landscape",
+            PosterShape::Square => "square",
+            PosterShape::Poster => "poster",
+        });
     }
     if !sync_fingerprint_changed(&LAST_SYNC_STATE, fingerprint.finish()) {
         return (has_next_page, None);

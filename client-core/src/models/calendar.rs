@@ -38,6 +38,12 @@ const MONTH_NAMES: [&str; 12] = [
 static LAST_SYNC_STATE: OnceLock<Mutex<Option<SyncFingerprint>>> = OnceLock::new();
 static LAST_SOURCE_STATE: OnceLock<Mutex<Option<SyncFingerprint>>> = OnceLock::new();
 
+/// Calendar projections dedupe through the process-wide fingerprints
+/// above, so tests touching them must hold this lock for their whole
+/// sequence.
+#[cfg(test)]
+static CALENDAR_SYNC_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 pub fn clear_sync_state() {
     *LAST_SYNC_STATE
         .get_or_init(|| Mutex::new(None))
@@ -131,11 +137,16 @@ impl CalendarController {
     }
 
     pub fn previous(&self) {
-        let selected = self
-            .runtime
-            .model()
-            .ok()
-            .map(|model| model.calendar.selectable.prev.clone());
+        // `selectable.prev` always exists (zero-valued before the
+        // first load); navigating from that default would load a
+        // nonsense month. Only a loaded calendar has neighbours.
+        let selected = self.runtime.model().ok().and_then(|model| {
+            model
+                .calendar
+                .selected
+                .as_ref()
+                .map(|_| model.calendar.selectable.prev.clone())
+        });
         if let Some(selected) = selected {
             self.ui.emit(UiEvent::CalendarLoading(true));
             if !dispatch_calendar(&self.runtime, Some(selected)) {
@@ -145,11 +156,13 @@ impl CalendarController {
     }
 
     pub fn next(&self) {
-        let selected = self
-            .runtime
-            .model()
-            .ok()
-            .map(|model| model.calendar.selectable.next.clone());
+        let selected = self.runtime.model().ok().and_then(|model| {
+            model
+                .calendar
+                .selected
+                .as_ref()
+                .map(|_| model.calendar.selectable.next.clone())
+        });
         if let Some(selected) = selected {
             self.ui.emit(UiEvent::CalendarLoading(true));
             if !dispatch_calendar(&self.runtime, Some(selected)) {
@@ -186,10 +199,22 @@ pub fn build_sync(calendar: &Calendar) -> Option<CalendarSyncView> {
         });
     };
 
-    let offset =
-        usize::try_from(calendar.month_info.first_weekday).expect("calendar weekday fits in usize");
-    let day_count =
-        usize::try_from(calendar.month_info.days).expect("calendar day count fits in usize");
+    // Upstream weekdays are 0..=6 and `days` is the selected month's
+    // length; clamp defensively so a malformed month-info cannot
+    // allocate an unbounded grid.
+    let offset = usize::try_from(calendar.month_info.first_weekday)
+        .unwrap_or_default()
+        .min(6);
+    let day_count = usize::try_from(calendar.month_info.days).unwrap_or_default();
+    if day_count == 0 {
+        return Some(CalendarSyncView {
+            selected_year: selected.year,
+            selected_month: month_name(selected.month).to_owned(),
+            previous_month: month_name(calendar.selectable.prev.month).to_owned(),
+            next_month: month_name(calendar.selectable.next.month).to_owned(),
+            rows: Vec::new(),
+        });
+    }
     let cell_count = (offset + day_count).div_ceil(7) * 7;
     let mut cells = Vec::with_capacity(cell_count);
 
@@ -202,29 +227,45 @@ pub fn build_sync(calendar: &Calendar) -> Option<CalendarSyncView> {
         });
     }
 
-    for day in &calendar.items {
-        let media = day
+    // Place each day by its actual date, not by iteration order:
+    // upstream emits one entry per day of the selected month, but a
+    // sparse/truncated items list must not shift mid-month releases
+    // into the first cells, and entries outside the selected month
+    // must never appear.
+    for day_number in 1..=day_count {
+        let day_number_u32 = u32::try_from(day_number).unwrap_or_default();
+        let media = calendar
             .items
             .iter()
-            .map(|content| CalendarMediaItemView {
-                meta_id: content.meta_item.preview.id.clone(),
-                media_type: content.meta_item.preview.r#type.clone(),
-                video_id: content.video.id.clone(),
-                title: content.meta_item.preview.name.clone(),
-                poster_url: content
-                    .meta_item
-                    .preview
-                    .poster
-                    .as_ref()
-                    .map(url::Url::to_string)
-                    .unwrap_or_default(),
+            .find(|day| {
+                day.date.year == selected.year
+                    && day.date.month == selected.month
+                    && day.date.day == day_number_u32
             })
-            .collect();
+            .map(|day| {
+                day.items
+                    .iter()
+                    .map(|content| CalendarMediaItemView {
+                        meta_id: content.meta_item.preview.id.clone(),
+                        media_type: content.meta_item.preview.r#type.clone(),
+                        video_id: content.video.id.clone(),
+                        title: content.meta_item.preview.name.clone(),
+                        poster_url: content
+                            .meta_item
+                            .preview
+                            .poster
+                            .as_ref()
+                            .map(url::Url::to_string)
+                            .unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
         cells.push(CalendarCellView {
             blank: false,
-            day: i32::try_from(day.date.day).unwrap_or_default(),
-            today: calendar.month_info.today == Some(day.date.day),
+            day: i32::try_from(day_number).unwrap_or_default(),
+            today: calendar.month_info.today == Some(day_number_u32),
             items: media,
         });
     }
@@ -327,6 +368,9 @@ mod tests {
 
     #[test]
     fn profile_cleanup_invalidates_identical_calendar_sync() {
+        let _sync_guard = CALENDAR_SYNC_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let calendar_fingerprint = [1; 32];
         let source_fingerprint = [2; 32];
 
@@ -357,5 +401,98 @@ mod tests {
             &LAST_SOURCE_STATE,
             source_fingerprint
         ));
+    }
+
+    #[test]
+    fn sparse_and_foreign_calendar_items_land_on_their_actual_day() {
+        use stremio_core::models::calendar::{ContentItem, FullDate, Item, MonthInfo, Selectable};
+
+        let _sync_guard = CALENDAR_SYNC_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_sync_state();
+
+        let content = |meta_id: &str, video_id: &str| ContentItem {
+            meta_item: serde_json::from_value(serde_json::json!({
+                "id": meta_id, "type": "series", "name": "Show", "videos": []
+            }))
+            .expect("meta fixture"),
+            video: serde_json::from_value(serde_json::json!({
+                "id": video_id, "title": video_id
+            }))
+            .expect("video fixture"),
+        };
+
+        let mut calendar = Calendar {
+            selected: Some(YearMonthDate {
+                month: 6,
+                year: 2024,
+            }),
+            selectable: Selectable {
+                prev: YearMonthDate {
+                    month: 5,
+                    year: 2024,
+                },
+                next: YearMonthDate {
+                    month: 7,
+                    year: 2024,
+                },
+            },
+            month_info: MonthInfo {
+                today: Some(15),
+                days: 30,
+                first_weekday: 3,
+            },
+            // Sparse: only the releases, no filler days. One is from
+            // the previous month and must never render in June.
+            items: vec![
+                Item {
+                    date: FullDate::new(2024, 6, 15),
+                    items: vec![content("tt1", "ep15")],
+                },
+                Item {
+                    date: FullDate::new(2024, 5, 2),
+                    items: vec![content("tt1", "epForeign")],
+                },
+            ],
+            ..Default::default()
+        };
+
+        let view = build_sync(&calendar).expect("calendar projection emits");
+        assert_eq!(view.selected_month, "June");
+        assert_eq!(view.previous_month, "May");
+        assert_eq!(view.next_month, "July");
+        let cells: Vec<_> = view.rows.iter().flat_map(|row| row.cells.iter()).collect();
+        let day_numbers: Vec<i32> = cells
+            .iter()
+            .filter(|cell| !cell.blank)
+            .map(|cell| cell.day)
+            .collect();
+        assert_eq!(
+            day_numbers,
+            (1..=30).collect::<Vec<_>>(),
+            "every June day renders in its own cell, in order"
+        );
+        let day15 = cells
+            .iter()
+            .find(|cell| !cell.blank && cell.day == 15)
+            .expect("day 15 cell");
+        assert!(day15.today, "day 15 is today");
+        assert_eq!(day15.items.len(), 1);
+        assert_eq!(day15.items[0].video_id, "ep15");
+        assert!(
+            cells
+                .iter()
+                .flat_map(|cell| cell.items.iter())
+                .all(|item| item.video_id != "epForeign"),
+            "previous-month release does not leak into June"
+        );
+
+        // A zero-length month-info (unloaded calendar) projects an
+        // empty grid instead of shifting/panicking.
+        clear_sync_state();
+        calendar.month_info.days = 0;
+        let view = build_sync(&calendar).expect("empty month-info still projects");
+        assert!(view.rows.is_empty());
     }
 }

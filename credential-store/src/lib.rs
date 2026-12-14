@@ -400,6 +400,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn put_overwrites_the_previous_secret_for_a_reference() {
+        let store = MemoryCredentialStore::default();
+        let reference = CredentialRef::stremio_auth_account();
+        store
+            .put(
+                &reference,
+                SecretKind::StremioAuth,
+                SecretValue::new(b"first-generation".to_vec()),
+            )
+            .await
+            .expect("seed secret");
+        store
+            .put(
+                &reference,
+                SecretKind::StremioAuth,
+                SecretValue::new(b"second-generation".to_vec()),
+            )
+            .await
+            .expect("overwrite secret");
+
+        assert_eq!(
+            store.get(&reference).await.expect("read secret").expose(),
+            b"second-generation",
+            "rotation must replace, not append to or shadow, the old secret"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_of_a_missing_secret_is_success_and_stays_missing() {
+        let store = MemoryCredentialStore::default();
+        let reference = CredentialRef::stremio_master_key();
+
+        store
+            .delete(&reference)
+            .await
+            .expect("deleting an absent secret is not an error");
+        assert_eq!(store.get(&reference).await, Err(CredentialError::Missing));
+        store
+            .delete(&reference)
+            .await
+            .expect("repeated delete stays successful (logout retries)");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_puts_keep_distinct_references_independent() {
+        let store = Arc::new(MemoryCredentialStore::default());
+
+        let mut tasks = Vec::new();
+        for idx in 0..16 {
+            let task_store = Arc::clone(&store);
+            tasks.push(tokio::spawn(async move {
+                let reference =
+                    CredentialRef::stremio_auth(&format!("profile-{idx}")).expect("reference");
+                task_store
+                    .put(
+                        &reference,
+                        SecretKind::StremioAuth,
+                        SecretValue::new(format!("secret-{idx}").into_bytes()),
+                    )
+                    .await
+                    .expect("concurrent put");
+            }));
+        }
+        for task in tasks {
+            task.await.expect("put task");
+        }
+
+        for idx in 0..16 {
+            let reference =
+                CredentialRef::stremio_auth(&format!("profile-{idx}")).expect("reference");
+            assert_eq!(
+                store.get(&reference).await.expect("read secret").expose(),
+                format!("secret-{idx}").as_bytes(),
+                "profile-{idx} must hold its own secret"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn forced_error_clearing_restores_normal_operation() {
+        let store = MemoryCredentialStore::default();
+        let reference = CredentialRef::stremio_auth_account();
+
+        store.force_error(Some(CredentialError::Unavailable)).await;
+        assert_eq!(
+            store
+                .put(
+                    &reference,
+                    SecretKind::StremioAuth,
+                    SecretValue::new(b"blocked".to_vec()),
+                )
+                .await,
+            Err(CredentialError::Unavailable)
+        );
+
+        store.force_error(None).await;
+        store
+            .put(
+                &reference,
+                SecretKind::StremioAuth,
+                SecretValue::new(b"allowed".to_vec()),
+            )
+            .await
+            .expect("store works again after the forced error clears");
+        assert_eq!(
+            store.get(&reference).await.expect("read secret").expose(),
+            b"allowed"
+        );
+    }
+
+    #[tokio::test]
     async fn forced_errors_leave_existing_entries_untouched_on_every_op() {
         // `force_error` is the fault-injection hook other crates' tests rely
         // on; pin that a forced failure never mutates the entry it touches.

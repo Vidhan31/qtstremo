@@ -80,9 +80,13 @@ pub struct CommunityAddonPage {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ApiAddonPage {
-    addons: Vec<ApiAddon>,
+    // Kept as raw values and decoded per entry below: the directory
+    // is remote untrusted data, so one malformed entry (wrong types
+    // for `stars`, a numeric `manifestUrl`, ...) must drop only
+    // itself, not the whole page.
+    addons: Vec<serde_json::Value>,
     #[serde(default)]
-    pagination: Option<ApiPagination>,
+    pagination: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,12 +146,6 @@ struct ApiCategory {
     slug: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApiPagination {
-    has_next_page: bool,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum CommunityAddonError {
     #[error("community endpoint URL is invalid")]
@@ -167,11 +165,25 @@ pub struct CommunityAddonClient {
     cache: Cache<String, Arc<CommunityAddonPage>>,
 }
 
+/// Whether `host` (a parsed URL's `host_str`) names this machine's
+/// loopback interface. This `url` version reports the IPv6
+/// loopback host bracketed (`[::1]`).
+fn is_loopback_host(host: Option<&str>) -> bool {
+    matches!(host, Some("localhost" | "127.0.0.1" | "[::1]"))
+}
+
+/// Whether `url` may be fetched over plain HTTP: only loopback
+/// endpoints (locally served directory/addons in development and
+/// tests); everything else must be HTTPS.
+fn is_fetchable_url(url: &url::Url) -> bool {
+    url.scheme() == "https" || (url.scheme() == "http" && is_loopback_host(url.host_str()))
+}
+
 impl CommunityAddonClient {
     pub fn new(endpoint: &str) -> Result<Self, CommunityAddonError> {
         let mut endpoint =
             url::Url::parse(endpoint).map_err(|_| CommunityAddonError::InvalidEndpoint)?;
-        if endpoint.scheme() != "https" && endpoint.host_str() != Some("localhost") {
+        if !is_fetchable_url(&endpoint) {
             return Err(CommunityAddonError::InvalidEndpoint);
         }
         if !endpoint.path().ends_with('/') {
@@ -295,6 +307,7 @@ fn parse_community_page(
     let addons = response
         .addons
         .into_iter()
+        .filter_map(|value| serde_json::from_value::<ApiAddon>(value).ok())
         .filter_map(normalize_api_addon)
         .filter(|addon| {
             query.as_ref().is_none_or(|query| {
@@ -303,18 +316,23 @@ fn parse_community_page(
             })
         })
         .collect();
+    // Malformed pagination degrades to "no next page" instead of
+    // failing a page whose addons parsed fine.
+    let has_next_page = response.pagination.as_ref().is_some_and(|pagination| {
+        pagination
+            .get("hasNextPage")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    });
     Ok(CommunityAddonPage {
         addons,
-        has_next_page: filters.sort != AddonSort::Rising
-            && response
-                .pagination
-                .is_some_and(|pagination| pagination.has_next_page),
+        has_next_page: filters.sort != AddonSort::Rising && has_next_page,
     })
 }
 
 fn normalize_api_addon(api: ApiAddon) -> Option<CommunityAddon> {
     let manifest_url = url::Url::parse(&api.manifest_url).ok()?;
-    if manifest_url.scheme() != "https" && manifest_url.host_str() != Some("localhost") {
+    if !is_fetchable_url(&manifest_url) {
         return None;
     }
     let categories = api
@@ -412,7 +430,11 @@ pub fn validate_configuration_url(
         .map_err(|_| CommunityAddonError::UntrustedConfigurationUrl)?;
     let configuration = url::Url::parse(configuration_url)
         .map_err(|_| CommunityAddonError::UntrustedConfigurationUrl)?;
-    if configuration.scheme() != "https"
+    let loopback_http = configuration.scheme() == "http"
+        && manifest.scheme() == "http"
+        && is_loopback_host(manifest.host_str())
+        && is_loopback_host(configuration.host_str());
+    if (configuration.scheme() != "https" && !loopback_http)
         || configuration.host_str().is_none()
         || manifest.host_str() != configuration.host_str()
         || manifest.port_or_known_default() != configuration.port_or_known_default()
@@ -813,6 +835,28 @@ mod tests {
             ),
             Err(CommunityAddonError::UntrustedConfigurationUrl)
         );
+        // Same-origin HTTP is allowed only for loopback add-ons.
+        assert!(
+            validate_configuration_url(
+                "http://127.0.0.1:8080/manifest.json",
+                "http://127.0.0.1:8080/configure"
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            validate_configuration_url(
+                "http://addon.example/manifest.json",
+                "http://addon.example/configure"
+            ),
+            Err(CommunityAddonError::UntrustedConfigurationUrl)
+        );
+        assert_eq!(
+            validate_configuration_url(
+                "http://127.0.0.1:8080/manifest.json",
+                "http://127.0.0.1:9090/configure"
+            ),
+            Err(CommunityAddonError::UntrustedConfigurationUrl)
+        );
     }
 
     #[test]
@@ -1026,5 +1070,133 @@ mod tests {
 
         assert!(!addon.configurable);
         assert!(addon.configuration_url.is_none());
+    }
+
+    #[test]
+    fn malformed_directory_entries_drop_only_themselves() {
+        // Wrong-typed fields in individual entries must not fail
+        // deserialization of the whole page: each bad entry is
+        // dropped, the usable ones are listed.
+        let bytes = br#"{
+            "addons": [
+                {
+                    "manifestUrl": 42,
+                    "manifest": {"name": "Numeric URL", "types": ["movie"]},
+                    "stars": 10
+                },
+                {
+                    "manifestUrl": "https://bad-stars.example/manifest.json",
+                    "manifest": {"name": "Bad Stars", "types": ["movie"]},
+                    "stars": "lots"
+                },
+                {
+                    "manifestUrl": "https://bad-categories.example/manifest.json",
+                    "manifest": {"name": "Bad Categories", "types": ["movie"]},
+                    "categories": [{"name": 7, "slug": "movies"}]
+                },
+                {
+                    "manifestUrl": "https://good.example/manifest.json",
+                    "manifest": {
+                        "name": "Good",
+                        "description": "Usable addon",
+                        "version": "1.0.0",
+                        "types": ["movie"]
+                    },
+                    "stars": 1
+                }
+            ]
+        }"#;
+
+        let page = parse_community_page(bytes, &CommunityAddonFilters::default())
+            .expect("page with malformed entries still parses");
+
+        assert_eq!(page.addons.len(), 1);
+        assert_eq!(page.addons[0].name, "Good");
+    }
+
+    #[test]
+    fn malformed_pagination_degrades_instead_of_failing_the_page() {
+        let filters = CommunityAddonFilters {
+            sort: AddonSort::Stars,
+            ..CommunityAddonFilters::default()
+        };
+        let bytes = br#"{
+            "addons": [{
+                "manifestUrl": "https://good.example/manifest.json",
+                "manifest": {"name": "Good", "types": ["movie"]},
+                "stars": 1
+            }],
+            "pagination": {"hasNextPage": "yes"}
+        }"#;
+
+        let page = parse_community_page(bytes, &filters).expect("page parses");
+        assert_eq!(page.addons.len(), 1);
+        assert!(
+            !page.has_next_page,
+            "a non-boolean hasNextPage must read as no next page, not fail the page"
+        );
+
+        let bytes = br#"{
+            "addons": [],
+            "pagination": {"hasNextPage": true}
+        }"#;
+        let page = parse_community_page(bytes, &filters).expect("page parses");
+        assert!(page.has_next_page);
+    }
+
+    #[test]
+    fn partially_malformed_pages_are_rejected() {
+        // Structural damage (no `addons` array at all, non-JSON) is
+        // still a hard failure, unlike per-entry damage.
+        for bytes in [
+            br#"{"pagination":{}}"#.as_slice(),
+            br#"{"addons": {}}"#.as_slice(),
+            b"not json".as_slice(),
+            b"[]".as_slice(),
+        ] {
+            assert_eq!(
+                parse_community_page(bytes, &CommunityAddonFilters::default()),
+                Err(CommunityAddonError::InvalidResponse),
+                "structurally invalid page must be rejected: {}",
+                String::from_utf8_lossy(bytes)
+            );
+        }
+    }
+
+    #[test]
+    fn loopback_directory_and_manifest_urls_are_usable_over_http() {
+        // The directory client accepts plain HTTP only on loopback,
+        // in every loopback spelling — not just `localhost`.
+        assert!(CommunityAddonClient::new("http://127.0.0.1:9/api/v0/").is_ok());
+        assert!(CommunityAddonClient::new("http://[::1]:9/api/v0/").is_ok());
+        assert!(CommunityAddonClient::new("http://localhost:9/api/v0/").is_ok());
+        assert!(CommunityAddonClient::new("https://stremio-addons.net/api/v0/").is_ok());
+        assert_eq!(
+            CommunityAddonClient::new("http://192.168.1.10/api/v0/").map(|_| ()),
+            Err(CommunityAddonError::InvalidEndpoint)
+        );
+        assert_eq!(
+            CommunityAddonClient::new("ftp://127.0.0.1/api/v0/").map(|_| ()),
+            Err(CommunityAddonError::InvalidEndpoint)
+        );
+
+        let bytes = br#"{
+            "addons": [
+                {
+                    "manifestUrl": "http://127.0.0.1:8080/manifest.json",
+                    "manifest": {"name": "Local", "types": ["movie"]},
+                    "stars": 1
+                },
+                {
+                    "manifestUrl": "http://192.168.1.10:8080/manifest.json",
+                    "manifest": {"name": "Lan", "types": ["movie"]},
+                    "stars": 1
+                }
+            ]
+        }"#;
+        let page =
+            parse_community_page(bytes, &CommunityAddonFilters::default()).expect("page parses");
+        assert_eq!(page.addons.len(), 1);
+        assert_eq!(page.addons[0].name, "Local");
     }
 }

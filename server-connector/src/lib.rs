@@ -119,8 +119,11 @@ pub struct SettingsPayload {
 /// Snapshot of active server log file paths.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogsSnapshot {
-    /// Directory containing log files.
-    #[serde(default, alias = "logDir")]
+    /// Directory containing log files. Required on the wire: a
+    /// payload without it is not a logs snapshot (an error body or
+    /// an empty object), and must not deserialize into an empty
+    /// directory that callers then present as "no logs".
+    #[serde(alias = "logDir")]
     pub log_dir: String,
     /// Path to the current human-readable log file, if any.
     #[serde(default, alias = "currentHumanLog")]
@@ -250,8 +253,9 @@ pub struct AppServerConnector {
 ///   mirroring the `SettingsResponse` format stremio-core expects).
 ///
 /// A payload carrying neither shape — an error body, a future schema that
-/// renamed the fields, `{}` — is rejected instead of deserializing through
-/// per-field defaults into an all-zero `SettingsPayload` that a later
+/// renamed the fields, `{}`, or a partial payload missing fields
+/// stremio-core requires — is rejected instead of deserializing through
+/// per-field defaults into zero-valued fields that a later
 /// `apply_settings` would write back over the server's real configuration.
 #[derive(Debug)]
 pub struct SettingsSnapshot {
@@ -268,37 +272,86 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
     {
         use serde::de::Error as _;
 
-        /// Field names either server shape always carries; their total
-        /// absence means we did not actually receive a settings payload.
-        const SENTINEL_FIELDS: &[&str] = &[
+        /// Fields stremio-core's streaming-server `Settings` requires
+        /// (no serde default upstream): a real `/settings` response
+        /// always carries every one of them. Requiring all of them —
+        /// not just any one sentinel — keeps a partial or truncated
+        /// payload from deserializing through per-field defaults into
+        /// zeroes that a later read-modify-write would persist over
+        /// the server's real configuration.
+        const REQUIRED_FIELDS: &[&str] = &[
+            "appPath",
             "cacheRoot",
             "cacheSize",
             "serverVersion",
             "btMaxConnections",
-            "btProxyPort",
+            "btHandshakeTimeout",
+            "btRequestTimeout",
+            "btDownloadSpeedSoftLimit",
+            "btDownloadSpeedHardLimit",
+            "btMinPeersForStable",
         ];
 
         let value = serde_json::Value::deserialize(deserializer)?;
         let object = value
             .as_object()
             .ok_or_else(|| D::Error::custom("settings response is not an object"))?;
+        // A `values` key selects the nested envelope; a non-object
+        // `values` is a malformed envelope, not a flat payload that
+        // happens to share keys with the outer object.
         let settings_value = match object.get("values") {
             Some(values @ serde_json::Value::Object(_)) => values.clone(),
-            _ => value.clone(),
+            Some(_) => {
+                return Err(D::Error::custom(
+                    "settings response `values` is not an object",
+                ));
+            }
+            None => value.clone(),
         };
-        let has_sentinel = settings_value.as_object().is_some_and(|fields| {
-            SENTINEL_FIELDS
-                .iter()
-                .any(|field| fields.contains_key(*field))
-        });
-        if !has_sentinel {
-            return Err(D::Error::custom(
-                "settings response contains no recognized settings fields; \
-                 refusing to substitute zero-valued defaults",
-            ));
+        let fields = settings_value
+            .as_object()
+            .ok_or_else(|| D::Error::custom("settings response is not an object"))?;
+        if let Some(missing) = REQUIRED_FIELDS
+            .iter()
+            .find(|field| !fields.contains_key(**field))
+        {
+            return Err(D::Error::custom(format!(
+                "settings response is missing required field `{missing}`; \
+                 refusing to substitute zero-valued defaults"
+            )));
+        }
+        for field in ["appPath", "cacheRoot", "serverVersion"] {
+            if !fields[field].is_string() {
+                return Err(D::Error::custom(format!(
+                    "settings field `{field}` is not a string"
+                )));
+            }
         }
         let settings: SettingsPayload =
             serde_json::from_value(settings_value.clone()).map_err(D::Error::custom)?;
+        // Negative or non-finite sizes/speeds are never produced by a
+        // real server (JSON `1e999` parses to infinity); accepting
+        // them would poison every later write and the cache-size
+        // display derived from this snapshot.
+        let invalid_value = match settings.cache_size {
+            Some(size) if !size.is_finite() || size < 0.0 => Some("cacheSize"),
+            _ if !settings.bt_download_speed_soft_limit.is_finite()
+                || settings.bt_download_speed_soft_limit < 0.0 =>
+            {
+                Some("btDownloadSpeedSoftLimit")
+            }
+            _ if !settings.bt_download_speed_hard_limit.is_finite()
+                || settings.bt_download_speed_hard_limit < 0.0 =>
+            {
+                Some("btDownloadSpeedHardLimit")
+            }
+            _ => None,
+        };
+        if let Some(field) = invalid_value {
+            return Err(D::Error::custom(format!(
+                "settings field `{field}` has an invalid value"
+            )));
+        }
         let server_version = object
             .get("serverVersion")
             .or_else(|| settings_value.get("serverVersion"))
@@ -658,12 +711,35 @@ mod tests {
             .expect("200 on POST /settings applies");
     }
 
+    // Every field stremio-core's streaming-server `Settings` requires
+    // (no serde default upstream). A real upstream `GET /settings`
+    // payload always carries all of them.
+    const CORE_REQUIRED_SETTINGS_JSON: &str = r#"{
+        "appPath": "/opt/stremio-server",
+        "serverVersion": "1.0.0",
+        "cacheRoot": "/data/cache",
+        "cacheSize": 1073741824,
+        "btMaxConnections": 42,
+        "btHandshakeTimeout": 20000,
+        "btRequestTimeout": 4000,
+        "btDownloadSpeedSoftLimit": 2621440.0,
+        "btDownloadSpeedHardLimit": 3670016.0,
+        "btMinPeersForStable": 5
+    }"#;
+
+    fn core_required_settings_with(replacements: &[(&str, serde_json::Value)]) -> String {
+        let mut object: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(CORE_REQUIRED_SETTINGS_JSON).expect("fixture parses");
+        for (key, value) in replacements {
+            object.insert((*key).to_owned(), value.clone());
+        }
+        serde_json::Value::Object(object).to_string()
+    }
+
     #[test]
     fn settings_snapshot_parses_flat_upstream_shape() {
-        let snapshot: SettingsSnapshot = serde_json::from_str(
-            r#"{"serverVersion":"1.0.0","cacheRoot":"/data/cache","cacheSize":1073741824,"btMaxConnections":42}"#,
-        )
-        .expect("flat settings parse");
+        let snapshot: SettingsSnapshot =
+            serde_json::from_str(CORE_REQUIRED_SETTINGS_JSON).expect("flat settings parse");
         assert_eq!(snapshot.server_version, "1.0.0");
         assert_eq!(snapshot.settings.cache_root, "/data/cache");
         assert_eq!(snapshot.settings.cache_size, Some(1_073_741_824.0));
@@ -673,14 +749,85 @@ mod tests {
     #[test]
     fn settings_snapshot_parses_nested_server_shape() {
         // The exact envelope this server's GET /settings produces.
-        let snapshot: SettingsSnapshot = serde_json::from_str(
-            r#"{"baseUrl":"http://127.0.0.1:11470","options":[],"values":{"serverVersion":"1.2.3","cacheRoot":"/library/cache","cacheSize":2147483648.0,"btMaxConnections":800}}"#,
-        )
-        .expect("nested settings parse");
-        assert_eq!(snapshot.server_version, "1.2.3");
-        assert_eq!(snapshot.settings.cache_root, "/library/cache");
-        assert_eq!(snapshot.settings.cache_size, Some(2_147_483_648.0));
-        assert_eq!(snapshot.settings.bt_max_connections, 800);
+        let nested = format!(
+            r#"{{"baseUrl":"http://127.0.0.1:11470","options":[],"values":{CORE_REQUIRED_SETTINGS_JSON}}}"#
+        );
+        let snapshot: SettingsSnapshot =
+            serde_json::from_str(&nested).expect("nested settings parse");
+        assert_eq!(snapshot.server_version, "1.0.0");
+        assert_eq!(snapshot.settings.cache_root, "/data/cache");
+        assert_eq!(snapshot.settings.cache_size, Some(1_073_741_824.0));
+        assert_eq!(snapshot.settings.bt_max_connections, 42);
+    }
+
+    #[test]
+    fn settings_snapshot_rejects_each_missing_core_required_field() {
+        // A partial payload must not zero-fill the missing fields: the
+        // next read-modify-write would persist those zeroes over the
+        // server's real configuration.
+        for missing in [
+            "appPath",
+            "cacheRoot",
+            "cacheSize",
+            "serverVersion",
+            "btMaxConnections",
+            "btHandshakeTimeout",
+            "btRequestTimeout",
+            "btDownloadSpeedSoftLimit",
+            "btDownloadSpeedHardLimit",
+            "btMinPeersForStable",
+        ] {
+            let mut object: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(CORE_REQUIRED_SETTINGS_JSON).expect("fixture parses");
+            object.remove(missing);
+            let payload = serde_json::Value::Object(object).to_string();
+            let nested = format!(r#"{{"baseUrl":"http://127.0.0.1:11470","values":{payload}}}"#);
+            for candidate in [&payload, &nested] {
+                let result: Result<SettingsSnapshot, _> = serde_json::from_str(candidate);
+                assert!(
+                    result.is_err(),
+                    "payload missing `{missing}` must be rejected: {candidate}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settings_snapshot_rejects_malformed_values_and_invalid_numbers() {
+        // A non-object `values` is a malformed envelope, not a flat
+        // payload sharing keys with the outer object.
+        let malformed_envelope = format!(
+            r#"{{"values":"junk",{}}}"#,
+            CORE_REQUIRED_SETTINGS_JSON.trim_start_matches('{')
+        );
+        let result: Result<SettingsSnapshot, _> = serde_json::from_str(&malformed_envelope);
+        assert!(result.is_err(), "non-object values must be rejected");
+
+        // Wrong-typed and negative/non-finite numeric fields must not
+        // reach `apply_settings` read-modify-write cycles.
+        for (field, value) in [
+            ("btMaxConnections", serde_json::json!("lots")),
+            ("cacheRoot", serde_json::json!(42)),
+            ("serverVersion", serde_json::json!(42)),
+            ("cacheSize", serde_json::json!(-1024.0)),
+            ("btDownloadSpeedSoftLimit", serde_json::json!(-1.0)),
+            ("btDownloadSpeedHardLimit", serde_json::json!(-1.0)),
+        ] {
+            let payload = core_required_settings_with(&[(field, value)]);
+            let result: Result<SettingsSnapshot, _> = serde_json::from_str(&payload);
+            assert!(
+                result.is_err(),
+                "invalid `{field}` must be rejected: {payload}"
+            );
+        }
+
+        // `1e999` is valid JSON syntax but overflows f64 to infinity.
+        let overflowing = CORE_REQUIRED_SETTINGS_JSON.replace("1073741824", "1e999");
+        let result: Result<SettingsSnapshot, _> = serde_json::from_str(&overflowing);
+        assert!(
+            result.is_err(),
+            "non-finite cacheSize must be rejected: {overflowing}"
+        );
     }
 
     #[test]
@@ -767,6 +914,9 @@ mod tests {
             r#"{"error":"boom"}"#,
             r#"{"baseUrl":"http://127.0.0.1:11470","options":[],"values":{}}"#,
             r#"{"success":false}"#,
+            // A single sentinel field is not a settings payload.
+            r#"{"btProxyPort":1080}"#,
+            r#"{"cacheRoot":"/data/cache"}"#,
         ] {
             let result: Result<SettingsSnapshot, _> = serde_json::from_str(payload);
             assert!(
@@ -774,5 +924,51 @@ mod tests {
                 "payload without settings fields must not deserialize to zeroes: {payload}"
             );
         }
+    }
+
+    #[test]
+    fn logs_snapshot_requires_a_log_directory() {
+        // An error body or empty object is not a logs snapshot: it
+        // must fail instead of presenting an empty directory as
+        // "no logs available".
+        for payload in ["{}", r#"{"error":"boom"}"#, r#"{"currentHumanLog":"x"}"#] {
+            let result: Result<LogsSnapshot, _> = serde_json::from_str(payload);
+            assert!(
+                result.is_err(),
+                "payload without a log directory must be rejected: {payload}"
+            );
+        }
+
+        // Both wire spellings this server has emitted parse.
+        let snake: LogsSnapshot =
+            serde_json::from_str(r#"{"log_dir":"/var/log/stremio","currentHumanLog":null}"#)
+                .expect("snake_case log_dir parses");
+        assert_eq!(snake.log_dir, "/var/log/stremio");
+        let camel: LogsSnapshot =
+            serde_json::from_str(r#"{"logDir":"/var/log/stremio"}"#).expect("camelCase parses");
+        assert_eq!(camel.log_dir, "/var/log/stremio");
+        assert_eq!(camel.current_human_log, None);
+    }
+
+    #[test]
+    fn settings_snapshot_accepts_zero_limits_and_connector_reports_endpoint() {
+        let zero_limits = core_required_settings_with(&[
+            ("cacheSize", serde_json::json!(0.0)),
+            ("btDownloadSpeedSoftLimit", serde_json::json!(0.0)),
+            ("btDownloadSpeedHardLimit", serde_json::json!(0.0)),
+        ]);
+        let snapshot: SettingsSnapshot =
+            serde_json::from_str(&zero_limits).expect("0.0 limits are valid (unlimited)");
+        assert_eq!(snapshot.settings.cache_size, Some(0.0));
+        assert_eq!(snapshot.settings.bt_download_speed_soft_limit, 0.0);
+        assert_eq!(snapshot.settings.bt_download_speed_hard_limit, 0.0);
+
+        let connector = AppServerConnector::new("http://127.0.0.1:11470");
+        assert_eq!(
+            connector.server_url().as_deref(),
+            Some("http://127.0.0.1:11470")
+        );
+        #[cfg(feature = "in-process")]
+        assert!(!connector.is_embedded_endpoint());
     }
 }

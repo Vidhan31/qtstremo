@@ -37,7 +37,13 @@ use crate::{
     reason = "the progress is clamped to the UI's 0-100 display range"
 )]
 fn progress_for_ui(progress: f64) -> f32 {
-    progress.clamp(0.0, 100.0) as f32
+    // `f64::clamp` propagates NaN; a malformed server progress must read
+    // as 0% in the UI rather than poisoning the binding with NaN.
+    if progress.is_nan() {
+        0.0
+    } else {
+        progress.clamp(0.0, 100.0) as f32
+    }
 }
 
 /// Counts pending stream requests, mirroring the Streams-group
@@ -64,6 +70,31 @@ fn visible_stream_loading_count(
             .count(),
     )
     .unwrap_or(i32::MAX)
+}
+
+/// Fingerprints every field of the projected stream views, in order.
+/// The event loop re-emits the stream list only when this changes, so
+/// omitting a field (score, score reasons, filtered) would strand the
+/// UI on stale values when only that field moves — e.g. a ranking-mode
+/// rebuild that re-scores the same streams.
+fn stream_selections_fingerprint(stream_selection_views: &[StreamSelectionView]) -> [u8; 32] {
+    let mut fingerprint = models::Fingerprint::new();
+    fingerprint.usize(stream_selection_views.len());
+    for stream in stream_selection_views {
+        fingerprint.str(&stream.id);
+        fingerprint.str(&stream.name);
+        fingerprint.str(&stream.description);
+        fingerprint.str(&stream.provider);
+        fingerprint.optional_str(stream.thumbnail.as_deref());
+        fingerprint.u64(u64::from(stream.progress.to_bits()));
+        fingerprint.i64(i64::from(stream.score));
+        fingerprint.usize(stream.score_reasons.len());
+        for reason in &stream.score_reasons {
+            fingerprint.str(reason);
+        }
+        fingerprint.bool(stream.filtered);
+    }
+    fingerprint.finish()
 }
 
 /// Projects ranked stream selection views into UI-agnostic stream links + provider filters.
@@ -108,6 +139,43 @@ pub fn project_stream_selection_views(
     ui.emit(build_stream_selections_event(stream_selection_views));
 }
 
+/// Reconciles a retained pending-deletion `scope` (a deleted
+/// profile's user id, see `scope_for_uid`) against the profile list
+/// a successful user pull just installed: `Some(true)` when the
+/// profile is still present (the delete never landed, so its local
+/// settings must be kept), `Some(false)` when it is absent (the
+/// delete landed despite the earlier fetch failure, so cleanup may
+/// run), and `None` when no usable profile list is available yet
+/// (the caller keeps the scope pending for a later pull).
+fn pending_deletion_profile_present(
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    scope: &str,
+) -> Option<bool> {
+    let model = runtime.model().ok()?;
+    if let Some(user) = model.ctx.profile.auth.as_ref().map(|auth| &auth.user) {
+        if user.id.0 == scope {
+            return Some(true);
+        }
+        if let Some(profiles) = user
+            .premium_prefs
+            .as_ref()
+            .and_then(|prefs| prefs.user_profiles.as_ref())
+        {
+            return Some(profiles.contains_key(scope));
+        }
+    }
+    if !model.profiles_manager.profiles.is_empty() {
+        return Some(
+            model
+                .profiles_manager
+                .profiles
+                .iter()
+                .any(|profile| profile.id.0 == scope),
+        );
+    }
+    None
+}
+
 /// The scope of the identity currently live in the runtime model:
 /// the signed-in user's id, or the guest scope when signed out.
 fn live_profile_scope(runtime: &Arc<Runtime<DesktopEnv, AppModel>>) -> String {
@@ -138,6 +206,46 @@ async fn activate_secure_settings(ui: &UiHandle, scope_id: &str, generation: u64
             "Could not load this profile's credential settings: {error}"
         )));
     }
+}
+
+/// Reloads the per-account stream ranking preferences for `scope_id`
+/// into the live playback selections and re-projects them, off the
+/// event path. Every identity transition (switch, logout, login,
+/// account deletion) must run this: the preferences are stored per
+/// account, so without a reload the previous identity's ranking mode
+/// and filtered-stream visibility would keep applying — and keep
+/// being shown — under the new one.
+fn spawn_ranking_reload(
+    ui: &UiHandle,
+    playback_selections: &Arc<PlaybackSelections>,
+    scope_id: String,
+) {
+    let playback_selections = Arc::clone(playback_selections);
+    let ui = ui.clone();
+    core_env::spawn_on_runtime(async move {
+        let ranking_mode_str = crate::db::get_profile_setting(&scope_id, "stream-ranking-mode")
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "Smart".to_owned());
+        let ranking_mode = match ranking_mode_str.as_str() {
+            "Quality" => stream_ranking::RankingMode::Quality,
+            "Smallest" => stream_ranking::RankingMode::Smallest,
+            "Seeders" => stream_ranking::RankingMode::Seeders,
+            "Original" => stream_ranking::RankingMode::Original,
+            _ => stream_ranking::RankingMode::Smart,
+        };
+        playback_selections.set_ranking_mode(ranking_mode);
+        let show_filtered = matches!(
+            crate::db::get_profile_setting(&scope_id, "stream-show-filtered").await,
+            Ok(Some(value)) if value == "true"
+        );
+        playback_selections.set_show_filtered(show_filtered);
+        ui.emit(UiEvent::RankingSettings {
+            mode: ranking_mode_str,
+            show_filtered,
+        });
+    });
 }
 
 /// Rebinds desktop secure settings to `scope_id` off the event path.
@@ -629,18 +737,8 @@ pub fn start_event_loop(
                     } else {
                         Vec::default()
                     };
-                    let stream_selection_fingerprint = details_stream_sync_needed.then(|| {
-                        let mut fingerprint = models::Fingerprint::new();
-                        for stream in &stream_selection_views {
-                            fingerprint.str(&stream.id);
-                            fingerprint.str(&stream.name);
-                            fingerprint.str(&stream.description);
-                            fingerprint.str(&stream.provider);
-                            fingerprint.optional_str(stream.thumbnail.as_deref());
-                            fingerprint.u64(u64::from(stream.progress.to_bits()));
-                        }
-                        fingerprint.finish()
-                    });
+                    let stream_selection_fingerprint = details_stream_sync_needed
+                        .then(|| stream_selections_fingerprint(&stream_selection_views));
                     let trailer_selection_id = details_stream_sync_needed
                         .then(|| playback_selections.trailer_id())
                         .flatten();
@@ -1138,6 +1236,34 @@ fn handle_cancelled_auth_completion(
     // `take_auth_completion` instead.
 }
 
+/// Emits the live identity's `AuthUpdated` unconditionally. The
+/// generic projection dedupes on `(email, avatar)`, which a switch (or
+/// a repeat sign-in) between profiles sharing both would suppress —
+/// but the frontend's switch cleanup clears its auth state expecting
+/// this re-emission, so suppression strands it signed-out (or stuck
+/// in the login loading state) while core holds a valid session.
+/// Empty-email auths keep relying on the generic projection, whose
+/// presence logic cannot represent them as authenticated anyway.
+fn emit_auth_updated_for_current(runtime: &Arc<Runtime<DesktopEnv, AppModel>>, ui: &UiHandle) {
+    if let Ok(model) = runtime.model()
+        && let Some(auth) = &model.ctx.profile.auth
+        && !auth.user.email.is_empty()
+    {
+        let avatar_letter = auth
+            .user
+            .email
+            .chars()
+            .next()
+            .unwrap_or('U')
+            .to_string()
+            .to_uppercase();
+        ui.emit(UiEvent::AuthUpdated {
+            email: auth.user.email.clone(),
+            avatar_letter,
+        });
+    }
+}
+
 /// Resets content-settings projection and error state for an identity
 /// change, telling the frontend to drop any stale sync error. The clean
 /// snapshot for the new profile follows through the normal Ctx projection.
@@ -1241,8 +1367,30 @@ fn handle_core_event(
             // A profile modification refreshes the user through this same
             // success event; settle any in-flight manager operation with it
             // and acknowledge the completion to its submitter.
+            let pending_deletion_scope = ui_state.take_pending_profile_deletion();
             if ui_state.consume_profile_manager_operation() {
                 ui.emit(UiEvent::ProfileManagerCompleted);
+            }
+            if let Some(scope) = pending_deletion_scope {
+                // A pending scope here is either this operation's own
+                // confirmed deletion or one retained unresolved from
+                // an earlier ambiguously failed deletion (its
+                // follow-up fetch failed, so the cloud delete may
+                // already have landed) — the claim alone cannot tell
+                // them apart, and a retained scope must never be
+                // cleaned up on a later unrelated operation's say-so.
+                // Reconcile against the profile list this pull just
+                // installed: only an absent profile drops its local
+                // settings; a still-present profile keeps them.
+                match pending_deletion_profile_present(runtime, &scope) {
+                    Some(true) => {}
+                    Some(false) => {
+                        core_env::spawn_on_runtime(async move {
+                            crate::profile_scope::cleanup_deleted_profile_scope(&scope).await;
+                        });
+                    }
+                    None => ui_state.restore_pending_profile_deletion(scope),
+                }
             }
             let outcome = ui_state.consume_user_pull_success();
             if outcome.completed_refresh && ui_state.take_pending_sync() {
@@ -1264,6 +1412,11 @@ fn handle_core_event(
             ui_state.set_guest_mode(false);
             let _ = ui_state.consume_profile_manager_operation();
             ui.emit(UiEvent::ProfileSwitchedCleanup);
+            // The cleanup clears the frontend's auth state; re-emit the
+            // incoming identity's auth unconditionally (see
+            // `emit_auth_updated_for_current`) so it cannot strand the
+            // UI signed-out when both profiles share email+avatar.
+            emit_auth_updated_for_current(runtime, ui);
             let transition = navigation.dispatch(NavigationIntent::SelectTab(Tab::Board));
             ui.emit(UiEvent::NavigationChanged(transition.after));
             ui_state.set_profile_picker_open(false);
@@ -1302,33 +1455,10 @@ fn handle_core_event(
             // asynchronous `push_profile_to_storage` for the switch.
             let scope_id = crate::profile_scope::scope_for_uid(uid.as_ref());
             let generation = crate::secure_settings::begin_scope_activation();
-            let playback_selections = Arc::clone(playback_selections);
+            spawn_ranking_reload(ui, playback_selections, scope_id.clone());
             let ui = ui.clone();
             core_env::spawn_on_runtime(async move {
                 activate_secure_settings(&ui, &scope_id, generation).await;
-                let ranking_mode_str =
-                    crate::db::get_profile_setting(&scope_id, "stream-ranking-mode")
-                        .await
-                        .ok()
-                        .flatten()
-                        .unwrap_or_else(|| "Smart".to_owned());
-                let ranking_mode = match ranking_mode_str.as_str() {
-                    "Quality" => stream_ranking::RankingMode::Quality,
-                    "Smallest" => stream_ranking::RankingMode::Smallest,
-                    "Seeders" => stream_ranking::RankingMode::Seeders,
-                    "Original" => stream_ranking::RankingMode::Original,
-                    _ => stream_ranking::RankingMode::Smart,
-                };
-                playback_selections.set_ranking_mode(ranking_mode);
-                let show_filtered = matches!(
-                    crate::db::get_profile_setting(&scope_id, "stream-show-filtered").await,
-                    Ok(Some(value)) if value == "true"
-                );
-                playback_selections.set_show_filtered(show_filtered);
-                ui.emit(UiEvent::RankingSettings {
-                    mode: ranking_mode_str,
-                    show_filtered,
-                });
             });
         }
         Event::UserAddonsLocked { addons_locked } => {
@@ -1372,6 +1502,12 @@ fn handle_core_event(
             // Desktop credential settings follow the now-signed-out
             // (guest) scope from the live identity on every transition.
             spawn_secure_settings_rebind(ui, live_profile_scope(runtime));
+            // Stream selections and ranking preferences belonged to the
+            // outgoing account: clear the selections and reload the
+            // guest scope's ranking prefs instead of ranking guest
+            // streams with the previous account's mode.
+            playback_selections.clear();
+            spawn_ranking_reload(ui, playback_selections, live_profile_scope(runtime));
             ui_state.set_profile_picker_open(false);
             ui_state.set_profile_picker_locked(false);
             models::profiles_manager::clear_profile_lock_activity(runtime, ui_state);
@@ -1390,6 +1526,19 @@ fn handle_core_event(
                     tracing::info!("ignoring stale authentication completion");
                 }
                 AuthCompletion::Active => {
+                    // A sign-in installs a new identity over whatever
+                    // session was live (guest, or a previous account
+                    // replaced without an intervening logout): mirror
+                    // the profile-switch cleanup so no desktop cache
+                    // from the outgoing identity survives into this one.
+                    playback_selections.clear();
+                    community_addons.reset_for_profile_switch();
+                    models::calendar::clear_sync_state();
+                    models::board::clear_sync_state();
+                    models::settings::clear_board_catalogs_sync_state();
+                    reset_content_settings_sync(ui, ui_state);
+                    models::details::clear_user_rating_sync_state();
+                    spawn_ranking_reload(ui, playback_selections, live_profile_scope(runtime));
                     for action in [ActionCtx::SyncLibraryWithAPI, ActionCtx::PullNotifications] {
                         runtime.dispatch(RuntimeAction {
                             field: Some(crate::app_model::AppModelField::Ctx),
@@ -1426,6 +1575,12 @@ fn handle_core_event(
                     // Bind desktop credential settings to the newly
                     // signed-in identity from the live model.
                     spawn_secure_settings_rebind(ui, live_profile_scope(runtime));
+                    // Force the auth re-emission (see
+                    // `emit_auth_updated_for_current`): a repeat sign-in
+                    // of the same account would otherwise be suppressed
+                    // by the projection dedupe and leave the login
+                    // loading state uncleared.
+                    emit_auth_updated_for_current(runtime, ui);
                 }
             }
         }
@@ -1437,6 +1592,8 @@ fn handle_core_event(
             models::settings::clear_board_catalogs_sync_state();
             reset_content_settings_sync(ui, ui_state);
             spawn_secure_settings_rebind(ui, live_profile_scope(runtime));
+            playback_selections.clear();
+            spawn_ranking_reload(ui, playback_selections, live_profile_scope(runtime));
             ui.emit(UiEvent::Loading(false));
             ui.emit(UiEvent::LoggedOut);
         }
@@ -1473,8 +1630,23 @@ fn handle_core_event(
                 // modification's follow-up user fetch reports its failure
                 // as a user-pull error. Attribute it to the picker (which
                 // clears its loading state on `ProfileManagerError`)
-                // instead of the global error surface.
-                if ui_state.consume_profile_manager_operation() {
+                // instead of the global error surface. For a delete this
+                // failure is ambiguous — the cloud delete itself may
+                // have succeeded and only the follow-up fetch failed
+                // (and an initial rejection reports through this same
+                // source) — so do not discard the pending scope and do
+                // not clean up: take it before consuming the operation
+                // (which would drop it), then restore it unresolved for
+                // the next successful profile list to reconcile. An
+                // initial rejection therefore still preserves the local
+                // settings, and a landed delete still gets cleaned up
+                // once a later pull proves the profile gone.
+                let pending_deletion_scope = ui_state.take_pending_profile_deletion();
+                let manager_operation = ui_state.consume_profile_manager_operation();
+                if let Some(scope) = pending_deletion_scope {
+                    ui_state.restore_pending_profile_deletion(scope);
+                }
+                if manager_operation {
                     let message = format_ctx_error(error);
                     tracing::warn!(%message, "profile manager operation failed");
                     ui.emit(UiEvent::ProfileManagerError(message));
@@ -1496,7 +1668,11 @@ fn handle_core_event(
             }
             Event::ProfileSwitched { .. } => {
                 // Wrong PIN or another upstream switch failure: keep the
-                // picker open and surface the reason there.
+                // picker open and surface the reason there. Clear the
+                // switch marker so logout/guest login are not blocked
+                // until its timeout; it stays set while a switch is
+                // actually pending.
+                ui_state.clear_profile_switch_in_flight();
                 let _ = ui_state.consume_profile_manager_operation();
                 let message = format_ctx_error(error);
                 tracing::warn!(%message, "profile switch failed");
@@ -1509,7 +1685,16 @@ fn handle_core_event(
                 // fetches report through this source; while a manager
                 // operation is in flight or the picker is open, surface
                 // the failure in the picker rather than discarding it.
+                // As in the user-pull failure path above, never clean
+                // up on an error: retain any pending deletion scope
+                // unresolved for the next successful profile list to
+                // reconcile (an initial rejection reads as still
+                // present there and keeps its local settings).
+                let pending_deletion_scope = ui_state.take_pending_profile_deletion();
                 let manager_operation = ui_state.consume_profile_manager_operation();
+                if let Some(scope) = pending_deletion_scope {
+                    ui_state.restore_pending_profile_deletion(scope);
+                }
                 if manager_operation || ui_state.profile_picker_open() {
                     let message = format_ctx_error(error);
                     tracing::warn!(%message, "profile manager operation failed");
@@ -1996,6 +2181,44 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(recorded.len(), 1);
         assert!(matches!(&recorded[0], UiEvent::AuthError(msg) if msg == "Wrong password"));
+    }
+
+    #[test]
+    fn failed_profile_switch_clears_switch_marker() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let ui_state = Arc::new(AppUiState::new());
+        let runtime = test_runtime();
+        ui_state.mark_profile_switch_started();
+        assert!(ui_state.profile_switch_in_flight());
+
+        handle_core_event(
+            &Event::Error {
+                error: CtxError::API(APIError {
+                    code: 2,
+                    message: "Wrong PIN".to_owned(),
+                }),
+                source: Box::new(Event::ProfileSwitched { uid: None }),
+            },
+            &runtime,
+            &ui,
+            &ui_state,
+            &crate::navigation::NavigationController::new(0),
+            &Arc::new(crate::playback::PlaybackSelections::default()),
+            &crate::community_addons::CommunityAddonsController::new(),
+        );
+
+        assert!(
+            !ui_state.profile_switch_in_flight(),
+            "a failed switch must release the logout/guest guards immediately"
+        );
+        let recorded = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(recorded.iter().any(|event| matches!(
+            event,
+            UiEvent::ProfileManagerError(message) if message.contains("Could not switch profile")
+        )));
     }
 
     #[test]
@@ -2673,5 +2896,478 @@ mod tests {
             "unrecorded completion clears the current target"
         );
         crate::models::content_settings::clear_sync_state();
+    }
+
+    #[test]
+    fn progress_for_ui_sanitizes_malformed_values() {
+        // NaN propagates through f64::clamp; it must not reach the UI.
+        assert_eq!(super::progress_for_ui(f64::NAN), 0.0);
+        assert_eq!(super::progress_for_ui(f64::NEG_INFINITY), 0.0);
+        assert_eq!(super::progress_for_ui(f64::INFINITY), 100.0);
+        assert_eq!(super::progress_for_ui(-25.0), 0.0);
+        assert_eq!(super::progress_for_ui(250.0), 100.0);
+        assert_eq!(super::progress_for_ui(42.5), 42.5);
+        assert_eq!(super::progress_for_ui(0.0), 0.0);
+    }
+
+    #[test]
+    fn stream_fingerprint_covers_score_reasons_and_filtered() {
+        use crate::playback::StreamSelectionView;
+
+        fn view() -> StreamSelectionView {
+            StreamSelectionView {
+                id: "s1".to_owned(),
+                name: "1080p".to_owned(),
+                description: "HDR".to_owned(),
+                provider: "Addon A".to_owned(),
+                thumbnail: None,
+                progress: 0.5,
+                score: 10,
+                score_reasons: vec!["1080p".to_owned()],
+                filtered: false,
+            }
+        }
+
+        let base = super::stream_selections_fingerprint(&[view()]);
+        assert_eq!(super::stream_selections_fingerprint(&[view()]), base);
+        assert_eq!(super::stream_selections_fingerprint(&[]), {
+            let mut fingerprint = crate::models::Fingerprint::new();
+            fingerprint.usize(0);
+            fingerprint.finish()
+        });
+
+        // Each projected field moving alone must change the fingerprint;
+        // otherwise the event loop suppresses the re-emit and the UI
+        // keeps the stale value (the ranking-mode rebuild case).
+        let mut score_only = view();
+        score_only.score = 99;
+        let mut reasons_only = view();
+        reasons_only.score_reasons = vec!["1080p".to_owned(), "HDR".to_owned()];
+        let mut filtered_only = view();
+        filtered_only.filtered = true;
+        let mut thumbnail_only = view();
+        thumbnail_only.thumbnail = Some("https://example.com/t.jpg".to_owned());
+        let mut progress_only = view();
+        progress_only.progress = 0.75;
+        let mut reordered_reasons = view();
+        reordered_reasons.score_reasons = vec!["HDR".to_owned(), "1080p".to_owned()];
+        let reasons_two = {
+            let mut two = view();
+            two.score_reasons = vec!["1080p".to_owned(), "HDR".to_owned()];
+            two
+        };
+        for (label, changed) in [
+            ("score", &score_only),
+            ("extra reason", &reasons_only),
+            ("filtered", &filtered_only),
+            ("thumbnail", &thumbnail_only),
+            ("progress", &progress_only),
+        ] {
+            assert_ne!(
+                super::stream_selections_fingerprint(std::slice::from_ref(changed)),
+                base,
+                "{label}-only change must re-emit the stream list"
+            );
+        }
+        // Reason order is user-visible (score summary), so it counts too.
+        assert_ne!(
+            super::stream_selections_fingerprint(&[reordered_reasons]),
+            super::stream_selections_fingerprint(&[reasons_two])
+        );
+    }
+
+    #[test]
+    fn stream_providers_start_with_all_and_dedupe_in_first_seen_order() {
+        use crate::playback::StreamSelectionView;
+
+        fn view(provider: &str) -> StreamSelectionView {
+            StreamSelectionView {
+                id: format!("id-{provider}"),
+                name: String::new(),
+                description: String::new(),
+                provider: provider.to_owned(),
+                thumbnail: None,
+                progress: 0.0,
+                score: 0,
+                score_reasons: Vec::new(),
+                filtered: false,
+            }
+        }
+
+        // No streams: the filter list is still well-formed.
+        match super::build_stream_selections_event(Vec::new()) {
+            UiEvent::StreamSelectionsSynced { streams, providers } => {
+                assert!(streams.is_empty());
+                assert_eq!(providers, ["All"]);
+            }
+            other => panic!("expected StreamSelectionsSynced, got {other:?}"),
+        }
+
+        match super::build_stream_selections_event(vec![
+            view("Addon B"),
+            view("Addon A"),
+            view("Addon B"),
+        ]) {
+            UiEvent::StreamSelectionsSynced { providers, .. } => {
+                assert_eq!(providers, ["All", "Addon B", "Addon A"]);
+            }
+            other => panic!("expected StreamSelectionsSynced, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ctx_error_with_blank_api_message_falls_back_to_the_code() {
+        let blank = CtxError::API(APIError {
+            code: 42,
+            message: "   ".to_owned(),
+        });
+        assert_eq!(format_ctx_error(&blank), "Request failed (error code 42)");
+
+        let empty = CtxError::API(APIError {
+            code: 7,
+            message: String::new(),
+        });
+        assert_eq!(format_ctx_error(&empty), "Request failed (error code 7)");
+    }
+
+    #[test]
+    fn auth_projection_propagates_avatar_only_changes() {
+        // The dedupe key is (email, avatar): a Gravatar/profile-picture
+        // change with the same email must still re-emit AuthUpdated so
+        // the new avatar reaches the UI instead of being suppressed.
+        let ui_state = AppUiState::new();
+        let mut last = Some(("viewer@example.com".to_owned(), Some("old.png".to_owned())));
+        let updated = super::auth_update_for_projection(
+            Some(("viewer@example.com".to_owned(), Some("new.png".to_owned()))),
+            &ui_state,
+            &mut last,
+        );
+        assert_eq!(
+            updated,
+            Some(("viewer@example.com".to_owned(), Some("new.png".to_owned())))
+        );
+        // An identical projection is suppressed exactly once.
+        assert_eq!(
+            super::auth_update_for_projection(
+                Some(("viewer@example.com".to_owned(), Some("new.png".to_owned()))),
+                &ui_state,
+                &mut last,
+            ),
+            None
+        );
+        // Signing out (empty email) propagates too.
+        assert_eq!(
+            super::auth_update_for_projection(Some((String::new(), None)), &ui_state, &mut last,),
+            Some((String::new(), None))
+        );
+    }
+
+    #[test]
+    fn guest_suppression_does_not_block_the_signed_out_projection() {
+        // The guest/cancelled suppression guards only a non-empty email:
+        // the signed-out projection must still propagate so the UI
+        // leaves the guest/authenticated presentation behind.
+        let ui_state = AppUiState::new();
+        ui_state.set_guest_mode(true);
+        let mut last = Some(("old@example.com".to_owned(), None));
+        assert_eq!(
+            super::auth_update_for_projection(Some((String::new(), None)), &ui_state, &mut last,),
+            Some((String::new(), None))
+        );
+    }
+
+    #[test]
+    fn profile_switch_and_sign_in_reemit_auth_after_cleanup() {
+        use stremio_core::types::{
+            content_settings::ContentSettingsBucket,
+            profile::{Auth, AuthKey, User},
+        };
+
+        // Regression test from GUI testing: switching back to a profile
+        // whose (email, avatar) matched the projection dedupe key left
+        // Qt signed-out while core held a valid master session, and a
+        // repeat sign-in stayed in the loading state. Both handlers
+        // must re-emit AuthUpdated unconditionally.
+        let user: User = serde_json::from_value(serde_json::json!({
+            "_id": "user-1",
+            "email": "viewer@example.com",
+            "lastModified": "2024-01-01T00:00:00Z",
+            "dateRegistered": "2024-01-01T00:00:00Z",
+            "gdpr_consent": {"tos": true, "privacy": true, "marketing": false}
+        }))
+        .expect("user fixture");
+        let profile = stremio_core::types::profile::Profile {
+            auth: Some(Auth {
+                key: AuthKey("key".to_owned()),
+                user,
+            }),
+            ..stremio_core::types::profile::Profile::default()
+        };
+        let uid = profile.uid();
+        let model = crate::app_model::test_model(profile, ContentSettingsBucket::new(uid.clone()));
+        let (runtime, rx) = Runtime::<core_env::DesktopEnv, _>::new(model, vec![], 16);
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let ui_state = Arc::new(AppUiState::new());
+        let nav = crate::navigation::NavigationController::new(0);
+        let sels = Arc::new(crate::playback::PlaybackSelections::default());
+        let community = crate::community_addons::CommunityAddonsController::new();
+
+        handle_core_event(
+            &Event::ProfileSwitched { uid },
+            &runtime,
+            &ui,
+            &ui_state,
+            &nav,
+            &sels,
+            &community,
+        );
+        {
+            let recorded = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cleanup_idx = recorded
+                .iter()
+                .position(|e| matches!(e, UiEvent::ProfileSwitchedCleanup))
+                .expect("switch cleanup emitted");
+            let auth_idx = recorded.iter().position(|e| {
+                matches!(e, UiEvent::AuthUpdated { email, .. } if email == "viewer@example.com")
+            });
+            assert_eq!(
+                auth_idx,
+                Some(cleanup_idx + 1),
+                "auth recovery must follow cleanup immediately: {recorded:?}"
+            );
+        }
+
+        let auth_request = AuthRequest::Login {
+            email: "viewer@example.com".to_owned(),
+            password: "secret".to_owned(),
+            facebook: false,
+        };
+        assert!(ui_state.begin_auth(auth_request.clone()));
+        handle_core_event(
+            &Event::UserAuthenticated { auth_request },
+            &runtime,
+            &ui,
+            &ui_state,
+            &nav,
+            &sels,
+            &community,
+        );
+        let recorded = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let auth_count = recorded
+            .iter()
+            .filter(|e| {
+                matches!(e, UiEvent::AuthUpdated { email, .. } if email == "viewer@example.com")
+            })
+            .count();
+        assert_eq!(
+            auth_count, 2,
+            "sign-in completion re-emits auth even when the dedupe key is unchanged: {recorded:?}"
+        );
+    }
+
+    #[test]
+    fn stream_loading_count_ignores_non_loading_and_counts_unknown_addons() {
+        use stremio_core::{
+            models::common::{Loadable, ResourceError, ResourceLoadable},
+            types::{
+                addon::{ResourcePath, ResourceRequest},
+                content_settings::ContentSettingsBucket,
+                resource::Stream,
+            },
+        };
+
+        fn resource(
+            base: &str,
+            content: Option<Loadable<Vec<Stream>, ResourceError>>,
+        ) -> ResourceLoadable<Vec<Stream>> {
+            ResourceLoadable {
+                request: ResourceRequest {
+                    base: base.parse().expect("valid test base url"),
+                    path: ResourcePath {
+                        resource: "stream".to_owned(),
+                        r#type: "movie".to_owned(),
+                        id: "tt1".to_owned(),
+                        extra: vec![],
+                    },
+                },
+                content,
+            }
+        }
+
+        let streams = vec![
+            // Still loading, provider not in the installed list (e.g.
+            // the addon was just uninstalled): counted as visible so
+            // the spinner cannot strand on an unproven hidden claim.
+            resource(
+                "https://unknown.example/manifest.json",
+                Some(Loadable::Loading),
+            ),
+            resource(
+                "https://unknown.example/manifest.json",
+                Some(Loadable::Ready(Vec::new())),
+            ),
+            resource(
+                "https://unknown.example/manifest.json",
+                Some(Loadable::Err(ResourceError::EmptyContent)),
+            ),
+            resource("https://unknown.example/manifest.json", None),
+        ];
+        assert_eq!(
+            super::visible_stream_loading_count(&streams, &[], &ContentSettingsBucket::new(None),),
+            1,
+            "only the still-loading resource counts"
+        );
+        assert_eq!(
+            super::visible_stream_loading_count(&[], &[], &ContentSettingsBucket::new(None),),
+            0
+        );
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "two-phase logout/login scenario sharing one fixture builder"
+    )]
+    async fn logout_and_login_reset_ranking_prefs_and_stale_stream_selections() {
+        use stremio_core::{
+            models::{
+                common::{Loadable, ResourceLoadable},
+                meta_details::MetaDetails,
+            },
+            types::{
+                addon::{ResourcePath, ResourceRequest},
+                content_settings::ContentSettingsBucket,
+                resource::Stream,
+            },
+        };
+
+        fn seeded_selections() -> Arc<crate::playback::PlaybackSelections> {
+            let selections = Arc::new(crate::playback::PlaybackSelections::default());
+            selections.set_ranking_mode(stream_ranking::RankingMode::Quality);
+            selections.set_show_filtered(true);
+            let stream: Stream = serde_json::from_value(serde_json::json!({
+                "name": "Fixture Stream",
+                "url": "https://example.com/stream",
+            }))
+            .expect("stream fixture");
+            let details = MetaDetails {
+                streams: vec![ResourceLoadable {
+                    request: ResourceRequest {
+                        base: url::Url::parse("https://addon.example/manifest.json")
+                            .expect("valid url"),
+                        path: ResourcePath {
+                            resource: "stream".to_owned(),
+                            r#type: "movie".to_owned(),
+                            id: "ttA".to_owned(),
+                            extra: vec![],
+                        },
+                    },
+                    content: Some(Loadable::Ready(vec![stream])),
+                }],
+                ..Default::default()
+            };
+            let addon = crate::models::fixture_addon(
+                "https://addon.example/manifest.json",
+                "Addon",
+                serde_json::json!([]),
+            );
+            let views = selections.rebuild(
+                &details,
+                std::slice::from_ref(&addon),
+                &ContentSettingsBucket::new(None),
+            );
+            assert_eq!(views.len(), 1, "fixture rebuild yields one stream view");
+            assert!(
+                selections.resolve(&views[0].id).is_some(),
+                "seeded selection resolves before the identity change"
+            );
+            selections
+        }
+
+        async fn assert_ranking_reset(
+            selections: &crate::playback::PlaybackSelections,
+            events: &Arc<Mutex<Vec<UiEvent>>>,
+            stale_id: &str,
+            phase: &str,
+        ) {
+            // The ranking reload runs on a spawned task; give it a
+            // bounded window, then assert the identity's own prefs.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let reset_emitted = {
+                    let recorded = events
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    recorded.iter().any(|event| {
+                        matches!(event, UiEvent::RankingSettings { mode, show_filtered }
+                            if mode == "Smart" && !*show_filtered)
+                    })
+                };
+                if reset_emitted && selections.ranking_mode() == stream_ranking::RankingMode::Smart
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{phase}: ranking prefs from the previous identity were never reset"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert!(
+                selections.resolve(stale_id).is_none(),
+                "{phase}: a stream selection minted under the previous identity must not resolve"
+            );
+        }
+
+        // Logout half: the outgoing account's ranking prefs and stream
+        // selections must not carry into the guest session.
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let ui_state = Arc::new(AppUiState::new());
+        let runtime = test_runtime();
+        let selections = seeded_selections();
+        let stale_id = "stream:ttA:0:0".to_owned();
+
+        handle_core_event(
+            &Event::UserLoggedOut { uid: None },
+            &runtime,
+            &ui,
+            &ui_state,
+            &crate::navigation::NavigationController::new(0),
+            &selections,
+            &crate::community_addons::CommunityAddonsController::new(),
+        );
+        assert_ranking_reset(&selections, &events, &stale_id, "logout").await;
+
+        // Login half: a fresh sign-in (here over the guest session)
+        // reloads ranking prefs for the new identity instead of
+        // keeping whatever the previous session left behind.
+        let reseeded = seeded_selections();
+        let auth_request = AuthRequest::Login {
+            email: "viewer@example.com".to_owned(),
+            password: "secret".to_owned(),
+            facebook: false,
+        };
+        assert!(ui_state.begin_auth(auth_request.clone()));
+        handle_core_event(
+            &Event::UserAuthenticated {
+                auth_request: auth_request.clone(),
+            },
+            &runtime,
+            &ui,
+            &ui_state,
+            &crate::navigation::NavigationController::new(0),
+            &reseeded,
+            &crate::community_addons::CommunityAddonsController::new(),
+        );
+        assert_ranking_reset(&reseeded, &events, &stale_id, "login").await;
     }
 }

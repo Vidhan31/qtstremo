@@ -38,7 +38,7 @@ use stremio_core::{
         Env, Runtime, RuntimeAction,
         msg::{Action, ActionCtx, ActionLoad, ActionStreamingServer, CreateTorrentArgs},
     },
-    types::{addon::Descriptor, resource::MetaItemPreview},
+    types::{addon::Descriptor, profile::UID, resource::MetaItemPreview},
 };
 
 use crate::{
@@ -115,7 +115,11 @@ impl StreamActionController {
         };
         self.playback_selections.set_ranking_mode(mode);
         self.project_current_streams();
-        persist_profile_setting("stream-ranking-mode", ranking_mode_name(mode));
+        persist_profile_setting(
+            &self.runtime,
+            "stream-ranking-mode",
+            ranking_mode_name(mode),
+        );
     }
 
     #[expect(
@@ -125,7 +129,11 @@ impl StreamActionController {
     pub fn show_filtered_changed(&self, show: bool) {
         self.playback_selections.set_show_filtered(show);
         self.project_current_streams();
-        persist_profile_setting("stream-show-filtered", if show { "true" } else { "false" });
+        persist_profile_setting(
+            &self.runtime,
+            "stream-show-filtered",
+            if show { "true" } else { "false" },
+        );
     }
 
     #[expect(
@@ -521,6 +529,16 @@ pub(crate) fn dispatch_sync_now_actions(
     runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
     ui_state: &AppUiState,
 ) {
+    // A refresh pull dispatched while a profile operation (create/update/
+    // delete, or a switch) is in flight captures the outgoing account's
+    // auth key; core then discards its result without emitting a
+    // completion, stranding the refresh claim forever, and a delivered
+    // completion would be misattributed to the manager operation. Retain
+    // the request instead: the next manual/focus sync replays it.
+    if ui_state.profile_manager_operation_in_flight() || ui_state.profile_switch_in_flight() {
+        ui_state.request_pending_sync();
+        return;
+    }
     let (has_auth, auth_key) = runtime.model().map_or((false, None), |model| {
         (
             model.ctx.profile.auth.is_some(),
@@ -644,8 +662,6 @@ impl AppSession {
         };
         tracing::info!("launching stream-server engine");
         let server_task = tokio::task::spawn_blocking(move || stream_server::start(server_cfg));
-        let storage_task = tokio::spawn(load_startup_storage());
-        let _playback_files_task = tokio::task::spawn(async {});
 
         // Bring upstream storage schema to SCHEMA_VERSION (v31)
         // before any bucket is read, without wiping data written by
@@ -653,13 +669,17 @@ impl AppSession {
         core_env::ensure_storage_schema_current()
             .await
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+
+        let storage_task = tokio::spawn(load_startup_storage());
+        let _playback_files_task = tokio::task::spawn(async {});
         let server_handle = server_task
             .await
             .map_err(|error| anyhow::anyhow!("stream-server startup task failed: {error}"))?
             .map_err(|error| anyhow::anyhow!("failed to start stream-server: {error:#}"))?;
         let mut startup_storage = storage_task
             .await
-            .map_err(|error| anyhow::anyhow!("storage startup task failed: {error}"))?;
+            .map_err(|error| anyhow::anyhow!("storage startup task failed: {error}"))?
+            .context("startup storage could not be read")?;
         let server_url = format!("http://{}", server_handle.http_addr());
         startup_storage.profile.settings.streaming_server_url = url::Url::parse(&server_url)?;
         ui.emit(UiEvent::ServerStatus {
@@ -748,13 +768,14 @@ impl AppSession {
 
         let discord_rpc = Arc::new(discord::DiscordRpc::new());
         let playback_selections = Arc::new(PlaybackSelections::default());
-        let ranking_scope = match profile_scope::active_scope().await {
-            Ok(scope_id) => Some(scope_id),
-            Err(error) => {
-                tracing::warn!(%error, "could not read the active profile identity for ranking preferences");
-                None
-            }
-        };
+        // Scope from the live session identity just installed in the
+        // runtime, not a second storage read: the stored profile lags the
+        // live one across a switch (async storage push), and this startup
+        // path must agree with the profile the UI is about to drive.
+        let ranking_scope = runtime
+            .model()
+            .ok()
+            .map(|model| profile_scope::scope_for_uid(model.ctx.profile.uid().as_ref()));
         if let Some(scope_id) = &ranking_scope {
             migrate_legacy_startup_preferences(scope_id).await;
         }
@@ -1243,8 +1264,63 @@ pub fn sync_tab_from_model(
     }
 }
 
+/// Ownership decision for a stored bucket relative to the startup profile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BucketOwner {
+    /// Stored and live uids agree: keep as-is.
+    Keep,
+    /// Legacy/guest-stamped bucket (`uid == None`) under a signed-in
+    /// profile: adopt its contents and restamp with the live uid.
+    Adopt,
+    /// Stored bucket belongs to a different (or a signed-in) user than the
+    /// live profile — e.g. a crash between the profile push and the bucket
+    /// pushes of a switch/logout: discard it rather than leaking the other
+    /// profile's rows into this session.
+    Reset,
+}
+
+fn bucket_owner(stored_uid: &UID, current_uid: &UID) -> BucketOwner {
+    match (stored_uid, current_uid) {
+        (Some(stored), Some(current)) if stored == current => BucketOwner::Keep,
+        (None, Some(_)) => BucketOwner::Adopt,
+        (None, None) => BucketOwner::Keep,
+        _ => BucketOwner::Reset,
+    }
+}
+
+fn reconcile_bucket<T>(
+    bucket: T,
+    current_uid: &UID,
+    label: &'static str,
+    uid_of: impl FnOnce(&T) -> UID,
+    mut restamp: impl FnMut(&mut T),
+    empty: impl FnOnce() -> T,
+) -> T {
+    let stored_uid = uid_of(&bucket);
+    match bucket_owner(&stored_uid, current_uid) {
+        BucketOwner::Keep => bucket,
+        BucketOwner::Adopt => {
+            tracing::info!(
+                label,
+                "adopting legacy unstamped startup bucket into the active profile"
+            );
+            let mut bucket = bucket;
+            restamp(&mut bucket);
+            bucket
+        }
+        BucketOwner::Reset => {
+            tracing::warn!(label, stored_uid = ?stored_uid, current_uid = ?current_uid, "discarding startup bucket owned by a different profile");
+            empty()
+        }
+    }
+}
+
 #[tracing::instrument]
-pub async fn load_startup_storage() -> StartupStorage {
+#[expect(
+    clippy::too_many_lines,
+    reason = "startup hydration enumerates every storage bucket against the profile identity"
+)]
+pub async fn load_startup_storage() -> anyhow::Result<StartupStorage> {
     let (
         profile_result,
         library_recent_result,
@@ -1287,42 +1363,161 @@ pub async fn load_startup_storage() -> StartupStorage {
         ),
     );
 
-    let profile = storage_value(PROFILE_STORAGE_KEY, profile_result).unwrap_or_default();
-    let mut library = stremio_core::types::library::LibraryBucket::new(profile.uid(), vec![]);
+    // The profile identity gates every bucket below: a read *error* (as
+    // opposed to an absent profile on a fresh install) must fail startup
+    // instead of degrading to a guest session over a signed-in user's
+    // buckets, mirroring `profile_scope::active_scope`'s refusal to guess.
+    let profile = match profile_result {
+        Ok(value) => value.unwrap_or_default(),
+        Err(error) => {
+            return Err(anyhow::anyhow!(error.to_string()))
+                .context("could not read the stored profile identity");
+        }
+    };
+    let profile_uid = profile.uid();
+    // Library merges are uid-guarded by `merge_bucket` itself.
+    let mut library = stremio_core::types::library::LibraryBucket::new(profile_uid.clone(), vec![]);
     if let Some(recent_bucket) = storage_value(LIBRARY_RECENT_STORAGE_KEY, library_recent_result) {
         library.merge_bucket(recent_bucket);
     }
     if let Some(other_bucket) = storage_value(LIBRARY_STORAGE_KEY, library_result) {
         library.merge_bucket(other_bucket);
     }
-    let streams_bucket = storage_value(STREAMS_STORAGE_KEY, streams_result)
-        .unwrap_or_else(|| stremio_core::types::streams::StreamsBucket::new(profile.uid()));
+    // Every other bucket is reconciled against the profile identity: a
+    // bucket stamped with a different user (crash mid-switch/logout, when
+    // profile and bucket pushes land independently) is discarded instead
+    // of hydrating this session with the other profile's rows.
+    let streams_bucket = storage_value(STREAMS_STORAGE_KEY, streams_result).map_or_else(
+        || stremio_core::types::streams::StreamsBucket::new(profile_uid.clone()),
+        |bucket| {
+            reconcile_bucket(
+                bucket,
+                &profile_uid,
+                "streams",
+                |bucket| bucket.uid.clone(),
+                |bucket| bucket.uid.clone_from(&profile_uid),
+                || stremio_core::types::streams::StreamsBucket::new(profile_uid.clone()),
+            )
+        },
+    );
     let content_settings = storage_value(CONTENT_SETTINGS_STORAGE_KEY, content_settings_result)
-        .unwrap_or_else(|| {
-            stremio_core::types::content_settings::ContentSettingsBucket::new(profile.uid())
-        });
+        .map_or_else(
+            || {
+                stremio_core::types::content_settings::ContentSettingsBucket::new(
+                    profile_uid.clone(),
+                )
+            },
+            |bucket| {
+                reconcile_bucket(
+                    bucket,
+                    &profile_uid,
+                    "content_settings",
+                    |bucket| bucket.uid.clone(),
+                    |bucket| bucket.uid.clone_from(&profile_uid),
+                    || {
+                        stremio_core::types::content_settings::ContentSettingsBucket::new(
+                            profile_uid.clone(),
+                        )
+                    },
+                )
+            },
+        );
     let stream_presets = storage_value(STREAM_PRESETS_STORAGE_KEY, stream_presets_result)
-        .unwrap_or_else(|| {
-            stremio_core::types::stream_presets::StreamPresetsBucket::new(profile.uid())
-        });
+        .map_or_else(
+            || stremio_core::types::stream_presets::StreamPresetsBucket::new(profile_uid.clone()),
+            |bucket| {
+                reconcile_bucket(
+                    bucket,
+                    &profile_uid,
+                    "stream_presets",
+                    |bucket| bucket.uid.clone(),
+                    |bucket| bucket.uid.clone_from(&profile_uid),
+                    || {
+                        stremio_core::types::stream_presets::StreamPresetsBucket::new(
+                            profile_uid.clone(),
+                        )
+                    },
+                )
+            },
+        );
     let server_urls = storage_value(STREAMING_SERVER_URLS_STORAGE_KEY, server_urls_result)
         .or_else(|| storage_value("server_urls", legacy_server_urls_result))
-        .unwrap_or_else(|| {
-            stremio_core::types::server_urls::ServerUrlsBucket::new::<DesktopEnv>(profile.uid())
-        });
-    let notifications = storage_value(NOTIFICATIONS_STORAGE_KEY, notifications_result)
-        .unwrap_or_else(|| {
+        .map_or_else(
+            || {
+                stremio_core::types::server_urls::ServerUrlsBucket::new::<DesktopEnv>(
+                    profile_uid.clone(),
+                )
+            },
+            |bucket| {
+                reconcile_bucket(
+                    bucket,
+                    &profile_uid,
+                    "server_urls",
+                    |bucket| bucket.uid.clone(),
+                    |bucket| bucket.uid.clone_from(&profile_uid),
+                    || {
+                        stremio_core::types::server_urls::ServerUrlsBucket::new::<DesktopEnv>(
+                            profile_uid.clone(),
+                        )
+                    },
+                )
+            },
+        );
+    let notifications = storage_value(NOTIFICATIONS_STORAGE_KEY, notifications_result).map_or_else(
+        || {
             stremio_core::types::notifications::NotificationsBucket::new::<DesktopEnv>(
-                profile.uid(),
+                profile_uid.clone(),
                 vec![],
             )
-        });
+        },
+        |bucket| {
+            reconcile_bucket(
+                bucket,
+                &profile_uid,
+                "notifications",
+                |bucket| bucket.uid.clone(),
+                |bucket| bucket.uid.clone_from(&profile_uid),
+                || {
+                    stremio_core::types::notifications::NotificationsBucket::new::<DesktopEnv>(
+                        profile_uid.clone(),
+                        vec![],
+                    )
+                },
+            )
+        },
+    );
     let search_history = storage_value(SEARCH_HISTORY_STORAGE_KEY, search_history_result)
-        .unwrap_or_else(|| {
-            stremio_core::types::search_history::SearchHistoryBucket::new(profile.uid())
-        });
+        .map_or_else(
+            || stremio_core::types::search_history::SearchHistoryBucket::new(profile_uid.clone()),
+            |bucket| {
+                reconcile_bucket(
+                    bucket,
+                    &profile_uid,
+                    "search_history",
+                    |bucket| bucket.uid.clone(),
+                    |bucket| bucket.uid.clone_from(&profile_uid),
+                    || {
+                        stremio_core::types::search_history::SearchHistoryBucket::new(
+                            profile_uid.clone(),
+                        )
+                    },
+                )
+            },
+        );
     let dismissed_events = storage_value(DISMISSED_EVENTS_STORAGE_KEY, dismissed_events_result)
-        .unwrap_or_else(|| stremio_core::types::events::DismissedEventsBucket::new(profile.uid()));
+        .map_or_else(
+            || stremio_core::types::events::DismissedEventsBucket::new(profile_uid.clone()),
+            |bucket| {
+                reconcile_bucket(
+                    bucket,
+                    &profile_uid,
+                    "dismissed_events",
+                    |bucket| bucket.uid.clone(),
+                    |bucket| bucket.uid.clone_from(&profile_uid),
+                    || stremio_core::types::events::DismissedEventsBucket::new(profile_uid.clone()),
+                )
+            },
+        );
 
     tracing::info!(
         addons_count = profile.addons.len(),
@@ -1332,7 +1527,7 @@ pub async fn load_startup_storage() -> StartupStorage {
         "startup storage hydrated"
     );
 
-    StartupStorage {
+    Ok(StartupStorage {
         profile,
         library,
         streams_bucket,
@@ -1342,7 +1537,7 @@ pub async fn load_startup_storage() -> StartupStorage {
         notifications,
         search_history,
         dismissed_events,
-    }
+    })
 }
 
 fn storage_value<T>(
@@ -1378,19 +1573,39 @@ fn ranking_mode_name(mode: stream_ranking::RankingMode) -> &'static str {
     }
 }
 
-fn persist_profile_setting(key: &'static str, value: &'static str) {
-    tokio::spawn(async move {
-        let scope_id = match profile_scope::active_scope().await {
-            Ok(scope_id) => scope_id,
-            Err(error) => {
-                tracing::warn!(%error, key, "could not persist profile setting without the active identity");
-                return;
-            }
-        };
-        if let Err(error) = db::set_profile_setting(&scope_id, key, value).await {
-            tracing::warn!(%error, key, "could not persist profile setting");
+/// Persists a desktop per-account preference under the scope of the
+/// profile live in the runtime *at call time*. Reading the stored profile
+/// back from storage here would race a profile switch (the stored copy
+/// lags the live session), writing the preference into the outgoing
+/// profile's bucket; the live model is the identity the user acted on.
+fn persist_profile_setting(
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    key: &'static str,
+    value: &'static str,
+) {
+    let Some(scope_id) = runtime
+        .model()
+        .ok()
+        .map(|model| profile_scope::scope_for_uid(model.ctx.profile.uid().as_ref()))
+    else {
+        tracing::warn!(
+            key,
+            "could not persist profile setting without the active identity"
+        );
+        return;
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            handle.spawn(async move {
+                if let Err(error) = db::set_profile_setting(&scope_id, key, value).await {
+                    tracing::warn!(%error, key, "could not persist profile setting");
+                }
+            });
         }
-    });
+        Err(error) => {
+            tracing::warn!(%error, key, "could not persist profile setting without a runtime");
+        }
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -1605,5 +1820,99 @@ mod tests {
         )));
         assert!(WindowController::is_torrent_file(Path::new("show.TORRENT")));
         assert!(!WindowController::is_torrent_file(Path::new("video.mp4")));
+    }
+
+    #[test]
+    fn bucket_owner_matrix_covers_switch_crash_states() {
+        use stremio_core::types::profile::UserId;
+
+        let uid = |id: &str| Some(UserId(id.to_owned()));
+        assert_eq!(bucket_owner(&uid("a"), &uid("a")), BucketOwner::Keep);
+        assert_eq!(bucket_owner(&uid("a"), &uid("b")), BucketOwner::Reset);
+        assert_eq!(
+            bucket_owner(&uid("a"), &None),
+            BucketOwner::Reset,
+            "a signed-in bucket must not hydrate a guest session"
+        );
+        assert_eq!(
+            bucket_owner(&None, &uid("a")),
+            BucketOwner::Adopt,
+            "legacy unstamped buckets are adopted by the signed-in profile"
+        );
+        assert_eq!(bucket_owner(&None, &None), BucketOwner::Keep);
+    }
+
+    #[test]
+    fn reconcile_bucket_resets_foreign_and_restamps_legacy() {
+        use chrono::Utc;
+        use stremio_core::types::{profile::UserId, search_history::SearchHistoryBucket};
+
+        let current = Some(UserId("current".to_owned()));
+        let mut foreign = SearchHistoryBucket::new(Some(UserId("foreign".to_owned())));
+        foreign.items.insert("query".to_owned(), Utc::now());
+        let reset = reconcile_bucket(
+            foreign,
+            &current,
+            "search_history",
+            |bucket| bucket.uid.clone(),
+            |bucket| bucket.uid.clone_from(&current),
+            || SearchHistoryBucket::new(current.clone()),
+        );
+        assert!(reset.items.is_empty(), "foreign rows are discarded");
+        assert_eq!(reset.uid, current);
+
+        let mut legacy = SearchHistoryBucket::new(None);
+        legacy.items.insert("query".to_owned(), Utc::now());
+        let adopted = reconcile_bucket(
+            legacy,
+            &current,
+            "search_history",
+            |bucket| bucket.uid.clone(),
+            |bucket| bucket.uid.clone_from(&current),
+            || SearchHistoryBucket::new(current.clone()),
+        );
+        assert_eq!(adopted.items.len(), 1, "legacy rows survive adoption");
+        assert_eq!(adopted.uid, current, "adopted bucket is restamped");
+    }
+
+    #[test]
+    fn sync_dispatch_is_retained_not_claimed_during_profile_operation() {
+        use stremio_core::types::content_settings::ContentSettingsBucket;
+
+        let model =
+            crate::app_model::test_model(Profile::default(), ContentSettingsBucket::new(None));
+        let (runtime, rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 16);
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+        let ui_state = Arc::new(AppUiState::new());
+
+        assert!(ui_state.begin_profile_manager_operation());
+        dispatch_sync_now_actions(&runtime, &ui_state);
+        assert!(
+            ui_state.take_pending_sync(),
+            "the refresh is retained for replay after the operation settles"
+        );
+        assert!(
+            ui_state.try_claim_refresh_user_pull(),
+            "no refresh claim was taken behind the profile operation"
+        );
+        assert!(ui_state.consume_profile_manager_operation());
+    }
+
+    #[test]
+    fn sync_dispatch_is_retained_during_profile_switch() {
+        use stremio_core::types::content_settings::ContentSettingsBucket;
+
+        let model =
+            crate::app_model::test_model(Profile::default(), ContentSettingsBucket::new(None));
+        let (runtime, rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 16);
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+        let ui_state = Arc::new(AppUiState::new());
+
+        ui_state.mark_profile_switch_started();
+        dispatch_sync_now_actions(&runtime, &ui_state);
+        assert!(ui_state.take_pending_sync());
+        assert!(ui_state.try_claim_refresh_user_pull());
     }
 }

@@ -37,6 +37,16 @@ pub enum AddonInstallation {
     Available,
 }
 
+/// Whether an addon configuration page may be opened in the system
+/// browser: HTTPS anywhere, or plain HTTP only on a loopback host
+/// (locally served addons). This `url` version reports the IPv6
+/// loopback host bracketed (`[::1]`), as in `is_embedded_url`.
+fn is_trusted_configuration_url(url: &Url) -> bool {
+    (url.scheme() == "https" && url.host_str().is_some())
+        || (url.scheme() == "http"
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+}
+
 fn normalize_manifest_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("stremio://") {
@@ -65,6 +75,55 @@ fn hash_addon(
     fingerprint.str(descriptor.transport_url.as_str());
     for addon_type in &descriptor.manifest.types {
         fingerprint.str(addon_type);
+    }
+    // Include the rest of the manifest surface the UI projects or
+    // routes on: an installed add-on whose resources, catalogs, or
+    // id prefixes changed under the same version must still refresh
+    // the list instead of being fingerprinted as unchanged.
+    for resource in &descriptor.manifest.resources {
+        use stremio_core::types::addon::ManifestResource;
+        match resource {
+            ManifestResource::Short(name) => {
+                fingerprint.str("short");
+                fingerprint.str(name);
+            }
+            ManifestResource::Full {
+                name,
+                types,
+                id_prefixes,
+            } => {
+                fingerprint.str("full");
+                fingerprint.str(name);
+                fingerprint.usize(types.as_ref().map_or(0, Vec::len));
+                if let Some(types) = types {
+                    for resource_type in types {
+                        fingerprint.str(resource_type);
+                    }
+                }
+                fingerprint.usize(id_prefixes.as_ref().map_or(0, Vec::len));
+                if let Some(prefixes) = id_prefixes {
+                    for prefix in prefixes {
+                        fingerprint.str(prefix);
+                    }
+                }
+            }
+        }
+    }
+    fingerprint.usize(descriptor.manifest.id_prefixes.as_ref().map_or(0, Vec::len));
+    if let Some(prefixes) = &descriptor.manifest.id_prefixes {
+        for prefix in prefixes {
+            fingerprint.str(prefix);
+        }
+    }
+    for catalog in &descriptor.manifest.catalogs {
+        fingerprint.str(&catalog.id);
+        fingerprint.str(&catalog.r#type);
+        fingerprint.optional_str(catalog.name.as_deref());
+    }
+    for catalog in &descriptor.manifest.addon_catalogs {
+        fingerprint.str(&catalog.id);
+        fingerprint.str(&catalog.r#type);
+        fingerprint.optional_str(catalog.name.as_deref());
     }
     fingerprint.bool(descriptor.manifest.behavior_hints.configurable);
     fingerprint.bool(descriptor.manifest.behavior_hints.configuration_required);
@@ -109,6 +168,30 @@ fn title_case_type(value: &str) -> String {
     }
 }
 
+/// Derives the addon configuration page URL from its transport
+/// (manifest) URL: the final `manifest.json` path segment is
+/// replaced by `configure`, otherwise `configure` is appended as a
+/// new final segment. A plain string replacement would also rewrite
+/// `manifest.json` appearing in earlier segments or the query.
+fn addon_configuration_url(transport_url: &Url) -> String {
+    let mut url = transport_url.clone();
+    if let Some(segments) = url.path_segments() {
+        let mut segments: Vec<&str> = segments.collect();
+        // Drop a trailing `manifest.json` (the manifest document
+        // itself) or the empty segment of a trailing slash; the
+        // configure page sits beside them in both cases.
+        if let Some(last) = segments.last()
+            && (*last == "manifest.json" || last.is_empty())
+        {
+            segments.pop();
+        }
+        segments.push("configure");
+        let path = format!("/{}", segments.join("/"));
+        url.set_path(&path);
+    }
+    url.to_string()
+}
+
 #[must_use]
 pub fn project_addon(descriptor: &Descriptor, installation: AddonInstallation) -> AddonItemView {
     let supports = |kind: &str| {
@@ -131,10 +214,7 @@ pub fn project_addon(descriptor: &Descriptor, installation: AddonInstallation) -
             .unwrap_or_default(),
         is_installed: matches!(installation, AddonInstallation::Installed),
         transport_url: descriptor.transport_url.to_string(),
-        configuration_url: descriptor
-            .transport_url
-            .as_str()
-            .replace("manifest.json", "configure"),
+        configuration_url: addon_configuration_url(&descriptor.transport_url),
         types_label: addon_types_label(descriptor),
         configurable: descriptor.manifest.behavior_hints.configurable,
         configuration_required: descriptor.manifest.behavior_hints.configuration_required,
@@ -199,6 +279,28 @@ impl AddonsController {
         })
     }
 
+    /// Whether the identity a mutation was started under is still the
+    /// live profile and still permitted to mutate add-ons. Install,
+    /// uninstall, and upgrade all span async work (manifest fetches)
+    /// during which a profile switch, logout, or login can install a
+    /// different profile; dispatching then would mutate the incoming
+    /// profile with an action meant for the outgoing one.
+    fn dispatch_identity_current(
+        runtime: &Runtime<DesktopEnv, AppModel>,
+        expected_uid: &stremio_core::types::profile::UID,
+    ) -> bool {
+        runtime.model().is_ok_and(|model| {
+            model.ctx.profile.uid() == *expected_uid && Self::mutations_allowed_for(Some(&model))
+        })
+    }
+
+    fn current_uid(runtime: &Runtime<DesktopEnv, AppModel>) -> stremio_core::types::profile::UID {
+        runtime
+            .model()
+            .ok()
+            .and_then(|model| model.ctx.profile.uid())
+    }
+
     pub fn load_next_page(&self) {
         let identity = self.runtime.model().ok().and_then(|model| {
             model
@@ -234,12 +336,17 @@ impl AddonsController {
             return;
         }
         self.ui.emit(UiEvent::Loading(true));
+        let expected_uid = Self::current_uid(&self.runtime);
         let rt = Arc::clone(&self.runtime);
         let ui = self.ui.clone();
         tokio::spawn(async move {
             let normalized = normalize_manifest_url(&manifest_url);
             match Url::parse(&normalized) {
-                Ok(url) => {
+                // Only http(s) manifest URLs with a host may be
+                // fetched: `file:`, `javascript:`, scheme-relative
+                // and hostless URLs must never reach the fetcher,
+                // whatever the user pasted into the install dialog.
+                Ok(url) if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() => {
                     let request = http::Request::get(url.as_str())
                         .body(())
                         .expect("request builder failed");
@@ -247,6 +354,14 @@ impl AddonsController {
                         .await
                     {
                         Ok(manifest) => {
+                            if !AddonsController::dispatch_identity_current(&rt, &expected_uid) {
+                                ui.emit(UiEvent::Loading(false));
+                                ui.emit(UiEvent::ErrorMessage(
+                                    "Your profile changed before the add-on could be installed. Please try again."
+                                        .to_owned(),
+                                ));
+                                return;
+                            }
                             let descriptor = Descriptor {
                                 manifest,
                                 transport_url: url,
@@ -256,6 +371,13 @@ impl AddonsController {
                                 field: None,
                                 action: Action::Ctx(ActionCtx::InstallAddon(descriptor)),
                             });
+                            // Clear the spinner on dispatch: if core
+                            // rejects the install asynchronously (a
+                            // duplicate, a configuration-required
+                            // manifest), no profile change follows to
+                            // clear it, and the error event reports
+                            // the rejection separately.
+                            ui.emit(UiEvent::Loading(false));
                         }
                         Err(e) => {
                             tracing::error!("Failed to fetch manifest: {:?}", e);
@@ -265,6 +387,15 @@ impl AddonsController {
                             )));
                         }
                     }
+                }
+                Ok(url) => {
+                    tracing::error!(
+                        "Rejected manifest URL with unsupported scheme or no host: {url}"
+                    );
+                    ui.emit(UiEvent::Loading(false));
+                    ui.emit(UiEvent::ErrorMessage(
+                        "Invalid URL format: manifest URL must use http or https".to_owned(),
+                    ));
                 }
                 Err(e) => {
                     tracing::error!("Invalid manifest URL: {:?}", e);
@@ -283,6 +414,7 @@ impl AddonsController {
             return;
         }
         self.ui.emit(UiEvent::Loading(true));
+        let expected_uid = Self::current_uid(&self.runtime);
         let rt = Arc::clone(&self.runtime);
         let ui = self.ui.clone();
         tokio::spawn(async move {
@@ -297,6 +429,16 @@ impl AddonsController {
                     return;
                 }
             };
+            if model.ctx.profile.uid() != expected_uid || !Self::mutations_allowed_for(Some(&model))
+            {
+                drop(model);
+                ui.emit(UiEvent::Loading(false));
+                ui.emit(UiEvent::ErrorMessage(
+                    "Your profile changed before the add-on could be removed. Please try again."
+                        .to_owned(),
+                ));
+                return;
+            }
             if let Ok(url) = Url::parse(&transport_url)
                 && let Some(descriptor) = model
                     .ctx
@@ -311,9 +453,100 @@ impl AddonsController {
                     field: None,
                     action: Action::Ctx(ActionCtx::UninstallAddon(descriptor)),
                 });
+                // Clear the spinner on dispatch (see `install_addon`):
+                // a core-side rejection changes no profile state, so
+                // nothing else would clear it.
+                ui.emit(UiEvent::Loading(false));
             } else {
                 ui.emit(UiEvent::Loading(false));
                 ui.emit(UiEvent::ErrorMessage("Add-on not found.".to_owned()));
+            }
+        });
+    }
+
+    /// Fetches the current manifest for an installed addon and
+    /// dispatches upstream `ActionCtx::UpgradeAddon`, which replaces
+    /// the installed descriptor in place (position preserved) after
+    /// re-checking lock, protection, and configuration-required
+    /// rules. The installed descriptor's flags are preserved, the
+    /// same way upstream's official-addon upgrade path does.
+    pub fn upgrade_addon(&self, transport_url: String) {
+        if !self.mutations_allowed() {
+            self.ui.emit(UiEvent::ErrorMessage(
+                "This profile cannot manage add-ons.".to_owned(),
+            ));
+            return;
+        }
+        self.ui.emit(UiEvent::Loading(true));
+        let rt = Arc::clone(&self.runtime);
+        let ui = self.ui.clone();
+        let expected_uid = Self::current_uid(&self.runtime);
+        tokio::spawn(async move {
+            let normalized = normalize_manifest_url(&transport_url);
+            let installed = match Url::parse(&normalized) {
+                Ok(url) => match rt.model() {
+                    Ok(model) => model
+                        .ctx
+                        .profile
+                        .addons
+                        .iter()
+                        .find(|addon| addon.transport_url == url)
+                        .cloned(),
+                    Err(error) => {
+                        tracing::error!("Failed to read model for upgrade: {:?}", error);
+                        ui.emit(UiEvent::Loading(false));
+                        ui.emit(UiEvent::ErrorMessage(
+                            "Failed to upgrade add-on.".to_owned(),
+                        ));
+                        return;
+                    }
+                },
+                Err(_) => None,
+            };
+            let Some(installed) = installed else {
+                ui.emit(UiEvent::Loading(false));
+                ui.emit(UiEvent::ErrorMessage("Add-on not found.".to_owned()));
+                return;
+            };
+            if !AddonsController::dispatch_identity_current(&rt, &expected_uid) {
+                ui.emit(UiEvent::Loading(false));
+                ui.emit(UiEvent::ErrorMessage(
+                    "Your profile changed before the add-on could be updated. Please try again."
+                        .to_owned(),
+                ));
+                return;
+            }
+            let request = http::Request::get(installed.transport_url.as_str())
+                .body(())
+                .expect("request builder failed");
+            match DesktopEnv::fetch::<(), stremio_core::types::addon::Manifest>(request).await {
+                Ok(manifest) => {
+                    if !AddonsController::dispatch_identity_current(&rt, &expected_uid) {
+                        ui.emit(UiEvent::Loading(false));
+                        ui.emit(UiEvent::ErrorMessage(
+                            "Your profile changed before the add-on could be updated. Please try again."
+                                .to_owned(),
+                        ));
+                        return;
+                    }
+                    let descriptor = Descriptor {
+                        manifest,
+                        transport_url: installed.transport_url.clone(),
+                        flags: installed.flags.clone(),
+                    };
+                    rt.dispatch(RuntimeAction {
+                        field: None,
+                        action: Action::Ctx(ActionCtx::UpgradeAddon(descriptor)),
+                    });
+                    ui.emit(UiEvent::Loading(false));
+                }
+                Err(error) => {
+                    tracing::error!("Failed to fetch manifest for upgrade: {:?}", error);
+                    ui.emit(UiEvent::Loading(false));
+                    ui.emit(UiEvent::ErrorMessage(format!(
+                        "Failed to fetch manifest: {error:?}"
+                    )));
+                }
             }
         });
     }
@@ -361,9 +594,7 @@ impl AddonsController {
             tracing::warn!("refused invalid addon configuration URL");
             return;
         };
-        if configuration_url.scheme() != "https"
-            && configuration_url.host_str() != Some("localhost")
-        {
+        if !is_trusted_configuration_url(&configuration_url) {
             tracing::warn!("refused untrusted addon configuration URL");
             return;
         }
@@ -677,6 +908,536 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, UiEvent::ErrorMessage(_))),
             "unknown add-on must surface an error, not fail silently: {snapshot:?}"
+        );
+    }
+
+    #[test]
+    fn trusted_configuration_url_allows_https_and_loopback_http_only() {
+        for (url, expected) in [
+            ("https://addon.example/configure", true),
+            ("https://127.0.0.1:11470/configure", true),
+            ("http://localhost:8080/configure", true),
+            ("http://127.0.0.1:8080/configure", true),
+            ("http://[::1]:8080/configure", true),
+            ("http://addon.example/configure", false),
+            ("http://192.168.1.10:8080/configure", false),
+            ("http://localhost.evil.example/configure", false),
+            ("file:///etc/passwd", false),
+            ("javascript:alert(1)", false),
+        ] {
+            let parsed = Url::parse(url).expect("test url parses");
+            assert_eq!(
+                is_trusted_configuration_url(&parsed),
+                expected,
+                "url: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn configuration_url_is_derived_from_the_last_path_segment_only() {
+        let url_of = |transport_url: &str| {
+            let descriptor: Descriptor = serde_json::from_value(serde_json::json!({
+                "transportUrl": transport_url,
+                "manifest": {
+                    "id": "fixture-addon",
+                    "version": "0.0.1",
+                    "name": "Fixture",
+                    "types": ["movie"],
+                    "resources": ["catalog"]
+                }
+            }))
+            .expect("descriptor fixture");
+            project_addon(&descriptor, AddonInstallation::Available).configuration_url
+        };
+
+        assert_eq!(
+            url_of("https://addon.example/manifest.json"),
+            "https://addon.example/configure"
+        );
+        assert_eq!(
+            url_of("https://addon.example/api/manifest.json"),
+            "https://addon.example/api/configure"
+        );
+        // `manifest.json` earlier in the path is not the manifest
+        // document and must not be rewritten.
+        assert_eq!(
+            url_of("https://addon.example/manifest.json/nested"),
+            "https://addon.example/manifest.json/nested/configure"
+        );
+        assert_eq!(
+            url_of("https://addon.example/custom"),
+            "https://addon.example/custom/configure"
+        );
+        assert_eq!(
+            url_of("https://addon.example/"),
+            "https://addon.example/configure"
+        );
+        assert_eq!(
+            url_of("https://addon.example/manifest.json?token=secret"),
+            "https://addon.example/configure?token=secret"
+        );
+    }
+
+    #[test]
+    fn addon_fingerprint_distinguishes_catalog_and_resource_changes() {
+        let descriptor = |manifest: serde_json::Value| -> Descriptor {
+            serde_json::from_value(serde_json::json!({
+                "transportUrl": "https://addon.example/manifest.json",
+                "manifest": manifest
+            }))
+            .expect("descriptor fixture")
+        };
+        let base_manifest = serde_json::json!({
+            "id": "fixture-addon",
+            "version": "0.0.1",
+            "name": "Fixture",
+            "types": ["movie"],
+            "resources": ["catalog"],
+            "catalogs": [{"id": "top", "type": "movie"}]
+        });
+        let fingerprint_of = |descriptor: &Descriptor| {
+            let mut fingerprint = Fingerprint::new();
+            hash_addon(&mut fingerprint, descriptor, AddonInstallation::Installed);
+            fingerprint.finish()
+        };
+
+        let base = descriptor(base_manifest.clone());
+        let base_fingerprint = fingerprint_of(&base);
+        assert_eq!(
+            fingerprint_of(&descriptor(base_manifest.clone())),
+            base_fingerprint,
+            "identical descriptors must fingerprint identically"
+        );
+
+        let mut catalog_changed = base_manifest.clone();
+        catalog_changed["catalogs"] = serde_json::json!([{"id": "other", "type": "movie"}]);
+        assert_ne!(
+            fingerprint_of(&descriptor(catalog_changed)),
+            base_fingerprint,
+            "a catalog change under the same version must refresh the list"
+        );
+
+        let mut resource_changed = base_manifest;
+        resource_changed["resources"] = serde_json::json!(["catalog", "stream"]);
+        assert_ne!(
+            fingerprint_of(&descriptor(resource_changed)),
+            base_fingerprint,
+            "a resource change under the same version must refresh the list"
+        );
+    }
+
+    #[tokio::test]
+    async fn install_rejects_non_http_manifest_urls_without_installing() {
+        let (controller, events) = controller_with_profile(Profile::default());
+        let installed_before: Vec<String> = controller
+            .runtime
+            .model()
+            .expect("model")
+            .ctx
+            .profile
+            .addons
+            .iter()
+            .map(|addon| addon.transport_url.to_string())
+            .collect();
+
+        for rejected in [
+            "file:///tmp/evil/manifest.json",
+            "javascript:alert(1)",
+            "ftp://addon.example/manifest.json",
+        ] {
+            controller.install_addon(rejected.to_owned());
+        }
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let snapshot = recorded(&events);
+            let rejected_count = snapshot
+                .iter()
+                .filter(|event| {
+                    matches!(event, UiEvent::ErrorMessage(message) if message.contains("must use http or https"))
+                })
+                .count();
+            if rejected_count >= 3
+                && snapshot
+                    .iter()
+                    .any(|event| matches!(event, UiEvent::Loading(false)))
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "non-http(s) installs never rejected cleanly: {snapshot:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let installed_after: Vec<String> = controller
+            .runtime
+            .model()
+            .expect("model")
+            .ctx
+            .profile
+            .addons
+            .iter()
+            .map(|addon| addon.transport_url.to_string())
+            .collect();
+        assert_eq!(
+            installed_after, installed_before,
+            "rejected manifest URLs must not install anything"
+        );
+    }
+
+    #[tokio::test]
+    async fn uninstall_success_removes_addon_and_clears_loading() {
+        let profile = Profile {
+            addons: vec![crate::models::fixture_addon(
+                "https://addon.example/manifest.json",
+                "Fixture",
+                serde_json::json!([]),
+            )],
+            ..Profile::default()
+        };
+        let (controller, events) = controller_with_profile(profile);
+
+        controller.uninstall_addon("https://addon.example/manifest.json".to_owned());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let remaining = controller
+                .runtime
+                .model()
+                .expect("model")
+                .ctx
+                .profile
+                .addons
+                .len();
+            if remaining == 0 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "installed add-on was not removed"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let snapshot = recorded(&events);
+        assert!(
+            snapshot
+                .iter()
+                .any(|event| matches!(event, UiEvent::Loading(true)))
+                && snapshot
+                    .iter()
+                    .any(|event| matches!(event, UiEvent::Loading(false))),
+            "a successful uninstall must clear the spinner it raised: {snapshot:?}"
+        );
+    }
+
+    /// Serves one fixed HTTP response on IPv6 loopback (which the
+    /// in-process transport does not intercept), like the settings
+    /// streaming-server test double.
+    fn start_manifest_server(status: u16, body: String) -> String {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("[::1]:0").expect("bind manifest server");
+        let port = listener.local_addr().expect("server addr").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let body = body.clone();
+                std::thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                    let mut buffer = [0_u8; 4096];
+                    let _ = stream.read(&mut buffer);
+                    let response = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                });
+            }
+        });
+        format!("http://[::1]:{port}/manifest.json")
+    }
+
+    fn served_manifest(version: &str, name: &str) -> String {
+        serde_json::json!({
+            "id": "fixture-addon",
+            "version": version,
+            "name": name,
+            "types": ["movie"],
+            "resources": ["catalog", "meta", "stream"],
+            "catalogs": []
+        })
+        .to_string()
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "test fixture with a single binary flag"
+    )]
+    fn addon_at(transport_url: &str, version: &str, official: bool) -> Descriptor {
+        serde_json::from_value(serde_json::json!({
+            "transportUrl": transport_url,
+            "flags": { "official": official },
+            "manifest": {
+                "id": "fixture-addon",
+                "version": version,
+                "name": "Fixture",
+                "types": ["movie"],
+                "resources": ["catalog", "meta", "stream"],
+                "catalogs": []
+            }
+        }))
+        .expect("addon fixture")
+    }
+
+    async fn wait_until(
+        controller: &AddonsController,
+        events: &Arc<Mutex<Vec<UiEvent>>>,
+        description: &str,
+        mut predicate: impl FnMut(&AppModel, &[UiEvent]) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let snapshot = recorded(events);
+            let satisfied = {
+                let model = controller.runtime.model().expect("model readable");
+                predicate(&model, &snapshot)
+            };
+            if satisfied {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {description}; events: {snapshot:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn install_from_served_manifest_installs_and_clears_loading() {
+        let manifest_url = start_manifest_server(200, served_manifest("0.0.1", "Fixture"));
+        let mut profile = Profile::default();
+        profile.addons.clear();
+        let (controller, events) = controller_with_profile(profile);
+
+        controller.install_addon(manifest_url.clone());
+
+        wait_until(
+            &controller,
+            &events,
+            "served manifest to install",
+            |model, _| {
+                model
+                    .ctx
+                    .profile
+                    .addons
+                    .iter()
+                    .any(|addon| addon.transport_url.as_str() == manifest_url)
+            },
+        )
+        .await;
+        assert!(
+            recorded(&events)
+                .iter()
+                .any(|event| matches!(event, UiEvent::Loading(false))),
+            "a dispatched install must clear the spinner: {:?}",
+            recorded(&events)
+        );
+    }
+
+    #[tokio::test]
+    async fn upgrade_replaces_installed_manifest_in_place_preserving_flags() {
+        let manifest_url = start_manifest_server(200, served_manifest("0.0.2", "Renamed"));
+        let profile = Profile {
+            addons: vec![
+                crate::models::fixture_addon(
+                    "https://other.example/manifest.json",
+                    "Other",
+                    serde_json::json!([]),
+                ),
+                addon_at(&manifest_url, "0.0.1", true),
+            ],
+            ..Profile::default()
+        };
+        let (controller, events) = controller_with_profile(profile);
+
+        controller.upgrade_addon(manifest_url.clone());
+
+        wait_until(&controller, &events, "upgrade to land", |model, _| {
+            model
+                .ctx
+                .profile
+                .addons
+                .get(1)
+                .is_some_and(|addon| addon.manifest.version.to_string() == "0.0.2")
+        })
+        .await;
+        let model = controller.runtime.model().expect("model readable");
+        let upgraded = &model.ctx.profile.addons[1];
+        assert_eq!(upgraded.manifest.name, "Renamed");
+        assert!(
+            upgraded.flags.official,
+            "the installed descriptor's flags must survive an upgrade"
+        );
+        assert_eq!(
+            model.ctx.profile.addons[0].transport_url.as_str(),
+            "https://other.example/manifest.json",
+            "the upgrade must replace in place, not append or reorder"
+        );
+        assert_eq!(model.ctx.profile.addons.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn upgrade_fetch_failure_keeps_installed_addon_and_clears_loading() {
+        // A 200 whose body is not a manifest: the fetch must surface
+        // an error and leave the installed descriptor untouched.
+        let manifest_url = start_manifest_server(200, "{\"not\":\"a manifest\"}".to_owned());
+        let profile = Profile {
+            addons: vec![addon_at(&manifest_url, "0.0.1", false)],
+            ..Profile::default()
+        };
+        let (controller, events) = controller_with_profile(profile);
+
+        controller.upgrade_addon(manifest_url.clone());
+
+        wait_until(
+            &controller,
+            &events,
+            "upgrade fetch failure to surface",
+            |_, snapshot| {
+                snapshot.iter().any(|event| {
+                    matches!(event, UiEvent::ErrorMessage(message) if message.contains("Failed to fetch manifest"))
+                }) && snapshot
+                    .iter()
+                    .any(|event| matches!(event, UiEvent::Loading(false)))
+            },
+        )
+        .await;
+        let model = controller.runtime.model().expect("model readable");
+        assert_eq!(
+            model.ctx.profile.addons[0].manifest.version.to_string(),
+            "0.0.1",
+            "a failed upgrade fetch must not replace the installed manifest"
+        );
+    }
+
+    #[tokio::test]
+    async fn upgrade_unknown_and_locked_addons_are_refused_before_any_fetch() {
+        let (controller, events) = controller_with_profile(Profile::default());
+        controller.upgrade_addon("https://unknown.example/manifest.json".to_owned());
+        wait_until(
+            &controller,
+            &events,
+            "unknown addon upgrade refusal",
+            |_, snapshot| {
+                snapshot.iter().any(|event| {
+                    matches!(event, UiEvent::ErrorMessage(message) if message == "Add-on not found.")
+                }) && snapshot
+                    .iter()
+                    .any(|event| matches!(event, UiEvent::Loading(false)))
+            },
+        )
+        .await;
+
+        let (controller, events) = controller_with_profile(locked_profile());
+        controller.upgrade_addon("https://unknown.example/manifest.json".to_owned());
+        let snapshot = recorded(&events);
+        assert_eq!(
+            snapshot.len(),
+            1,
+            "a locked profile upgrade dispatches nothing and never fetches: {snapshot:?}"
+        );
+        assert!(matches!(
+            &snapshot[0],
+            UiEvent::ErrorMessage(message) if message == "This profile cannot manage add-ons."
+        ));
+    }
+
+    #[tokio::test]
+    async fn uninstall_started_under_one_profile_does_not_apply_after_identity_change() {
+        use stremio_core::{
+            runtime::msg::{Action, ActionCtx},
+            types::profile::{Auth, AuthKey, User},
+        };
+
+        let addon = crate::models::fixture_addon(
+            "https://addon.example/manifest.json",
+            "Addon",
+            serde_json::json!([]),
+        );
+        let user: User = serde_json::from_value(serde_json::json!({
+            "_id": "user-1",
+            "email": "viewer@example.com",
+            "lastModified": "2024-01-01T00:00:00Z",
+            "dateRegistered": "2024-01-01T00:00:00Z",
+            "gdpr_consent": {"tos": true, "privacy": true, "marketing": false}
+        }))
+        .expect("user fixture");
+        let mut profile = Profile {
+            auth: Some(Auth {
+                key: AuthKey("key".to_owned()),
+                user,
+            }),
+            ..Profile::default()
+        };
+        profile.addons = vec![addon.clone()];
+        let bucket = ContentSettingsBucket::new(profile.uid());
+        let model = crate::app_model::test_model(profile, bucket);
+        let (runtime, rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 16);
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let controller = AddonsController::new(
+            Arc::clone(&runtime),
+            NavigationController::new(0),
+            UiHandle::new(RecordingSink(Arc::clone(&events))),
+            Arc::new(AppUiState::new()),
+        );
+
+        controller.uninstall_addon(addon.transport_url.to_string());
+
+        // The identity changes before the spawned uninstall task runs
+        // (current-thread runtime: queued until the test awaits), and
+        // the guest profile ends up carrying the same add-on. The
+        // uninstall was requested under the signed-in account, so it
+        // must not remove the guest session's copy.
+        runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Ctx),
+            action: Action::Ctx(ActionCtx::Logout),
+        });
+        runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Ctx),
+            action: Action::Ctx(ActionCtx::InstallAddon(addon.clone())),
+        });
+        assert!(
+            runtime
+                .model()
+                .expect("model readable")
+                .ctx
+                .profile
+                .addons
+                .iter()
+                .any(|installed| installed.transport_url == addon.transport_url),
+            "fixture installs under the guest profile before the spawned task runs"
+        );
+
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        let guest_addons = runtime
+            .model()
+            .expect("model readable")
+            .ctx
+            .profile
+            .addons
+            .clone();
+        assert!(
+            guest_addons
+                .iter()
+                .any(|installed| installed.transport_url == addon.transport_url),
+            "the uninstall requested under the previous identity must not remove the guest add-on"
         );
     }
 }

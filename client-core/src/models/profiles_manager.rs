@@ -9,7 +9,7 @@
 //! manage list (with per-profile add-ons/content settings) comes from
 //! the upstream `ProfilesManager` model.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use chrono::{DateTime, Utc};
 use core_env::DesktopEnv;
@@ -28,6 +28,36 @@ use crate::{
     ui::{CloudProfileView, CloudProfilesSnapshot, UiEvent, UiHandle},
     ui_state::AppUiState,
 };
+
+/// How long a dispatched profile switch is treated as in flight for the
+/// cross-controller guards in `auth` / `app_session`. A successful switch
+/// clears the marker early via [`record_profile_activity`] (the event loop
+/// records forced activity on `ProfileSwitched`); the timeout is only a
+/// backstop for a switch whose completion was suppressed by an account
+/// change, and it exceeds the worst-case upstream switch latency (two
+/// sequential 15s HTTP requests in `switch_to_master_account`).
+/// Serializes read-clone-dispatch sequences for whole-`Settings` writes
+/// (`UpdateSettings` replaces the whole settings object upstream, so two
+/// writers cloning from the same base would lose each other's fields).
+fn settings_write_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+pub(crate) fn settings_write_guard() -> MutexGuard<'static, ()> {
+    settings_write_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Normalized PIN for a switch attempt: surrounding whitespace is trimmed
+/// (matching the create/update form mapping via [`optional_text`], so a PIN
+/// set through the edit form verifies identically at switch time), and an
+/// empty PIN means no PIN was supplied.
+fn normalize_pin(pin: &str) -> Option<String> {
+    let trimmed = pin.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
 
 /// Controller for switching between, and managing, upstream cloud profiles.
 #[derive(Clone)]
@@ -59,6 +89,12 @@ impl ProfilesManagerController {
     /// opens in lock mode only: the manage model is not loaded, so no
     /// management surface exists behind the lock screen.
     pub fn open_profiles_manager(&self) {
+        // A settled switch (its manager-operation claim was consumed by the
+        // event loop) no longer blocks cross-controller operations, even if
+        // no forced activity recorded the settlement (failed switch).
+        if !self.ui_state.profile_manager_operation_in_flight() {
+            self.ui_state.clear_profile_switch_in_flight();
+        }
         let locked = self.ui_state.profile_picker_locked();
         if !locked {
             self.runtime.dispatch(RuntimeAction {
@@ -76,6 +112,12 @@ impl ProfilesManagerController {
 
     /// Closes the cloud profiles manager, unloading the upstream model.
     /// Refused while idle-locked: the lock screen cannot be dismissed.
+    /// An in-flight manager operation is deliberately not consumed
+    /// here: closing the picker must not discard its claim (or a
+    /// pending deletion's scope) before the cloud operation settles —
+    /// the event loop still needs both to run the confirmed-deletion
+    /// cleanup or surface the failure. The completion handlers simply
+    /// have no picker left to ack when it arrives closed.
     pub fn close_profiles_manager(&self) {
         if self.ui_state.profile_picker_locked() {
             return;
@@ -85,7 +127,6 @@ impl ProfilesManagerController {
             action: Action::Unload,
         });
         self.ui_state.set_profile_picker_open(false);
-        let _ = self.ui_state.consume_profile_manager_operation();
         self.ui.emit(UiEvent::ProfilePickerState {
             open: false,
             locked: false,
@@ -97,7 +138,13 @@ impl ProfilesManagerController {
     /// than one profile or any PIN-protected profile. Works even with
     /// the auto-lock timeout disabled (manual lock from the UI).
     pub fn lock_profile(&self) {
-        lock_profile_idle(&self.runtime, &self.ui, &self.ui_state);
+        if !lock_profile_idle(&self.runtime, &self.ui, &self.ui_state) {
+            // Manual lock refused: surface why instead of silently doing
+            // nothing (the free helper stays silent for cold-start callers).
+            self.ui.emit(UiEvent::ProfileManagerError(
+                "Profile lock needs more than one profile or a PIN-protected profile.".to_owned(),
+            ));
+        }
     }
 
     /// Records user activity for the idle lock, persisting it to
@@ -118,20 +165,42 @@ impl ProfilesManagerController {
         if self.ui_state.profile_picker_locked() {
             return;
         }
-        let action = self.runtime.model().ok().and_then(|model| {
-            let auth = model.ctx.profile.auth.as_ref()?;
-            if !auth.user.is_master_account() {
-                return None;
+        // Hold the settings-write lock across clone+dispatch so a concurrent
+        // activity write cannot clone the pre-change settings and overwrite
+        // the new timeout (or vice versa); dispatch updates the model
+        // synchronously upstream.
+        let _write_guard = settings_write_guard();
+        // Rebuild from the live clone if the identity moved between
+        // clone and dispatch, so the timeout write cannot land the
+        // outgoing profile's whole settings on the incoming one.
+        let mut action = None;
+        for _attempt in 0..3 {
+            let built = self.runtime.model().ok().and_then(|model| {
+                let auth = model.ctx.profile.auth.as_ref()?;
+                if !auth.user.is_master_account() {
+                    return None;
+                }
+                let mut settings = model.ctx.profile.settings.clone();
+                let was_enabled = profile_lock_timeout_ms(&settings) > 0;
+                settings.profile_lock_timeout = Some(timeout_ms);
+                let stamp_now = !was_enabled && timeout_ms > 0;
+                if stamp_now {
+                    settings.profile_lock_last_activity = Some(Utc::now());
+                }
+                Some((settings, stamp_now, model.ctx.profile.uid()))
+            });
+            let Some((settings, stamp_now, base_uid)) = built else {
+                break;
+            };
+            if self
+                .runtime
+                .model()
+                .is_ok_and(|model| model.ctx.profile.uid() == base_uid)
+            {
+                action = Some((settings, stamp_now));
+                break;
             }
-            let mut settings = model.ctx.profile.settings.clone();
-            let was_enabled = profile_lock_timeout_ms(&settings) > 0;
-            settings.profile_lock_timeout = Some(timeout_ms);
-            let stamp_now = !was_enabled && timeout_ms > 0;
-            if stamp_now {
-                settings.profile_lock_last_activity = Some(Utc::now());
-            }
-            Some((settings, stamp_now))
-        });
+        }
         let Some((settings, stamp_now)) = action else {
             if self
                 .runtime
@@ -162,6 +231,26 @@ impl ProfilesManagerController {
     /// surfaces as an `Event::Error` for `Event::ProfileSwitched` in
     /// the event loop, which keeps the picker open with the error.
     pub fn switch_profile(&self, profile_id: &str, pin: &str) {
+        // A switch racing a profile-manager operation (or another switch)
+        // would interleave two upstream profile mutations whose completions
+        // share the single manager-operation claim in the event loop; the
+        // first completion would settle the second operation's loading
+        // state and the real one would surface as an unattributed error.
+        if self.ui_state.profile_manager_operation_in_flight() {
+            self.ui.emit(UiEvent::ProfileManagerError(
+                "Another profile operation is already in progress.".to_owned(),
+            ));
+            return;
+        }
+        // A switch racing a sign-in (including a cancelled attempt whose
+        // future is still running in core) corrupts state: both completions
+        // install a profile upstream with no cross-guard, last writer wins.
+        if self.ui_state.pending_auth_request().is_some() || self.ui_state.has_cancelled_auth() {
+            self.ui.emit(UiEvent::ProfileManagerError(
+                "Wait for sign-in to finish before switching profiles.".to_owned(),
+            ));
+            return;
+        }
         if self.ui_state.profile_picker_locked()
             && let Some(plan) = self
                 .runtime
@@ -200,31 +289,38 @@ impl ProfilesManagerController {
             }
             return;
         }
-        let profile_id = parse_user_id(profile_id);
-        let profile_id = match profile_id {
-            Some(candidate) => {
-                let master_id = self.runtime.model().ok().and_then(|model| {
-                    model.ctx.profile.auth.as_ref().map(|auth| {
-                        auth.user
-                            .parent_id
-                            .clone()
-                            .unwrap_or_else(|| auth.user.id.clone())
-                    })
-                });
-                if master_id.as_ref() == Some(&candidate) {
-                    None
-                } else {
-                    Some(candidate)
-                }
-            }
-            None => None,
-        };
-        let pin = (!pin.is_empty()).then(|| pin.to_owned());
+        let (profile_id, pin) = self.runtime.model().ok().map_or_else(
+            || (parse_user_id(profile_id), normalize_pin(pin)),
+            |model| unlocked_switch_target(&model.ctx.profile, profile_id, pin),
+        );
         self.ui.emit(UiEvent::ProfileManagerError(String::new()));
         self.dispatch_switch_profile(profile_id, pin);
     }
 
     fn dispatch_switch_profile(&self, profile_id: Option<UserId>, pin: Option<String>) {
+        // Claim the manager-operation slot for the switch itself: the event
+        // loop settles it on `ProfileSwitched` / its error, and claiming it
+        // here is what makes concurrent create/update/delete (which now
+        // honor a refused claim) and concurrent switches impossible.
+        if !self.ui_state.begin_profile_manager_operation() {
+            self.ui.emit(UiEvent::ProfileManagerError(
+                "Another profile operation is already in progress.".to_owned(),
+            ));
+            return;
+        }
+        self.ui_state.mark_profile_switch_started();
+        // Account-bound link/export state must not survive into the next
+        // profile: the link model has no upstream profile-change arm, and
+        // an export URL minted for the outgoing account would otherwise be
+        // projected (and opened) under the incoming one if the switch to
+        // master raced the export completion. On a failed switch the user
+        // can simply reload both.
+        for field in [AppModelField::AuthLink, AppModelField::DataExport] {
+            self.runtime.dispatch(RuntimeAction {
+                field: Some(field),
+                action: Action::Unload,
+            });
+        }
         self.runtime.dispatch(RuntimeAction {
             field: Some(AppModelField::Ctx),
             action: Action::Ctx(ActionCtx::SwitchProfile { profile_id, pin }),
@@ -233,6 +329,9 @@ impl ProfilesManagerController {
 
     /// Selects a profile for viewing/editing in the manage view.
     pub fn select_for_edit(&self, profile_id: &str) {
+        if self.ui_state.profile_picker_locked() {
+            return;
+        }
         let profile_id = parse_user_id(profile_id);
         self.runtime.dispatch(RuntimeAction {
             field: Some(AppModelField::ProfilesManager),
@@ -266,7 +365,21 @@ impl ProfilesManagerController {
             ));
             return;
         }
-        self.ui_state.begin_profile_manager_operation();
+        if let Some(error) = self
+            .runtime
+            .model()
+            .ok()
+            .and_then(|model| management_guard(&model.ctx.profile, &self.ui_state, None))
+        {
+            self.ui.emit(UiEvent::ProfileManagerError(error));
+            return;
+        }
+        if !self.ui_state.begin_profile_manager_operation() {
+            self.ui.emit(UiEvent::ProfileManagerError(
+                "Another profile operation is already in progress.".to_owned(),
+            ));
+            return;
+        }
         self.ui.emit(UiEvent::ProfileManagerError(String::new()));
         self.runtime.dispatch(RuntimeAction {
             field: Some(AppModelField::ProfilesManager),
@@ -323,7 +436,18 @@ impl ProfilesManagerController {
             ));
             return;
         }
-        self.ui_state.begin_profile_manager_operation();
+        if let Some(error) = self.runtime.model().ok().and_then(|model| {
+            management_guard(&model.ctx.profile, &self.ui_state, Some(&profile_id))
+        }) {
+            self.ui.emit(UiEvent::ProfileManagerError(error));
+            return;
+        }
+        if !self.ui_state.begin_profile_manager_operation() {
+            self.ui.emit(UiEvent::ProfileManagerError(
+                "Another profile operation is already in progress.".to_owned(),
+            ));
+            return;
+        }
         self.ui.emit(UiEvent::ProfileManagerError(String::new()));
         self.runtime.dispatch(RuntimeAction {
             field: Some(AppModelField::ProfilesManager),
@@ -348,12 +472,113 @@ impl ProfilesManagerController {
                 .emit(UiEvent::ProfileManagerError("Invalid profile".to_owned()));
             return;
         };
-        self.ui_state.begin_profile_manager_operation();
+        // Refuse deleting the master account or the currently active
+        // profile locally: the server may accept deleting the active
+        // sub-profile, which would leave this session authenticated as a
+        // deleted user (upstream only rewrites `ctx.profile.auth` from the
+        // follow-up user fetch, whose key would no longer match).
+        let refusal = self.runtime.model().ok().and_then(|model| {
+            let profile = &model.ctx.profile;
+            management_guard(profile, &self.ui_state, Some(&profile_id)).or_else(|| {
+                let user = &profile.auth.as_ref()?.user;
+                let master_id = user.parent_id.as_ref().unwrap_or(&user.id);
+                if &profile_id == master_id {
+                    Some("The master account profile cannot be deleted.".to_owned())
+                } else if profile_id == user.id {
+                    Some("Switch to a different profile before deleting this one.".to_owned())
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(error) = refusal {
+            self.ui.emit(UiEvent::ProfileManagerError(error));
+            return;
+        }
+        if !self.ui_state.begin_profile_manager_operation() {
+            self.ui.emit(UiEvent::ProfileManagerError(
+                "Another profile operation is already in progress.".to_owned(),
+            ));
+            return;
+        }
         self.ui.emit(UiEvent::ProfileManagerError(String::new()));
+        // Keep the deleted profile's scope with the pending operation:
+        // its desktop settings are dropped only after the cloud
+        // deletion is confirmed (see the event loop's success path),
+        // so a rejected delete leaves ranking/filter preferences
+        // unchanged instead of reverting a still-existing profile to
+        // defaults.
+        let deleted_scope = crate::profile_scope::scope_for_uid(Some(&profile_id));
+        self.ui_state.note_pending_profile_deletion(deleted_scope);
         self.runtime.dispatch(RuntimeAction {
             field: Some(AppModelField::ProfilesManager),
             action: Action::ProfilesManager(ActionProfilesManager::DeleteProfile { profile_id }),
         });
+    }
+}
+
+/// Local pre-flight for profile create/update/delete. Returns the error to
+/// show the user, or `None` when the operation may dispatch. Upstream is
+/// still authoritative (it re-checks the auth key and errors with
+/// `UserNotLoggedIn`), but dispatching while signed out, while a sign-in
+/// is in flight, or as a sub-profile editing another profile would either
+/// fail with a misleading source event or, worse, capture the outgoing
+/// account's auth key and merge its result into the next account's
+/// manager model. `target == None` is a create (master account only);
+/// `Some(id)` allows the master editing anyone, or a profile editing
+/// itself (the server still verifies any PIN change).
+fn management_guard(
+    profile: &Profile,
+    ui_state: &AppUiState,
+    target: Option<&UserId>,
+) -> Option<String> {
+    let Some(auth) = &profile.auth else {
+        return Some("Sign in to manage profiles.".to_owned());
+    };
+    if ui_state.pending_auth_request().is_some() || ui_state.has_cancelled_auth() {
+        return Some("Wait for sign-in to finish before managing profiles.".to_owned());
+    }
+    let user = &auth.user;
+    let master_only = match target {
+        None => !user.is_master_account(),
+        Some(target_id) => !user.is_master_account() && target_id != &user.id,
+    };
+    master_only.then(|| "Only the master account can manage profiles.".to_owned())
+}
+
+/// Normalizes an unlocked (non-locked-picker) switch target the way upstream
+/// `SwitchProfile` expects it. Upstream matches on
+/// `(profile.master_key, profile_id)`: `(Some(master_key), None)` switches
+/// back to master and verifies the PIN, `(master_key_opt, Some(id))`
+/// authenticates by id, and the fallthrough `(None, None)` fails with
+/// `UserNotLoggedIn`. Selecting the master while already on it — by its own
+/// id or via the empty "master tile" id — must therefore dispatch by id so
+/// the PIN is verified via `authenticate_profile` instead of failing
+/// spuriously. Signed-out profiles pass through unchanged so upstream
+/// emits its `UserNotLoggedIn` error as before.
+fn unlocked_switch_target(
+    profile: &Profile,
+    target_id: &str,
+    pin: &str,
+) -> (Option<UserId>, Option<String>) {
+    let pin = normalize_pin(pin);
+    let target = parse_user_id(target_id);
+    let Some(auth) = &profile.auth else {
+        return (target, pin);
+    };
+    let user = &auth.user;
+    let master_id = user.parent_id.clone().unwrap_or_else(|| user.id.clone());
+    let target_id = target.unwrap_or_else(|| master_id.clone());
+    if user.is_master_account() {
+        if target_id == master_id {
+            (Some(master_id), pin)
+        } else {
+            (Some(target_id), pin)
+        }
+    } else if target_id == master_id {
+        (None, pin)
+    } else {
+        (Some(target_id), pin)
     }
 }
 
@@ -599,36 +824,59 @@ pub fn record_profile_activity(
     activity_now_ms: i64,
     force: bool,
 ) {
+    if force {
+        // Forced activity is recorded by the event loop on profile-switch
+        // and sign-in settlement, which is also where a dispatched switch
+        // observably settles for the cross-controller guards.
+        ui_state.clear_profile_switch_in_flight();
+    }
     let stored_ms = ui_state.note_profile_activity(activity_now_ms);
     let last_persisted_ms = ui_state.profile_lock_last_persisted_ms();
     if !should_persist_profile_activity(stored_ms, last_persisted_ms, force) {
         return;
     }
-    let Ok(model) = runtime.model() else {
-        return;
-    };
-    if model.ctx.profile.auth.is_none() || profile_lock_timeout_ms(&model.ctx.profile.settings) == 0
-    {
-        return;
-    }
-    let already = model
-        .ctx
-        .profile
-        .settings
-        .profile_lock_last_activity
-        .is_some_and(|ts| ts.timestamp_millis() == stored_ms);
-    if already {
+    // Serialize clone+dispatch against the other whole-settings writers.
+    let _write_guard = settings_write_guard();
+    // Fence the identity across clone+dispatch: a switch completing
+    // between them would otherwise land the outgoing profile's whole
+    // settings on the incoming one. Rebuild from the live clone when
+    // the identity moved.
+    for _attempt in 0..3 {
+        let Ok(model) = runtime.model() else {
+            return;
+        };
+        if model.ctx.profile.auth.is_none()
+            || profile_lock_timeout_ms(&model.ctx.profile.settings) == 0
+        {
+            return;
+        }
+        let base_uid = model.ctx.profile.uid();
+        let already = model
+            .ctx
+            .profile
+            .settings
+            .profile_lock_last_activity
+            .is_some_and(|ts| ts.timestamp_millis() == stored_ms);
+        if already {
+            ui_state.note_profile_lock_persisted(stored_ms);
+            return;
+        }
+        let mut settings = model.ctx.profile.settings.clone();
+        settings.profile_lock_last_activity = DateTime::from_timestamp_millis(stored_ms);
+        drop(model);
+        if !runtime
+            .model()
+            .is_ok_and(|model| model.ctx.profile.uid() == base_uid)
+        {
+            continue;
+        }
         ui_state.note_profile_lock_persisted(stored_ms);
+        runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Ctx),
+            action: Action::Ctx(ActionCtx::UpdateSettings(settings)),
+        });
         return;
     }
-    let mut settings = model.ctx.profile.settings.clone();
-    settings.profile_lock_last_activity = DateTime::from_timestamp_millis(stored_ms);
-    drop(model);
-    ui_state.note_profile_lock_persisted(stored_ms);
-    runtime.dispatch(RuntimeAction {
-        field: Some(AppModelField::Ctx),
-        action: Action::Ctx(ActionCtx::UpdateSettings(settings)),
-    });
 }
 
 /// Clears persisted idle-lock activity (logout / account deletion) and
@@ -639,6 +887,7 @@ pub fn clear_profile_lock_activity(
     ui_state: &AppUiState,
 ) {
     ui_state.reset_profile_lock_activity();
+    let _write_guard = settings_write_guard();
     let Ok(model) = runtime.model() else {
         return;
     };
@@ -651,9 +900,18 @@ pub fn clear_profile_lock_activity(
     {
         return;
     }
+    let base_uid = model.ctx.profile.uid();
     let mut settings = model.ctx.profile.settings.clone();
     settings.profile_lock_last_activity = None;
     drop(model);
+    // A new identity installed since the clone owns its activity
+    // timestamps; never overwrite its settings with the outgoing clone.
+    if !runtime
+        .model()
+        .is_ok_and(|model| model.ctx.profile.uid() == base_uid)
+    {
+        return;
+    }
     runtime.dispatch(RuntimeAction {
         field: Some(AppModelField::Ctx),
         action: Action::Ctx(ActionCtx::UpdateSettings(settings)),
@@ -720,12 +978,18 @@ fn plan_locked_selection(
     let master_id = user.parent_id.clone().unwrap_or_else(|| user.id.clone());
     let target = parse_user_id(target_id).unwrap_or_else(|| master_id.clone());
     let profiles = derive_user_profiles(profile);
-    let has_pin = profiles
+    // Local unlock is only sound when the target entry is *known* to be
+    // pinless and no PIN was supplied: with `premium_prefs` missing the
+    // derived list is empty, and treating "not found" as pinless would
+    // bypass the lock screen for a PIN the server would have enforced. A
+    // supplied PIN always goes upstream for verification, even when the
+    // local snapshot claims the profile has none (stale snapshot).
+    let pin = normalize_pin(pin);
+    let known_pinless = profiles
         .iter()
         .find(|entry| entry.id == target.0)
-        .is_some_and(|entry| entry.has_pin);
-    let pin = (!pin.is_empty()).then(|| pin.to_owned());
-    if target == user.id && !has_pin {
+        .is_some_and(|entry| !entry.has_pin);
+    if pin.is_none() && target == user.id && known_pinless {
         return Some(ProfileSelectionPlan::LocalUnlock);
     }
     if user.is_master_account() && target == master_id {
@@ -801,7 +1065,10 @@ pub fn can_mutate_addons(snapshot: &CloudProfilesSnapshot) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+    use crate::ui::UiSink;
     use stremio_core::types::profile::{Auth, PremiumPrefs, ProfileData, UserFeatures};
 
     fn profile_with_user(parent_id: Option<&str>, features_profiles: u32) -> Profile {
@@ -1276,5 +1543,501 @@ mod tests {
             should_persist_profile_activity(100_000, 0, false),
             "first write persists"
         );
+    }
+
+    #[test]
+    fn switch_in_flight_window_expires() {
+        let started = 100_000;
+        assert!(
+            !crate::ui_state::switch_in_flight_at(100_000, 0),
+            "never started"
+        );
+        assert!(crate::ui_state::switch_in_flight_at(started, started));
+        assert!(crate::ui_state::switch_in_flight_at(
+            started + 44_999,
+            started
+        ));
+        assert!(!crate::ui_state::switch_in_flight_at(
+            started + 45_000,
+            started
+        ));
+        assert!(
+            crate::ui_state::switch_in_flight_at(started - 1, started),
+            "a backwards clock keeps the marker (fail-safe refusal)"
+        );
+    }
+
+    #[test]
+    fn unlocked_switch_targets_master_by_id_only_from_master() {
+        let uid = |id: &str| Some(UserId(id.to_owned()));
+        let master = lock_test_profile(None, true, true, true);
+        // Already on master: by-id and empty both dispatch Some(master_id)
+        // so upstream verifies the PIN instead of the (None, None)
+        // UserNotLoggedIn fallthrough.
+        assert_eq!(
+            unlocked_switch_target(&master, "master-1", "9999"),
+            (uid("master-1"), Some("9999".to_owned()))
+        );
+        assert_eq!(
+            unlocked_switch_target(&master, "", " 9999 "),
+            (uid("master-1"), Some("9999".to_owned())),
+            "empty target resolves to master and the PIN is trimmed like on create"
+        );
+        assert_eq!(
+            unlocked_switch_target(&master, "sub-2", "4821"),
+            (uid("sub-2"), Some("4821".to_owned()))
+        );
+
+        let sub = lock_test_profile(Some("master-1"), true, true, true);
+        // From a sub-profile, master is None (upstream switch_to_master).
+        assert_eq!(
+            unlocked_switch_target(&sub, "master-1", "1234"),
+            (None, Some("1234".to_owned()))
+        );
+        assert_eq!(
+            unlocked_switch_target(&sub, "", "1234"),
+            (None, Some("1234".to_owned()))
+        );
+        assert_eq!(
+            unlocked_switch_target(&sub, "sub-2", ""),
+            (uid("sub-2"), None)
+        );
+
+        // Signed out: passthrough (upstream emits UserNotLoggedIn).
+        assert_eq!(
+            unlocked_switch_target(&Profile::default(), "sub-2", " 1 "),
+            (uid("sub-2"), Some("1".to_owned()))
+        );
+        assert_eq!(
+            unlocked_switch_target(&Profile::default(), "", ""),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn locked_selection_never_locally_unlocks_unknown_or_pin_supplied() {
+        // Supplied PIN always verifies upstream, even when the local
+        // snapshot claims the active profile is pinless.
+        let master_no_pin = lock_test_profile(None, false, false, true);
+        assert_eq!(
+            plan_locked_selection(&master_no_pin, "master-1", "9999"),
+            Some(ProfileSelectionPlan::SwitchToMasterById {
+                master_id: UserId("master-1".to_owned()),
+                pin: Some("9999".to_owned()),
+            })
+        );
+        let sub_no_pin = lock_test_profile(Some("master-1"), false, false, true);
+        assert_eq!(
+            plan_locked_selection(&sub_no_pin, "sub-2", "4821"),
+            Some(ProfileSelectionPlan::Switch {
+                profile_id: Some(UserId("sub-2".to_owned())),
+                pin: Some("4821".to_owned()),
+            })
+        );
+
+        // Missing premium prefs: the derived list is empty, so "no entry"
+        // must not be read as pinless — go upstream where the server is
+        // authoritative about the PIN.
+        let mut unknown_master = lock_test_profile(None, true, false, true);
+        unknown_master
+            .auth
+            .as_mut()
+            .expect("signed-in fixture")
+            .user
+            .premium_prefs = None;
+        assert_eq!(
+            plan_locked_selection(&unknown_master, "master-1", ""),
+            Some(ProfileSelectionPlan::SwitchToMasterById {
+                master_id: UserId("master-1".to_owned()),
+                pin: None,
+            }),
+            "unknown PIN state on the active master still verifies upstream"
+        );
+        assert_eq!(
+            plan_locked_selection(&unknown_master, "sub-2", ""),
+            Some(ProfileSelectionPlan::Switch {
+                profile_id: Some(UserId("sub-2".to_owned())),
+                pin: None,
+            })
+        );
+    }
+
+    struct RecordingSink(Arc<Mutex<Vec<UiEvent>>>);
+
+    impl UiSink for RecordingSink {
+        fn send(&self, event: UiEvent) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(event);
+        }
+
+        fn quit(&self) {}
+    }
+
+    struct ProfilesControllerFixture {
+        controller: ProfilesManagerController,
+        events: Arc<Mutex<Vec<UiEvent>>>,
+        ui_state: Arc<AppUiState>,
+        _receiver: futures::channel::mpsc::Receiver<
+            stremio_core::runtime::RuntimeEvent<DesktopEnv, AppModel>,
+        >,
+    }
+
+    fn make_profiles_controller(profile: Profile) -> ProfilesControllerFixture {
+        use stremio_core::types::content_settings::ContentSettingsBucket;
+
+        let model = crate::app_model::test_model(profile, ContentSettingsBucket::new(None));
+        let (runtime, receiver) = Runtime::<DesktopEnv, _>::new(model, vec![], 16);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let ui_state = Arc::new(AppUiState::new());
+        let controller =
+            ProfilesManagerController::new(Arc::new(runtime), ui, Arc::clone(&ui_state));
+        ProfilesControllerFixture {
+            controller,
+            events,
+            ui_state,
+            _receiver: receiver,
+        }
+    }
+
+    fn recorded(events: &Arc<Mutex<Vec<UiEvent>>>) -> Vec<UiEvent> {
+        events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn manager_error(events: &Arc<Mutex<Vec<UiEvent>>>) -> Option<String> {
+        recorded(events).into_iter().find_map(|event| match event {
+            UiEvent::ProfileManagerError(message) if !message.is_empty() => Some(message),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn create_profile_refused_while_another_operation_in_flight() {
+        let fixture = make_profiles_controller(lock_test_profile(None, false, false, true));
+        assert!(fixture.ui_state.begin_profile_manager_operation());
+        fixture
+            .controller
+            .create_profile("Second", false, "", true, 1, "");
+        let error = manager_error(&fixture.events).expect("refusal error");
+        assert!(error.contains("already in progress"), "{error}");
+        assert!(
+            fixture.ui_state.profile_manager_operation_in_flight(),
+            "the refused create must not steal or release the first claim"
+        );
+        assert!(fixture.ui_state.consume_profile_manager_operation());
+    }
+
+    #[test]
+    fn management_refused_signed_out_and_for_sub_profile_create() {
+        let signed_out = make_profiles_controller(Profile::default());
+        signed_out
+            .controller
+            .create_profile("X", false, "", true, 0, "");
+        let error = manager_error(&signed_out.events).expect("signed-out refusal");
+        assert!(error.contains("Sign in"), "{error}");
+        assert!(
+            !signed_out.ui_state.profile_manager_operation_in_flight(),
+            "a locally refused create claims no operation"
+        );
+
+        let sub = make_profiles_controller(lock_test_profile(Some("master-1"), false, false, true));
+        sub.controller.create_profile("X", false, "", true, 0, "");
+        let error = manager_error(&sub.events).expect("sub-profile refusal");
+        assert!(error.contains("master account"), "{error}");
+        assert!(!sub.ui_state.profile_manager_operation_in_flight());
+    }
+
+    #[test]
+    fn delete_profile_refuses_master_and_active_profile() {
+        let master = make_profiles_controller(lock_test_profile(None, false, false, true));
+        master.controller.delete_profile("master-1");
+        let error = manager_error(&master.events).expect("master delete refusal");
+        assert!(error.contains("master account"), "{error}");
+        assert!(!master.ui_state.profile_manager_operation_in_flight());
+
+        let sub = make_profiles_controller(lock_test_profile(Some("master-1"), false, false, true));
+        sub.controller.delete_profile("sub-2");
+        let error = manager_error(&sub.events).expect("active delete refusal");
+        assert!(error.contains("Switch to a different profile"), "{error}");
+        assert!(!sub.ui_state.profile_manager_operation_in_flight());
+    }
+
+    #[test]
+    fn manual_lock_on_single_pinless_profile_reports_error() {
+        let fixture = make_profiles_controller(lock_test_profile(None, false, false, false));
+        fixture.controller.lock_profile();
+        assert!(!fixture.ui_state.profile_picker_locked());
+        let error = manager_error(&fixture.events).expect("lock refusal error");
+        assert!(error.contains("more than one profile"), "{error}");
+    }
+
+    #[test]
+    fn switch_refused_while_operation_in_flight_or_signing_in() {
+        let busy = make_profiles_controller(lock_test_profile(None, false, true, true));
+        assert!(busy.ui_state.begin_profile_manager_operation());
+        busy.controller.switch_profile("sub-2", "4821");
+        let error = manager_error(&busy.events).expect("busy switch refusal");
+        assert!(error.contains("already in progress"), "{error}");
+        assert!(busy.ui_state.consume_profile_manager_operation());
+
+        let signing_in = make_profiles_controller(lock_test_profile(None, false, true, true));
+        assert!(
+            signing_in
+                .ui_state
+                .begin_auth(stremio_core::types::api::AuthRequest::Login {
+                    email: "viewer@example.com".to_owned(),
+                    password: "secret".to_owned(),
+                    facebook: false,
+                })
+        );
+        signing_in.controller.switch_profile("sub-2", "4821");
+        let error = manager_error(&signing_in.events).expect("sign-in switch refusal");
+        assert!(error.contains("sign-in"), "{error}");
+        assert!(
+            !signing_in.ui_state.profile_manager_operation_in_flight(),
+            "a refused switch claims no operation"
+        );
+    }
+
+    /// Serves each queued body as one HTTP/1.1 JSON response on its own
+    /// connection, in order. Upstream `DesktopEnv` fetches the hardcoded
+    /// `https://api.strem.io`, so these wire-level tests fetch the same
+    /// envelopes with `reqwest` directly and deserialize into the pinned
+    /// upstream types — exercising exactly the byte shapes core would
+    /// accept or reject, without depending on the live API.
+    async fn serve_bodies(bodies: Vec<String>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock api server");
+        let addr = listener.local_addr().expect("mock api addr");
+        tokio::spawn(async move {
+            for body in bodies {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut request = vec![0_u8; 8192];
+                let _ = stream.read(&mut request).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        format!("http://{addr}/")
+    }
+
+    fn upstream_user_value(id: &str, parent_id: Option<&str>) -> serde_json::Value {
+        let mut user = serde_json::json!({
+            "_id": id,
+            "email": "master@example.com",
+            "lastModified": "2024-01-01T00:00:00Z",
+            "dateRegistered": "2024-01-01T00:00:00Z",
+            "gdpr_consent": {"tos": true, "privacy": true, "marketing": false}
+        });
+        if let Some(parent_id) = parent_id {
+            user["parent_id"] = serde_json::json!(parent_id);
+        }
+        user
+    }
+
+    #[tokio::test]
+    async fn mock_api_wrong_pin_error_and_success_envelopes() {
+        use stremio_core::types::api::{APIError, APIResult, AuthenticateProfileResponse};
+
+        // Wrong PIN: the {error:{message,code}} envelope core maps to
+        // Event::Error for ProfileSwitched.
+        let url = serve_bodies(vec![
+            r#"{"error":{"message":"Invalid PIN","code":401}}"#.to_owned(),
+        ])
+        .await;
+        let text = reqwest::get(&url)
+            .await
+            .expect("mock fetch")
+            .text()
+            .await
+            .expect("mock body");
+        let parsed: APIResult<AuthenticateProfileResponse> =
+            serde_json::from_str(&text).expect("error envelope parses");
+        match parsed {
+            APIResult::Err(APIError { message, code }) => {
+                assert_eq!(message, "Invalid PIN");
+                assert_eq!(code, 401);
+            }
+            APIResult::Ok(_) => panic!("expected the wrong-PIN error envelope"),
+        }
+
+        // Correct PIN: {authKey,user} with the sub-profile's parent link.
+        let body = serde_json::json!({
+            "result": {
+                "authKey": "sub-key",
+                "user": upstream_user_value("sub-2", Some("master-1")),
+            }
+        })
+        .to_string();
+        let url = serve_bodies(vec![body]).await;
+        let text = reqwest::get(&url)
+            .await
+            .expect("mock fetch")
+            .text()
+            .await
+            .expect("mock body");
+        let parsed: APIResult<AuthenticateProfileResponse> =
+            serde_json::from_str(&text).expect("success envelope parses");
+        match parsed {
+            APIResult::Ok(response) => {
+                assert_eq!(response.user.id, UserId("sub-2".to_owned()));
+                assert_eq!(response.user.parent_id, Some(UserId("master-1".to_owned())));
+                assert_eq!(response.auth_key.0, "sub-key");
+            }
+            APIResult::Err(error) => panic!("expected success, got {error:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn mock_api_malformed_envelopes_are_rejected() {
+        use stremio_core::types::api::{APIResult, AuthenticateProfileResponse};
+
+        let cases: Vec<String> = vec![
+            // Missing authKey in an otherwise successful result.
+            serde_json::json!({"result": {"user": upstream_user_value("sub-2", None)}})
+                .to_string(),
+            // Both error and result present.
+            r#"{"error":{"message":"x","code":1},"result":[]}"#.to_owned(),
+            // Null error alongside a valid result.
+            r#"{"error":null,"result":[]}"#.to_owned(),
+            // User missing the required gdpr_consent.
+            serde_json::json!({"result": {"authKey": "k", "user": {"_id": "u", "email": "e@x.c", "lastModified": "2024-01-01T00:00:00Z", "dateRegistered": "2024-01-01T00:00:00Z"}}})
+                .to_string(),
+            // Not JSON at all.
+            "not json".to_owned(),
+        ];
+        for body in cases {
+            let url = serve_bodies(vec![body.clone()]).await;
+            let text = reqwest::get(&url)
+                .await
+                .expect("mock fetch")
+                .text()
+                .await
+                .expect("mock body");
+            let parsed = serde_json::from_str::<APIResult<AuthenticateProfileResponse>>(&text);
+            assert!(parsed.is_err(), "malformed body must not parse: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn mock_api_partial_sync_export_and_link_schemas() {
+        use stremio_core::types::api::{
+            APIResult, CollectionResponse, DataExportResponse, LinkCodeResponse, LinkDataResponse,
+            ProfilesAddonsResponse,
+        };
+
+        // Addon collection pull (partial sync source 1).
+        let addon = crate::models::fixture_addon(
+            "https://addon.example/manifest.json",
+            "Addon",
+            serde_json::json!([]),
+        );
+        let body = serde_json::json!({
+            "result": {
+                "addons": [serde_json::to_value(&addon).expect("addon value")],
+                "lastModified": "2024-01-01T00:00:00.000Z"
+            }
+        })
+        .to_string();
+        let url = serve_bodies(vec![body]).await;
+        let text = reqwest::get(&url)
+            .await
+            .expect("mock fetch")
+            .text()
+            .await
+            .expect("mock body");
+        let parsed: APIResult<CollectionResponse> =
+            serde_json::from_str(&text).expect("collection parses");
+        match parsed {
+            APIResult::Ok(collection) => assert_eq!(collection.addons.len(), 1),
+            APIResult::Err(error) => panic!("expected collection, got {error:?}"),
+        }
+
+        // Batch profile addons (partial sync source 2): empty addons for a
+        // profile must parse (upstream treats it as "not fetched" upstream
+        // of this layer, not as a wire error).
+        let url = serve_bodies(vec![
+            r#"{"result":{"profiles":{"sub-2":{"addons":[]}}}}"#.to_owned(),
+        ])
+        .await;
+        let text = reqwest::get(&url)
+            .await
+            .expect("mock fetch")
+            .text()
+            .await
+            .expect("mock body");
+        let parsed: APIResult<ProfilesAddonsResponse> =
+            serde_json::from_str(&text).expect("profiles addons parses");
+        match parsed {
+            APIResult::Ok(response) => {
+                assert_eq!(response.profiles["sub-2"].addons.len(), 0);
+                assert!(response.profiles["sub-2"].catalog_weights.is_none());
+            }
+            APIResult::Err(error) => panic!("expected profiles, got {error:?}"),
+        }
+
+        // Data export mint.
+        let url = serve_bodies(vec![r#"{"result":{"exportId":"exp-1"}}"#.to_owned()]).await;
+        let text = reqwest::get(&url)
+            .await
+            .expect("mock fetch")
+            .text()
+            .await
+            .expect("mock body");
+        let parsed: APIResult<DataExportResponse> =
+            serde_json::from_str(&text).expect("data export parses");
+        match parsed {
+            APIResult::Ok(response) => assert_eq!(response.export_id, "exp-1"),
+            APIResult::Err(error) => panic!("expected export, got {error:?}"),
+        }
+
+        // Link code + link data.
+        let url = serve_bodies(vec![
+            r#"{"result":{"code":"123456","link":"https://www.strem.io/link/123456","qrcode":"data:image/png;base64,x"}}"#
+                .to_owned(),
+        ])
+        .await;
+        let text = reqwest::get(&url)
+            .await
+            .expect("mock fetch")
+            .text()
+            .await
+            .expect("mock body");
+        let parsed: APIResult<LinkCodeResponse> =
+            serde_json::from_str(&text).expect("link code parses");
+        match parsed {
+            APIResult::Ok(response) => assert_eq!(response.code, "123456"),
+            APIResult::Err(error) => panic!("expected link code, got {error:?}"),
+        }
+
+        let url = serve_bodies(vec![r#"{"result":{"authKey":"link-key"}}"#.to_owned()]).await;
+        let text = reqwest::get(&url)
+            .await
+            .expect("mock fetch")
+            .text()
+            .await
+            .expect("mock body");
+        let parsed: APIResult<LinkDataResponse> =
+            serde_json::from_str(&text).expect("link data parses");
+        match parsed {
+            APIResult::Ok(LinkDataResponse::AuthKey(key)) => {
+                assert_eq!(key.auth_key, "link-key");
+            }
+            APIResult::Err(error) => panic!("expected link data, got {error:?}"),
+        }
     }
 }

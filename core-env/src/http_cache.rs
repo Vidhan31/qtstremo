@@ -58,9 +58,17 @@ pub(crate) struct CacheRequest {
 
 impl CacheRequest {
     pub(crate) fn classify(parts: &Parts) -> Option<Self> {
+        // Only representation headers participate in the cache identity
+        // (`cache_key` hashes Accept/Accept-Language). Any other header —
+        // Authorization, Cookie, an addon-specific API key — could vary
+        // the response without varying the key, so such requests bypass
+        // the cache entirely instead of being served another credential's
+        // response.
         if parts.method != Method::GET
-            || parts.headers.contains_key(http::header::AUTHORIZATION)
-            || parts.headers.contains_key(http::header::COOKIE)
+            || parts
+                .headers
+                .iter()
+                .any(|(name, _)| !matches!(name.as_str(), "accept" | "accept-language"))
         {
             return None;
         }
@@ -121,7 +129,11 @@ impl HttpCacheEntry {
     }
 
     fn should_revalidate(&self, now: i64) -> bool {
-        self.validated_at == 0 || now.saturating_sub(self.validated_at) >= REVALIDATE_AFTER_SECONDS
+        // A future validation timestamp (clock moved backwards after the
+        // entry was stored) must revalidate now, not suppress it.
+        self.validated_at == 0
+            || self.validated_at > now
+            || now.saturating_sub(self.validated_at) >= REVALIDATE_AFTER_SECONDS
     }
 }
 
@@ -150,7 +162,7 @@ where
                 && (200..300).contains(&entry.status)
                 && !entry.is_expired(now) =>
         {
-            match serde_json::from_slice::<OUT>(&entry.body) {
+            match crate::deserialize_response_body::<OUT>(&entry.body) {
                 Ok(value) => {
                     schedule_access_touch(request.cache_key.clone(), now);
                     if entry.should_revalidate(now) {
@@ -196,7 +208,7 @@ where
         return Err(EnvError::Fetch(format!("HTTP {status}: {snippet}")));
     }
 
-    let value = serde_json::from_slice::<OUT>(&response.body)
+    let value = crate::deserialize_response_body::<OUT>(&response.body)
         .map_err(|error| EnvError::Fetch(error.to_string()))?;
 
     if response_is_storable(&response) {
@@ -262,7 +274,7 @@ where
         }
 
         if !response_is_storable(&response)
-            || serde_json::from_slice::<OUT>(&response.body).is_err()
+            || crate::deserialize_response_body::<OUT>(&response.body).is_err()
         {
             return;
         }
@@ -352,6 +364,15 @@ async fn send_request(
     request: &CacheRequest,
     validators: Option<&Validators>,
 ) -> Result<NetworkResponse, EnvError> {
+    send_request_with_limit(client, request, validators, crate::MAX_HTTP_BODY_BYTES).await
+}
+
+async fn send_request_with_limit(
+    client: &reqwest::Client,
+    request: &CacheRequest,
+    validators: Option<&Validators>,
+    max_body_bytes: usize,
+) -> Result<NetworkResponse, EnvError> {
     let log_url = sanitized_url_for_log(&request.url);
     let mut builder = client.get(&request.url);
     for (name, value) in &request.headers {
@@ -392,11 +413,9 @@ async fn send_request(
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
         .any(|value| value.trim() == "*");
-    let body = response
-        .bytes()
-        .await
-        .map_err(|error| EnvError::Fetch(error.without_url().to_string()))?
-        .to_vec();
+    // Capped streaming read: `response.bytes()` would load an unbounded
+    // body into memory before the storability size check ever runs.
+    let body = crate::read_response_body_capped(response, max_body_bytes).await?;
 
     Ok(NetworkResponse {
         status: status.as_u16(),
@@ -637,9 +656,15 @@ fn cache_key(canonical_url: &str, headers: &HeaderMap) -> String {
         identity.push('\n');
         identity.push_str(name.as_str());
         identity.push(':');
-        if let Some(value) = headers.get(&name).and_then(|value| value.to_str().ok()) {
-            identity.push_str(value.trim());
-        }
+        // Every value, not just the first: `send_request` forwards all of
+        // them, so a second value must not collapse into the first's entry.
+        let values: Vec<&str> = headers
+            .get_all(&name)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .map(str::trim)
+            .collect();
+        identity.push_str(&values.join(","));
     }
     blake3::hash(identity.as_bytes()).to_hex().to_string()
 }
@@ -652,7 +677,8 @@ fn is_loopback(url: &url::Url) -> bool {
         || host
             .trim_matches(['[', ']'])
             .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
+            // 0.0.0.0 / :: also reach the local streaming server.
+            .is_ok_and(|address| address.is_loopback() || address.is_unspecified())
 }
 
 fn classify_path(url: &url::Url) -> Option<ResourceKind> {
@@ -1023,6 +1049,126 @@ mod tests {
         assert!(directive_present("no-store=1", "no-store"));
         assert!(!directive_present("x-no-store", "no-store"));
         assert!(!directive_present("max-age=60", "no-store"));
+    }
+
+    #[test]
+    fn unspecified_addresses_bypass_cache_like_loopback() {
+        // 0.0.0.0 / :: reach the local streaming server on Linux but are
+        // not `is_loopback`; caching them would serve a local-server
+        // response to a later remote request for the same URL shape.
+        assert_eq!(
+            classify("http://0.0.0.0:11470/catalog/movie/top.json"),
+            None
+        );
+        assert_eq!(classify("http://[::]:11470/catalog/movie/top.json"), None);
+    }
+
+    #[test]
+    fn requests_with_non_representation_headers_bypass_cache() {
+        // Any header outside the Accept/Accept-Language identity could
+        // vary the response without varying the cache key.
+        for (name, value) in [
+            ("X-Api-Key", "secret"),
+            ("X-Addon-Token", "secret"),
+            (http::header::AUTHORIZATION.as_str(), "Bearer x"),
+            (http::header::COOKIE.as_str(), "a=b"),
+        ] {
+            let (parts, ()) = Request::get("https://example.com/catalog/movie/top.json")
+                .header(name, value)
+                .body(())
+                .expect("valid request")
+                .into_parts();
+            assert!(
+                CacheRequest::classify(&parts).is_none(),
+                "{name} header must bypass the cache"
+            );
+        }
+
+        // Representation headers alone remain cacheable.
+        let (parts, ()) = Request::get("https://example.com/catalog/movie/top.json")
+            .header(http::header::ACCEPT, "application/json")
+            .header(http::header::ACCEPT_LANGUAGE, "en")
+            .body(())
+            .expect("valid request")
+            .into_parts();
+        assert!(CacheRequest::classify(&parts).is_some());
+    }
+
+    #[test]
+    fn second_accept_value_changes_cache_identity() {
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            http::header::ACCEPT,
+            "application/json".parse().expect("header"),
+        );
+        let single = cache_key("https://example.com/meta/movie/tt1.json", &headers);
+        headers.append(http::header::ACCEPT, "text/html".parse().expect("header"));
+        let doubled = cache_key("https://example.com/meta/movie/tt1.json", &headers);
+
+        assert_ne!(
+            single, doubled,
+            "a forwarded second Accept value must not collapse into the first entry"
+        );
+    }
+
+    #[test]
+    fn future_validation_timestamp_revalidates_instead_of_suppressing() {
+        let mut entry = HttpCacheEntry {
+            resource_kind: "meta".to_owned(),
+            status: 200,
+            body: Vec::new(),
+            etag: None,
+            last_modified: None,
+            stored_at: 10_000,
+            validated_at: 10_000 + 3_600,
+        };
+
+        // Clock skew: validated_at is an hour in the future relative to
+        // `now`. The entry is not expired, but must not suppress
+        // revalidation for the skewed duration.
+        assert!(!entry.is_expired(10_000));
+        assert!(entry.should_revalidate(10_000));
+
+        entry.validated_at = 0;
+        entry.stored_at = 10_000 + 3_600;
+        assert!(entry.should_revalidate(10_000));
+        assert!(!entry.is_expired(10_000));
+    }
+
+    #[tokio::test]
+    async fn oversized_cached_response_body_is_rejected_before_parsing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test server");
+        let address = listener.local_addr().expect("test server address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept request");
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request).await;
+            let body = "z".repeat(4096);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        });
+
+        let request = CacheRequest {
+            cache_key: "oversized-test".to_owned(),
+            resource_kind: ResourceKind::Catalog,
+            url: format!("http://{address}/catalog/movie/top.json"),
+            headers: http::HeaderMap::new(),
+        };
+        let error = super::send_request_with_limit(&reqwest::Client::new(), &request, None, 1024)
+            .await
+            .expect_err("a body over the cap must fail instead of loading into memory");
+        assert!(
+            format!("{error:?}").contains("exceeds 1024"),
+            "cap named in error: {error:?}"
+        );
+        server.await.expect("test server");
     }
 
     #[test]

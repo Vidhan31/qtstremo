@@ -219,11 +219,17 @@ pub fn build_local_search_sync(
     query: &str,
     generation: u64,
 ) -> Option<Vec<SearchSuggestionView>> {
-    let mut seen_queries = HashSet::with_capacity(local_search.search_results.len());
+    // Dedupe by identity, not by title: distinct titles sharing a
+    // name (remakes, same-name episodes from different series) are
+    // different suggestions, distinguished by id/type/year in the
+    // view. Empty-name records are dropped upstream before indexing,
+    // so they can never be real results.
+    let mut seen_ids = HashSet::with_capacity(local_search.search_results.len());
     let unique_results = local_search
         .search_results
         .iter()
-        .filter(|item| seen_queries.insert(item.name.as_str()))
+        .filter(|item| !item.name.is_empty())
+        .filter(|item| seen_ids.insert((item.id.as_str(), item.r#type.as_str())))
         .collect::<Vec<_>>();
 
     let mut fingerprint = Fingerprint::new();
@@ -467,6 +473,50 @@ mod tests {
             task.await.expect("local search task should complete"),
             None,
             "a stale query must not dispatch after waiting for the execution lock"
+        );
+    }
+
+    #[test]
+    fn local_search_keeps_same_name_titles_and_drops_duplicate_ids() {
+        use stremio_core::models::local_search::Searchable;
+
+        let searchable = |id: &str, name: &str, r#type: &str| Searchable {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            r#type: r#type.to_owned(),
+            poster: None,
+            imdb_rating: None,
+            popularity: None,
+            release_info: None,
+        };
+        let local_search = LocalSearch {
+            search_results: vec![
+                searchable("tt1160419", "Dune", "movie"),
+                searchable("tt15239678", "Dune", "movie"),
+                // Exact duplicate identity (feed duplication).
+                searchable("tt1160419", "Dune", "movie"),
+                // Same id, different type: a distinct suggestion.
+                searchable("tt1160419", "Dune", "series"),
+                // Nameless records never reach the upstream index.
+                searchable("tt0000000", "", "movie"),
+            ],
+            ..Default::default()
+        };
+
+        let suggestions = build_local_search_sync(&local_search, "dune-remakes", 4_242)
+            .expect("first projection for this query emits");
+        let projected: Vec<(&str, &str)> = suggestions
+            .iter()
+            .map(|suggestion| (suggestion.id.as_str(), suggestion.media_type.as_str()))
+            .collect();
+        assert_eq!(
+            projected,
+            [
+                ("tt1160419", "movie"),
+                ("tt15239678", "movie"),
+                ("tt1160419", "series"),
+            ],
+            "same-name titles survive; duplicate (id, type) and empty-name rows drop"
         );
     }
 }

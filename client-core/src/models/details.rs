@@ -19,7 +19,7 @@ use stremio_core::{
     },
     types::{
         addon::ResourcePath,
-        library::LibraryItem,
+        library::{LibraryItem, LibraryItemState},
         rating::Rating,
         resource::{MetaItem, MetaItemPreview, Video},
     },
@@ -43,6 +43,17 @@ pub struct LibraryMembership {
     /// Resume video of the saved record under the resolved preview ID.
     resume_video_id: Option<String>,
     resume_progress: f64,
+    /// Playback offset (ms) behind `resume_progress`. Zero means there is
+    /// no active resume: `state.video_id` is then stale (e.g. left behind
+    /// by a whole-title mark-as-watched, which clears `time_offset`) and
+    /// must not be treated as the video to continue from.
+    resume_time_offset: u64,
+    /// State of the saved record under the resolved preview ID, when one
+    /// exists (even a removed/temp one). Its watched bitfield is the
+    /// authoritative per-episode record when the preview ID differs from
+    /// the selected ID: `meta_details.watched` derives from core's item
+    /// for the selected ID and would misreport every episode.
+    saved_state: Option<LibraryItemState>,
 }
 
 impl LibraryMembership {
@@ -52,6 +63,8 @@ impl LibraryMembership {
         notifications_enabled: true,
         resume_video_id: None,
         resume_progress: 0.0,
+        resume_time_offset: 0,
+        saved_state: None,
     };
 
     #[must_use]
@@ -62,6 +75,8 @@ impl LibraryMembership {
             notifications_enabled: !item.state.no_notif,
             resume_video_id: item.state.video_id.clone(),
             resume_progress: item.progress(),
+            resume_time_offset: item.state.time_offset,
+            saved_state: Some(item.state.clone()),
         })
     }
 
@@ -81,8 +96,29 @@ impl LibraryMembership {
         self.resume_video_id.as_deref()
     }
 
+    /// The video to resume from, only while playback is actually in
+    /// progress (`time_offset > 0`, the guard upstream applies to its
+    /// resume deep links). A stale `video_id` left behind with a zero
+    /// offset must not steer the details season/episode selection.
+    pub(crate) fn active_resume_video_id(&self) -> Option<&str> {
+        (self.resume_time_offset > 0)
+            .then_some(self.resume_video_id.as_deref())
+            .flatten()
+    }
+
     pub(crate) const fn resume_progress(&self) -> f64 {
         self.resume_progress
+    }
+
+    /// Whether the resolved preview ID differs from `selected_id` and a
+    /// saved record exists under it — the case where the saved record's
+    /// watched bitfield, not `meta_details.watched`, describes episodes.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "differs is the single resolved-vs-selected identity fact this helper applies"
+    )]
+    fn saved_state_differs_from_selected(&self, differs: bool) -> Option<&LibraryItemState> {
+        differs.then_some(self.saved_state.as_ref()).flatten()
     }
 }
 
@@ -289,47 +325,49 @@ impl DetailsController {
     }
 
     /// Toggles the active title in the user's library.
+    ///
+    /// The membership read and the dispatch run synchronously in the
+    /// caller's thread: `Runtime::dispatch` updates the model inline, so
+    /// a spawned task could only reorder this toggle against a later
+    /// direct dispatch (or read membership after the selection moved).
     pub fn toggle_library(&self) {
-        let rt = Arc::clone(&self.runtime);
-        tokio::spawn(async move {
-            let Ok(model) = rt.model() else {
-                return;
-            };
-            let Some(selected) = &model.meta_details.selected else {
-                return;
-            };
-            let selected_id = selected.meta_path.id.clone();
-            // Strict resolution (exact preview ID, then request-path ID):
-            // an unrelated ready item must not be the one toggled.
-            let meta_preview =
-                find_ready_meta_item_for_selected(&model.meta_details.meta_items, &selected_id)
-                    .map(|meta_item| meta_item.preview.clone());
-            // Use the resolved preview identity for both the membership check and the
-            // action so a request whose selected id differs from its preview id stays consistent.
-            let library_id = meta_preview
-                .as_ref()
-                .map_or_else(|| selected_id.clone(), |preview| preview.id.clone());
+        let Ok(model) = self.runtime.model() else {
+            return;
+        };
+        let Some(selected) = &model.meta_details.selected else {
+            return;
+        };
+        let selected_id = selected.meta_path.id.clone();
+        // Strict resolution (exact preview ID, then request-path ID):
+        // an unrelated ready item must not be the one toggled.
+        let meta_preview =
+            find_ready_meta_item_for_selected(&model.meta_details.meta_items, &selected_id)
+                .map(|meta_item| meta_item.preview.clone());
+        // Use the resolved preview identity for both the membership check and the
+        // action so a request whose selected id differs from its preview id stays consistent.
+        let library_id = meta_preview
+            .as_ref()
+            .map_or_else(|| selected_id.clone(), |preview| preview.id.clone());
 
-            let is_in_library = model
-                .ctx
-                .library
-                .items
-                .get(&library_id)
-                .is_some_and(|item| !item.removed);
-            drop(model);
+        let is_in_library = model
+            .ctx
+            .library
+            .items
+            .get(&library_id)
+            .is_some_and(|item| !item.removed);
+        drop(model);
 
-            if is_in_library {
-                rt.dispatch(RuntimeAction {
-                    field: None,
-                    action: Action::Ctx(ActionCtx::RemoveFromLibrary(library_id)),
-                });
-            } else if let Some(preview) = meta_preview {
-                rt.dispatch(RuntimeAction {
-                    field: None,
-                    action: Action::Ctx(ActionCtx::AddToLibrary(preview)),
-                });
-            }
-        });
+        if is_in_library {
+            self.runtime.dispatch(RuntimeAction {
+                field: None,
+                action: Action::Ctx(ActionCtx::RemoveFromLibrary(library_id)),
+            });
+        } else if let Some(preview) = meta_preview {
+            self.runtime.dispatch(RuntimeAction {
+                field: None,
+                action: Action::Ctx(ActionCtx::AddToLibrary(preview)),
+            });
+        }
     }
 
     /// Toggles the watched flag for the active title.
@@ -539,29 +577,27 @@ impl DetailsController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = episode_idx;
         bump_filter_revision();
-        // Claim the episode-request revision for this click: a queued
-        // reload task from an earlier click must not dispatch after
-        // this one, even if it happens to run last.
+        // Claim the episode-request revision for this click so a reload
+        // dispatched concurrently from another thread for an earlier
+        // click cannot land after this one.
         let revision = next_episode_request_revision();
-        let rt = Arc::clone(&self.runtime);
-        tokio::spawn(async move {
-            // The title must still be the one the episode was picked
-            // from, and no newer episode click may have superseded
-            // this reload; a navigation or newer click meanwhile
-            // retargets the load.
-            let still_selected = rt.model().is_ok_and(|model| {
-                model
-                    .meta_details
-                    .selected
-                    .as_ref()
-                    .is_some_and(|selected| selected.meta_path.id == selected_id)
-            });
-            if still_selected {
-                // Ownership is rechecked at dispatch under the
-                // reload-dispatch lock, not just here.
-                dispatch_episode_reload(&rt, video_id, meta_path, revision);
-            }
+        // Dispatch synchronously: a spawned reload task could run after
+        // a newer click (or a direct dispatch) and retarget the load to
+        // this older episode. The still-selected and revision checks
+        // below stay as guards against concurrent threads interleaving
+        // between validation and dispatch.
+        let still_selected = self.runtime.model().is_ok_and(|model| {
+            model
+                .meta_details
+                .selected
+                .as_ref()
+                .is_some_and(|selected| selected.meta_path.id == selected_id)
         });
+        if still_selected {
+            // Ownership is rechecked at dispatch under the
+            // reload-dispatch lock, not just here.
+            dispatch_episode_reload(&self.runtime, video_id, meta_path, revision);
+        }
     }
 
     /// Resolves and loads streams for a manually entered `(season, episode)` pair.
@@ -614,40 +650,61 @@ impl DetailsController {
     }
 
     /// Toggles the watched state for a single episode by `video_id`.
+    ///
+    /// Only an episode of the currently selected title (strict
+    /// resolution: exact preview ID, then request-path ID) may be
+    /// marked — a stale UI click carrying another title's video must
+    /// not pollute the selected title's watched bitfield upstream.
+    /// The toggle direction is seeded from the saved record under the
+    /// resolved preview ID when it differs from the selected ID,
+    /// matching the episode projection and the season toggle: core's
+    /// `meta_details.watched` derives from the selected-ID item and
+    /// would misreport the episode.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the FFI bridge passes an owned video id across the boundary"
+    )]
     pub fn toggle_episode_watched(&self, video_id: String) {
-        let rt = Arc::clone(&self.runtime);
-        tokio::spawn(async move {
-            let Ok(model) = rt.model() else {
-                return;
-            };
-            let target_video = model.meta_details.meta_items.iter().find_map(|resource| {
-                if let Some(Loadable::Ready(meta_item)) = &resource.content {
-                    meta_item
-                        .videos
-                        .iter()
-                        .find(|video| video.id == video_id)
-                        .cloned()
-                } else {
-                    None
-                }
-            });
-
-            if let Some(video) = target_video {
-                let is_watched = model
+        let Ok(model) = self.runtime.model() else {
+            return;
+        };
+        let Some(selected) = &model.meta_details.selected else {
+            return;
+        };
+        let selected_id = selected.meta_path.id.clone();
+        let Some(meta) =
+            find_ready_meta_item_for_selected(&model.meta_details.meta_items, &selected_id)
+        else {
+            return;
+        };
+        let Some(video) = meta
+            .videos
+            .iter()
+            .find(|video| video.id == video_id)
+            .cloned()
+        else {
+            return;
+        };
+        let membership = resolved_library_membership(&model, &selected_id);
+        let library_id = resolved_library_item_id(&model.meta_details.meta_items, &selected_id);
+        let saved_bitfield = membership
+            .saved_state_differs_from_selected(library_id != selected_id)
+            .map(|state| state.watched_bitfield(&meta.videos));
+        let is_watched = saved_bitfield.as_ref().map_or_else(
+            || {
+                model
                     .meta_details
                     .watched
                     .as_ref()
-                    .is_some_and(|watched| watched.get_video(&video.id));
-                drop(model);
+                    .is_some_and(|watched| watched.get_video(&video.id))
+            },
+            |bitfield| bitfield.get_video(&video.id),
+        );
+        drop(model);
 
-                rt.dispatch(RuntimeAction {
-                    field: None,
-                    action: Action::MetaDetails(ActionMetaDetails::MarkVideoAsWatched(
-                        video,
-                        !is_watched,
-                    )),
-                });
-            }
+        self.runtime.dispatch(RuntimeAction {
+            field: None,
+            action: Action::MetaDetails(ActionMetaDetails::MarkVideoAsWatched(video, !is_watched)),
         });
     }
 
@@ -666,103 +723,102 @@ impl DetailsController {
             repair: Option<SeasonToggleRepair>,
         }
 
-        let rt = Arc::clone(&self.runtime);
-        tokio::spawn(async move {
-            let Ok(model) = rt.model() else {
-                return;
+        // Read and dispatch synchronously (see `toggle_library`): a
+        // spawned task could seed the toggle direction from a model
+        // state that a later direct dispatch has already moved past.
+        let Ok(model) = self.runtime.model() else {
+            return;
+        };
+        let toggle = model.meta_details.selected.as_ref().and_then(|selected| {
+            let meta = find_ready_meta_item_for_selected(
+                &model.meta_details.meta_items,
+                &selected.meta_path.id,
+            )?;
+            let is_target_season = |video: &&Video| {
+                video
+                    .series_info
+                    .as_ref()
+                    .is_some_and(|info| i32::try_from(info.season).ok() == Some(season))
             };
-            let toggle = model.meta_details.selected.as_ref().and_then(|selected| {
-                let meta = find_ready_meta_item_for_selected(
+            let season_videos: Vec<&Video> = meta.videos.iter().filter(is_target_season).collect();
+            let has_videos = !season_videos.is_empty();
+            has_videos.then(|| {
+                // Seed the toggle direction from the saved record
+                // under the resolved preview ID when it differs
+                // from the selected ID: `meta_details.watched`
+                // derives from core's temporary item for the
+                // selected ID and would misreport this season.
+                let library_id = resolved_library_item_id(
                     &model.meta_details.meta_items,
                     &selected.meta_path.id,
-                )?;
-                let is_target_season = |video: &&Video| {
-                    video
-                        .series_info
-                        .as_ref()
-                        .is_some_and(|info| i32::try_from(info.season).ok() == Some(season))
-                };
-                let season_videos: Vec<&Video> =
-                    meta.videos.iter().filter(is_target_season).collect();
-                let has_videos = !season_videos.is_empty();
-                has_videos.then(|| {
-                    // Seed the toggle direction from the saved record
-                    // under the resolved preview ID when it differs
-                    // from the selected ID: `meta_details.watched`
-                    // derives from core's temporary item for the
-                    // selected ID and would misreport this season.
-                    let library_id = resolved_library_item_id(
-                        &model.meta_details.meta_items,
-                        &selected.meta_path.id,
-                    );
-                    if library_id != selected.meta_path.id
-                        && let Some(saved) = model.ctx.library.items.get(&library_id)
-                    {
-                        let owned_videos: Vec<Video> =
-                            season_videos.iter().map(|video| (*video).clone()).collect();
-                        let bitfield = saved.state.watched_bitfield(&owned_videos);
-                        return SeasonToggle {
-                            all_watched: season_videos
-                                .iter()
-                                .all(|video| bitfield.get_video(&video.id)),
-                            repair: Some(SeasonToggleRepair {
-                                library_id,
-                                preview: meta.preview.clone(),
-                                was_member: !saved.removed,
-                                no_notif: saved.state.no_notif,
-                            }),
-                        };
-                    }
-                    SeasonToggle {
-                        all_watched: model.meta_details.watched.as_ref().is_some_and(|watched| {
-                            season_videos
-                                .iter()
-                                .all(|video| watched.get_video(&video.id))
+                );
+                if library_id != selected.meta_path.id
+                    && let Some(saved) = model.ctx.library.items.get(&library_id)
+                {
+                    let owned_videos: Vec<Video> =
+                        season_videos.iter().map(|video| (*video).clone()).collect();
+                    let bitfield = saved.state.watched_bitfield(&owned_videos);
+                    return SeasonToggle {
+                        all_watched: season_videos
+                            .iter()
+                            .all(|video| bitfield.get_video(&video.id)),
+                        repair: Some(SeasonToggleRepair {
+                            library_id,
+                            preview: meta.preview.clone(),
+                            was_member: !saved.removed,
+                            no_notif: saved.state.no_notif,
                         }),
-                        repair: None,
-                    }
-                })
-            });
-            drop(model);
+                    };
+                }
+                SeasonToggle {
+                    all_watched: model.meta_details.watched.as_ref().is_some_and(|watched| {
+                        season_videos
+                            .iter()
+                            .all(|video| watched.get_video(&video.id))
+                    }),
+                    repair: None,
+                }
+            })
+        });
+        drop(model);
 
-            if let (Some(toggle), Ok(season)) = (toggle, u32::try_from(season)) {
-                rt.dispatch(RuntimeAction {
-                    field: None,
-                    action: Action::MetaDetails(ActionMetaDetails::MarkSeasonAsWatched(
-                        season,
-                        !toggle.all_watched,
-                    )),
-                });
-                // When the preview ID differed from the selected ID, the
-                // season mark above was applied to core's temporary item
-                // for the selected ID and saved under the preview ID,
-                // losing the saved record's membership and notification
-                // preference. Restore both on the saved record: adding
-                // it back builds from the just-marked item (preserving
-                // the watched state) with membership restored, and the
-                // notification toggle re-applies the saved preference
-                // (the temporary item defaults to notifications on).
-                // A saved record that was not a member stays removed:
-                // the temporary item already carries `removed: true`.
-                if let Some(repair) = toggle.repair {
-                    if repair.was_member {
-                        rt.dispatch(RuntimeAction {
-                            field: None,
-                            action: Action::Ctx(ActionCtx::AddToLibrary(repair.preview)),
-                        });
-                    }
-                    if repair.no_notif {
-                        rt.dispatch(RuntimeAction {
-                            field: None,
-                            action: Action::Ctx(ActionCtx::ToggleLibraryItemNotifications(
-                                repair.library_id,
-                                true,
-                            )),
-                        });
-                    }
+        if let (Some(toggle), Ok(season)) = (toggle, u32::try_from(season)) {
+            self.runtime.dispatch(RuntimeAction {
+                field: None,
+                action: Action::MetaDetails(ActionMetaDetails::MarkSeasonAsWatched(
+                    season,
+                    !toggle.all_watched,
+                )),
+            });
+            // When the preview ID differed from the selected ID, the
+            // season mark above was applied to core's temporary item
+            // for the selected ID and saved under the preview ID,
+            // losing the saved record's membership and notification
+            // preference. Restore both on the saved record: adding
+            // it back builds from the just-marked item (preserving
+            // the watched state) with membership restored, and the
+            // notification toggle re-applies the saved preference
+            // (the temporary item defaults to notifications on).
+            // A saved record that was not a member stays removed:
+            // the temporary item already carries `removed: true`.
+            if let Some(repair) = toggle.repair {
+                if repair.was_member {
+                    self.runtime.dispatch(RuntimeAction {
+                        field: None,
+                        action: Action::Ctx(ActionCtx::AddToLibrary(repair.preview)),
+                    });
+                }
+                if repair.no_notif {
+                    self.runtime.dispatch(RuntimeAction {
+                        field: None,
+                        action: Action::Ctx(ActionCtx::ToggleLibraryItemNotifications(
+                            repair.library_id,
+                            true,
+                        )),
+                    });
                 }
             }
-        });
+        }
     }
 
     /// Copies the Stremio web share link to the OS clipboard.
@@ -1056,6 +1112,10 @@ fn projected_links(meta: &MetaItem, categories: &[&str]) -> Vec<String> {
 /// results are deliberately excluded: they update the stream selector, but do
 /// not require cloning and rebuilding all metadata, chips, seasons, and
 /// episodes for every individual addon response.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fingerprint covers selection, membership, resume, and every meta resource"
+)]
 pub(crate) fn projection_fingerprint(
     meta_details: &MetaDetails,
     membership: &LibraryMembership,
@@ -1083,7 +1143,21 @@ pub(crate) fn projection_fingerprint(
     // ID (`membership`), not `meta_details.library_item` (selected ID).
     fingerprint.optional_str(membership.resume_video_id());
     fingerprint.u64(membership.resume_progress().to_bits());
+    fingerprint.u64(membership.resume_time_offset);
     fingerprint.usize(meta_details.meta_items.len());
+    // When the resolved preview ID differs from the selected ID, the
+    // saved record under the preview ID (carried by `membership`) is the
+    // authoritative watched bitfield, not `meta_details.watched`.
+    let selected_id = meta_details
+        .selected
+        .as_ref()
+        .map(|selected| selected.meta_path.id.as_str());
+    let resolved_id = selected_id.map(|id| resolved_library_item_id(&meta_details.meta_items, id));
+    let saved_state = selected_id
+        .zip(resolved_id.as_deref())
+        .and_then(|(selected, resolved)| {
+            membership.saved_state_differs_from_selected(resolved != selected)
+        });
     for resource in &meta_details.meta_items {
         fingerprint.str(resource.request.base.as_str());
         fingerprint.str(&resource.request.path.r#type);
@@ -1114,6 +1188,10 @@ pub(crate) fn projection_fingerprint(
                     fingerprint.str(&link.name);
                 }
                 fingerprint.usize(meta.videos.len());
+                let saved_bitfield = (resolved_id.as_deref() == Some(meta.preview.id.as_str()))
+                    .then_some(saved_state)
+                    .flatten()
+                    .map(|state| state.watched_bitfield(&meta.videos));
                 for video in &meta.videos {
                     fingerprint.str(&video.id);
                     fingerprint.str(&video.title);
@@ -1131,12 +1209,15 @@ pub(crate) fn projection_fingerprint(
                     } else {
                         fingerprint.bool(false);
                     }
-                    fingerprint.bool(
-                        meta_details
-                            .watched
-                            .as_ref()
-                            .is_some_and(|watched| watched.get_video(&video.id)),
-                    );
+                    fingerprint.bool(saved_bitfield.as_ref().map_or_else(
+                        || {
+                            meta_details
+                                .watched
+                                .as_ref()
+                                .is_some_and(|watched| watched.get_video(&video.id))
+                        },
+                        |bitfield| bitfield.get_video(&video.id),
+                    ));
                 }
             }
         }
@@ -1380,7 +1461,7 @@ pub fn build_sync(
             .and_then(|info| i32::try_from(info.season).ok());
         let resumed_season = explicit_season.or_else(|| {
             membership
-                .resume_video_id()
+                .active_resume_video_id()
                 .and_then(|video_id| meta_item.videos.iter().find(|video| video.id == video_id))
                 .and_then(|video| video.series_info.as_ref())
                 .and_then(|info| i32::try_from(info.season).ok())
@@ -1470,6 +1551,15 @@ pub fn build_sync(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .to_lowercase();
         let now = chrono::Utc::now();
+        // Per-episode watched flags come from the saved record under the
+        // resolved preview ID when it differs from the selected ID (see
+        // `projection_fingerprint` and `toggle_season_watched`);
+        // `meta_details.watched` derives from the selected-ID item.
+        let resolved_library_id = resolved_library_item_id(&meta_details.meta_items, selected_id);
+        let saved_bitfield = membership
+            .saved_state_differs_from_selected(resolved_library_id != selected_id)
+            .filter(|_| meta_item.preview.id == resolved_library_id)
+            .map(|state| state.watched_bitfield(&meta_item.videos));
 
         for video in &videos_for_active_season {
             let ep_num = video.series_info.as_ref().map_or(0, |info| info.episode);
@@ -1487,14 +1577,24 @@ pub fn build_sync(
                 }
             }
 
-            let is_ep_watched = meta_details
-                .watched
-                .as_ref()
-                .is_some_and(|watched| watched.get_video(&video.id));
+            let is_ep_watched = saved_bitfield.as_ref().map_or_else(
+                || {
+                    meta_details
+                        .watched
+                        .as_ref()
+                        .is_some_and(|watched| watched.get_video(&video.id))
+                },
+                |bitfield| bitfield.get_video(&video.id),
+            );
             let is_scheduled = meta_item.preview.behavior_hints.has_scheduled_videos;
             let is_upcoming = is_scheduled && video.released.is_some_and(|released| released > now);
-            let progress = if membership.resume_video_id() == Some(video.id.as_str()) {
-                crate::models::progress_to_f32(membership.resume_progress())
+            // `resume_progress` is upstream's percentage (0–100+); the
+            // episode view carries a 0–1 fraction like every other
+            // progress field (library/board cards divide and clamp).
+            let progress = if membership.active_resume_video_id() == Some(video.id.as_str()) {
+                crate::models::progress_to_f32(
+                    (membership.resume_progress() / 100.0).clamp(0.0, 1.0),
+                )
             } else {
                 Default::default()
             };
@@ -2578,8 +2678,8 @@ mod tests {
                 UiHandle::new(ChannelSink(Mutex::new(tx))),
             );
             controller.toggle_season_watched(1);
-            // The toggle dispatches from a spawned task; poll until the
-            // season mark (and any repair) has landed in the model.
+            // Poll until the season mark (and any repair) has landed in
+            // the model (the toggle itself now dispatches synchronously).
             for _ in 0..100 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 let marked = runtime.model().is_ok_and(|model| {
@@ -2626,5 +2726,314 @@ mod tests {
         let matching = season_runtime("tt123456", library_item("tt123456", false, false, true));
         toggle_season(&matching).await;
         assert_season_marked_saved_record(&matching);
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture covers fractional progress, saved-record watched flags, and stale resume"
+    )]
+    #[test]
+    fn episode_projection_uses_fractional_progress_and_saved_watched_bitfield() {
+        use stremio_core::{
+            models::common::ResourceLoadable,
+            types::{
+                addon::ResourceRequest,
+                library::LibraryItemState,
+                resource::{MetaItemPreview, SeriesInfo, Video},
+            },
+        };
+        use url::Url;
+
+        fn episode(id: &str, episode: u32) -> Video {
+            Video {
+                id: id.to_owned(),
+                title: id.to_owned(),
+                released: None,
+                overview: None,
+                thumbnail: None,
+                streams: vec![],
+                series_info: Some(SeriesInfo { season: 1, episode }),
+                epg_info: None,
+                trailer_streams: vec![],
+            }
+        }
+
+        let navigation = NavigationController::new(0);
+        let transition = navigation.dispatch(NavigationIntent::OpenDetails {
+            media_id: "tmdb:999".to_owned(),
+        });
+        let videos = vec![episode("ep1", 1), episode("ep2", 2)];
+        let preview: MetaItemPreview = serde_json::from_value(
+            serde_json::json!({"id": "tt123456", "type": "series", "name": "VisionQuest"}),
+        )
+        .expect("preview fixture");
+        let mut meta_details = MetaDetails {
+            selected: Some(DetailsSelected {
+                meta_path: ResourcePath {
+                    resource: "meta".to_owned(),
+                    r#type: "series".to_owned(),
+                    id: "tmdb:999".to_owned(),
+                    extra: vec![],
+                },
+                stream_path: None,
+                guess_stream: true,
+            }),
+            // Core's watched bitfield derives from the selected-ID item
+            // (absent here): it reports no episodes watched.
+            watched: Some(LibraryItemState::default().watched_bitfield(&videos)),
+            meta_items: vec![ResourceLoadable {
+                request: ResourceRequest {
+                    base: Url::parse("https://addon.example/manifest.json").expect("valid url"),
+                    path: ResourcePath {
+                        resource: "meta".to_owned(),
+                        r#type: "series".to_owned(),
+                        id: "tmdb:999".to_owned(),
+                        extra: vec![],
+                    },
+                },
+                content: Some(Loadable::Ready(MetaItem {
+                    preview,
+                    videos: videos.clone(),
+                })),
+            }],
+            ..Default::default()
+        };
+
+        // Saved record under the preview ID: ep1 watched, resume at 45%.
+        let mut saved = LibraryItem {
+            id: "tt123456".to_owned(),
+            name: "VisionQuest".to_owned(),
+            r#type: "series".to_owned(),
+            poster: None,
+            poster_shape: stremio_core::types::resource::PosterShape::default(),
+            removed: false,
+            temp: false,
+            ctime: None,
+            mtime: chrono::Utc::now(),
+            state: LibraryItemState {
+                video_id: Some("ep1".to_owned()),
+                time_offset: 45_000,
+                duration: 100_000,
+                ..Default::default()
+            },
+            behavior_hints: stremio_core::types::resource::MetaItemBehaviorHints::default(),
+        };
+        saved.mark_video_as_watched::<DesktopEnv>(
+            &LibraryItemState::default().watched_bitfield(&videos),
+            &videos[0],
+            true,
+        );
+        let membership = LibraryMembership::from_resolved_item(Some(&saved));
+        assert_eq!(membership.active_resume_video_id(), Some("ep1"));
+
+        let view = build_sync(
+            &meta_details,
+            &membership,
+            &navigation,
+            current_filter_revision(),
+            transition.after.revision,
+            true,
+        )
+        .expect("complete details snapshot");
+        let episodes = view.episodes.expect("episode list projected");
+        assert_eq!(episodes.len(), 2);
+        assert!(
+            episodes[0].is_watched,
+            "ep1 watched comes from the saved preview-ID record, not meta_details.watched"
+        );
+        assert!(!episodes[1].is_watched, "ep2 was never watched");
+        assert!(
+            (episodes[0].progress - 0.45).abs() < 1e-6,
+            "episode progress is a 0-1 fraction, got {}",
+            episodes[0].progress
+        );
+        assert_eq!(episodes[1].progress, 0.0);
+
+        // Zero offset: the resume pointer is stale. Progress must drop
+        // to zero even though state.video_id still names ep1.
+        saved.state.time_offset = 0;
+        let membership = LibraryMembership::from_resolved_item(Some(&saved));
+        assert_eq!(membership.active_resume_video_id(), None);
+        let view = build_sync(
+            &meta_details,
+            &membership,
+            &navigation,
+            current_filter_revision(),
+            transition.after.revision,
+            true,
+        )
+        .expect("snapshot after resume cleared");
+        let episodes = view.episodes.expect("cleared resume re-projects episodes");
+        assert_eq!(episodes[0].progress, 0.0, "stale resume shows no progress");
+        assert!(episodes[0].is_watched, "watched bitfield is unaffected");
+        let _ = &mut meta_details;
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture covers foreign-video rejection and saved-record toggle direction"
+    )]
+    #[tokio::test]
+    async fn toggle_episode_watched_rejects_foreign_video_and_uses_saved_direction() {
+        use std::sync::Arc;
+
+        use stremio_core::{
+            models::common::ResourceLoadable,
+            runtime::Runtime,
+            types::{
+                addon::ResourceRequest,
+                content_settings::ContentSettingsBucket,
+                library::LibraryItemState,
+                resource::{MetaItemPreview, SeriesInfo, Video},
+            },
+        };
+        use url::Url;
+
+        fn episode(id: &str, episode: u32) -> Video {
+            Video {
+                id: id.to_owned(),
+                title: id.to_owned(),
+                released: None,
+                overview: None,
+                thumbnail: None,
+                streams: vec![],
+                series_info: Some(SeriesInfo { season: 1, episode }),
+                epg_info: None,
+                trailer_streams: vec![],
+            }
+        }
+
+        fn preview(id: &str) -> MetaItemPreview {
+            serde_json::from_value(
+                serde_json::json!({"id": id, "type": "series", "name": "VisionQuest"}),
+            )
+            .expect("preview fixture")
+        }
+
+        let videos = vec![episode("ep1", 1), episode("ep2", 2)];
+        let mut saved = LibraryItem {
+            id: "tt123456".to_owned(),
+            name: "VisionQuest".to_owned(),
+            r#type: "series".to_owned(),
+            poster: None,
+            poster_shape: stremio_core::types::resource::PosterShape::default(),
+            removed: false,
+            temp: false,
+            ctime: None,
+            mtime: chrono::Utc::now(),
+            state: LibraryItemState::default(),
+            behavior_hints: stremio_core::types::resource::MetaItemBehaviorHints::default(),
+        };
+        saved.mark_video_as_watched::<DesktopEnv>(
+            &LibraryItemState::default().watched_bitfield(&videos),
+            &videos[0],
+            true,
+        );
+
+        let mut model = crate::app_model::test_model(
+            stremio_core::types::profile::Profile::default(),
+            ContentSettingsBucket::default(),
+        );
+        // Core's temporary item for the selected ID (removed/temp,
+        // unwatched): upstream's MarkVideoAsWatched handler seeds
+        // from it, which is exactly why the toggle direction above
+        // must come from the saved record instead.
+        let core_item = LibraryItem {
+            id: "tt123456".to_owned(),
+            name: "VisionQuest".to_owned(),
+            r#type: "series".to_owned(),
+            poster: None,
+            poster_shape: stremio_core::types::resource::PosterShape::default(),
+            removed: true,
+            temp: true,
+            ctime: None,
+            mtime: chrono::Utc::now(),
+            state: LibraryItemState::default(),
+            behavior_hints: stremio_core::types::resource::MetaItemBehaviorHints::default(),
+        };
+        model.ctx.library.items.insert(saved.id.clone(), saved);
+        model.meta_details.library_item = Some(core_item);
+        model.meta_details.selected = Some(DetailsSelected {
+            meta_path: ResourcePath {
+                resource: "meta".to_owned(),
+                r#type: "series".to_owned(),
+                id: "tmdb:999".to_owned(),
+                extra: vec![],
+            },
+            stream_path: None,
+            guess_stream: true,
+        });
+        model.meta_details.watched = Some(LibraryItemState::default().watched_bitfield(&videos));
+        let resource = |path_id: &str, item: MetaItem| ResourceLoadable {
+            request: ResourceRequest {
+                base: Url::parse("https://addon.example/manifest.json").expect("valid url"),
+                path: ResourcePath {
+                    resource: "meta".to_owned(),
+                    r#type: "series".to_owned(),
+                    id: path_id.to_owned(),
+                    extra: vec![],
+                },
+            },
+            content: Some(Loadable::Ready(item)),
+        };
+        model.meta_details.meta_items = vec![
+            resource(
+                "tmdb:999",
+                MetaItem {
+                    preview: preview("tt123456"),
+                    videos: videos.clone(),
+                },
+            ),
+            resource(
+                "tmdb:other",
+                MetaItem {
+                    preview: preview("tt999999"),
+                    videos: vec![episode("epForeign", 1)],
+                },
+            ),
+        ];
+        let (runtime, rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 16);
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+        let controller = DetailsController::new(
+            Arc::clone(&runtime),
+            NavigationController::new(0),
+            crate::ui::UiHandle::noop(),
+        );
+
+        // A video belonging to a different title must not be marked on
+        // the selected title's record.
+        controller.toggle_episode_watched("epForeign".to_owned());
+        let model = runtime.model().expect("model read");
+        let saved = model
+            .ctx
+            .library
+            .items
+            .get("tt123456")
+            .expect("saved record still present");
+        let bitfield = saved.state.watched_bitfield(&videos);
+        assert!(bitfield.get_video("ep1"), "foreign toggle left ep1 watched");
+        assert!(
+            !model.ctx.library.items.contains_key("tt999999"),
+            "foreign toggle created no record for the other title"
+        );
+        drop(model);
+
+        // Toggling ep1 itself uses the saved record's watched state
+        // (watched) even though meta_details.watched reports unwatched:
+        // it must be marked unwatched, not watched again.
+        controller.toggle_episode_watched("ep1".to_owned());
+        let model = runtime.model().expect("model read");
+        let saved = model
+            .ctx
+            .library
+            .items
+            .get("tt123456")
+            .expect("saved record still present");
+        let bitfield = saved.state.watched_bitfield(&videos);
+        assert!(
+            !bitfield.get_video("ep1"),
+            "ep1 toggled off from the saved record's watched state"
+        );
     }
 }
