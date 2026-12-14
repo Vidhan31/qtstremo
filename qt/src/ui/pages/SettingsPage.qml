@@ -1542,6 +1542,27 @@ Item {
                                 }
 
                                 SettingsRow {
+                                    title: qsTr("Log level")
+                                    description: qsTr(
+                                                     "Verbosity of the application log (stremio.log). Applies immediately; debug/trace are for bug reports.")
+                                    showDivider: false
+
+                                    AppComboBox {
+                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
+                                        model: SettingsController.logLevelOptions
+                                        currentIndex: Math.max(0, SettingsController.logLevelOptions.indexOf(
+                                                                   SettingsController.logLevel))
+                                        objectName: "settingsLogLevelCombo"
+                                        prefixText: qsTr("Log level")
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.logLevelOptions.length) {
+                                                SettingsController.setLogLevel(SettingsController.logLevelOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
                                     title: qsTr("Server logs")
                                     description: qsTr(
                                                      "Inspect recent application and streaming server logs or open the log folder.")

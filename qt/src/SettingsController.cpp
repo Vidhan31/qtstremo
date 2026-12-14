@@ -45,6 +45,10 @@ SettingsController::SettingsController(BridgeClient* bridge, QObject* parent)
         connect(m_bridge, &BridgeClient::tidbSettingsUpdated, this, &SettingsController::handleTidbSettingsUpdated);
         connect(m_bridge, &BridgeClient::torrentCacheSizeUpdated, this, &SettingsController::handleTorrentCacheSize);
         connect(m_bridge, &BridgeClient::streamingLogsTextUpdated, this, &SettingsController::handleStreamingLogsText);
+        const QString currentSpec = m_bridge->logLevelSpec();
+        if (logLevelOptions().contains(currentSpec)) {
+            m_logLevel = currentSpec;
+        }
         connect(m_bridge, &BridgeClient::profileSwitchedCleanup, this, &SettingsController::handleProfileReset);
         connect(m_bridge, &BridgeClient::loggedOut, this, &SettingsController::handleProfileReset);
         m_bridge->replaySettingsState();
@@ -255,6 +259,28 @@ QString SettingsController::streamingRemoteUrl() const {
 
 QString SettingsController::streamingLogsText() const {
     return m_streamingLogsText;
+}
+
+QString SettingsController::logLevel() const {
+    return m_logLevel;
+}
+
+QStringList SettingsController::logLevelOptions() const {
+    return {QStringLiteral("off"),  QStringLiteral("error"), QStringLiteral("warn"),
+            QStringLiteral("info"), QStringLiteral("debug"), QStringLiteral("trace")};
+}
+
+void SettingsController::setLogLevel(const QString& spec) {
+    if (!logLevelOptions().contains(spec)) {
+        return;
+    }
+    // Applies live through the reloadable tracing filter (also re-seeds
+    // Qt logging rules through the message handler path on next start).
+    const bool applied = m_bridge != nullptr && m_bridge->setLogLevel(spec);
+    if (applied && m_logLevel != spec) {
+        m_logLevel = spec;
+        emit logLevelChanged();
+    }
 }
 
 bool SettingsController::proxyStreamsEnabled() const {

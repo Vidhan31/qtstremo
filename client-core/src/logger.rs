@@ -73,6 +73,7 @@ pub struct LoggerGuards {
     #[cfg(any(debug_assertions, feature = "profiling"))]
     _chrome_guard: Option<tracing_chrome::FlushGuard>,
     set_log_filter: LogFilterSetter,
+    log_spec: Arc<std::sync::Mutex<String>>,
 }
 
 impl LoggerGuards {
@@ -81,9 +82,39 @@ impl LoggerGuards {
     pub fn set_log_level(&self, spec: &str) -> Result<(), String> {
         (self.set_log_filter)(spec)
     }
+
+    /// The spec currently in effect (startup resolution or last set).
+    pub fn log_spec(&self) -> String {
+        self.log_spec
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl_opaque_debug!(LoggerGuards);
+
+/// Append panics synchronously to the log file. This preserves the failure
+/// even when a release build aborts before the non-blocking writer can
+/// drain its queue.
+fn install_sync_panic_hook(log_path: &Path) {
+    let panic_log_path = log_path.to_path_buf();
+    let default_panic_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic_info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        tracing::error!(panic = %panic_info, %backtrace, "uncaught panic");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&panic_log_path)
+        {
+            let _ = writeln!(file, "PANIC: {panic_info}");
+            let _ = writeln!(file, "BACKTRACE:\n{backtrace}");
+            let _ = file.flush();
+        }
+        default_panic_hook(panic_info);
+    }));
+}
 
 pub fn init_logger(profile: &ProfileConfig, paths: &AppPaths) -> anyhow::Result<LoggerGuards> {
     let log_path = paths.logs().join("stremio.log");
@@ -101,11 +132,19 @@ pub fn init_logger(profile: &ProfileConfig, paths: &AppPaths) -> anyhow::Result<
         .with_writer(std::io::stderr.and(file_writer))
         .with_filter(build_env_filter(&spec));
     let (reload_layer, reload_handle) = tracing_subscriber::reload::Layer::new(fmt_layer);
+    let log_spec = Arc::new(std::sync::Mutex::new(spec.clone()));
     let set_log_filter: LogFilterSetter = {
+        let log_spec = Arc::clone(&log_spec);
         Arc::new(move |next: &str| {
             reload_handle
                 .modify(|layer| *layer.filter_mut() = build_env_filter(next))
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            next.clone_into(
+                &mut log_spec
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            Ok(())
         })
     };
 
@@ -144,24 +183,7 @@ pub fn init_logger(profile: &ProfileConfig, paths: &AppPaths) -> anyhow::Result<
     #[cfg(not(any(debug_assertions, feature = "profiling")))]
     tracing_subscriber::registry().with(reload_layer).init();
 
-    // Also append panics synchronously. This preserves the failure even when a
-    // release build aborts before the non-blocking writer can drain its queue.
-    let panic_log_path = log_path.clone();
-    let default_panic_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |panic_info| {
-        let backtrace = std::backtrace::Backtrace::force_capture();
-        tracing::error!(panic = %panic_info, %backtrace, "uncaught panic");
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&panic_log_path)
-        {
-            let _ = writeln!(file, "PANIC: {panic_info}");
-            let _ = writeln!(file, "BACKTRACE:\n{backtrace}");
-            let _ = file.flush();
-        }
-        default_panic_hook(panic_info);
-    }));
+    install_sync_panic_hook(&log_path);
 
     let crash_reporter = match crate::crash_handler::init_crash_handler(paths.logs()) {
         Ok(reporter) => Some(reporter),
@@ -188,6 +210,7 @@ pub fn init_logger(profile: &ProfileConfig, paths: &AppPaths) -> anyhow::Result<
         #[cfg(any(debug_assertions, feature = "profiling"))]
         _chrome_guard: chrome_guard,
         set_log_filter,
+        log_spec,
     })
 }
 

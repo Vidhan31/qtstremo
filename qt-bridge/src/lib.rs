@@ -710,6 +710,22 @@ mod bridge_impl {
             /// Boots `AppSession` on a dedicated Tokio runtime owned by the returned handle.
             fn start_session(receiver: usize) -> Result<Box<SessionHandle>>;
 
+            /// Initializes paths + logging before QML load so early Qt/QML
+            /// failures reach `stremio.log`. Idempotent with `start_session`.
+            fn init_logging_early() -> Result<()>;
+
+            /// Forwards one Qt message-handler record into `tracing` so Qt,
+            /// QML, and Rust logs share one file and one filter policy.
+            /// `level` is the `QtMsgType` discriminant; `category` is the
+            /// `QLoggingCategory` name (or "default").
+            fn log_from_qt(level: i32, category: &str, message: &str);
+
+            /// Replaces the runtime log filter (Settings log-level control).
+            fn set_log_level(spec: &str) -> Result<()>;
+
+            /// The log filter spec currently in effect ("info" if unknown).
+            fn log_level() -> String;
+
             /// Switches the active upstream cloud profile (empty id = master).
             fn select_profile(&self, profile_id: &str, pin: &str) -> Result<()>;
             fn open_profiles_manager(&self) -> Result<()>;
@@ -2289,6 +2305,84 @@ mod bridge_impl {
         drop(previous);
     }
 
+    pub(super) fn init_logging_early() -> Result<(), String> {
+        let app_paths = paths::initialize().map_err(|error| error.to_string())?;
+        retain_logger_guards(app_paths);
+        Ok(())
+    }
+
+    pub(super) fn log_level() -> String {
+        let guards = LOGGER_GUARDS.get_or_init(|| Mutex::new(LoggerState::Uninitialized));
+        let guards = guards
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*guards {
+            LoggerState::Active { _guards: guards } => guards.log_spec(),
+            _ => "info".to_owned(),
+        }
+    }
+
+    pub(super) fn set_log_level(spec: &str) -> Result<(), String> {
+        let guards = LOGGER_GUARDS.get_or_init(|| Mutex::new(LoggerState::Uninitialized));
+        let guards = guards
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*guards {
+            LoggerState::Active { _guards: guards } => guards.set_log_level(spec),
+            LoggerState::Uninitialized => Err("logger is not initialized".to_owned()),
+            LoggerState::Finalized => Err("logger has been finalized".to_owned()),
+        }
+    }
+
+    /// Strip URL query strings (tokens live there) and the home-directory
+    /// prefix from a Qt-originated message before it enters the shared log.
+    fn sanitize_qt_message(message: &str) -> String {
+        let home = std::env::var("HOME").unwrap_or_default();
+        message
+            .split_whitespace()
+            .map(|token| {
+                let token = if token.contains("://") {
+                    token.split('?').next().unwrap_or(token)
+                } else {
+                    token
+                };
+                if home.is_empty() {
+                    token.to_owned()
+                } else {
+                    token.replacen(&home, "~", 1)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn sanitize_qt_category(category: &str) -> String {
+        let cleaned: String = category
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | ':' | '-'))
+            .take(80)
+            .collect();
+        if cleaned.is_empty() {
+            "qt".to_owned()
+        } else {
+            cleaned
+        }
+    }
+
+    pub(super) fn log_from_qt(level: i32, category: &str, message: &str) {
+        let target = sanitize_qt_category(category);
+        let message = sanitize_qt_message(message);
+        // QtMsgType: 0 debug, 1 info, 2 warning, 3 critical, 4 fatal, 5 system.
+        // (tracing macro targets must be literals, so the Qt category rides
+        // as a field; QT_LOGGING_RULES still gates delivery on the Qt side.)
+        match level {
+            0 => tracing::debug!(qt_category = %target, qt_message = %message, "qt log"),
+            1 => tracing::info!(qt_category = %target, qt_message = %message, "qt log"),
+            3 | 4 => tracing::error!(qt_category = %target, qt_message = %message, "qt log"),
+            _ => tracing::warn!(qt_category = %target, qt_message = %message, "qt log"),
+        }
+    }
+
     pub(super) fn start_session(receiver: usize) -> Result<Box<SessionHandle>, String> {
         let runtime = build_tokio_runtime()?;
         let PrimaryInstance {
@@ -2403,6 +2497,18 @@ mod bridge_impl {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn qt_messages_are_sanitized_before_entering_the_shared_log() {
+            let sanitized = sanitize_qt_message(
+                "failed https://addons.example/KEY/manifest.json?token=sekrit at /x",
+            );
+            assert!(!sanitized.contains("sekrit"), "{sanitized}");
+            assert!(!sanitized.contains("token="), "{sanitized}");
+            assert_eq!(sanitize_qt_category("stremio.bridge"), "stremio.bridge");
+            assert_eq!(sanitize_qt_category(""), "qt");
+            assert_eq!(sanitize_qt_category("bad\ncategory!"), "badcategory");
+        }
 
         #[test]
         fn qt_can_decode_bytes_matches_plugin_coverage() {

@@ -71,6 +71,8 @@ public:
     Q_INVOKABLE void shutdownSession();
     Q_INVOKABLE void clearGlobalError();
     Q_INVOKABLE void openExternalUrl(const QString& url);
+    Q_INVOKABLE bool setLogLevel(const QString& spec);
+    Q_INVOKABLE QString logLevelSpec() const;
     Q_INVOKABLE void playClipboardUrl();
     Q_INVOKABLE void dispatchFocusSync();
     Q_INVOKABLE void syncNow();

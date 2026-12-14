@@ -9,6 +9,7 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QGuiApplication>
+#include <QLoggingCategory>
 #include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
@@ -25,6 +26,8 @@
 namespace stremio::qt {
 
 namespace {
+
+Q_LOGGING_CATEGORY(lcBridge, "stremio.bridge")
 
 struct CallbackGate {
     explicit CallbackGate(BridgeClient* target)
@@ -184,7 +187,7 @@ template <typename Callback> void postToReceiver(std::size_t receiverToken, Call
         if (client == nullptr) {
             return;
         }
-        QMetaObject::invokeMethod(
+        const bool posted = QMetaObject::invokeMethod(
             client,
             [gate, client, fn = std::forward<Callback>(callback)]() mutable {
                 if (!gate->alive.load(std::memory_order_acquire)) {
@@ -193,6 +196,9 @@ template <typename Callback> void postToReceiver(std::size_t receiverToken, Call
                 fn(client);
             },
             Qt::QueuedConnection);
+        if (!posted) {
+            qCDebug(lcBridge) << "failed to post callback to BridgeClient (receiver event loop gone)";
+        }
     }
 }
 
@@ -695,7 +701,9 @@ void BridgeClient::startSession() {
             m_impl->callbackGate->alive.store(false, std::memory_order_release);
             try {
                 stremio::bridge::shutdown_session(std::move(started));
-            } catch (const std::exception&) { }
+            } catch (const std::exception& error) {
+                qCWarning(lcBridge) << "shutdown of cancelled-start session failed:" << error.what();
+            }
             m_loading = false;
             m_sessionReady = false;
             m_sessionShutDown = true;
@@ -705,6 +713,7 @@ void BridgeClient::startSession() {
             return;
         }
     } catch (const std::exception& error) {
+        qCWarning(lcBridge) << "session startup failed:" << error.what();
         {
             const QMutexLocker lock(&m_impl->sessionMutex);
             m_sessionStarting = false;
@@ -758,6 +767,7 @@ void BridgeClient::shutdownSession() {
     try {
         stremio::bridge::shutdown_session(std::move(*handleToShutdown));
     } catch (const std::exception& error) {
+        qCWarning(lcBridge) << "session shutdown failed:" << error.what();
         shutdownError = QString::fromUtf8(error.what());
     }
 
@@ -777,6 +787,22 @@ void BridgeClient::clearGlobalError() {
         m_globalError.clear();
         emit globalErrorChanged();
     }
+}
+
+bool BridgeClient::setLogLevel(const QString& spec) {
+    try {
+        const QByteArray utf8 = spec.toUtf8();
+        stremio::bridge::set_log_level(rust::Str(utf8.constData(), static_cast<std::size_t>(utf8.size())));
+        qCInfo(lcBridge) << "log level set to" << spec;
+        return true;
+    } catch (const std::exception& error) {
+        qCWarning(lcBridge) << "failed to set log level:" << error.what();
+        return false;
+    }
+}
+
+QString BridgeClient::logLevelSpec() const {
+    return toQString(stremio::bridge::log_level());
 }
 
 void BridgeClient::openExternalUrl(const QString& url) {
@@ -823,6 +849,8 @@ bool BridgeClient::requestImageAsync(std::uint64_t requestId, const QString& url
                           maxHeight > 0 ? static_cast<std::uint32_t>(maxHeight) : 0U, qtSupportsWebp);
         return true;
     } catch (const std::exception&) {
+        // Request id only: the URL can carry credentials in its query.
+        qCWarning(lcBridge) << "image fetch rejected requestId=" << requestId;
         return false;
     }
 }
@@ -850,6 +878,9 @@ bool BridgeClient::withSession(const std::function<void(const stremio::bridge::S
         return true;
     } catch (const std::exception& error) {
         const QString err = QString::fromUtf8(error.what());
+        // The one funnel every controller action passes through: without
+        // this line the failure existed only in a dismissible banner.
+        qCWarning(lcBridge) << "session action failed:" << err;
         auto* mutableThis = const_cast<BridgeClient*>(this);
         QMetaObject::invokeMethod(
             mutableThis,
@@ -867,6 +898,7 @@ bool BridgeClient::withActiveSession(const std::function<void(const stremio::bri
         return true;
     }
     if (!m_sessionReady) {
+        qCDebug(lcBridge) << "dropping session action: session not ready";
         return false;
     }
     return withSession(action);
@@ -1023,6 +1055,7 @@ void BridgeClient::handleRustLoading(bool loading) {
 
 void BridgeClient::handleRustSessionStarted(bool ok, const QString& error) {
     if (!ok) {
+        qCWarning(lcBridge) << "AppSession failed to start:" << error;
         shutdownSession();
     }
     m_loading = false;
@@ -1043,6 +1076,7 @@ void BridgeClient::handleRustShowWindow() {
 }
 
 void BridgeClient::handleRustErrorMessage(const QString& message, bool isCoreError) {
+    qCWarning(lcBridge) << "core error:" << message;
     if (isCoreError) {
         if (m_loading) {
             m_loading = false;
@@ -1405,8 +1439,8 @@ void BridgeClient::handleRustImageFetched(std::uint64_t requestId, bool ok, bool
     if (provider != nullptr) {
         provider->deliverResult(requestId, ok, encoded, width, height, data, error);
     } else {
-        qWarning() << "Dropping image result requestId=" << requestId << "ok=" << ok
-                   << ": no image provider registered";
+        qCWarning(lcBridge) << "Dropping image result requestId=" << requestId << "ok=" << ok
+                            << ": no image provider registered";
     }
 }
 
