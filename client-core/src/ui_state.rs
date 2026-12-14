@@ -551,6 +551,22 @@ impl AppUiState {
             .take()
     }
 
+    /// Puts back a scope previously taken with
+    /// [`Self::take_pending_profile_deletion`] when its outcome is
+    /// still unresolved (e.g. the deletion's follow-up user fetch
+    /// failed after the cloud delete may already have succeeded), so
+    /// the next successful profile list can reconcile it. A scope
+    /// recorded in the meantime (a newer deletion) wins.
+    pub fn restore_pending_profile_deletion(&self, scope: String) {
+        let mut pending = self
+            .pending_deleted_profile_scope
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.is_none() {
+            *pending = Some(scope);
+        }
+    }
+
     /// Consumes the in-flight manager operation claim. Returns whether an
     /// operation was in flight, so the caller can attribute a completion
     /// or failure to that operation exactly once. Consuming also drops
@@ -1556,6 +1572,20 @@ mod tests {
         ui_state.note_pending_profile_deletion("deleted-user".to_owned());
         assert!(ui_state.consume_profile_manager_operation());
         assert_eq!(ui_state.take_pending_profile_deletion(), None);
+
+        // A scope taken before consuming the operation can be restored
+        // when the outcome is unresolved; consuming discards only what
+        // is still pending, so the restored scope survives for the next
+        // successful profile list to reconcile.
+        assert!(ui_state.begin_profile_manager_operation());
+        ui_state.note_pending_profile_deletion("deleted-user".to_owned());
+        let taken = ui_state.take_pending_profile_deletion();
+        assert!(ui_state.consume_profile_manager_operation());
+        ui_state.restore_pending_profile_deletion(taken.expect("scope was pending"));
+        assert_eq!(
+            ui_state.take_pending_profile_deletion().as_deref(),
+            Some("deleted-user")
+        );
     }
 
     #[test]

@@ -112,6 +112,12 @@ impl ProfilesManagerController {
 
     /// Closes the cloud profiles manager, unloading the upstream model.
     /// Refused while idle-locked: the lock screen cannot be dismissed.
+    /// An in-flight manager operation is deliberately not consumed
+    /// here: closing the picker must not discard its claim (or a
+    /// pending deletion's scope) before the cloud operation settles —
+    /// the event loop still needs both to run the confirmed-deletion
+    /// cleanup or surface the failure. The completion handlers simply
+    /// have no picker left to ack when it arrives closed.
     pub fn close_profiles_manager(&self) {
         if self.ui_state.profile_picker_locked() {
             return;
@@ -121,7 +127,6 @@ impl ProfilesManagerController {
             action: Action::Unload,
         });
         self.ui_state.set_profile_picker_open(false);
-        let _ = self.ui_state.consume_profile_manager_operation();
         self.ui.emit(UiEvent::ProfilePickerState {
             open: false,
             locked: false,

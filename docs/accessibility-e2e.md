@@ -7,15 +7,27 @@ verified login, profile create/switch/delete, logout, and guest mode.
 ## Launching an isolated instance
 
 Never run E2E against the developer's real profile data. Use throwaway
-XDG dirs and a throwaway account:
+XDG dirs and a throwaway account. First close any existing Stremio
+session (`pkill -x stremio-qt`, then confirm `pgrep -x stremio-qt`
+prints nothing): a second launch under the single-instance lock hands
+off to the already-running session, so automation would drive the real
+profile instead of the throwaway one.
 
 ```sh
-mkdir -p /tmp/opencode/qt-live/data /tmp/opencode/qt-live/config
+mkdir -p /tmp/opencode/qt-live/data /tmp/opencode/qt-live/config \
+         /tmp/opencode/qt-live/stremio-data
 env -u LD_LIBRARY_PATH timeout 900 distrobox enter stremio-dev -- \
   env XDG_DATA_HOME=/tmp/opencode/qt-live/data \
       XDG_CONFIG_HOME=/tmp/opencode/qt-live/config \
+      STREMIO_DATA_DIR=/tmp/opencode/qt-live/stremio-data \
       QT_QPA_PLATFORM=wayland ./qt/build/stremio-qt
 ```
+
+Before driving it, verify the throwaway instance actually started —
+`pgrep -a -x stremio-qt` shows the new process and a screenshot shows
+its fresh window. If the launch handed off to a pre-existing session
+(or failed outright), stop and fix that first; never proceed against a
+session you did not start in this step.
 
 Screenshots: `spectacle -b -n -o /tmp/opencode/qt-live/shot.png`.
 

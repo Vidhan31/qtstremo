@@ -125,6 +125,7 @@ Rectangle {
                     verticalAlignment: TextInput.AlignVCenter
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontBody
+                    activeFocusOnTab: true
                     Accessible.role: Accessible.EditableText
                     Accessible.focusable: true
                     Accessible.editable: !readOnly
@@ -133,7 +134,7 @@ Rectangle {
 
                     Text {
                         anchors.fill: parent
-                        visible: searchField.text.length === 0
+                        visible: searchField.text.length === 0 && searchField.preeditText.length === 0
                         enabled: false
                         text: qsTr("Search or paste link")
                         color: Theme.textMuted

@@ -120,6 +120,7 @@ ColumnLayout {
                 font.pixelSize: Theme.fontBody
                 inputMethodHints: appTextFieldRoot.inputMethodHints
                 focus: true
+                activeFocusOnTab: true
                 // Automation contract (showing-state filtering, dialog
                 // scoping, masked password names): docs/accessibility-e2e.md.
                 Accessible.role: Accessible.EditableText
@@ -135,6 +136,24 @@ ColumnLayout {
                 Accessible.passwordEdit: appTextFieldRoot.isPassword && !appTextFieldRoot.passwordVisible
                 onTextEdited: appTextFieldRoot.textEditedByUser(input.text)
                 onAccepted: appTextFieldRoot.submitted()
+
+                // Plain TextInput has no placeholder rendering (that is a
+                // TextField-control feature), so draw it as an overlay
+                // parented to the input itself: filling the input keeps
+                // it in the input's text-area coordinates instead of
+                // shifting by the RowLayout's left margin.
+                Text {
+                    anchors.fill: parent
+                    visible: input.text.length === 0 && !input.preeditText
+                    enabled: false
+                    text: appTextFieldRoot.placeholderText
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    Accessible.ignored: true
+                }
             }
 
             AppIconButton {
@@ -175,25 +194,6 @@ ColumnLayout {
                                                                                       "Password hidden"), false);
                 }
             }
-        }
-
-        // Plain TextInput has no placeholder rendering (that is a
-        // TextField-control feature), so draw it as an overlay that
-        // tracks the input's laid-out geometry.
-        Text {
-            x: input.x
-            y: input.y
-            width: input.width
-            height: input.height
-            visible: input.text.length === 0 && !input.preeditText
-            enabled: false
-            text: appTextFieldRoot.placeholderText
-            color: Theme.textMuted
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontBody
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-            Accessible.ignored: true
         }
     }
 

@@ -214,6 +214,7 @@ DialogShell {
                     verticalAlignment: TextInput.AlignVCenter
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontCaption
+                    activeFocusOnTab: true
                     Accessible.role: Accessible.EditableText
                     Accessible.focusable: true
                     Accessible.editable: !readOnly

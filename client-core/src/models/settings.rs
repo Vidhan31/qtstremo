@@ -117,23 +117,44 @@ fn spatial_audio_mode_label(mode: SpatialAudioMode) -> &'static str {
 /// must be idempotent field assignments (all callers are).
 pub fn update_profile_settings(
     runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    update: impl FnMut(&mut ProfileSettings),
+) {
+    update_profile_settings_for_uid(runtime, None, update);
+}
+
+/// Like [`update_profile_settings`], but fenced to the initiating
+/// profile identity: when `expected_uid` is `Some(uid)` (itself
+/// `Option<UserId>`, so a guest initiator is `Some(None)`), a snapshot
+/// whose live identity differs is neither retried onto nor dispatched
+/// onto the new profile — the edit is dropped instead of landing on
+/// whoever happens to be active when a retry runs. The base is
+/// re-validated on every attempt, including the last: an exhausted
+/// loop dispatches nothing rather than forcing a stale replacement.
+pub fn update_profile_settings_for_uid(
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    expected_uid: Option<&stremio_core::types::profile::UID>,
     mut update: impl FnMut(&mut ProfileSettings),
 ) {
     const MAX_ATTEMPTS: usize = 8;
     let _write_guard = crate::models::profiles_manager::settings_write_guard();
-    for attempt in 0..MAX_ATTEMPTS {
+    for _attempt in 0..MAX_ATTEMPTS {
         let Ok(model) = runtime.model() else {
             return;
         };
         let base_uid = model.ctx.profile.uid();
+        if expected_uid.is_some_and(|expected| expected != &base_uid) {
+            return;
+        }
         let base = model.ctx.profile.settings.clone();
         drop(model);
         let mut candidate = base.clone();
         update(&mut candidate);
-        let still_current = attempt + 1 == MAX_ATTEMPTS
-            || runtime.model().is_ok_and(|model| {
-                model.ctx.profile.uid() == base_uid && model.ctx.profile.settings == base
-            });
+        let still_current = runtime.model().is_ok_and(|model| {
+            let live_uid = model.ctx.profile.uid();
+            live_uid == base_uid
+                && model.ctx.profile.settings == base
+                && expected_uid.is_none_or(|expected| expected == &live_uid)
+        });
         if still_current {
             runtime.dispatch(RuntimeAction {
                 field: Some(AppModelField::Ctx),
@@ -977,7 +998,10 @@ impl SettingsController {
                 );
                 return;
             }
-            update_profile_settings(&rt, |settings| {
+            // Enforce the initiating UID again inside the retry loop:
+            // the check above cannot stop a profile switch landing
+            // between it and a later attempt's fresh clone.
+            update_profile_settings_for_uid(&rt, Some(&target_uid), |settings| {
                 settings.interface_language.clone_from(&lang);
             });
         });
@@ -1005,7 +1029,7 @@ impl SettingsController {
                 );
                 return;
             }
-            update_profile_settings(&rt, |settings| {
+            update_profile_settings_for_uid(&rt, Some(&target_uid), |settings| {
                 // An empty preference means "unset" upstream (same
                 // convention as audio_language), never Some("").
                 settings.subtitles_language = (!lang.is_empty()).then(|| lang.clone());
@@ -5373,6 +5397,21 @@ mod tests {
             field: Some(AppModelField::Ctx),
             action: Action::Ctx(ActionCtx::Logout),
         });
+        // Capture the guest locale before the spawned write can land,
+        // so the post-sleep equality check proves the write never
+        // touched the guest (not merely that it is not Deutsch).
+        let guest_language = runtime
+            .model()
+            .expect("model readable")
+            .ctx
+            .profile
+            .settings
+            .interface_language
+            .clone();
+        assert_ne!(
+            guest_language, "de-DE",
+            "the guest locale must not already be the previous profile's target language"
+        );
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
         let language = runtime
@@ -5383,8 +5422,8 @@ mod tests {
             .settings
             .interface_language
             .clone();
-        assert_ne!(
-            language, "deu",
+        assert_eq!(
+            language, guest_language,
             "a language change made under the previous profile must not land on the guest profile"
         );
     }

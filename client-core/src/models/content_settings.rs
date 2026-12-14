@@ -286,6 +286,19 @@ pub fn clamp_move_position(current: usize, target: usize, group_len: usize) -> O
     (clamped != current).then_some(clamped)
 }
 
+/// A validated content-settings edit target: the resolved key, its
+/// stored settings, its normalized visible rank and group size, the
+/// target profile id (`None` for the active profile), and the
+/// bucket's items (for full-group insertion translation on moves).
+type ValidatedItem = (
+    ContentSettingsKey,
+    ContentSettings,
+    usize,
+    usize,
+    Option<UserId>,
+    HashMap<ContentSettingsKey, ContentSettings>,
+);
+
 /// The normalized `(rank, group_len)` of `key` within its group, in
 /// exactly the order [`build_sync`] projects (stored position, then
 /// key string). Stored positions can be sparse or duplicated (e.g.
@@ -314,6 +327,46 @@ fn normalized_rank(
         .position(|(candidate, _)| *candidate == key)
         .unwrap_or_default();
     (rank, entries.len())
+}
+
+/// Translates a clamped visible target rank into the insertion index
+/// upstream expects: upstream removes the moved key, then inserts it
+/// at `position` in the group's full stored order — including rows
+/// the editor never shows (other groups are filtered by upstream,
+/// but half-formed keys in this group are not). Inserting the
+/// visible rank verbatim can therefore land the key on the wrong
+/// side of a visible neighbour when a hidden row sits between them.
+/// The translation inserts before the visible target's row in the
+/// full order (after the last visible row for a move to the end), so
+/// the visible order after upstream's renormalization is exactly
+/// the one the user asked for.
+fn full_insertion_index(
+    items: &HashMap<ContentSettingsKey, ContentSettings>,
+    key: &ContentSettingsKey,
+    group: &ContentSettingsGroup,
+    visible_target: usize,
+) -> usize {
+    let mut full: Vec<&ContentSettingsKey> = items
+        .iter()
+        .filter(|(candidate, settings)| settings.group == *group && *candidate != key)
+        .map(|(candidate, _)| candidate)
+        .collect();
+    full.sort_by(|a, b| {
+        items[a]
+            .position
+            .cmp(&items[b].position)
+            .then_with(|| a.to_string().cmp(&b.to_string()))
+    });
+    let visible_positions: Vec<usize> = full
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| candidate.id.is_some() == candidate.r#type.is_some())
+        .map(|(index, _)| index)
+        .collect();
+    match visible_positions.get(visible_target) {
+        Some(&index) => index,
+        None => visible_positions.last().map_or(full.len(), |last| last + 1),
+    }
 }
 
 /// Normalizes user-entered title text: trimmed text, or `None` (the upstream
@@ -786,12 +839,16 @@ impl ContentSettingsController {
     /// ignoring no-op moves. Unknown keys and non-entitled profiles are
     /// rejected without dispatching.
     pub fn move_item(&self, key: &str, target_position: usize) {
-        let Some((key, _item, rank, group_len, target)) = self.validated_item(key) else {
+        let Some((key, item, rank, group_len, target, items)) = self.validated_item(key) else {
             return;
         };
-        let Some(position) = clamp_move_position(rank, target_position, group_len) else {
+        // `rank`/`group_len` are normalized visible ranks (no-op
+        // detection stays in that space); the dispatched position is
+        // the corresponding insertion index in the full stored group.
+        let Some(visible_position) = clamp_move_position(rank, target_position, group_len) else {
             return;
         };
+        let position = full_insertion_index(&items, &key, &item.group, visible_position);
         match target {
             Some(profile_id) => {
                 self.dispatch_for_profile(ActionProfilesManager::UpdateContentPositionForProfile {
@@ -811,7 +868,7 @@ impl ContentSettingsController {
         reason = "visible is the direct upstream visibility state for this item"
     )]
     pub fn set_visibility(&self, key: &str, visible: bool) {
-        let Some((key, item, _, _, target)) = self.validated_item(key) else {
+        let Some((key, item, _, _, target, _)) = self.validated_item(key) else {
             return;
         };
         if item.hidden != visible {
@@ -834,7 +891,7 @@ impl ContentSettingsController {
 
     /// Sets a custom title, treating blank input as a reset to the default.
     pub fn set_title(&self, key: &str, title: &str) {
-        let Some((key, item, _, _, target)) = self.validated_item(key) else {
+        let Some((key, item, _, _, target, _)) = self.validated_item(key) else {
             return;
         };
         let title = normalize_title(title);
@@ -971,18 +1028,11 @@ impl ContentSettingsController {
     /// (active profile, or the targeted sub-profile), confirming the
     /// target is entitled and still carries that entry. Returns the
     /// issued key, the stored settings, the entry's normalized rank
-    /// and group size for bounds checks, and the target profile id
-    /// (`None` for the active profile).
-    fn validated_item(
-        &self,
-        key: &str,
-    ) -> Option<(
-        ContentSettingsKey,
-        ContentSettings,
-        usize,
-        usize,
-        Option<UserId>,
-    )> {
+    /// and group size for bounds checks, the target profile id
+    /// (`None` for the active profile), and the bucket's items so a
+    /// move can translate its visible target into the full stored
+    /// group's insertion index (see [`full_insertion_index`]).
+    fn validated_item(&self, key: &str) -> Option<ValidatedItem> {
         let model = self.runtime.model().ok()?;
         if !can_customize(&model.ctx.profile) {
             tracing::debug!("ignoring content settings edit for a non-entitled profile");
@@ -1006,14 +1056,22 @@ impl ContentSettingsController {
             }
             let resolved = resolve_issued_key(&bucket.items, key)?.clone();
             let item = bucket.items.get(&resolved)?.clone();
-            let (rank, group_len) = normalized_rank(&bucket.items, &resolved, &item.group);
-            return Some((resolved, item, rank, group_len, Some(UserId(target_id))));
+            let items = bucket.items.clone();
+            let (rank, group_len) = normalized_rank(&items, &resolved, &item.group);
+            return Some((
+                resolved,
+                item,
+                rank,
+                group_len,
+                Some(UserId(target_id)),
+                items,
+            ));
         }
-        let resolved = resolve_issued_key(&model.ctx.content_settings.items, key)?.clone();
-        let item = model.ctx.content_settings.items.get(&resolved)?.clone();
-        let (rank, group_len) =
-            normalized_rank(&model.ctx.content_settings.items, &resolved, &item.group);
-        Some((resolved, item, rank, group_len, None))
+        let items = model.ctx.content_settings.items.clone();
+        let resolved = resolve_issued_key(&items, key)?.clone();
+        let item = items.get(&resolved)?.clone();
+        let (rank, group_len) = normalized_rank(&items, &resolved, &item.group);
+        Some((resolved, item, rank, group_len, None, items))
     }
 }
 
@@ -2515,6 +2573,83 @@ mod tests {
             bucket.items.get(&shows_key).expect("shows entry").position,
             0,
             "shows promoted after the swap"
+        );
+        clear_sync_state();
+    }
+
+    #[test]
+    fn move_past_interleaved_half_formed_key_lands_on_requested_visible_row() {
+        let _sync_guard = SYNC_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let addon = crate::models::fixture_addon(
+            "https://addon-a.example/manifest.json",
+            "Addon A",
+            serde_json::json!([
+                {"id": "top", "type": "movie", "name": "Top Movies"},
+                {"id": "shows", "type": "series", "name": "Shows"},
+                {"id": "third", "type": "movie", "name": "Third"},
+            ]),
+        );
+        let key_for = |index: usize| {
+            ContentSettingsKey::from((
+                &ContentSettingsGroup::Board,
+                &addon,
+                &addon.manifest.catalogs[index],
+            ))
+        };
+        let (top_key, shows_key, third_key) = (key_for(0), key_for(1), key_for(2));
+        // A half-formed key (type without id) stored between "top"
+        // and "shows": the editor never shows it, but upstream's
+        // move renormalizes the full group including it.
+        let half_formed_key = ContentSettingsKey {
+            group: ContentSettingsGroup::Board,
+            transport_url: addon.transport_url.clone(),
+            r#type: Some("movie".to_owned()),
+            id: None,
+        };
+        let settings = |position: usize| ContentSettings {
+            group: ContentSettingsGroup::Board,
+            position,
+            hidden: false,
+            title: None,
+        };
+        let bucket = bucket_with(vec![
+            (top_key.clone(), settings(0)),
+            (half_formed_key, settings(1)),
+            (shows_key.clone(), settings(2)),
+            (third_key.clone(), settings(3)),
+        ]);
+        let mut profile = entitled_profile(true);
+        profile.addons = vec![addon];
+        let (runtime, controller) = runtime_controller(profile, bucket);
+
+        // Visible ranks are top=0, shows=1, third=2. Moving "top" to
+        // visible index 1 must swap it below "shows"; dispatching the
+        // raw visible rank would insert it before "shows" in the full
+        // stored order and leave the visible order unchanged.
+        controller.move_item(&top_key.to_string(), 1);
+        let bucket = wait_for_bucket(&runtime, |bucket| {
+            bucket
+                .items
+                .get(&shows_key)
+                .is_some_and(|item| item.position < bucket.items[&top_key].position)
+        });
+        let mut visible: Vec<(usize, &ContentSettingsKey)> = [
+            (&top_key, bucket.items[&top_key].position),
+            (&shows_key, bucket.items[&shows_key].position),
+            (&third_key, bucket.items[&third_key].position),
+        ]
+        .into_iter()
+        .map(|(key, position)| (position, key))
+        .collect();
+        visible.sort_by_key(|(position, _)| *position);
+        let visible_keys: Vec<&ContentSettingsKey> =
+            visible.into_iter().map(|(_, key)| key).collect();
+        assert_eq!(
+            visible_keys,
+            vec![&shows_key, &top_key, &third_key],
+            "shows promoted above top in the visible order"
         );
         clear_sync_state();
     }

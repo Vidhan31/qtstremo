@@ -139,6 +139,43 @@ pub fn project_stream_selection_views(
     ui.emit(build_stream_selections_event(stream_selection_views));
 }
 
+/// Reconciles a retained pending-deletion `scope` (a deleted
+/// profile's user id, see `scope_for_uid`) against the profile list
+/// a successful user pull just installed: `Some(true)` when the
+/// profile is still present (the delete never landed, so its local
+/// settings must be kept), `Some(false)` when it is absent (the
+/// delete landed despite the earlier fetch failure, so cleanup may
+/// run), and `None` when no usable profile list is available yet
+/// (the caller keeps the scope pending for a later pull).
+fn pending_deletion_profile_present(
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    scope: &str,
+) -> Option<bool> {
+    let model = runtime.model().ok()?;
+    if let Some(user) = model.ctx.profile.auth.as_ref().map(|auth| &auth.user) {
+        if user.id.0 == scope {
+            return Some(true);
+        }
+        if let Some(profiles) = user
+            .premium_prefs
+            .as_ref()
+            .and_then(|prefs| prefs.user_profiles.as_ref())
+        {
+            return Some(profiles.contains_key(scope));
+        }
+    }
+    if !model.profiles_manager.profiles.is_empty() {
+        return Some(
+            model
+                .profiles_manager
+                .profiles
+                .iter()
+                .any(|profile| profile.id.0 == scope),
+        );
+    }
+    None
+}
+
 /// The scope of the identity currently live in the runtime model:
 /// the signed-in user's id, or the guest scope when signed out.
 fn live_profile_scope(runtime: &Arc<Runtime<DesktopEnv, AppModel>>) -> String {
@@ -1333,13 +1370,26 @@ fn handle_core_event(
             let pending_deletion_scope = ui_state.take_pending_profile_deletion();
             if ui_state.consume_profile_manager_operation() {
                 ui.emit(UiEvent::ProfileManagerCompleted);
-                // Only a confirmed deletion drops the deleted profile's
-                // local settings; a failed delete (handled below) leaves
-                // them untouched.
-                if let Some(scope) = pending_deletion_scope {
-                    core_env::spawn_on_runtime(async move {
-                        crate::profile_scope::cleanup_deleted_profile_scope(&scope).await;
-                    });
+            }
+            if let Some(scope) = pending_deletion_scope {
+                // A pending scope here is either this operation's own
+                // confirmed deletion or one retained unresolved from
+                // an earlier ambiguously failed deletion (its
+                // follow-up fetch failed, so the cloud delete may
+                // already have landed) — the claim alone cannot tell
+                // them apart, and a retained scope must never be
+                // cleaned up on a later unrelated operation's say-so.
+                // Reconcile against the profile list this pull just
+                // installed: only an absent profile drops its local
+                // settings; a still-present profile keeps them.
+                match pending_deletion_profile_present(runtime, &scope) {
+                    Some(true) => {}
+                    Some(false) => {
+                        core_env::spawn_on_runtime(async move {
+                            crate::profile_scope::cleanup_deleted_profile_scope(&scope).await;
+                        });
+                    }
+                    None => ui_state.restore_pending_profile_deletion(scope),
                 }
             }
             let outcome = ui_state.consume_user_pull_success();
@@ -1580,10 +1630,23 @@ fn handle_core_event(
                 // modification's follow-up user fetch reports its failure
                 // as a user-pull error. Attribute it to the picker (which
                 // clears its loading state on `ProfileManagerError`)
-                // instead of the global error surface. A failed delete
-                // discards its pending scope without cleanup.
-                let _ = ui_state.take_pending_profile_deletion();
-                if ui_state.consume_profile_manager_operation() {
+                // instead of the global error surface. For a delete this
+                // failure is ambiguous — the cloud delete itself may
+                // have succeeded and only the follow-up fetch failed
+                // (and an initial rejection reports through this same
+                // source) — so do not discard the pending scope and do
+                // not clean up: take it before consuming the operation
+                // (which would drop it), then restore it unresolved for
+                // the next successful profile list to reconcile. An
+                // initial rejection therefore still preserves the local
+                // settings, and a landed delete still gets cleaned up
+                // once a later pull proves the profile gone.
+                let pending_deletion_scope = ui_state.take_pending_profile_deletion();
+                let manager_operation = ui_state.consume_profile_manager_operation();
+                if let Some(scope) = pending_deletion_scope {
+                    ui_state.restore_pending_profile_deletion(scope);
+                }
+                if manager_operation {
                     let message = format_ctx_error(error);
                     tracing::warn!(%message, "profile manager operation failed");
                     ui.emit(UiEvent::ProfileManagerError(message));
@@ -1622,10 +1685,16 @@ fn handle_core_event(
                 // fetches report through this source; while a manager
                 // operation is in flight or the picker is open, surface
                 // the failure in the picker rather than discarding it.
-                // A failed delete discards its pending scope without
-                // cleanup, as in the user-pull failure path above.
-                let _ = ui_state.take_pending_profile_deletion();
+                // As in the user-pull failure path above, never clean
+                // up on an error: retain any pending deletion scope
+                // unresolved for the next successful profile list to
+                // reconcile (an initial rejection reads as still
+                // present there and keeps its local settings).
+                let pending_deletion_scope = ui_state.take_pending_profile_deletion();
                 let manager_operation = ui_state.consume_profile_manager_operation();
+                if let Some(scope) = pending_deletion_scope {
+                    ui_state.restore_pending_profile_deletion(scope);
+                }
                 if manager_operation || ui_state.profile_picker_open() {
                     let message = format_ctx_error(error);
                     tracing::warn!(%message, "profile manager operation failed");

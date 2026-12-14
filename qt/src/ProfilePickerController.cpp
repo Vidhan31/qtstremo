@@ -199,10 +199,12 @@ void ProfilePickerController::closePicker() {
         return;
     }
     m_bridge->withActiveSession([](const auto& session) { session.close_profiles_manager(); });
-    // Closing the picker retires the Rust-side manager operation
-    // claim (close_profiles_manager consumes it); clear the Qt
-    // pending mutation ID to match. Completion handling while the
-    // picker stays open is unchanged.
+    // The Rust-side operation claim intentionally survives closing:
+    // a delete still in flight must keep its claim and pending scope
+    // so the event loop can run its cleanup when the cloud delete
+    // settles. Only the Qt pending mutation ID is cleared here, so a
+    // late completion acks nowhere and the reopened picker starts
+    // unloaded-but-unblocked once the operation has settled.
     clearPendingManagerOperation();
     setLoading(false);
 }
