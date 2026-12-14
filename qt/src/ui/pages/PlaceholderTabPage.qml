@@ -9,6 +9,14 @@ Item {
 
     required property string sectionTitle
     required property string iconName
+    readonly property Item pageHeading: sectionTitleText
+
+    onVisibleChanged: {
+        if (visible) {
+            A11y.say(placeholderTabPageRoot, qsTr("%1 page").arg(placeholderTabPageRoot.sectionTitle), false);
+            sectionTitleText.forceActiveFocus();
+        }
+    }
 
     ColumnLayout {
         anchors.centerIn: parent
@@ -33,6 +41,8 @@ Item {
         }
 
         Text {
+            id: sectionTitleText
+
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             text: placeholderTabPageRoot.sectionTitle
@@ -40,6 +50,8 @@ Item {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontH1
             font.weight: Font.Bold
+            Accessible.role: Accessible.Heading
+            focus: true
         }
 
         Text {

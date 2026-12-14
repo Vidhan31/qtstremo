@@ -59,7 +59,9 @@ Item {
             font.pixelSize: Theme.fontH2
             font.weight: Font.DemiBold
             horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
             Layout.alignment: Qt.AlignHCenter
+            Layout.maximumWidth: Math.round(560 * Theme.uiScale)
             Accessible.ignored: true
         }
 
@@ -72,6 +74,7 @@ Item {
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
             Layout.alignment: Qt.AlignHCenter
+            Layout.maximumWidth: Math.round(560 * Theme.uiScale)
             Accessible.ignored: true
         }
 
