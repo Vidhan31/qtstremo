@@ -51,32 +51,57 @@ impl MetadataCache {
     }
 
     /// Get cached metadata for a file
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cache lock is poisoned.
     pub fn get(&self, info_hash: &str, file_index: usize) -> Option<Arc<CachedFileMetadata>> {
         let key = (info_hash.to_string(), file_index);
-        let cache = self.cache.read().ok()?;
+        let cache = self
+            .cache
+            .read()
+            .expect("metadata cache read lock poisoned");
         cache.get(&key).cloned()
     }
 
     /// Store metadata for a file
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cache lock is poisoned.
     pub fn insert(&self, info_hash: &str, file_index: usize, metadata: CachedFileMetadata) {
         let key = (info_hash.to_string(), file_index);
-        if let Ok(mut cache) = self.cache.write() {
-            cache.insert(key, Arc::new(metadata));
-        }
+        self.cache
+            .write()
+            .expect("metadata cache write lock poisoned")
+            .insert(key, Arc::new(metadata));
     }
 
     /// Check if metadata exists for a file
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cache lock is poisoned.
     pub fn contains(&self, info_hash: &str, file_index: usize) -> bool {
         let key = (info_hash.to_string(), file_index);
-        self.cache.read().is_ok_and(|c| c.contains_key(&key))
+        self.cache
+            .read()
+            .expect("metadata cache read lock poisoned")
+            .contains_key(&key)
     }
 
     /// Update just the keyframe offsets for a file
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cache lock is poisoned.
     pub fn update_keyframes(&self, info_hash: &str, file_index: usize, keyframes: Vec<u64>) {
         let key = (info_hash.to_string(), file_index);
-        if let Ok(mut cache) = self.cache.write()
-            && let Some(existing) = cache.get(&key)
-        {
+        let mut cache = self
+            .cache
+            .write()
+            .expect("metadata cache write lock poisoned");
+        if let Some(existing) = cache.get(&key) {
             let mut updated = (**existing).clone();
             updated.keyframe_offsets = keyframes;
             cache.insert(key, Arc::new(updated));
@@ -84,9 +109,17 @@ impl MetadataCache {
     }
 
     /// Update Cues offset for a file
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cache lock is poisoned.
     pub fn update_cues_offset(&self, info_hash: &str, file_index: usize, offset: u64) {
         let key = (info_hash.to_string(), file_index);
-        if let Ok(mut cache) = self.cache.write() {
+        let mut cache = self
+            .cache
+            .write()
+            .expect("metadata cache write lock poisoned");
+        {
             if let Some(existing) = cache.get(&key) {
                 let mut updated = (**existing).clone();
                 updated.cues_offset = Some(offset);

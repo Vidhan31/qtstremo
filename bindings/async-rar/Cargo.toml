@@ -12,6 +12,7 @@ categories = ["compression", "asynchronous"]
 [dependencies]
 autocxx = "0.31"
 cxx = "1.0"
+tracing.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 thiserror = { workspace = true }
 

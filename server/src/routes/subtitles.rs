@@ -187,6 +187,7 @@ pub(crate) async fn get_subtitles_vtt(
                             .into_response();
                     }
                     Err(e) => {
+                        tracing::error!(file_idx, error = %e, "embedded subtitle extraction failed");
                         return (
                             StatusCode::INTERNAL_SERVER_ERROR,
                             format!("Extraction failed: {e}"),
@@ -305,7 +306,12 @@ fn is_non_public_host(url: &url::Url) -> bool {
     reason = "Err carries the ready-to-send response; boxing would obscure the call sites"
 )]
 fn redirect_target_checked(current: &url::Url, location: &str) -> Result<url::Url, Response> {
-    let next = current.join(location).map_err(|_| {
+    let next = current.join(location).map_err(|e| {
+        tracing::warn!(
+            host = %current.origin().ascii_serialization(),
+            error = %e,
+            "invalid redirect location in subtitle response"
+        );
         (
             StatusCode::BAD_GATEWAY,
             "Invalid redirect location in subtitle response",
@@ -390,9 +396,15 @@ async fn fetch_subtitle_url_validating_redirects(
         {
             Ok(r) => r,
             Err(e) => {
+                let error = e.without_url();
+                tracing::warn!(
+                    host = %current_url.origin().ascii_serialization(),
+                    error = %error,
+                    "failed to fetch subtitles from upstream"
+                );
                 return Err((
                     StatusCode::BAD_GATEWAY,
-                    format!("Failed to fetch subtitles: {e}"),
+                    format!("Failed to fetch subtitles: {error}"),
                 )
                     .into_response());
             }
@@ -409,6 +421,10 @@ async fn fetch_subtitle_url_validating_redirects(
             return Ok(resp);
         };
         if redirects_followed >= MAX_SUBTITLE_REDIRECTS {
+            tracing::warn!(
+                host = %current_url.origin().ascii_serialization(),
+                "too many redirects fetching subtitles"
+            );
             return Err((
                 StatusCode::BAD_GATEWAY,
                 "Too many redirects fetching subtitles",
@@ -437,11 +453,13 @@ async fn proxy_subtitles_response(
         Err(response) => return response,
     };
 
+    let log_host = url.origin().ascii_serialization();
     let resp = match fetch_subtitle_url_validating_redirects(client, url).await {
         Ok(resp) => resp,
         Err(response) => return response,
     };
     if !resp.status().is_success() {
+        tracing::warn!(host = %log_host, status = %resp.status(), "upstream subtitles returned an error status");
         return (
             StatusCode::BAD_GATEWAY,
             format!("Upstream subtitles returned {}", resp.status()),
@@ -455,9 +473,11 @@ async fn proxy_subtitles_response(
         let chunk = match chunk {
             Ok(c) => c,
             Err(e) => {
+                let error = e.without_url();
+                tracing::warn!(host = %log_host, error = %error, "failed to read subtitles stream");
                 return (
                     StatusCode::BAD_GATEWAY,
-                    format!("Failed to read subtitles stream: {e}"),
+                    format!("Failed to read subtitles stream: {error}"),
                 )
                     .into_response();
             }
@@ -482,7 +502,8 @@ async fn proxy_subtitles_response(
                 .header(header::CONTENT_TYPE, "text/vtt")
                 .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .body(axum::body::Body::from(shifted))
-                .unwrap_or_else(|_| {
+                .unwrap_or_else(|e| {
+                    tracing::error!(error = %e, "failed to build subtitle response");
                     (StatusCode::INTERNAL_SERVER_ERROR, "Response build error").into_response()
                 })
         }
@@ -492,7 +513,8 @@ async fn proxy_subtitles_response(
                 .header(header::CONTENT_TYPE, "application/x-subrip")
                 .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .body(axum::body::Body::from(shifted))
-                .unwrap_or_else(|_| {
+                .unwrap_or_else(|e| {
+                    tracing::error!(error = %e, "failed to build subtitle response");
                     (StatusCode::INTERNAL_SERVER_ERROR, "Response build error").into_response()
                 })
         }

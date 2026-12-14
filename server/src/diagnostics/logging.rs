@@ -57,6 +57,8 @@ fn format_headers(headers: &axum::http::HeaderMap) -> String {
             let _ = write!(out, "<redacted:{} bytes>", value.len());
         } else {
             match value.to_str() {
+                // Referrer headers carry the target URL incl. query tokens.
+                Ok(v) if name.as_str() == "referer" => out.push_str(strip_query(v)),
                 Ok(v) => out.push_str(v),
                 Err(_) => {
                     let _ = write!(out, "<binary:{} bytes>", value.len());
@@ -67,12 +69,45 @@ fn format_headers(headers: &axum::http::HeaderMap) -> String {
     out
 }
 
-/// Emit an ERROR log describing an unhandled route or request (a 404 fallback,
+/// File-name-only rendering of a path for log lines (see `strip_query`).
+fn path_name_for_log(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || "<root>".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn arg_flags_for_log(args: &[String]) -> Vec<String> {
+    args.iter()
+        .filter(|arg| arg.starts_with('-'))
+        .map(|arg| arg.split('=').next().unwrap_or(arg).to_owned())
+        .collect()
+}
+
+/// URL without its query string. Queries routinely carry credentials here
+/// (`authKey`, proxy target URLs, signed stream URLs) and any remote client
+/// can inject arbitrary text into them, so they never reach the log.
+fn strip_query(value: &str) -> &str {
+    value.split('?').next().unwrap_or(value)
+}
+
+/// Routine 404s (scanners, favicon probes) are WARN; everything else that
+/// fell through (405, catch-all serve failures) stays ERROR.
+fn unhandled_level(status: u16) -> tracing::Level {
+    if status == 404 {
+        tracing::Level::WARN
+    } else {
+        tracing::Level::ERROR
+    }
+}
+
+/// Emit a log describing an unhandled route or request (a 404 fallback,
 /// a 405 method mismatch, or a catch-all route that matched but could not be
 /// served) with as much request context as is available: peer address, method,
-/// full URI, HTTP version, the common diagnostic headers broken out as their
-/// own fields, and a dump of every header. Centralised so that every
-/// "we did not serve this" code path logs identically and greppably.
+/// path (never the query string), HTTP version, the common diagnostic
+/// headers broken out as their own fields, and a dump of every header.
+/// Centralised so that every "we did not serve this" code path logs
+/// identically and greppably.
 pub(crate) fn log_unhandled(
     reason: &str,
     status: u16,
@@ -91,27 +126,36 @@ pub(crate) fn log_unhandled(
             .to_string()
     };
     let peer = peer.map_or_else(|| "unknown".to_string(), |p| p.to_string());
+    let host = header_value(&header::HOST);
+    let user_agent = header_value(&header::USER_AGENT);
+    let referer = strip_query(&header_value(&header::REFERER)).to_owned();
+    let origin = strip_query(&header_value(&header::ORIGIN)).to_owned();
+    let range = header_value(&header::RANGE);
+    let content_type = header_value(&header::CONTENT_TYPE);
+    let content_length = header_value(&header::CONTENT_LENGTH);
+    let headers_dump = format_headers(headers);
+    let query_len = uri.query().map_or(0, str::len);
 
-    tracing::error!(
-        reason,
-        status,
-        peer = %peer,
-        method = %method,
-        uri = %uri,
-        path = uri.path(),
-        query = uri.query().unwrap_or(""),
-        version = ?version,
-        host = %header_value(&header::HOST),
-        user_agent = %header_value(&header::USER_AGENT),
-        referer = %header_value(&header::REFERER),
-        origin = %header_value(&header::ORIGIN),
-        range = %header_value(&header::RANGE),
-        content_type = %header_value(&header::CONTENT_TYPE),
-        content_length = %header_value(&header::CONTENT_LENGTH),
-        header_count = headers.len(),
-        headers = %format_headers(headers),
-        "unhandled request"
-    );
+    // `tracing::event!` needs a constant level, so branch on the helper.
+    if unhandled_level(status) == tracing::Level::WARN {
+        tracing::warn!(
+            reason, status, peer = %peer, method = %method, path = uri.path(),
+            query_len, version = ?version, host = %host, user_agent = %user_agent,
+            referer = %referer, origin = %origin, range = %range,
+            content_type = %content_type, content_length = %content_length,
+            header_count = headers.len(), headers = %headers_dump,
+            "unhandled request"
+        );
+    } else {
+        tracing::error!(
+            reason, status, peer = %peer, method = %method, path = uri.path(),
+            query_len, version = ?version, host = %host, user_agent = %user_agent,
+            referer = %referer, origin = %origin, range = %range,
+            content_type = %content_type, content_length = %content_length,
+            header_count = headers.len(), headers = %headers_dump,
+            "unhandled request"
+        );
+    }
 }
 
 pub(crate) fn active_direct_streams() -> u64 {
@@ -298,7 +342,7 @@ pub(crate) fn log_startup_context(
     json_log: &Path,
 ) {
     let exe_path = std::env::current_exe()
-        .map_or_else(|_| "unknown".to_string(), |path| path.display().to_string());
+        .map_or_else(|_| "unknown".to_owned(), |path| path_name_for_log(&path));
     let args = std::env::args().collect::<Vec<_>>();
 
     tracing::info!(
@@ -306,13 +350,15 @@ pub(crate) fn log_startup_context(
         git_sha = option_env!("GIT_SHA").unwrap_or("unknown"),
         process.id = std::process::id(),
         executable = %exe_path,
-        config_dir = %config_dir.display(),
-        cache_dir = %cache_dir.display(),
-        log_dir = %log_dir.display(),
-        human_log = %human_log.display(),
-        archive_log = %archive_log.display(),
-        json_log = %json_log.display(),
-        args = ?args,
+        config_dir = %path_name_for_log(config_dir),
+        cache_dir = %path_name_for_log(cache_dir),
+        log_dir = %path_name_for_log(log_dir),
+        human_log = %path_name_for_log(human_log),
+        archive_log = %path_name_for_log(archive_log),
+        json_log = %path_name_for_log(json_log),
+        // Flag names only: argument values can be paths or filter specs,
+        // and a future token-bearing flag must not leak by default.
+        arg_flags = ?arg_flags_for_log(&args),
         "server startup context"
     );
 }
@@ -320,7 +366,7 @@ pub(crate) fn log_startup_context(
 pub(crate) fn install_native_crash_handler(log_dir: &Path) {
     let crash_dir = log_dir.join("crashes");
     if let Err(err) = std::fs::create_dir_all(&crash_dir) {
-        tracing::warn!(error = %err, path = %crash_dir.display(), "failed to create crash dump directory");
+        tracing::warn!(error = %err, path = %path_name_for_log(&crash_dir), "failed to create crash dump directory");
         return;
     }
 
@@ -340,7 +386,7 @@ fn log_existing_crash_dumps(crash_dir: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) == Some("dmp") {
-            tracing::warn!(dump_path = %path.display(), "previous crash dump found");
+            tracing::warn!(dump_path = %path_name_for_log(&path), "previous crash dump found");
         }
     }
 }
@@ -406,9 +452,11 @@ unsafe extern "system" fn windows_exception_filter(
             };
 
             match result {
-                Ok(()) => tracing::error!(dump_path = %path.display(), "native crash dump written"),
+                Ok(()) => {
+                    tracing::error!(dump_path = %path_name_for_log(&path), "native crash dump written")
+                }
                 Err(err) => {
-                    tracing::error!(dump_path = %path.display(), error = %err, "failed to write native crash dump")
+                    tracing::error!(dump_path = %path_name_for_log(&path), error = %err, "failed to write native crash dump")
                 }
             }
         }
@@ -422,8 +470,50 @@ pub(crate) const MEMORY_GROWTH_ALERT_BYTES: u64 = 128 * 1024 * 1024;
 
 #[cfg(test)]
 mod tests {
-    use super::is_prunable_log_file;
+    use super::{
+        arg_flags_for_log, format_headers, is_prunable_log_file, strip_query, unhandled_level,
+    };
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn unhandled_queries_never_reach_the_log() {
+        assert_eq!(
+            strip_query("https://x.test/movie.m3u8?token=sekrit"),
+            "https://x.test/movie.m3u8"
+        );
+        assert_eq!(
+            unhandled_level(404),
+            tracing::Level::WARN,
+            "routine 404s must not flood ERROR"
+        );
+        assert_eq!(unhandled_level(405), tracing::Level::ERROR);
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::REFERER,
+            axum::http::HeaderValue::from_static("https://x.test/watch?authKey=sekrit"),
+        );
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            axum::http::HeaderValue::from_static("Bearer sekrit"),
+        );
+        let rendered = format_headers(&headers);
+        assert!(
+            !rendered.contains("sekrit"),
+            "credential leaked: {rendered}"
+        );
+        assert!(rendered.contains("https://x.test/watch"), "{rendered}");
+    }
+
+    #[test]
+    fn argv_values_are_dropped_only_flag_names_logged() {
+        let args = vec![
+            "server".to_owned(),
+            "--log-level=debug".to_owned(),
+            "/home/alice/movie.mkv".to_owned(),
+        ];
+        assert_eq!(arg_flags_for_log(&args), ["--log-level"]);
+    }
 
     #[test]
     fn retention_prunes_only_stale_archives_never_the_current_log() {

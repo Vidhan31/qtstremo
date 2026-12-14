@@ -69,7 +69,9 @@ impl TranscodeConfig {
     /// Create config with hardware acceleration based on available encoders and `transcode_profile`
     pub fn with_hwaccel(available_hwaccels: &[String], transcode_profile: Option<&str>) -> Self {
         let hwaccel = HwAccelConfig::from_transcode_profile(available_hwaccels, transcode_profile);
-        tracing::info!(
+        // Called per segment request; debug level keeps it out of the
+        // default log (one decision line per session is enough).
+        tracing::debug!(
             "Using video encoder: {} (hardware: {})",
             hwaccel.name(),
             hwaccel.is_hardware()
@@ -189,6 +191,8 @@ pub struct HlsEngine;
 pub struct TranscodeProcess {
     /// Underlying `tokio::process::Child` handle.
     pub inner: tokio::process::Child,
+    stderr_tail: std::sync::Arc<std::sync::Mutex<String>>,
+    kind: &'static str,
 }
 
 impl Drop for TranscodeProcess {
@@ -213,8 +217,9 @@ impl TranscodeProcess {
 /// Async byte stream reading stdout from a [`TranscodeProcess`].
 #[derive(Debug)]
 pub struct TranscodeStream {
-    _process: TranscodeProcess,
+    process: TranscodeProcess,
     stdout: tokio::process::ChildStdout,
+    exit_logged: bool,
 }
 
 impl TranscodeStream {
@@ -222,9 +227,37 @@ impl TranscodeStream {
     pub fn new(mut process: TranscodeProcess) -> Option<Self> {
         let stdout = process.inner.stdout.take()?;
         Some(Self {
-            _process: process,
+            process,
             stdout,
+            exit_logged: false,
         })
+    }
+
+    fn log_exit_once(&mut self) {
+        if self.exit_logged {
+            return;
+        }
+        self.exit_logged = true;
+        match self.process.inner.try_wait() {
+            Ok(Some(status)) if !status.success() => {
+                let tail = self
+                    .process
+                    .stderr_tail
+                    .lock()
+                    .map_or_else(|_| String::new(), |tail| tail.clone());
+                tracing::warn!(
+                    kind = self.process.kind,
+                    status = %status,
+                    ffmpeg_tail = %tail,
+                    "ffmpeg segment process exited with failure"
+                );
+            }
+            Ok(Some(_status)) => {}
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(error = %error, "ffmpeg segment exit status unavailable");
+            }
+        }
     }
 }
 
@@ -234,8 +267,78 @@ impl AsyncRead for TranscodeStream {
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.stdout).poll_read(cx, buf)
+        let filled_before = buf.filled().len();
+        let result = Pin::new(&mut self.stdout).poll_read(cx, buf);
+        if matches!(result, Poll::Ready(Ok(()))) && buf.filled().len() == filled_before {
+            // EOF on stdout: the segment process is finishing; record a
+            // failure exit (with the sanitized stderr tail) exactly once.
+            self.log_exit_once();
+        }
+        result
     }
+}
+
+/// Input rendering for logs: URL origin for stream URLs, basename for files.
+fn ffmpeg_input_for_log(input: &str) -> String {
+    if let Ok(parsed) = url::Url::parse(input) {
+        return parsed.origin().ascii_serialization();
+    }
+    let without_query = input.split('?').next().unwrap_or(input);
+    std::path::Path::new(without_query).file_name().map_or_else(
+        || "<root>".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// Log-safe one-line summary of a segment spawn. Tokio's `Command` does
+/// not expose its arguments, so summarize the inputs we already know:
+/// kind, sanitized `-i` input, and the seek window.
+fn summarize_ffmpeg_command(kind: &str, input: &str, start: f64, duration: f64) -> String {
+    format!(
+        "ffmpeg {kind} segment input={} start={start:.3} duration={duration:.3}",
+        ffmpeg_input_for_log(input)
+    )
+}
+
+/// One sanitized ffmpeg stderr line (query strings cut, length bounded).
+fn sanitize_ffmpeg_line(line: &str) -> String {
+    let without_query = match line.find('?') {
+        Some(idx) if line[..idx].contains("://") => &line[..idx],
+        _ => line,
+    };
+    without_query.chars().take(300).collect()
+}
+
+/// Drain ffmpeg stderr into a shared tail slot (last non-empty line).
+/// Per-line logging at warn flooded the log: one ffmpeg runs per ~4s
+/// segment, and the tail is surfaced once if the process fails.
+fn spawn_ffmpeg_stderr_tail(
+    stderr: tokio::process::ChildStderr,
+) -> std::sync::Arc<std::sync::Mutex<String>> {
+    let tail = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let slot = std::sync::Arc::clone(&tail);
+    tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut lines = BufReader::new(stderr).lines();
+        loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    if let Ok(mut slot) = slot.lock() {
+                        *slot = sanitize_ffmpeg_line(line.trim());
+                    }
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::debug!(error = %error, "ffmpeg stderr read failed");
+                    break;
+                }
+            }
+        }
+    });
+    tail
 }
 
 impl HlsEngine {
@@ -278,6 +381,10 @@ impl HlsEngine {
         Self::probe_video_with_limits(file_path, 5_000_000, 5_000_000).await
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Single-pass stderr parser: container, duration, and stream regexes share one loop"
+    )]
     async fn probe_video_with_limits(
         file_path: &str,
         analyzeduration: u64,
@@ -292,10 +399,10 @@ impl HlsEngine {
         cmd.stderr(Stdio::piped());
 
         tracing::debug!(
-            "Spawning ffmpeg probe command with analyzeduration={} probesize={} path={}",
+            "Spawning ffmpeg probe command with analyzeduration={} probesize={} input={}",
             analyzeduration,
             probesize,
-            file_path
+            ffmpeg_input_for_log(file_path)
         );
         let mut child = cmd.spawn().context("Failed to spawn ffmpeg")?;
         let stderr = child.stderr.take().context("Failed to capture stderr")?;
@@ -305,8 +412,12 @@ impl HlsEngine {
         let mut container = "unknown".to_string();
         let mut streams = Vec::new();
 
+        let mut last_stderr_line = String::new();
         while let Ok(Some(line)) = reader.next_line().await {
             let line = line.trim();
+            if !line.is_empty() {
+                last_stderr_line = sanitize_ffmpeg_line(line);
+            }
 
             if let Some(caps) = RE_INPUT.captures(line)
                 && let Some(formats) = caps.get(1)
@@ -383,8 +494,22 @@ impl HlsEngine {
             }
         }
 
-        let status = child.wait().await;
-        tracing::debug!("ffmpeg probe finished with status: {:?}", status);
+        match child.wait().await {
+            Ok(status) if !status.success() => {
+                // A crashed probe otherwise returns Ok(empty) and is
+                // retried at higher budgets with no visible reason.
+                tracing::warn!(
+                    status = %status,
+                    streams_parsed = streams.len(),
+                    ffmpeg_tail = %last_stderr_line,
+                    "ffmpeg probe exited with failure"
+                );
+            }
+            Ok(_status) => {}
+            Err(error) => {
+                tracing::warn!(error = %error, "ffmpeg probe exit status unavailable");
+            }
+        }
 
         Ok(ProbeResult {
             duration,
@@ -702,30 +827,25 @@ impl HlsEngine {
         // Output format: MPEG-TS for HLS with copyts to preserve timestamps
         cmd.args(["-mpegts_copyts", "1", "-f", "mpegts", "pipe:1"]);
 
-        tracing::debug!("FFmpeg video command (HLS V2): {:?}", cmd);
+        let summary = summarize_ffmpeg_command("video", input_path, start, duration);
+        tracing::debug!("FFmpeg video command (HLS V2): {summary}");
 
         let mut child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .with_context(|| format!("Failed to spawn ffmpeg for video segment: {cmd:?}"))?;
+            .with_context(|| format!("Failed to spawn ffmpeg for video segment: {summary}"))?;
 
-        // Spawn a task to log stderr in background (for debugging)
-        if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(async move {
-                use tokio::io::AsyncBufReadExt;
-                let mut reader = tokio::io::BufReader::new(stderr);
-                let mut line = String::new();
-                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
-                    if !line.trim().is_empty() {
-                        tracing::warn!("FFmpeg video stderr: {}", line.trim());
-                    }
-                    line.clear();
-                }
-            });
-        }
+        let stderr_tail = child.stderr.take().map_or_else(
+            || std::sync::Arc::new(std::sync::Mutex::new(String::new())),
+            spawn_ffmpeg_stderr_tail,
+        );
 
-        Ok(TranscodeProcess { inner: child })
+        Ok(TranscodeProcess {
+            inner: child,
+            stderr_tail,
+            kind: "video",
+        })
     }
 
     /// Transcodes an audio-only HLS V2 segment.
@@ -805,29 +925,25 @@ impl HlsEngine {
         // Output format: MPEG-TS for HLS
         cmd.args(["-mpegts_copyts", "1", "-f", "mpegts", "pipe:1"]);
 
-        tracing::debug!("FFmpeg audio command (HLS V2): {:?}", cmd);
+        let summary = summarize_ffmpeg_command("audio", input_path, start, duration);
+        tracing::debug!("FFmpeg audio command (HLS V2): {summary}");
 
         let mut child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .with_context(|| format!("Failed to spawn ffmpeg for audio segment: {cmd:?}"))?;
+            .with_context(|| format!("Failed to spawn ffmpeg for audio segment: {summary}"))?;
 
-        if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(async move {
-                use tokio::io::AsyncBufReadExt;
-                let mut reader = tokio::io::BufReader::new(stderr);
-                let mut line = String::new();
-                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
-                    if !line.trim().is_empty() {
-                        tracing::warn!("FFmpeg audio stderr: {}", line.trim());
-                    }
-                    line.clear();
-                }
-            });
-        }
+        let stderr_tail = child.stderr.take().map_or_else(
+            || std::sync::Arc::new(std::sync::Mutex::new(String::new())),
+            spawn_ffmpeg_stderr_tail,
+        );
 
-        Ok(TranscodeProcess { inner: child })
+        Ok(TranscodeProcess {
+            inner: child,
+            stderr_tail,
+            kind: "audio",
+        })
     }
 }
 
@@ -983,6 +1099,26 @@ fn configure_video_encoder_args(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ffmpeg_command_summaries_redact_inputs_and_queries() {
+        let summary = summarize_ffmpeg_command(
+            "video",
+            "https://cdn.example/movie.mkv?token=sekrit",
+            12.5,
+            4.0,
+        );
+        assert!(summary.contains("https://cdn.example"), "{summary}");
+        assert!(!summary.contains("sekrit"), "{summary}");
+        assert!(!summary.contains("movie.mkv"), "{summary}");
+
+        let summary = summarize_ffmpeg_command("audio", "/home/alice/Movies/Film.mkv", 0.0, 4.0);
+        assert!(summary.contains("Film.mkv"), "{summary}");
+        assert!(!summary.contains("/home/alice"), "{summary}");
+
+        let line = sanitize_ffmpeg_line("http://127.0.0.1/x.mkv?sig=sekrit :: error");
+        assert!(!line.contains("sekrit"), "{line}");
+    }
 
     fn video_stream(profile: Option<&str>, pix_fmt: Option<&str>) -> VideoStream {
         VideoStream {

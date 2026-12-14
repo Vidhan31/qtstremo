@@ -351,6 +351,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -373,6 +374,7 @@ dependencies = [
  "cc",
  "cxx",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

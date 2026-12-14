@@ -418,7 +418,7 @@ impl RarArchive {
             }
         }
 
-        Err(RarError::Unknown(0)) // Entry not found
+        Err(RarError::EntryNotFound)
     }
 }
 

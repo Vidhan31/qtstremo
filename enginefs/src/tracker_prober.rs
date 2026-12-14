@@ -5,6 +5,11 @@ use url::Url;
 const UDP_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Origin only: private-tracker announce URLs embed passkeys in the path.
+fn tracker_host_for_log(url: &Url) -> String {
+    url.origin().ascii_serialization()
+}
+
 /// Probes HTTP and UDP torrent trackers by round-trip latency.
 #[derive(Debug)]
 pub struct TrackerProber;
@@ -22,41 +27,69 @@ impl TrackerProber {
             }));
         }
 
+        let mut reachable: usize = 0;
+        let mut panicked: usize = 0;
         for handle in handles {
-            if let Ok((tracker, rtt)) = handle.await {
-                if let Some(duration) = rtt {
-                    results.push((tracker, duration));
-                } else {
-                    // If probe failed, push to end with max duration
-                    results.push((tracker, Duration::from_hours(1)));
+            match handle.await {
+                Ok((tracker, rtt)) => {
+                    if let Some(duration) = rtt {
+                        reachable += 1;
+                        results.push((tracker, duration));
+                    } else {
+                        // If probe failed, push to end with max duration
+                        results.push((tracker, Duration::from_hours(1)));
+                    }
+                }
+                Err(error) => {
+                    panicked += 1;
+                    tracing::warn!(error = %error, "tracker probe task failed");
                 }
             }
         }
 
         // Sort by RTT
         results.sort_by_key(|k| k.1);
+        tracing::debug!(
+            reachable,
+            total = results.len(),
+            panicked,
+            "tracker probe ranking complete"
+        );
 
         // Return just the URLs
         results.into_iter().map(|(url, _)| url).collect()
     }
 
     async fn probe(url_str: &str) -> Option<Duration> {
-        let Ok(url) = Url::parse(url_str) else {
-            return None;
+        let url = match Url::parse(url_str) {
+            Ok(url) => url,
+            Err(error) => {
+                tracing::debug!(error = %error, "skipping unparsable tracker URL");
+                return None;
+            }
         };
 
         match url.scheme() {
             "http" | "https" => Self::probe_http(&url).await,
             "udp" => Self::probe_udp(&url).await,
-            _ => None,
+            scheme => {
+                tracing::debug!(host = %tracker_host_for_log(&url), scheme, "skipping tracker with unsupported scheme");
+                None
+            }
         }
     }
 
     async fn probe_http(url: &Url) -> Option<Duration> {
-        let client = reqwest::Client::builder()
+        let client = match reqwest::Client::builder()
             .timeout(HTTP_CONNECT_TIMEOUT)
             .build()
-            .ok()?;
+        {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::debug!(host = %tracker_host_for_log(url), error = %error.without_url(), "failed to build tracker probe client");
+                return None;
+            }
+        };
 
         let start = Instant::now();
         // Just try to fetch the root or scrape - HEAD might be enough to verify connectivity
@@ -69,7 +102,10 @@ impl TrackerProber {
                 // Try GET if HEAD fails
                 match client.get(url.clone()).send().await {
                     Ok(_) => Some(start.elapsed()),
-                    Err(_) => None,
+                    Err(error) => {
+                        tracing::debug!(host = %tracker_host_for_log(url), error = %error.without_url(), "HTTP tracker probe failed");
+                        None
+                    }
                 }
             }
         }
@@ -81,8 +117,15 @@ impl TrackerProber {
         let addr = format!("{host}:{port}");
 
         // Resolve address first
-        let socket = UdpSocket::bind("0.0.0.0:0").await.ok()?;
-        if socket.connect(&addr).await.is_err() {
+        let socket = match UdpSocket::bind("0.0.0.0:0").await {
+            Ok(socket) => socket,
+            Err(error) => {
+                tracing::debug!(host = %tracker_host_for_log(url), error = %error, "UDP tracker probe socket bind failed");
+                return None;
+            }
+        };
+        if let Err(error) = socket.connect(&addr).await {
+            tracing::debug!(host = %tracker_host_for_log(url), error = %error, "UDP tracker probe connect failed");
             return None;
         }
 
@@ -102,7 +145,8 @@ impl TrackerProber {
         buf[12..16].copy_from_slice(&transaction_id.to_be_bytes());
 
         let start = Instant::now();
-        if socket.send(&buf).await.is_err() {
+        if let Err(error) = socket.send(&buf).await {
+            tracing::debug!(host = %tracker_host_for_log(url), error = %error, "UDP tracker probe send failed");
             return None;
         }
 
@@ -120,10 +164,14 @@ impl TrackerProber {
                 if recv_action == 0 && recv_trans_id == transaction_id {
                     Some(start.elapsed())
                 } else {
+                    tracing::debug!(host = %tracker_host_for_log(url), "UDP tracker probe response did not match connect handshake");
                     None
                 }
             }
-            _ => None,
+            _ => {
+                tracing::debug!(host = %tracker_host_for_log(url), "UDP tracker probe timed out or failed");
+                None
+            }
         }
     }
 }

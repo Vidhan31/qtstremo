@@ -47,7 +47,9 @@ pub(crate) struct PlayerParams {
 
 struct ProcessStream<S> {
     inner: S,
-    _child: tokio::process::Child,
+    child: tokio::process::Child,
+    stderr_tail: std::sync::Arc<std::sync::Mutex<String>>,
+    exit_logged: bool,
 }
 
 impl<S: futures_util::Stream + Unpin> futures_util::Stream for ProcessStream<S> {
@@ -57,8 +59,74 @@ impl<S: futures_util::Stream + Unpin> futures_util::Stream for ProcessStream<S> 
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        std::pin::Pin::new(&mut self.inner).poll_next(cx)
+        let result = std::pin::Pin::new(&mut self.inner).poll_next(cx);
+        if matches!(result, std::task::Poll::Ready(None)) && !self.exit_logged {
+            self.exit_logged = true;
+            match self.child.try_wait() {
+                Ok(Some(status)) if !status.success() => {
+                    let tail = self
+                        .stderr_tail
+                        .lock()
+                        .map_or_else(|_| String::new(), |tail| tail.clone());
+                    tracing::warn!(status = %status, ffmpeg_tail = %tail, "casting transcode ffmpeg exited with failure");
+                }
+                Ok(Some(_status)) => {}
+                Ok(None) => {
+                    tracing::debug!("casting transcode ffmpeg still running at stream EOF");
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "casting transcode ffmpeg exit status unavailable");
+                }
+            }
+        }
+        result
     }
+}
+
+/// One sanitized ffmpeg stderr line: query strings (tokens live there) are
+/// cut and the line is bounded so a chatty ffmpeg cannot flood the log.
+fn sanitize_ffmpeg_line(line: &str) -> String {
+    let without_query = match line.find('?') {
+        Some(idx) if line[..idx].contains("://") => &line[..idx],
+        _ => line,
+    };
+    without_query.chars().take(300).collect()
+}
+
+fn spawn_stderr_drain(
+    mut stderr: tokio::process::ChildStderr,
+    tail: std::sync::Arc<std::sync::Mutex<String>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut lines = BufReader::new(&mut stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Ok(mut slot) = tail.lock() {
+                *slot = sanitize_ffmpeg_line(&line);
+            }
+        }
+    })
+}
+
+/// Origin-only rendering of the requested video URL for log lines.
+fn video_host_for_log(video_url: &str) -> String {
+    url::Url::parse(video_url).map_or_else(
+        |_| "<local-or-invalid>".to_owned(),
+        |parsed| parsed.origin().ascii_serialization(),
+    )
+}
+
+/// Client-supplied ids are path data: bound and strip control characters so
+/// they cannot forge log lines.
+fn log_safe_token(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(64)
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,6 +154,7 @@ pub(crate) async fn list_devices(
 }
 
 pub(crate) async fn get_device(Path(dev_id): Path<String>) -> AppResult<Json<crate::ssdp::Device>> {
+    tracing::debug!(device_id = %log_safe_token(&dev_id), "casting device lookup is not implemented");
     Err(AppError::not_found(format!("Device {dev_id} not found")))
 }
 
@@ -122,16 +191,26 @@ pub(crate) async fn transcode(Query(params): Query<TranscodeParams>) -> AppResul
     }
 
     cmd.arg("pipe:1");
-    cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| AppError::internal(anyhow::anyhow!("Failed to spawn ffmpeg: {e}")))?;
+    let log_host = video_host_for_log(&video_url);
+    tracing::debug!(host = %log_host, offset_secs = offset, fmp4 = is_fmp4, "starting casting transcode");
+    let mut child = cmd.spawn().map_err(|e| {
+        tracing::error!(host = %log_host, error = %e, "failed to spawn casting ffmpeg");
+        AppError::internal(anyhow::anyhow!("Failed to spawn ffmpeg: {e}"))
+    })?;
 
     let stdout = child.stdout.take().expect("Failed to open stdout");
+    let stderr_tail = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let _stderr_drain = child.stderr.take().map_or_else(
+        || tokio::task::spawn(async {}),
+        |stderr| spawn_stderr_drain(stderr, std::sync::Arc::clone(&stderr_tail)),
+    );
     let stream = ProcessStream {
         inner: ReaderStream::new(stdout),
-        _child: child,
+        child,
+        stderr_tail,
+        exit_logged: false,
     };
 
     let content_type = if is_fmp4 {
@@ -158,6 +237,11 @@ pub(crate) async fn player_control(
     Query(query_params): Query<PlayerParams>,
     body: Option<Json<PlayerParams>>,
 ) -> Json<PlayerControlResponse> {
+    tracing::debug!(
+        device_id = %log_safe_token(&dev_id),
+        method = %method,
+        "casting player control is not implemented"
+    );
     let params = if method == axum::http::Method::POST {
         body.map_or(query_params, |Json(b)| b)
     } else {
@@ -169,4 +253,25 @@ pub(crate) async fn player_control(
         status: "not_implemented",
         params,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{log_safe_token, sanitize_ffmpeg_line, video_host_for_log};
+
+    #[test]
+    fn ffmpeg_lines_and_video_urls_are_sanitized_for_logs() {
+        let line = sanitize_ffmpeg_line("http://127.0.0.1:11470/x.mkv?token=sekrit failed");
+        assert!(!line.contains("sekrit"), "{line}");
+        assert_eq!(
+            video_host_for_log("https://user:pw@cdn.example:8443/movie.mkv?sig=sekrit"),
+            "https://cdn.example:8443"
+        );
+        assert_eq!(video_host_for_log("/local/file.mkv"), "<local-or-invalid>");
+    }
+
+    #[test]
+    fn client_ids_cannot_forge_log_lines() {
+        assert_eq!(log_safe_token("dev\nFAKE error line"), "devFAKE error line");
+    }
 }

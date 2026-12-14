@@ -91,9 +91,17 @@ impl AsyncRarArchive {
             // operations (stream/extract) on this handle still work. On
             // re-open failure keep the listed (exhausted) handle rather
             // than losing the archive entirely.
-            let restored = match (&entries, archive.reopen()) {
-                (Ok(_), Ok(fresh)) => fresh,
-                _ => archive,
+            let restored = match archive.reopen() {
+                Ok(fresh) => fresh,
+                Err(error) => {
+                    if entries.is_ok() {
+                        tracing::warn!(
+                            error = %error,
+                            "failed to re-open RAR archive after listing; keeping the exhausted handle"
+                        );
+                    }
+                    archive
+                }
             };
             (restored, entries)
         })
@@ -160,8 +168,12 @@ impl AsyncRarArchive {
             let result = archive.stream_entry(&entry_name, |data| {
                 tx.blocking_send(Ok(data.to_vec())).is_ok()
             });
-            if let Err(error) = result {
-                let _ = tx.blocking_send(Err(error));
+            if let Err(error) = result
+                && tx.blocking_send(Err(error)).is_err()
+            {
+                tracing::debug!(
+                    "RAR stream consumer dropped before the terminal error could be delivered"
+                );
             }
         });
 

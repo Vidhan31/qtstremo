@@ -298,6 +298,9 @@ impl UpdateManager {
     }
 
     async fn fail(&self, message: &str) {
+        // Every manual check/download/install failure funnels through
+        // here; previously only the UI status carried the error.
+        tracing::error!(error = %message, "update operation failed");
         let mut inner = self.inner.write().await;
         inner.status.state = UpdateOperationState::Failed;
         inner.status.error = Some(message.to_string());

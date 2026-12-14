@@ -9,6 +9,43 @@ const ALERT_CHANNEL_CAPACITY: usize = 512;
 type PieceResult = Result<Arc<Vec<u8>>, Arc<str>>;
 type PieceKey = (String, i32);
 
+/// Bounded, query-stripped alert message for logs. libtorrent messages can
+/// embed file paths and tracker URLs; 200 chars is plenty to identify the
+/// failure class without shipping the whole string into shareable logs.
+pub(crate) fn alert_message_for_log(message: &str) -> String {
+    let without_query = match message.find('?') {
+        Some(idx) if message[..idx].contains("://") => &message[..idx],
+        _ => message,
+    };
+    without_query.chars().take(200).collect()
+}
+
+/// Observability decision for alerts the pump does not otherwise handle.
+/// `None` means the pump's dedicated piece/hash/performance branches own
+/// the log line. Everything else (metadata, torrent/tracker errors,
+/// session errors with no info_hash) would otherwise vanish silently.
+pub(crate) fn summarize_alert(alert: &AlertInfo) -> Option<(tracing::Level, &'static str)> {
+    if alert.alert_type == libtorrent_sys::get_piece_finished_alert_type()
+        || alert.alert_type == libtorrent_sys::get_hash_failed_alert_type()
+        || alert.alert_type == libtorrent_sys::get_performance_alert_type()
+    {
+        return None;
+    }
+    let what = alert.what.as_str();
+    if alert.alert_type == libtorrent_sys::get_metadata_received_alert_type()
+        || what == "torrent_finished_alert"
+    {
+        Some((tracing::Level::INFO, "torrent lifecycle milestone"))
+    } else if what.contains("error") || what.contains("failed") {
+        Some((
+            tracing::Level::WARN,
+            "torrent/session alert needs attention",
+        ))
+    } else {
+        Some((tracing::Level::DEBUG, "libtorrent alert"))
+    }
+}
+
 /// Fan-out for torrent alerts consumed by latency-sensitive playback operations.
 ///
 /// Callers subscribe before submitting an asynchronous libtorrent operation, so
@@ -166,6 +203,50 @@ impl LibtorrentAlertHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_alert(alert_type: i32, what: &str, message: &str) -> AlertInfo {
+        AlertInfo {
+            alert_type,
+            category: 0,
+            what: what.to_owned(),
+            message: message.to_owned(),
+            timestamp: 0,
+            info_hash: String::new(),
+            piece_index: -1,
+            piece_data: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn alert_summaries_cover_session_errors_and_skip_pump_owned_types() {
+        // Session-level alerts have no info_hash and used to vanish.
+        let listen_failed = sample_alert(0, "listen_failed_alert", "failed to listen");
+        assert_eq!(
+            summarize_alert(&listen_failed),
+            Some((
+                tracing::Level::WARN,
+                "torrent/session alert needs attention"
+            ))
+        );
+        let metadata = sample_alert(
+            libtorrent_sys::get_metadata_received_alert_type(),
+            "metadata_received_alert",
+            "",
+        );
+        assert_eq!(
+            summarize_alert(&metadata),
+            Some((tracing::Level::INFO, "torrent lifecycle milestone"))
+        );
+        let piece = sample_alert(
+            libtorrent_sys::get_piece_finished_alert_type(),
+            "piece_finished_alert",
+            "",
+        );
+        assert_eq!(summarize_alert(&piece), None);
+
+        let rendered = alert_message_for_log("http://127.0.0.1/x?token=sekrit refused");
+        assert!(!rendered.contains("sekrit"), "{rendered}");
+    }
 
     #[tokio::test]
     async fn dispatch_routes_alert_to_matching_torrent() {

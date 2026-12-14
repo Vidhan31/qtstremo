@@ -5,6 +5,17 @@ use reqwest::Client;
 use tokio::task::{self, JoinHandle};
 use walkdir::WalkDir;
 
+fn path_name_for_log(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(
+        || "<root>".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "One scan pipeline: walk, then torrent/archive/local branches sharing resolve+insert"
+)]
 pub(crate) fn scan_background(root: String, index: LocalIndex, client: Client) -> JoinHandle<()> {
     let index_ref = index;
 
@@ -12,26 +23,58 @@ pub(crate) fn scan_background(root: String, index: LocalIndex, client: Client) -
         let (tx, mut rx) = tokio::sync::mpsc::channel::<std::path::PathBuf>(128);
 
         task::spawn_blocking(move || {
-            for entry in WalkDir::new(root)
-                .into_iter()
-                .filter_map(std::result::Result::ok)
-            {
-                if entry.file_type().is_file() && tx.blocking_send(entry.into_path()).is_err() {
-                    break;
+            for entry in WalkDir::new(root) {
+                match entry {
+                    Ok(entry) => {
+                        if entry.file_type().is_file()
+                            && tx.blocking_send(entry.into_path()).is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        let name = error
+                            .path()
+                            .map_or_else(|| "<unknown>".to_owned(), path_name_for_log);
+                        tracing::warn!(path = %name, error = %error, "local library walk failed for an entry");
+                    }
                 }
             }
         });
 
+        let mut scanned_files: u64 = 0;
+        let mut indexed_items: u64 = 0;
+        let mut torrent_failures: u64 = 0;
+        let mut archive_failures: u64 = 0;
+        let mut unmatched_files: u64 = 0;
+
         while let Some(path) = rx.recv().await {
+            scanned_files += 1;
             // Keep `path` as the native `PathBuf` all the way into the
             // index: a lossy String would lose non-UTF-8 filename
             // bytes and make the file unplayable.
 
             // Handle .torrent files
             if path.extension().is_some_and(|ext| ext == "torrent") {
-                if let Ok(bytes) = tokio::fs::read(&path).await {
+                let bytes = match tokio::fs::read(&path).await {
+                    Ok(bytes) => Some(bytes),
+                    Err(error) => {
+                        torrent_failures += 1;
+                        tracing::warn!(file = %path_name_for_log(&path), error = %error, "failed to read local .torrent file");
+                        None
+                    }
+                };
+                if let Some(bytes) = bytes {
                     // Use local torrent parser
-                    if let Ok(torrent) = crate::local_addon::torrent::parse_torrent(&bytes) {
+                    let torrent = match crate::local_addon::torrent::parse_torrent(&bytes) {
+                        Ok(torrent) => Some(torrent),
+                        Err(error) => {
+                            torrent_failures += 1;
+                            tracing::warn!(file = %path_name_for_log(&path), error = %error, "failed to parse local .torrent file");
+                            None
+                        }
+                    };
+                    if let Some(torrent) = torrent {
                         let info_hash = torrent.info_hash;
                         // Iterate files
                         for (idx, file) in torrent.files.iter().enumerate() {
@@ -54,15 +97,33 @@ pub(crate) fn scan_background(root: String, index: LocalIndex, client: Client) -
                                     file_idx: Some(idx),
                                 };
                                 index_ref.insert(item);
+                                indexed_items += 1;
                             }
                         }
                     }
                 }
             } else if crate::archives::is_archive(&path) {
                 // Archive handling
-                if let Ok(reader) = crate::archives::get_archive_reader(&path).await
-                    && let Ok(entries) = reader.list_files().await
-                {
+                let reader = match crate::archives::get_archive_reader(&path).await {
+                    Ok(reader) => Some(reader),
+                    Err(error) => {
+                        archive_failures += 1;
+                        tracing::warn!(file = %path_name_for_log(&path), error = %error, "failed to open local archive");
+                        None
+                    }
+                };
+                let entries = match reader {
+                    Some(reader) => match reader.list_files().await {
+                        Ok(entries) => Some(entries),
+                        Err(error) => {
+                            archive_failures += 1;
+                            tracing::warn!(file = %path_name_for_log(&path), error = %error, "failed to list local archive contents");
+                            None
+                        }
+                    },
+                    None => None,
+                };
+                if let Some(entries) = entries {
                     for entry in entries {
                         // Skip directories
                         if entry.is_dir {
@@ -96,6 +157,7 @@ pub(crate) fn scan_background(root: String, index: LocalIndex, client: Client) -
                                 file_idx: None,
                             };
                             index_ref.insert(item);
+                            indexed_items += 1;
                         }
                     }
                 }
@@ -123,8 +185,18 @@ pub(crate) fn scan_background(root: String, index: LocalIndex, client: Client) -
                 };
 
                 index_ref.insert(item);
+                indexed_items += 1;
+            } else {
+                unmatched_files += 1;
             }
         }
-        tracing::info!("Local Addon: Scan complete.");
+        tracing::info!(
+            scanned_files,
+            indexed_items,
+            torrent_failures,
+            archive_failures,
+            unmatched_files,
+            "Local Addon: Scan complete."
+        );
     })
 }

@@ -192,6 +192,7 @@ pub(crate) async fn probe_by_url(
     let engine = match state.stream_engine().get_or_add_engine(&info_hash).await {
         Ok(e) => e,
         Err(e) => {
+            tracing::error!(info_hash = %info_hash, error = %e, "failed to load engine for HLS");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to load engine: {e}"),
@@ -211,6 +212,7 @@ pub(crate) async fn probe_by_url(
     let probe = match engine.get_probe_result(file_idx, &media_url).await {
         Ok(p) => p,
         Err(e) => {
+            tracing::error!(info_hash = %info_hash, file_idx, error = %e, "HLS probe failed");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Probe failed: {e}"),
@@ -258,6 +260,7 @@ pub(crate) async fn master_playlist_by_url(
     let engine = match state.stream_engine().get_or_add_engine(&info_hash).await {
         Ok(e) => e,
         Err(e) => {
+            tracing::error!(info_hash = %info_hash, error = %e, "failed to load engine for HLS");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to load engine: {e}"),
@@ -281,6 +284,7 @@ pub(crate) async fn master_playlist_by_url(
     let probe = match engine.get_probe_result(file_idx, &media_url).await {
         Ok(p) => p,
         Err(e) => {
+            tracing::error!(info_hash = %info_hash, file_idx, error = %e, "HLS probe failed");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Probe failed: {e}"),
@@ -323,6 +327,7 @@ pub(crate) async fn get_master_playlist(
     let engine = match state.stream_engine().get_or_add_engine(&info_hash).await {
         Ok(e) => e,
         Err(e) => {
+            tracing::error!(info_hash = %info_hash, error = %e, "failed to load engine for HLS");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to load engine: {e}"),
@@ -343,7 +348,10 @@ pub(crate) async fn get_master_playlist(
 
     let probe = match engine.get_probe_result(file_idx, &stream_url).await {
         Ok(p) => p,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => {
+            tracing::error!(info_hash = %info_hash, file_idx, error = %e, "HLS probe failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
     };
 
     let query_str = raw_query.as_deref().unwrap_or("");
@@ -457,6 +465,7 @@ async fn get_stream_playlist(
     let engine = match state.stream_engine().get_or_add_engine(&info_hash).await {
         Ok(e) => e,
         Err(e) => {
+            tracing::error!(info_hash = %info_hash, error = %e, "failed to load engine for HLS");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to load engine: {e}"),
@@ -473,7 +482,10 @@ async fn get_stream_playlist(
     let stream_url = hls_stream_url(&state.base_url, &info_hash, file_idx);
     let probe = match engine.get_probe_result(file_idx, &stream_url).await {
         Ok(p) => p,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => {
+            tracing::error!(info_hash = %info_hash, file_idx, error = %e, "HLS probe failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
     };
 
     let segment_base_url = "./";
@@ -514,6 +526,10 @@ async fn get_stream_playlist(
         .into_response()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One segment request: engine, probe, transcode spawn, and response in sequence"
+)]
 async fn get_segment(
     State(state): State<AppState>,
     info_hash: String,
@@ -525,6 +541,7 @@ async fn get_segment(
     let engine = match state.stream_engine().get_or_add_engine(&info_hash).await {
         Ok(e) => e,
         Err(e) => {
+            tracing::error!(info_hash = %info_hash, error = %e, "failed to load engine for HLS");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to load engine: {e}"),
@@ -572,7 +589,10 @@ async fn get_segment(
 
     let probe = match engine.get_probe_result(file_idx, &stream_url).await {
         Ok(p) => p,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => {
+            tracing::error!(info_hash = %info_hash, file_idx, error = %e, "HLS probe failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
     };
 
     let segments = enginefs::hls::HlsEngine::get_segments(probe.duration);
@@ -605,10 +625,14 @@ async fn get_segment(
     .await
     {
         Ok(pair) => pair,
-        Err(msg) => return (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response(),
+        Err(msg) => {
+            tracing::error!(info_hash = %info_hash, file_idx, seg_index, error = %msg, "segment transcode spawn failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response();
+        }
     };
 
     let Some(stdout) = enginefs::hls::TranscodeStream::new(child) else {
+        tracing::error!(info_hash = %info_hash, file_idx, seg_index, "segment transcode produced no stdout");
         return (StatusCode::INTERNAL_SERVER_ERROR, "No stdout").into_response();
     };
 
@@ -617,7 +641,7 @@ async fn get_segment(
     let stream = ReaderStream::new(std::io::Cursor::new(prefix).chain(stdout));
     let body = Body::from_stream(stream);
 
-    tracing::info!(
+    tracing::debug!(
         "startup: HLS segment response ready in {:?} (segment={}, start={:.2}s, duration={:.2}s)",
         request_start.elapsed(),
         seg_index,
@@ -704,6 +728,18 @@ async fn peek_first_chunk(child: &mut enginefs::hls::TranscodeProcess) -> Result
     result
 }
 
+/// Transcode input rendering for logs: URL origin or file basename only.
+fn transcode_input_for_log(input: &str) -> String {
+    if let Ok(parsed) = url::Url::parse(input) {
+        return parsed.origin().ascii_serialization();
+    }
+    let without_query = input.split('?').next().unwrap_or(input);
+    std::path::Path::new(without_query).file_name().map_or_else(
+        || "<root>".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 async fn spawn_segment_transcode(
     transcode_input_path: &str,
     start: f64,
@@ -718,7 +754,7 @@ async fn spawn_segment_transcode(
             audio_idx,
             seg_index,
             start,
-            transcode_input_path
+            transcode_input_for_log(transcode_input_path)
         );
         enginefs::hls::HlsEngine::transcode_audio_segment(
             transcode_input_path,
@@ -769,7 +805,8 @@ async fn spawn_segment_transcode(
                 Ok(None) => {
                     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 }
-                Err(_) => {
+                Err(error) => {
+                    tracing::warn!(error = %error, "hardware transcode startup poll failed");
                     startup_failed = true;
                     break;
                 }
@@ -830,7 +867,10 @@ pub(crate) async fn get_probe(
     let stream_url = hls_stream_url(&state.base_url, &info_hash, file_idx);
     let probe = match engine.get_probe_result(file_idx, &stream_url).await {
         Ok(p) => p,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => {
+            tracing::error!(info_hash = %info_hash, file_idx, error = %e, "HLS probe failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
     };
     Json(probe).into_response()
 }
@@ -884,7 +924,10 @@ pub(crate) async fn get_tracks_by_url(
         let stream_url = hls_stream_url(&state.base_url, &info_hash, file_idx);
         let probe = match engine.get_probe_result(file_idx, &stream_url).await {
             Ok(probe) => probe,
-            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+            Err(e) => {
+                tracing::error!(info_hash = %info_hash, file_idx, error = %e, "HLS probe failed");
+                return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+            }
         };
         return Json(probe.streams).into_response();
     }
@@ -1158,6 +1201,7 @@ async fn resolve_legacy_file_idx(
         .get_or_add_engine(info_hash)
         .await
         .map_err(|e| {
+            tracing::error!(info_hash = %info_hash, error = %e, "failed to load engine for HLS");
             Box::new(
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,

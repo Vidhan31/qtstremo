@@ -140,7 +140,11 @@ impl PieceCacheManager {
         {
             handle.spawn(async move {
                 for dir in obsolete {
-                    let _ = tokio::fs::remove_dir_all(dir).await;
+                    if let Err(error) = tokio::fs::remove_dir_all(&dir).await
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        warn!(error = %error, "failed to remove obsolete piece-cache generation");
+                    }
                 }
             });
         }
@@ -250,7 +254,7 @@ impl PieceCacheManager {
                         if let Some(parent) = piece_path.parent()
                             && let Err(e) = tokio::fs::create_dir_all(parent).await
                         {
-                            warn!("Failed to create piece cache dir: {}", e);
+                            warn!(info_hash = %key_clone.0, piece = key_clone.1, error = %e, "Failed to create piece cache dir");
                             return;
                         }
 
@@ -263,18 +267,26 @@ impl PieceCacheManager {
                         match write_result {
                             Ok(()) => {
                                 let mut written = disk_written.write();
-                                written.insert((key_clone.0, key_clone.1, generation));
-                                debug!("PieceCache: Background disk write: {:?}", piece_path);
+                                written.insert((key_clone.0.clone(), key_clone.1, generation));
+                                debug!(
+                                    info_hash = %key_clone.0,
+                                    piece = key_clone.1,
+                                    file = %piece_path.file_name().map_or_else(
+                                        || "<root>".to_owned(),
+                                        |name| name.to_string_lossy().into_owned()
+                                    ),
+                                    "PieceCache: Background disk write"
+                                );
                             }
                             Err(e) => {
                                 let _ = tokio::fs::remove_file(&temp_path).await;
-                                warn!("Failed to write piece to disk: {}", e);
+                                warn!(info_hash = %key_clone.0, piece = key_clone.1, error = %e, "Failed to write piece to disk");
                             }
                         }
                     });
                 }
                 None => {
-                    warn!("PieceCache: skipping disk write for unsafe info-hash component");
+                    warn!(info_hash = %key.0, piece = key.1, "PieceCache: skipping disk write for unsafe info-hash component");
                 }
             }
         }
@@ -297,16 +309,25 @@ impl PieceCacheManager {
         // Fall back to disk cache (current generation only)
         if self.config.disk_cache_enabled
             && let Some(piece_path) = self.disk_piece_path(&key.0, piece_idx)
-            && let Ok(data) = tokio::fs::read(&piece_path).await
         {
-            let data = Arc::new(data);
-            // Re-populate memory cache
-            self.cache.insert(key, Arc::clone(&data));
-            debug!(
-                "PieceCache: Loaded piece {} from disk for {}",
-                piece_idx, info_hash
-            );
-            return Some(data);
+            match tokio::fs::read(&piece_path).await {
+                Ok(data) => {
+                    let data = Arc::new(data);
+                    // Re-populate memory cache
+                    self.cache.insert(key, Arc::clone(&data));
+                    debug!(
+                        "PieceCache: Loaded piece {} from disk for {}",
+                        piece_idx, info_hash
+                    );
+                    return Some(data);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    // Permission/corruption problems must not look exactly
+                    // like a cache miss (which silently re-downloads).
+                    warn!(info_hash = %key.0, piece = piece_idx, error = %error, "PieceCache: disk read failed");
+                }
+            }
         }
 
         None
@@ -399,8 +420,19 @@ impl PieceCacheManager {
                 .join(&info_hash_lower)
                 .join(format!("gen-{old_generation}"));
             tokio::spawn(async move {
-                let _ = tokio::fs::remove_dir_all(old_dir).await;
+                if let Err(error) = tokio::fs::remove_dir_all(&old_dir).await
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    warn!(error = %error, "PieceCache: failed to remove cleared generation directory");
+                }
             });
+            tracing::info!(
+                info_hash = %info_hash_lower,
+                cleared_generation = old_generation,
+                "PieceCache: cleared torrent cache"
+            );
+        } else {
+            tracing::info!(info_hash = %info_hash_lower, "PieceCache: cleared torrent cache (memory only)");
         }
     }
 }

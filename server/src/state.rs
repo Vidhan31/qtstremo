@@ -314,7 +314,10 @@ impl AppState {
         let json = serde_json::to_string_pretty(settings)?;
 
         write_settings_atomic(&self.settings_path, &json).await?;
-        tracing::info!("Settings saved to {:?}", self.settings_path);
+        tracing::info!(
+            file = %self.settings_path.file_name().map_or_else(|| "<root>".to_owned(), |name| name.to_string_lossy().into_owned()),
+            "Settings saved"
+        );
         Ok(())
     }
 
@@ -324,36 +327,49 @@ impl AppState {
         defaults: &ServerSettings,
     ) -> ServerSettings {
         let settings_path = config_dir.join("settings.json");
+        let settings_name = settings_path.file_name().map_or_else(
+            || "<root>".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
 
-        if settings_path.exists()
-            && let Ok(content) = std::fs::read_to_string(&settings_path)
-            && let Ok(mut settings) = serde_json::from_str::<ServerSettings>(&content)
-        {
-            tracing::info!("Loaded settings from {:?}", settings_path);
-            // Ensure the cache_root in the loaded settings matches what we expect from runtime?
-            // Or do we respect the file?
-            // User might have customized it in the file.
-            // If it's the default value (empty or old default), maybe update it?
-            // For now, let's respect the file, but if missing/empty, use our runtime defaults.
-            if settings.cache_root.is_empty() {
-                settings.cache_root.clone_from(&defaults.cache_root);
-            }
-            if settings.bt_max_connections == 0
-                || settings.bt_max_connections
-                    >= enginefs::backend::LEGACY_UNLIMITED_BT_MAX_CONNECTIONS
-            {
-                tracing::info!(
-                    previous_bt_max_connections = settings.bt_max_connections,
-                    normalized_bt_max_connections = enginefs::backend::DEFAULT_BT_MAX_CONNECTIONS,
-                    "Normalizing legacy torrent connection setting for multi-client stability"
-                );
-                settings.bt_max_connections = enginefs::backend::DEFAULT_BT_MAX_CONNECTIONS;
-            }
-            return settings;
+        if !settings_path.exists() {
+            tracing::info!("Using default settings (no {settings_name} yet)");
+            return defaults.clone();
         }
-
-        tracing::info!("Using default settings");
-        defaults.clone()
+        let content = match std::fs::read_to_string(&settings_path) {
+            Ok(content) => content,
+            Err(error) => {
+                tracing::error!(file = %settings_name, error = %error, "failed to read settings file; using defaults");
+                return defaults.clone();
+            }
+        };
+        let mut settings = match serde_json::from_str::<ServerSettings>(&content) {
+            Ok(settings) => settings,
+            Err(error) => {
+                tracing::error!(file = %settings_name, error = %error, "settings file is corrupt; using defaults instead of the saved configuration");
+                return defaults.clone();
+            }
+        };
+        tracing::info!(file = %settings_name, "Loaded settings");
+        // Ensure the cache_root in the loaded settings matches what we expect from runtime?
+        // Or do we respect the file?
+        // User might have customized it in the file.
+        // If it's the default value (empty or old default), maybe update it?
+        // For now, let's respect the file, but if missing/empty, use our runtime defaults.
+        if settings.cache_root.is_empty() {
+            settings.cache_root.clone_from(&defaults.cache_root);
+        }
+        if settings.bt_max_connections == 0
+            || settings.bt_max_connections >= enginefs::backend::LEGACY_UNLIMITED_BT_MAX_CONNECTIONS
+        {
+            tracing::info!(
+                previous_bt_max_connections = settings.bt_max_connections,
+                normalized_bt_max_connections = enginefs::backend::DEFAULT_BT_MAX_CONNECTIONS,
+                "Normalizing legacy torrent connection setting for multi-client stability"
+            );
+            settings.bt_max_connections = enginefs::backend::DEFAULT_BT_MAX_CONNECTIONS;
+        }
+        settings
     }
 }
 

@@ -143,16 +143,33 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/stream/{key}/{*file}", get(stream_content_path))
 }
 
+/// Origin only: archive/download URLs routinely carry tokens or signatures
+/// in the path and query, and these lines land in shareable server logs.
+fn archive_url_for_log(url: &str) -> String {
+    url::Url::parse(url).map_or_else(
+        |_| "<invalid-url>".to_owned(),
+        |parsed| parsed.origin().ascii_serialization(),
+    )
+}
+
+fn path_name_for_log(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(
+        || "<root>".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 async fn resolve_path(client: &reqwest::Client, url: &str) -> Result<(PathBuf, bool), StatusCode> {
     if url.starts_with("http://") || url.starts_with("https://") {
-        tracing::info!("Downloading archive from URL: {}", url);
+        let log_url = archive_url_for_log(url);
+        tracing::info!("Downloading archive from URL: {log_url}");
         let response = client.get(url).send().await.map_err(|e| {
-            tracing::error!("Failed to fetch URL {}: {}", url, e);
+            tracing::error!("Failed to fetch URL {log_url}: {e}");
             StatusCode::BAD_REQUEST
         })?;
 
         if !response.status().is_success() {
-            tracing::error!("URL {} returned status {}", url, response.status());
+            tracing::error!("URL {log_url} returned status {}", response.status());
             return Err(StatusCode::NOT_FOUND);
         }
 
@@ -180,7 +197,7 @@ async fn resolve_path(client: &reqwest::Client, url: &str) -> Result<(PathBuf, b
             })?;
         }
 
-        tracing::info!("Downloaded {} to {:?}", url, path);
+        tracing::info!("Downloaded {log_url} to {}", path_name_for_log(&path));
         Ok((path, true))
     } else {
         let path = PathBuf::from(url);
@@ -307,11 +324,11 @@ async fn select_archive_file(
     let reader = crate::archives::get_archive_reader_with_config(path, cache_config)
         .await
         .map_err(|err| {
-            tracing::error!(path = %path.display(), error = %err, "failed to create archive reader");
+            tracing::error!(path = %path_name_for_log(path), error = %err, "failed to create archive reader");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
     let entries = reader.list_files().await.map_err(|err| {
-        tracing::error!(path = %path.display(), error = %err, "failed to list archive files");
+        tracing::error!(path = %path_name_for_log(path), error = %err, "failed to list archive files");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     let files = entries
@@ -634,7 +651,11 @@ async fn open_archive_reader(
     crate::archives::get_archive_reader_with_config(&path, cache_config)
         .await
         .map_err(|e| {
-            tracing::error!("Failed to create reader for {:?}: {}", path, e);
+            tracing::error!(
+                "Failed to create reader for {}: {}",
+                path_name_for_log(&path),
+                e
+            );
             StatusCode::INTERNAL_SERVER_ERROR
         })
 }
@@ -649,20 +670,30 @@ async fn stream_file(
     let archive_reader = open_archive_reader(state, key).await?;
 
     // 2. Open Entry
+    let entry_name = path_name_for_log(std::path::Path::new(file_path_in_archive));
     let mut reader = archive_reader
         .open_file(file_path_in_archive)
         .await
-        .map_err(|_| StatusCode::NOT_FOUND)?;
+        .map_err(|error| {
+            tracing::warn!(entry = %entry_name, error = %error, "archive entry not found or failed to open");
+            StatusCode::NOT_FOUND
+        })?;
 
     // 3. Determine Content Length
     let file_size = reader
         .seek(tokio::io::SeekFrom::End(0))
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| {
+            tracing::error!(entry = %entry_name, error = %error, "failed to seek archive entry to end");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
     reader
         .seek(tokio::io::SeekFrom::Start(0))
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| {
+            tracing::error!(entry = %entry_name, error = %error, "failed to seek archive entry to start");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
 
     // 4. Handle Range Requests
     let mut start = 0;
@@ -676,12 +707,20 @@ async fn stream_file(
         end = parsed.1;
         is_partial = true;
     }
+    if !is_partial
+        && let Some(range_header) = headers.get(header::RANGE).and_then(|h| h.to_str().ok())
+    {
+        tracing::debug!(entry = %entry_name, range = %range_header, "ignoring invalid Range header; serving the full entry");
+    }
 
     // Seek to start
     reader
         .seek(tokio::io::SeekFrom::Start(start))
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| {
+            tracing::error!(entry = %entry_name, error = %error, "failed to seek archive entry to range start");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
     // Zero-size entry without a Range: end saturates to 0, so the
     // inclusive-range arithmetic would claim one byte that does not
     // exist. Nonempty entries and parsed ranges keep the usual math
@@ -697,7 +736,10 @@ async fn stream_file(
         reader
             .read(&mut probe)
             .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .map_err(|error| {
+                tracing::error!(entry = %entry_name, error = %error, "failed to probe empty archive entry");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?;
     }
 
     // Limit reader
@@ -725,7 +767,8 @@ async fn stream_file(
         builder = builder.status(StatusCode::OK);
     }
 
-    builder
-        .body(body)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    builder.body(body).map_err(|error| {
+        tracing::error!(entry = %entry_name, error = %error, "failed to build archive entry response");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
