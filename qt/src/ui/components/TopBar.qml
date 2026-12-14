@@ -111,22 +111,37 @@ Rectangle {
                 anchors.rightMargin: Theme.spaceMd
                 spacing: Theme.spaceSm
 
-                T.TextField {
+                // Plain TextInput (not T.TextField) so the field exposes
+                // an editable-text interface to AT-SPI; see AppTextField.
+                TextInput {
                     id: searchField
 
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     text: SearchController.query
                     color: Theme.textPrimary
-                    placeholderText: qsTr("Search or paste link")
-                    placeholderTextColor: Theme.textMuted
                     selectionColor: Theme.accentSoft
                     selectedTextColor: Theme.textPrimary
                     verticalAlignment: TextInput.AlignVCenter
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontBody
+                    Accessible.role: Accessible.EditableText
+                    Accessible.focusable: true
+                    Accessible.editable: !readOnly
                     Accessible.name: qsTr("Search or paste link")
                     Accessible.searchEdit: true
+
+                    Text {
+                        anchors.fill: parent
+                        visible: searchField.text.length === 0
+                        enabled: false
+                        text: qsTr("Search or paste link")
+                        color: Theme.textMuted
+                        font: searchField.font
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                        Accessible.ignored: true
+                    }
                     Accessible.expandable: true
                     Accessible.expanded: suggestionPopup.visible
                     onTextEdited: {

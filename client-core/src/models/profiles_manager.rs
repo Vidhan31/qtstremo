@@ -44,7 +44,7 @@ fn settings_write_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-fn settings_write_guard() -> MutexGuard<'static, ()> {
+pub(crate) fn settings_write_guard() -> MutexGuard<'static, ()> {
     settings_write_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -165,20 +165,37 @@ impl ProfilesManagerController {
         // the new timeout (or vice versa); dispatch updates the model
         // synchronously upstream.
         let _write_guard = settings_write_guard();
-        let action = self.runtime.model().ok().and_then(|model| {
-            let auth = model.ctx.profile.auth.as_ref()?;
-            if !auth.user.is_master_account() {
-                return None;
+        // Rebuild from the live clone if the identity moved between
+        // clone and dispatch, so the timeout write cannot land the
+        // outgoing profile's whole settings on the incoming one.
+        let mut action = None;
+        for _attempt in 0..3 {
+            let built = self.runtime.model().ok().and_then(|model| {
+                let auth = model.ctx.profile.auth.as_ref()?;
+                if !auth.user.is_master_account() {
+                    return None;
+                }
+                let mut settings = model.ctx.profile.settings.clone();
+                let was_enabled = profile_lock_timeout_ms(&settings) > 0;
+                settings.profile_lock_timeout = Some(timeout_ms);
+                let stamp_now = !was_enabled && timeout_ms > 0;
+                if stamp_now {
+                    settings.profile_lock_last_activity = Some(Utc::now());
+                }
+                Some((settings, stamp_now, model.ctx.profile.uid()))
+            });
+            let Some((settings, stamp_now, base_uid)) = built else {
+                break;
+            };
+            if self
+                .runtime
+                .model()
+                .is_ok_and(|model| model.ctx.profile.uid() == base_uid)
+            {
+                action = Some((settings, stamp_now));
+                break;
             }
-            let mut settings = model.ctx.profile.settings.clone();
-            let was_enabled = profile_lock_timeout_ms(&settings) > 0;
-            settings.profile_lock_timeout = Some(timeout_ms);
-            let stamp_now = !was_enabled && timeout_ms > 0;
-            if stamp_now {
-                settings.profile_lock_last_activity = Some(Utc::now());
-            }
-            Some((settings, stamp_now))
-        });
+        }
         let Some((settings, stamp_now)) = action else {
             if self
                 .runtime
@@ -815,31 +832,46 @@ pub fn record_profile_activity(
     }
     // Serialize clone+dispatch against the other whole-settings writers.
     let _write_guard = settings_write_guard();
-    let Ok(model) = runtime.model() else {
-        return;
-    };
-    if model.ctx.profile.auth.is_none() || profile_lock_timeout_ms(&model.ctx.profile.settings) == 0
-    {
-        return;
-    }
-    let already = model
-        .ctx
-        .profile
-        .settings
-        .profile_lock_last_activity
-        .is_some_and(|ts| ts.timestamp_millis() == stored_ms);
-    if already {
+    // Fence the identity across clone+dispatch: a switch completing
+    // between them would otherwise land the outgoing profile's whole
+    // settings on the incoming one. Rebuild from the live clone when
+    // the identity moved.
+    for _attempt in 0..3 {
+        let Ok(model) = runtime.model() else {
+            return;
+        };
+        if model.ctx.profile.auth.is_none()
+            || profile_lock_timeout_ms(&model.ctx.profile.settings) == 0
+        {
+            return;
+        }
+        let base_uid = model.ctx.profile.uid();
+        let already = model
+            .ctx
+            .profile
+            .settings
+            .profile_lock_last_activity
+            .is_some_and(|ts| ts.timestamp_millis() == stored_ms);
+        if already {
+            ui_state.note_profile_lock_persisted(stored_ms);
+            return;
+        }
+        let mut settings = model.ctx.profile.settings.clone();
+        settings.profile_lock_last_activity = DateTime::from_timestamp_millis(stored_ms);
+        drop(model);
+        if !runtime
+            .model()
+            .is_ok_and(|model| model.ctx.profile.uid() == base_uid)
+        {
+            continue;
+        }
         ui_state.note_profile_lock_persisted(stored_ms);
+        runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Ctx),
+            action: Action::Ctx(ActionCtx::UpdateSettings(settings)),
+        });
         return;
     }
-    let mut settings = model.ctx.profile.settings.clone();
-    settings.profile_lock_last_activity = DateTime::from_timestamp_millis(stored_ms);
-    drop(model);
-    ui_state.note_profile_lock_persisted(stored_ms);
-    runtime.dispatch(RuntimeAction {
-        field: Some(AppModelField::Ctx),
-        action: Action::Ctx(ActionCtx::UpdateSettings(settings)),
-    });
 }
 
 /// Clears persisted idle-lock activity (logout / account deletion) and
@@ -863,9 +895,18 @@ pub fn clear_profile_lock_activity(
     {
         return;
     }
+    let base_uid = model.ctx.profile.uid();
     let mut settings = model.ctx.profile.settings.clone();
     settings.profile_lock_last_activity = None;
     drop(model);
+    // A new identity installed since the clone owns its activity
+    // timestamps; never overwrite its settings with the outgoing clone.
+    if !runtime
+        .model()
+        .is_ok_and(|model| model.ctx.profile.uid() == base_uid)
+    {
+        return;
+    }
     runtime.dispatch(RuntimeAction {
         field: Some(AppModelField::Ctx),
         action: Action::Ctx(ActionCtx::UpdateSettings(settings)),

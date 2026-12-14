@@ -487,7 +487,11 @@ pub fn install_credential_store(store: Arc<dyn credential_store::CredentialStore
 ///
 /// # Errors
 ///
-/// Returns an error if the database query, vault rehydration, or JSON deserialization fails.
+/// Returns an error if the database query, vault rehydration (locked
+/// or unavailable vault), or JSON deserialization fails. A specifically
+/// *missing* auth credential (keyring reset) instead reads as
+/// signed-out (`Ok(None)`) with the stored row preserved, so startup
+/// degrades to the guest session rather than failing permanently.
 pub async fn load_profile() -> Result<Option<stremio_core::types::profile::Profile>, EnvError> {
     let raw = read_profile_storage_json(PROFILE_STORAGE_KEY).await?;
     match raw {
@@ -635,7 +639,13 @@ async fn read_profile_storage_json_with(
             return Err(EnvError::Serde(error.to_string()));
         }
     };
-    rehydrate_profile_from_vault_with(store, &mut raw).await?;
+    // A missing auth credential (vault reset) reads as signed-out:
+    // the stored row is preserved for recovery, but startup must not
+    // brick on a session that can never be used again. Locked or
+    // unavailable vaults still error above.
+    if !rehydrate_profile_from_vault_with(store, &mut raw).await? {
+        return Ok(None);
+    }
     Ok(Some(raw))
 }
 
@@ -1041,48 +1051,53 @@ async fn legacy_active_profile_id() -> Option<String> {
 
 /// Gets the account auth secret, falling back to the active legacy
 /// per-local-profile vault entry (and copying it forward) when the
-/// single-account entry has not been written yet.
+/// single-account entry has not been written yet. `Missing` is
+/// propagated distinctly so the caller can degrade a lost vault entry
+/// (keyring reset) to signed-out instead of failing startup; other
+/// errors (locked vault, unavailable service) stay errors.
 async fn get_auth_secret(
     store: &dyn credential_store::CredentialStore,
-) -> Result<credential_store::SecretValue, EnvError> {
+) -> Result<credential_store::SecretValue, credential_store::CredentialError> {
     let reference = auth_vault_reference();
     match store.get(&reference).await {
         Ok(secret) => Ok(secret),
         Err(credential_store::CredentialError::Missing) => {
             let Some(legacy_id) = legacy_active_profile_id().await else {
-                return Err(credential_error(
-                    "read profile credential",
-                    &credential_store::CredentialError::Missing,
-                ));
+                return Err(credential_store::CredentialError::Missing);
             };
-            let legacy_reference = legacy_vault_reference(&legacy_id)?;
-            let secret = store
-                .get(&legacy_reference)
-                .await
-                .map_err(|error| credential_error("read profile credential", &error))?;
+            // A malformed legacy id (injection characters) can never
+            // name a readable entry; treat it as missing.
+            let Ok(legacy_reference) = legacy_vault_reference(&legacy_id) else {
+                return Err(credential_store::CredentialError::Missing);
+            };
+            let secret = store.get(&legacy_reference).await?;
             store
                 .put(
                     &reference,
                     credential_store::SecretKind::StremioAuth,
                     credential_store::SecretValue::new(secret.expose().to_vec()),
                 )
-                .await
-                .map_err(|error| {
-                    credential_error("migrate profile credential to account vault", &error)
-                })?;
+                .await?;
             Ok(secret)
         }
-        Err(error) => Err(credential_error("read profile credential", &error)),
+        Err(error) => Err(error),
     }
 }
 
 /// Rehydrates a profile value from `store`. Callers must hold
 /// `profile_credential_lock()` so the vault wait and any migration write stay
 /// ordered against profile writes; no database guard is held across the wait.
+///
+/// Returns `false` when the auth credential is specifically missing
+/// from the vault (keyring reset): the caller then treats the stored
+/// profile as absent (signed-out) while preserving the row untouched,
+/// so restoring the vault entry recovers the session. A missing
+/// *master* credential only degrades that slot to absent — the active
+/// session stays usable. Locked/unavailable vaults remain errors.
 async fn rehydrate_profile_from_vault_with(
     store: &dyn credential_store::CredentialStore,
     raw: &mut serde_json::Value,
-) -> Result<(), EnvError> {
+) -> Result<bool, EnvError> {
     // Capture plaintext slots before sentinel hydration: secrets just
     // restored from the vault look plaintext too, but only slots that
     // were plaintext in storage need the one-time migration below.
@@ -1096,20 +1111,31 @@ async fn rehydrate_profile_from_vault_with(
     if let Some(key) = profile_auth_key(raw)
         && key.as_str() == Some(AUTH_VAULT_SENTINEL)
     {
-        let secret = get_auth_secret(store).await?;
-        *key = serde_json::from_slice(secret.expose())
-            .map_err(|error| EnvError::Serde(error.to_string()))?;
+        match get_auth_secret(store).await {
+            Ok(secret) => {
+                *key = serde_json::from_slice(secret.expose())
+                    .map_err(|error| EnvError::Serde(error.to_string()))?;
+            }
+            Err(credential_store::CredentialError::Missing) => return Ok(false),
+            Err(error) => return Err(credential_error("read profile credential", &error)),
+        }
     }
     if let Some(key) = profile_master_key(raw)
         && key.as_str() == Some(MASTER_KEY_VAULT_SENTINEL)
     {
         let reference = master_key_vault_reference();
-        let secret = store
-            .get(&reference)
-            .await
-            .map_err(|error| credential_error("read profile master key", &error))?;
-        *key = serde_json::from_slice(secret.expose())
-            .map_err(|error| EnvError::Serde(error.to_string()))?;
+        match store.get(&reference).await {
+            Ok(secret) => {
+                *key = serde_json::from_slice(secret.expose())
+                    .map_err(|error| EnvError::Serde(error.to_string()))?;
+            }
+            Err(credential_store::CredentialError::Missing) => {
+                *key = serde_json::Value::Null;
+            }
+            Err(error) => {
+                return Err(credential_error("read profile master key", &error));
+            }
+        }
     }
 
     // One-time plaintext migration: write any plaintext secrets to the
@@ -1119,7 +1145,7 @@ async fn rehydrate_profile_from_vault_with(
     // This covers rows copied from legacy per-profile storage, where
     // `masterKey` was stored in plaintext (only `auth.key` was vaulted).
     if auth_plaintext.is_none() && master_plaintext.is_none() {
-        return Ok(());
+        return Ok(true);
     }
     if let Some(plaintext) = &auth_plaintext {
         let secret =
@@ -1174,7 +1200,7 @@ async fn rehydrate_profile_from_vault_with(
         .commit()
         .await
         .map_err(|error| EnvError::StorageWriteError(error.to_string()))?;
-    Ok(())
+    Ok(true)
 }
 
 /// Whether `uri` names the embedded streaming server itself: plain
@@ -2516,9 +2542,11 @@ mod tests {
             "master secret should be in the vault"
         );
 
-        super::rehydrate_profile_from_vault_with(&store, &mut value)
-            .await
-            .expect("rehydrate profile");
+        assert!(
+            super::rehydrate_profile_from_vault_with(&store, &mut value)
+                .await
+                .expect("rehydrate profile")
+        );
         assert_eq!(value["auth"]["key"], serde_json::json!("auth-secret"));
         assert_eq!(value["masterKey"], serde_json::json!("master-secret"));
         assert_eq!(
@@ -3704,7 +3732,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sentinel_profile_without_vault_secret_errors_and_preserves_the_row() {
+    async fn sentinel_profile_without_vault_secret_reads_signed_out_and_preserves_the_row() {
         use credential_store::{CredentialStore as _, MemoryCredentialStore};
 
         let _test_guard = DATABASE_TEST_LOCK.lock().await;
@@ -3717,15 +3745,15 @@ mod tests {
         seed_storage_rows(&[(stremio_core::constants::PROFILE_STORAGE_KEY, raw.clone())]).await;
 
         let store = MemoryCredentialStore::default();
-        let error = super::read_profile_storage_json_with(
+        let read = super::read_profile_storage_json_with(
             stremio_core::constants::PROFILE_STORAGE_KEY,
             &store,
         )
         .await
-        .expect_err("a sentinel profile whose vault secret is gone must error, not reset");
-        assert!(
-            format!("{error:?}").contains("missing"),
-            "error must name the missing credential: {error:?}"
+        .expect("a missing auth credential must degrade to signed-out, not fail startup");
+        assert_eq!(
+            read, None,
+            "missing auth credential reads as no stored profile (signed-out)"
         );
         assert_eq!(
             super::query_storage_value(stremio_core::constants::PROFILE_STORAGE_KEY)
@@ -3733,12 +3761,69 @@ mod tests {
                 .expect("read profile row")
                 .as_deref(),
             Some(raw.as_str()),
-            "the failed read must leave the sentinel row untouched for recovery"
+            "the degraded read must leave the sentinel row untouched for recovery"
         );
         assert_eq!(
             store.get(&super::auth_vault_reference()).await,
             Err(credential_store::CredentialError::Missing),
-            "a failed read must not invent or clear vault entries"
+            "a degraded read must not invent or clear vault entries"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn missing_master_credential_degrades_only_the_master_slot() {
+        use credential_store::{
+            CredentialStore as _, MemoryCredentialStore, SecretKind, SecretValue,
+        };
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        let raw = serde_json::json!({
+            "auth": {"key": super::AUTH_VAULT_SENTINEL},
+            "masterKey": super::MASTER_KEY_VAULT_SENTINEL,
+        })
+        .to_string();
+        seed_storage_rows(&[(stremio_core::constants::PROFILE_STORAGE_KEY, raw.clone())]).await;
+
+        let store = MemoryCredentialStore::default();
+        store
+            .put(
+                &super::auth_vault_reference(),
+                SecretKind::StremioAuth,
+                SecretValue::new(
+                    serde_json::to_vec(&serde_json::json!("the-auth-token"))
+                        .expect("serialize secret"),
+                ),
+            )
+            .await
+            .expect("seed auth secret");
+
+        let profile = super::read_profile_storage_json_with(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            &store,
+        )
+        .await
+        .expect("auth present: profile read must succeed")
+        .expect("profile present");
+        assert_eq!(
+            profile["auth"]["key"],
+            serde_json::json!("the-auth-token"),
+            "the active session stays usable when only the master credential is gone"
+        );
+        assert_eq!(
+            profile["masterKey"],
+            serde_json::Value::Null,
+            "the missing master slot degrades to absent instead of failing the read"
+        );
+        assert_eq!(
+            super::query_storage_value(stremio_core::constants::PROFILE_STORAGE_KEY)
+                .await
+                .expect("read profile row")
+                .as_deref(),
+            Some(raw.as_str()),
+            "the degraded read leaves the stored row untouched"
         );
 
         super::shutdown_database().await;

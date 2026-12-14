@@ -464,8 +464,6 @@ impl AuthController {
             ));
             return;
         }
-        let rt = Arc::clone(&self.runtime);
-        let ui = self.ui.clone();
         self.social_login_generation.fetch_add(1, Ordering::SeqCst);
         // Drop any link-code credential held by the link model so the next
         // account/session cannot consume the outgoing account's link auth
@@ -497,13 +495,15 @@ impl AuthController {
             self.ui.emit(UiEvent::LoggedOut);
             return;
         }
-        tokio::spawn(async move {
-            rt.dispatch(RuntimeAction {
-                field: None,
-                action: Action::Ctx(ActionCtx::Logout),
-            });
-            ui.emit(UiEvent::LoggedOut);
+        // Dispatch synchronously: runtime dispatch applies the action
+        // inline, and callers that layer their own transition on the
+        // logout (guest login) must observe `LoggedOut` before their
+        // own completion, not after it.
+        self.runtime.dispatch(RuntimeAction {
+            field: None,
+            action: Action::Ctx(ActionCtx::Logout),
         });
+        self.ui.emit(UiEvent::LoggedOut);
     }
 
     pub fn guest_login(&self) {
@@ -519,6 +519,18 @@ impl AuthController {
             field: Some(AppModelField::AuthLink),
             action: Action::Unload,
         });
+        // Guest mode only suppresses the auth projection; it does not
+        // uninstall a signed-in account from core. Continuing as guest
+        // from a signed-in session must therefore log the account out
+        // first, or guest mutations would land in that account while
+        // the UI believes it is browsing as a guest.
+        let authenticated = self
+            .runtime
+            .model()
+            .is_ok_and(|model| model.ctx.profile.auth.is_some());
+        if authenticated {
+            self.logout();
+        }
         self.ui_state.set_guest_mode(true);
         self.ui.emit(UiEvent::GuestLogin);
     }
@@ -613,6 +625,21 @@ impl AuthController {
         if password.is_empty() {
             self.ui.emit(UiEvent::CoreError(
                 "Please enter your password to delete your account".to_owned(),
+            ));
+            return;
+        }
+        // The same discard applies behind a pending or cancelled sign-in:
+        // its late completion installs a different account, after which
+        // core drops the delete result silently. Refuse until it settles.
+        if self.ui_state.pending_auth_request().is_some() || self.ui_state.has_cancelled_auth() {
+            self.ui.emit(UiEvent::CoreError(
+                "Wait for sign-in to finish before deleting your account.".to_owned(),
+            ));
+            return;
+        }
+        if self.ui_state.profile_switch_in_flight() {
+            self.ui.emit(UiEvent::CoreError(
+                "Wait for the profile switch to finish before deleting your account.".to_owned(),
             ));
             return;
         }
@@ -1168,5 +1195,108 @@ mod tests {
             &signed_out_ctx,
         );
         assert_eq!(export.export_url, None);
+    }
+
+    #[tokio::test]
+    async fn delete_account_refused_while_sign_in_pending_or_cancelled() {
+        use stremio_core::types::api::AuthRequest;
+
+        let AuthControllerFixture {
+            controller,
+            events,
+            ui_state,
+            ..
+        } = make_controller_with_profile(signed_in_profile("viewer@example.com"));
+        let request = AuthRequest::Login {
+            email: "viewer@example.com".to_owned(),
+            password: "secret".to_owned(),
+            facebook: false,
+        };
+        assert!(ui_state.begin_auth(request));
+
+        // A delete dispatched behind a pending sign-in captures the
+        // outgoing auth key upstream; when the account changes before
+        // its result lands, core discards it with no event at all and
+        // the loading state would never clear.
+        controller.delete_account("secret");
+        {
+            let recorded = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(
+                recorded.iter().any(|event| matches!(
+                    event,
+                    UiEvent::CoreError(message) if message.contains("sign-in")
+                )),
+                "delete behind a pending sign-in must be refused: {recorded:?}"
+            );
+            assert!(
+                !recorded
+                    .iter()
+                    .any(|event| matches!(event, UiEvent::Loading(true))),
+                "no delete may start while a sign-in is pending: {recorded:?}"
+            );
+        }
+
+        // A cancelled attempt still running in core races the delete the
+        // same way.
+        let _ = ui_state.cancel_auth_attempt();
+        controller.delete_account("secret");
+        let recorded = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            recorded
+                .iter()
+                .filter(|event| matches!(event, UiEvent::CoreError(_)))
+                .count()
+                >= 2,
+            "delete behind a cancelled sign-in must also be refused: {recorded:?}"
+        );
+        assert!(
+            !recorded
+                .iter()
+                .any(|event| matches!(event, UiEvent::Loading(true))),
+            "no delete may start while a cancelled sign-in is outstanding: {recorded:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn guest_login_while_signed_in_logs_the_account_out_of_core() {
+        let AuthControllerFixture {
+            controller,
+            events,
+            ui_state,
+            _receiver,
+        } = make_controller_with_profile(signed_in_profile("viewer@example.com"));
+        assert!(controller.current_snapshot().authenticated);
+
+        controller.guest_login();
+
+        // The UI projection that suppresses auth while guest is set must
+        // not paper over a still-installed signed-in account: guest
+        // mutations would land in that account while the user believes
+        // they are browsing as a guest.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if !controller.current_snapshot().authenticated {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "guest login left the signed-in account installed in core"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(ui_state.guest_mode());
+        let recorded = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            recorded
+                .iter()
+                .any(|event| matches!(event, UiEvent::GuestLogin)),
+            "guest login completion is reported: {recorded:?}"
+        );
     }
 }

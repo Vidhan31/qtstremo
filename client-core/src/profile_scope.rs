@@ -44,6 +44,9 @@ pub async fn cleanup_deleted_profile_scope(scope_id: &str) {
             tracing::warn!(%error, %scope_id, key, "could not clean up deleted profile setting");
         }
     }
+    if let Err(error) = crate::secure_settings::delete_scope_credentials(scope_id).await {
+        tracing::warn!(%error, %scope_id, "could not delete deleted profile's credential settings");
+    }
 }
 
 /// Returns the scope key for the currently stored upstream profile:
@@ -92,5 +95,73 @@ mod tests {
         cleanup_deleted_profile_scope(DEFAULT_SCOPE).await;
         cleanup_deleted_profile_scope("").await;
         cleanup_deleted_profile_scope("   ").await;
+    }
+
+    #[tokio::test]
+    async fn confirmed_delete_cleanup_drops_the_scope_vault_credential_only() {
+        use std::sync::Arc;
+
+        use credential_store::{CredentialRef, SecretKind, SecretValue};
+
+        let store: Arc<dyn credential_store::CredentialStore> =
+            Arc::new(credential_store::MemoryCredentialStore::default());
+        crate::secure_settings::install(Arc::clone(&store));
+        let deleted_ref =
+            CredentialRef::new("provider/sub-deleted/theintrodb").expect("deleted reference");
+        let kept_ref = CredentialRef::new("provider/sub-kept/theintrodb").expect("kept reference");
+        store
+            .put(
+                &deleted_ref,
+                SecretKind::ProviderApiKey,
+                SecretValue::new(b"deleted-secret".to_vec()),
+            )
+            .await
+            .expect("seed deleted scope secret");
+        store
+            .put(
+                &kept_ref,
+                SecretKind::ProviderApiKey,
+                SecretValue::new(b"kept-secret".to_vec()),
+            )
+            .await
+            .expect("seed kept scope secret");
+
+        cleanup_deleted_profile_scope("sub-deleted").await;
+
+        assert!(
+            matches!(
+                store.get(&deleted_ref).await,
+                Err(credential_store::CredentialError::Missing)
+            ),
+            "a deleted profile's vault credential is removed with the profile"
+        );
+        assert_eq!(
+            store
+                .get(&kept_ref)
+                .await
+                .expect("kept scope secret survives")
+                .into_bytes(),
+            b"kept-secret",
+            "cleanup never touches another scope's credential"
+        );
+
+        // The device/guest scope is refused before any vault work.
+        store
+            .put(
+                &CredentialRef::new("provider/default/theintrodb").expect("default reference"),
+                SecretKind::ProviderApiKey,
+                SecretValue::new(b"guest-secret".to_vec()),
+            )
+            .await
+            .expect("seed guest scope secret");
+        cleanup_deleted_profile_scope(DEFAULT_SCOPE).await;
+        assert_eq!(
+            store
+                .get(&CredentialRef::new("provider/default/theintrodb").expect("default reference"))
+                .await
+                .expect("guest scope secret survives")
+                .into_bytes(),
+            b"guest-secret",
+        );
     }
 }

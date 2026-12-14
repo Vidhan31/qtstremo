@@ -80,6 +80,7 @@ Rectangle {
     z: 90
     Accessible.role: Accessible.Dialog
     Accessible.name: headingText.text
+    Accessible.ignored: !visible
 
     // Main disables the splash/auth/workspace/player/banner layers while
     // the picker is open, so the tab chain cannot escape behind the
@@ -379,6 +380,7 @@ Rectangle {
             // Pick profile mode
             ColumnLayout {
                 visible: profilePickerViewRoot.mode === "pick"
+                Accessible.ignored: !visible
                 Layout.fillWidth: true
                 spacing: Theme.spaceLg
 
@@ -630,6 +632,7 @@ Rectangle {
             // PIN unlock mode
             ColumnLayout {
                 visible: profilePickerViewRoot.mode === "pin"
+                Accessible.ignored: !visible
                 Layout.fillWidth: true
                 spacing: Theme.spaceLg
 
@@ -671,6 +674,7 @@ Rectangle {
             // Create profile mode
             ColumnLayout {
                 visible: profilePickerViewRoot.mode === "create"
+                Accessible.ignored: !visible
                 Layout.fillWidth: true
                 spacing: Theme.spaceMd
 
@@ -829,6 +833,7 @@ Rectangle {
             // Edit profile mode
             ColumnLayout {
                 visible: profilePickerViewRoot.mode === "edit"
+                Accessible.ignored: !visible
                 Layout.fillWidth: true
                 spacing: Theme.spaceMd
 

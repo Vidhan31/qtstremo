@@ -198,7 +198,9 @@ DialogShell {
                 anchors.rightMargin: Theme.spaceXs
                 spacing: Theme.spaceSm
 
-                T.TextField {
+                // Plain TextInput (not T.TextField) so the field exposes
+                // a text interface to AT-SPI; see AppTextField.
+                TextInput {
                     id: shareUrlField
 
                     Layout.fillWidth: true
@@ -212,6 +214,9 @@ DialogShell {
                     verticalAlignment: TextInput.AlignVCenter
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontCaption
+                    Accessible.role: Accessible.EditableText
+                    Accessible.focusable: true
+                    Accessible.editable: !readOnly
                     Accessible.name: qsTr("Share link")
                 }
 

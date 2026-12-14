@@ -279,6 +279,28 @@ impl AddonsController {
         })
     }
 
+    /// Whether the identity a mutation was started under is still the
+    /// live profile and still permitted to mutate add-ons. Install,
+    /// uninstall, and upgrade all span async work (manifest fetches)
+    /// during which a profile switch, logout, or login can install a
+    /// different profile; dispatching then would mutate the incoming
+    /// profile with an action meant for the outgoing one.
+    fn dispatch_identity_current(
+        runtime: &Runtime<DesktopEnv, AppModel>,
+        expected_uid: &stremio_core::types::profile::UID,
+    ) -> bool {
+        runtime.model().is_ok_and(|model| {
+            model.ctx.profile.uid() == *expected_uid && Self::mutations_allowed_for(Some(&model))
+        })
+    }
+
+    fn current_uid(runtime: &Runtime<DesktopEnv, AppModel>) -> stremio_core::types::profile::UID {
+        runtime
+            .model()
+            .ok()
+            .and_then(|model| model.ctx.profile.uid())
+    }
+
     pub fn load_next_page(&self) {
         let identity = self.runtime.model().ok().and_then(|model| {
             model
@@ -314,6 +336,7 @@ impl AddonsController {
             return;
         }
         self.ui.emit(UiEvent::Loading(true));
+        let expected_uid = Self::current_uid(&self.runtime);
         let rt = Arc::clone(&self.runtime);
         let ui = self.ui.clone();
         tokio::spawn(async move {
@@ -331,6 +354,14 @@ impl AddonsController {
                         .await
                     {
                         Ok(manifest) => {
+                            if !AddonsController::dispatch_identity_current(&rt, &expected_uid) {
+                                ui.emit(UiEvent::Loading(false));
+                                ui.emit(UiEvent::ErrorMessage(
+                                    "Your profile changed before the add-on could be installed. Please try again."
+                                        .to_owned(),
+                                ));
+                                return;
+                            }
                             let descriptor = Descriptor {
                                 manifest,
                                 transport_url: url,
@@ -383,6 +414,7 @@ impl AddonsController {
             return;
         }
         self.ui.emit(UiEvent::Loading(true));
+        let expected_uid = Self::current_uid(&self.runtime);
         let rt = Arc::clone(&self.runtime);
         let ui = self.ui.clone();
         tokio::spawn(async move {
@@ -397,6 +429,16 @@ impl AddonsController {
                     return;
                 }
             };
+            if model.ctx.profile.uid() != expected_uid || !Self::mutations_allowed_for(Some(&model))
+            {
+                drop(model);
+                ui.emit(UiEvent::Loading(false));
+                ui.emit(UiEvent::ErrorMessage(
+                    "Your profile changed before the add-on could be removed. Please try again."
+                        .to_owned(),
+                ));
+                return;
+            }
             if let Ok(url) = Url::parse(&transport_url)
                 && let Some(descriptor) = model
                     .ctx
@@ -438,6 +480,7 @@ impl AddonsController {
         self.ui.emit(UiEvent::Loading(true));
         let rt = Arc::clone(&self.runtime);
         let ui = self.ui.clone();
+        let expected_uid = Self::current_uid(&self.runtime);
         tokio::spawn(async move {
             let normalized = normalize_manifest_url(&transport_url);
             let installed = match Url::parse(&normalized) {
@@ -465,11 +508,27 @@ impl AddonsController {
                 ui.emit(UiEvent::ErrorMessage("Add-on not found.".to_owned()));
                 return;
             };
+            if !AddonsController::dispatch_identity_current(&rt, &expected_uid) {
+                ui.emit(UiEvent::Loading(false));
+                ui.emit(UiEvent::ErrorMessage(
+                    "Your profile changed before the add-on could be updated. Please try again."
+                        .to_owned(),
+                ));
+                return;
+            }
             let request = http::Request::get(installed.transport_url.as_str())
                 .body(())
                 .expect("request builder failed");
             match DesktopEnv::fetch::<(), stremio_core::types::addon::Manifest>(request).await {
                 Ok(manifest) => {
+                    if !AddonsController::dispatch_identity_current(&rt, &expected_uid) {
+                        ui.emit(UiEvent::Loading(false));
+                        ui.emit(UiEvent::ErrorMessage(
+                            "Your profile changed before the add-on could be updated. Please try again."
+                                .to_owned(),
+                        ));
+                        return;
+                    }
                     let descriptor = Descriptor {
                         manifest,
                         transport_url: installed.transport_url.clone(),
@@ -1295,5 +1354,90 @@ mod tests {
             &snapshot[0],
             UiEvent::ErrorMessage(message) if message == "This profile cannot manage add-ons."
         ));
+    }
+
+    #[tokio::test]
+    async fn uninstall_started_under_one_profile_does_not_apply_after_identity_change() {
+        use stremio_core::{
+            runtime::msg::{Action, ActionCtx},
+            types::profile::{Auth, AuthKey, User},
+        };
+
+        let addon = crate::models::fixture_addon(
+            "https://addon.example/manifest.json",
+            "Addon",
+            serde_json::json!([]),
+        );
+        let user: User = serde_json::from_value(serde_json::json!({
+            "_id": "user-1",
+            "email": "viewer@example.com",
+            "lastModified": "2024-01-01T00:00:00Z",
+            "dateRegistered": "2024-01-01T00:00:00Z",
+            "gdpr_consent": {"tos": true, "privacy": true, "marketing": false}
+        }))
+        .expect("user fixture");
+        let mut profile = Profile {
+            auth: Some(Auth {
+                key: AuthKey("key".to_owned()),
+                user,
+            }),
+            ..Profile::default()
+        };
+        profile.addons = vec![addon.clone()];
+        let bucket = ContentSettingsBucket::new(profile.uid());
+        let model = crate::app_model::test_model(profile, bucket);
+        let (runtime, rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 16);
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let controller = AddonsController::new(
+            Arc::clone(&runtime),
+            NavigationController::new(0),
+            UiHandle::new(RecordingSink(Arc::clone(&events))),
+            Arc::new(AppUiState::new()),
+        );
+
+        controller.uninstall_addon(addon.transport_url.to_string());
+
+        // The identity changes before the spawned uninstall task runs
+        // (current-thread runtime: queued until the test awaits), and
+        // the guest profile ends up carrying the same add-on. The
+        // uninstall was requested under the signed-in account, so it
+        // must not remove the guest session's copy.
+        runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Ctx),
+            action: Action::Ctx(ActionCtx::Logout),
+        });
+        runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Ctx),
+            action: Action::Ctx(ActionCtx::InstallAddon(addon.clone())),
+        });
+        assert!(
+            runtime
+                .model()
+                .expect("model readable")
+                .ctx
+                .profile
+                .addons
+                .iter()
+                .any(|installed| installed.transport_url == addon.transport_url),
+            "fixture installs under the guest profile before the spawned task runs"
+        );
+
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        let guest_addons = runtime
+            .model()
+            .expect("model readable")
+            .ctx
+            .profile
+            .addons
+            .clone();
+        assert!(
+            guest_addons
+                .iter()
+                .any(|installed| installed.transport_url == addon.transport_url),
+            "the uninstall requested under the previous identity must not remove the guest add-on"
+        );
     }
 }

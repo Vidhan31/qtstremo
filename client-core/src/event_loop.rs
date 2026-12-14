@@ -171,6 +171,46 @@ async fn activate_secure_settings(ui: &UiHandle, scope_id: &str, generation: u64
     }
 }
 
+/// Reloads the per-account stream ranking preferences for `scope_id`
+/// into the live playback selections and re-projects them, off the
+/// event path. Every identity transition (switch, logout, login,
+/// account deletion) must run this: the preferences are stored per
+/// account, so without a reload the previous identity's ranking mode
+/// and filtered-stream visibility would keep applying — and keep
+/// being shown — under the new one.
+fn spawn_ranking_reload(
+    ui: &UiHandle,
+    playback_selections: &Arc<PlaybackSelections>,
+    scope_id: String,
+) {
+    let playback_selections = Arc::clone(playback_selections);
+    let ui = ui.clone();
+    core_env::spawn_on_runtime(async move {
+        let ranking_mode_str = crate::db::get_profile_setting(&scope_id, "stream-ranking-mode")
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "Smart".to_owned());
+        let ranking_mode = match ranking_mode_str.as_str() {
+            "Quality" => stream_ranking::RankingMode::Quality,
+            "Smallest" => stream_ranking::RankingMode::Smallest,
+            "Seeders" => stream_ranking::RankingMode::Seeders,
+            "Original" => stream_ranking::RankingMode::Original,
+            _ => stream_ranking::RankingMode::Smart,
+        };
+        playback_selections.set_ranking_mode(ranking_mode);
+        let show_filtered = matches!(
+            crate::db::get_profile_setting(&scope_id, "stream-show-filtered").await,
+            Ok(Some(value)) if value == "true"
+        );
+        playback_selections.set_show_filtered(show_filtered);
+        ui.emit(UiEvent::RankingSettings {
+            mode: ranking_mode_str,
+            show_filtered,
+        });
+    });
+}
+
 /// Rebinds desktop secure settings to `scope_id` off the event path.
 fn spawn_secure_settings_rebind(ui: &UiHandle, scope_id: String) {
     // Claim the generation synchronously, in event order, before
@@ -1159,6 +1199,34 @@ fn handle_cancelled_auth_completion(
     // `take_auth_completion` instead.
 }
 
+/// Emits the live identity's `AuthUpdated` unconditionally. The
+/// generic projection dedupes on `(email, avatar)`, which a switch (or
+/// a repeat sign-in) between profiles sharing both would suppress —
+/// but the frontend's switch cleanup clears its auth state expecting
+/// this re-emission, so suppression strands it signed-out (or stuck
+/// in the login loading state) while core holds a valid session.
+/// Empty-email auths keep relying on the generic projection, whose
+/// presence logic cannot represent them as authenticated anyway.
+fn emit_auth_updated_for_current(runtime: &Arc<Runtime<DesktopEnv, AppModel>>, ui: &UiHandle) {
+    if let Ok(model) = runtime.model()
+        && let Some(auth) = &model.ctx.profile.auth
+        && !auth.user.email.is_empty()
+    {
+        let avatar_letter = auth
+            .user
+            .email
+            .chars()
+            .next()
+            .unwrap_or('U')
+            .to_string()
+            .to_uppercase();
+        ui.emit(UiEvent::AuthUpdated {
+            email: auth.user.email.clone(),
+            avatar_letter,
+        });
+    }
+}
+
 /// Resets content-settings projection and error state for an identity
 /// change, telling the frontend to drop any stale sync error. The clean
 /// snapshot for the new profile follows through the normal Ctx projection.
@@ -1294,6 +1362,11 @@ fn handle_core_event(
             ui_state.set_guest_mode(false);
             let _ = ui_state.consume_profile_manager_operation();
             ui.emit(UiEvent::ProfileSwitchedCleanup);
+            // The cleanup clears the frontend's auth state; re-emit the
+            // incoming identity's auth unconditionally (see
+            // `emit_auth_updated_for_current`) so it cannot strand the
+            // UI signed-out when both profiles share email+avatar.
+            emit_auth_updated_for_current(runtime, ui);
             let transition = navigation.dispatch(NavigationIntent::SelectTab(Tab::Board));
             ui.emit(UiEvent::NavigationChanged(transition.after));
             ui_state.set_profile_picker_open(false);
@@ -1332,33 +1405,10 @@ fn handle_core_event(
             // asynchronous `push_profile_to_storage` for the switch.
             let scope_id = crate::profile_scope::scope_for_uid(uid.as_ref());
             let generation = crate::secure_settings::begin_scope_activation();
-            let playback_selections = Arc::clone(playback_selections);
+            spawn_ranking_reload(ui, playback_selections, scope_id.clone());
             let ui = ui.clone();
             core_env::spawn_on_runtime(async move {
                 activate_secure_settings(&ui, &scope_id, generation).await;
-                let ranking_mode_str =
-                    crate::db::get_profile_setting(&scope_id, "stream-ranking-mode")
-                        .await
-                        .ok()
-                        .flatten()
-                        .unwrap_or_else(|| "Smart".to_owned());
-                let ranking_mode = match ranking_mode_str.as_str() {
-                    "Quality" => stream_ranking::RankingMode::Quality,
-                    "Smallest" => stream_ranking::RankingMode::Smallest,
-                    "Seeders" => stream_ranking::RankingMode::Seeders,
-                    "Original" => stream_ranking::RankingMode::Original,
-                    _ => stream_ranking::RankingMode::Smart,
-                };
-                playback_selections.set_ranking_mode(ranking_mode);
-                let show_filtered = matches!(
-                    crate::db::get_profile_setting(&scope_id, "stream-show-filtered").await,
-                    Ok(Some(value)) if value == "true"
-                );
-                playback_selections.set_show_filtered(show_filtered);
-                ui.emit(UiEvent::RankingSettings {
-                    mode: ranking_mode_str,
-                    show_filtered,
-                });
             });
         }
         Event::UserAddonsLocked { addons_locked } => {
@@ -1402,6 +1452,12 @@ fn handle_core_event(
             // Desktop credential settings follow the now-signed-out
             // (guest) scope from the live identity on every transition.
             spawn_secure_settings_rebind(ui, live_profile_scope(runtime));
+            // Stream selections and ranking preferences belonged to the
+            // outgoing account: clear the selections and reload the
+            // guest scope's ranking prefs instead of ranking guest
+            // streams with the previous account's mode.
+            playback_selections.clear();
+            spawn_ranking_reload(ui, playback_selections, live_profile_scope(runtime));
             ui_state.set_profile_picker_open(false);
             ui_state.set_profile_picker_locked(false);
             models::profiles_manager::clear_profile_lock_activity(runtime, ui_state);
@@ -1420,6 +1476,19 @@ fn handle_core_event(
                     tracing::info!("ignoring stale authentication completion");
                 }
                 AuthCompletion::Active => {
+                    // A sign-in installs a new identity over whatever
+                    // session was live (guest, or a previous account
+                    // replaced without an intervening logout): mirror
+                    // the profile-switch cleanup so no desktop cache
+                    // from the outgoing identity survives into this one.
+                    playback_selections.clear();
+                    community_addons.reset_for_profile_switch();
+                    models::calendar::clear_sync_state();
+                    models::board::clear_sync_state();
+                    models::settings::clear_board_catalogs_sync_state();
+                    reset_content_settings_sync(ui, ui_state);
+                    models::details::clear_user_rating_sync_state();
+                    spawn_ranking_reload(ui, playback_selections, live_profile_scope(runtime));
                     for action in [ActionCtx::SyncLibraryWithAPI, ActionCtx::PullNotifications] {
                         runtime.dispatch(RuntimeAction {
                             field: Some(crate::app_model::AppModelField::Ctx),
@@ -1456,6 +1525,12 @@ fn handle_core_event(
                     // Bind desktop credential settings to the newly
                     // signed-in identity from the live model.
                     spawn_secure_settings_rebind(ui, live_profile_scope(runtime));
+                    // Force the auth re-emission (see
+                    // `emit_auth_updated_for_current`): a repeat sign-in
+                    // of the same account would otherwise be suppressed
+                    // by the projection dedupe and leave the login
+                    // loading state uncleared.
+                    emit_auth_updated_for_current(runtime, ui);
                 }
             }
         }
@@ -1467,6 +1542,8 @@ fn handle_core_event(
             models::settings::clear_board_catalogs_sync_state();
             reset_content_settings_sync(ui, ui_state);
             spawn_secure_settings_rebind(ui, live_profile_scope(runtime));
+            playback_selections.clear();
+            spawn_ranking_reload(ui, playback_selections, live_profile_scope(runtime));
             ui.emit(UiEvent::Loading(false));
             ui.emit(UiEvent::LoggedOut);
         }
@@ -2931,6 +3008,103 @@ mod tests {
     }
 
     #[test]
+    fn profile_switch_and_sign_in_reemit_auth_after_cleanup() {
+        use stremio_core::types::{
+            content_settings::ContentSettingsBucket,
+            profile::{Auth, AuthKey, User},
+        };
+
+        // Regression test from GUI testing: switching back to a profile
+        // whose (email, avatar) matched the projection dedupe key left
+        // Qt signed-out while core held a valid master session, and a
+        // repeat sign-in stayed in the loading state. Both handlers
+        // must re-emit AuthUpdated unconditionally.
+        let user: User = serde_json::from_value(serde_json::json!({
+            "_id": "user-1",
+            "email": "viewer@example.com",
+            "lastModified": "2024-01-01T00:00:00Z",
+            "dateRegistered": "2024-01-01T00:00:00Z",
+            "gdpr_consent": {"tos": true, "privacy": true, "marketing": false}
+        }))
+        .expect("user fixture");
+        let profile = stremio_core::types::profile::Profile {
+            auth: Some(Auth {
+                key: AuthKey("key".to_owned()),
+                user,
+            }),
+            ..stremio_core::types::profile::Profile::default()
+        };
+        let uid = profile.uid();
+        let model = crate::app_model::test_model(profile, ContentSettingsBucket::new(uid.clone()));
+        let (runtime, rx) = Runtime::<core_env::DesktopEnv, _>::new(model, vec![], 16);
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let ui_state = Arc::new(AppUiState::new());
+        let nav = crate::navigation::NavigationController::new(0);
+        let sels = Arc::new(crate::playback::PlaybackSelections::default());
+        let community = crate::community_addons::CommunityAddonsController::new();
+
+        handle_core_event(
+            &Event::ProfileSwitched { uid },
+            &runtime,
+            &ui,
+            &ui_state,
+            &nav,
+            &sels,
+            &community,
+        );
+        {
+            let recorded = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cleanup_idx = recorded
+                .iter()
+                .position(|e| matches!(e, UiEvent::ProfileSwitchedCleanup))
+                .expect("switch cleanup emitted");
+            let auth_idx = recorded.iter().position(|e| {
+                matches!(e, UiEvent::AuthUpdated { email, .. } if email == "viewer@example.com")
+            });
+            assert_eq!(
+                auth_idx,
+                Some(cleanup_idx + 1),
+                "auth recovery must follow cleanup immediately: {recorded:?}"
+            );
+        }
+
+        let auth_request = AuthRequest::Login {
+            email: "viewer@example.com".to_owned(),
+            password: "secret".to_owned(),
+            facebook: false,
+        };
+        assert!(ui_state.begin_auth(auth_request.clone()));
+        handle_core_event(
+            &Event::UserAuthenticated { auth_request },
+            &runtime,
+            &ui,
+            &ui_state,
+            &nav,
+            &sels,
+            &community,
+        );
+        let recorded = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let auth_count = recorded
+            .iter()
+            .filter(|e| {
+                matches!(e, UiEvent::AuthUpdated { email, .. } if email == "viewer@example.com")
+            })
+            .count();
+        assert_eq!(
+            auth_count, 2,
+            "sign-in completion re-emits auth even when the dedupe key is unchanged: {recorded:?}"
+        );
+    }
+
+    #[test]
     fn stream_loading_count_ignores_non_loading_and_counts_unknown_addons() {
         use stremio_core::{
             models::common::{Loadable, ResourceError, ResourceLoadable},
@@ -2986,5 +3160,145 @@ mod tests {
             super::visible_stream_loading_count(&[], &[], &ContentSettingsBucket::new(None),),
             0
         );
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "two-phase logout/login scenario sharing one fixture builder"
+    )]
+    async fn logout_and_login_reset_ranking_prefs_and_stale_stream_selections() {
+        use stremio_core::{
+            models::{
+                common::{Loadable, ResourceLoadable},
+                meta_details::MetaDetails,
+            },
+            types::{
+                addon::{ResourcePath, ResourceRequest},
+                content_settings::ContentSettingsBucket,
+                resource::Stream,
+            },
+        };
+
+        fn seeded_selections() -> Arc<crate::playback::PlaybackSelections> {
+            let selections = Arc::new(crate::playback::PlaybackSelections::default());
+            selections.set_ranking_mode(stream_ranking::RankingMode::Quality);
+            selections.set_show_filtered(true);
+            let stream: Stream = serde_json::from_value(serde_json::json!({
+                "name": "Fixture Stream",
+                "url": "https://example.com/stream",
+            }))
+            .expect("stream fixture");
+            let details = MetaDetails {
+                streams: vec![ResourceLoadable {
+                    request: ResourceRequest {
+                        base: url::Url::parse("https://addon.example/manifest.json")
+                            .expect("valid url"),
+                        path: ResourcePath {
+                            resource: "stream".to_owned(),
+                            r#type: "movie".to_owned(),
+                            id: "ttA".to_owned(),
+                            extra: vec![],
+                        },
+                    },
+                    content: Some(Loadable::Ready(vec![stream])),
+                }],
+                ..Default::default()
+            };
+            let addon = crate::models::fixture_addon(
+                "https://addon.example/manifest.json",
+                "Addon",
+                serde_json::json!([]),
+            );
+            let views = selections.rebuild(
+                &details,
+                std::slice::from_ref(&addon),
+                &ContentSettingsBucket::new(None),
+            );
+            assert_eq!(views.len(), 1, "fixture rebuild yields one stream view");
+            assert!(
+                selections.resolve(&views[0].id).is_some(),
+                "seeded selection resolves before the identity change"
+            );
+            selections
+        }
+
+        async fn assert_ranking_reset(
+            selections: &crate::playback::PlaybackSelections,
+            events: &Arc<Mutex<Vec<UiEvent>>>,
+            stale_id: &str,
+            phase: &str,
+        ) {
+            // The ranking reload runs on a spawned task; give it a
+            // bounded window, then assert the identity's own prefs.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let reset_emitted = {
+                    let recorded = events
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    recorded.iter().any(|event| {
+                        matches!(event, UiEvent::RankingSettings { mode, show_filtered }
+                            if mode == "Smart" && !*show_filtered)
+                    })
+                };
+                if reset_emitted && selections.ranking_mode() == stream_ranking::RankingMode::Smart
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{phase}: ranking prefs from the previous identity were never reset"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert!(
+                selections.resolve(stale_id).is_none(),
+                "{phase}: a stream selection minted under the previous identity must not resolve"
+            );
+        }
+
+        // Logout half: the outgoing account's ranking prefs and stream
+        // selections must not carry into the guest session.
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let ui_state = Arc::new(AppUiState::new());
+        let runtime = test_runtime();
+        let selections = seeded_selections();
+        let stale_id = "stream:ttA:0:0".to_owned();
+
+        handle_core_event(
+            &Event::UserLoggedOut { uid: None },
+            &runtime,
+            &ui,
+            &ui_state,
+            &crate::navigation::NavigationController::new(0),
+            &selections,
+            &crate::community_addons::CommunityAddonsController::new(),
+        );
+        assert_ranking_reset(&selections, &events, &stale_id, "logout").await;
+
+        // Login half: a fresh sign-in (here over the guest session)
+        // reloads ranking prefs for the new identity instead of
+        // keeping whatever the previous session left behind.
+        let reseeded = seeded_selections();
+        let auth_request = AuthRequest::Login {
+            email: "viewer@example.com".to_owned(),
+            password: "secret".to_owned(),
+            facebook: false,
+        };
+        assert!(ui_state.begin_auth(auth_request.clone()));
+        handle_core_event(
+            &Event::UserAuthenticated {
+                auth_request: auth_request.clone(),
+            },
+            &runtime,
+            &ui,
+            &ui_state,
+            &crate::navigation::NavigationController::new(0),
+            &reseeded,
+            &crate::community_addons::CommunityAddonsController::new(),
+        );
+        assert_ranking_reset(&reseeded, &events, &stale_id, "login").await;
     }
 }

@@ -199,6 +199,7 @@ T.ApplicationWindow {
         anchors.fill: parent
         visible: !window.startupPending && !AuthController.authenticated && !AuthController.guest
         enabled: !window.profilePickerActive
+        Accessible.ignored: !visible
     }
 
     // Main authenticated shell (Board, Discover, Search, Details, unported tabs)
@@ -208,6 +209,7 @@ T.ApplicationWindow {
         spacing: 0
         visible: window.workspaceActive && !window.inPlayerRoute
         enabled: !window.profilePickerActive
+        Accessible.ignored: !visible
 
         NavRail {
             Layout.fillHeight: true
@@ -230,45 +232,53 @@ T.ApplicationWindow {
                     hostExpanded: window.visibility === Window.FullScreen || window.visibility === Window.Maximized
                                   || window.height >= 860
                     visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.BoardTab
+                    Accessible.ignored: !visible
                 }
 
                 DiscoverPage {
                     anchors.fill: parent
                     visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.DiscoverTab
+                    Accessible.ignored: !visible
                 }
 
                 LibraryPage {
                     objectName: "libraryPage"
                     anchors.fill: parent
                     visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.LibraryTab
+                    Accessible.ignored: !visible
                 }
 
                 AddonsPage {
                     objectName: "addonsPage"
                     anchors.fill: parent
                     visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.AddonsTab
+                    Accessible.ignored: !visible
                 }
 
                 CalendarPage {
                     objectName: "calendarPage"
                     anchors.fill: parent
                     visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.CalendarTab
+                    Accessible.ignored: !visible
                 }
 
                 SearchPage {
                     anchors.fill: parent
                     visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.SearchTab
+                    Accessible.ignored: !visible
                 }
 
                 SettingsPage {
                     anchors.fill: parent
                     visible: window.workspaceActive && !window.inDetailsRoute && NavigationState.activeTab
                              === NavigationState.SettingsTab
+                    Accessible.ignored: !visible
                 }
 
                 PlaceholderTabPage {
                     anchors.fill: parent
                     visible: window.inUnportedTab
+                    Accessible.ignored: !visible
                     sectionTitle: window.unportedTabTitle
                     iconName: window.unportedTabIcon
                 }
@@ -276,6 +286,7 @@ T.ApplicationWindow {
                 DetailsPage {
                     anchors.fill: parent
                     visible: window.inDetailsRoute
+                    Accessible.ignored: !visible
                 }
             }
 
@@ -302,6 +313,7 @@ T.ApplicationWindow {
         anchors.fill: parent
         visible: window.inPlayerRoute
         enabled: !window.profilePickerActive
+        Accessible.ignored: !visible
     }
 
     // Post-login / in-session cloud profile switcher (opened from the

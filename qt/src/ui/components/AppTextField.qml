@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Stremio
 
 ColumnLayout {
@@ -99,14 +98,19 @@ ColumnLayout {
                 Layout.alignment: Qt.AlignVCenter
             }
 
-            T.TextField {
+            // Plain TextInput, not T.TextField: GUI probing showed the
+            // Templates control exposes no editable-text interface to
+            // AT-SPI (its accessible object is the wrapper, and its
+            // contentItem is not QML-assignable), while TextInput's
+            // own accessible implementation provides it natively
+            // (QQuickTextInputAccessible). All properties used here
+            // are TextInput's own, so the swap is behaviour-neutral.
+            TextInput {
                 id: input
 
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 color: Theme.textPrimary
-                placeholderText: appTextFieldRoot.placeholderText
-                placeholderTextColor: Theme.textMuted
                 selectionColor: Theme.accentSoft
                 selectedTextColor: Theme.textPrimary
                 echoMode: (appTextFieldRoot.isPassword && !appTextFieldRoot.passwordVisible) ? TextInput.Password :
@@ -116,6 +120,11 @@ ColumnLayout {
                 font.pixelSize: Theme.fontBody
                 inputMethodHints: appTextFieldRoot.inputMethodHints
                 focus: true
+                // Automation contract (showing-state filtering, dialog
+                // scoping, masked password names): docs/accessibility-e2e.md.
+                Accessible.role: Accessible.EditableText
+                Accessible.focusable: true
+                Accessible.editable: !readOnly
                 Accessible.name: appTextFieldRoot.accessibleName.length > 0 ? appTextFieldRoot.accessibleName : (
                                                                                   appTextFieldRoot.label.length > 0
                                                                                   ? appTextFieldRoot.label :
@@ -166,6 +175,25 @@ ColumnLayout {
                                                                                       "Password hidden"), false);
                 }
             }
+        }
+
+        // Plain TextInput has no placeholder rendering (that is a
+        // TextField-control feature), so draw it as an overlay that
+        // tracks the input's laid-out geometry.
+        Text {
+            x: input.x
+            y: input.y
+            width: input.width
+            height: input.height
+            visible: input.text.length === 0 && !input.preeditText
+            enabled: false
+            text: appTextFieldRoot.placeholderText
+            color: Theme.textMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontBody
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+            Accessible.ignored: true
         }
     }
 

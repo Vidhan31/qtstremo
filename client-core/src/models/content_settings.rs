@@ -562,7 +562,12 @@ pub fn snapshot_for_sync(
 ) -> ContentSettingsSnapshot {
     let authenticated = model.ctx.profile.auth.is_some();
     let entitled = can_customize(&model.ctx.profile);
-    if let Some(target_id) = target_profile_id.filter(|id| is_other_target(model, id)) {
+    // Signed out, the still-loaded manager model can carry the
+    // previous account's profiles; never resolve a snapshot (or an
+    // edit) against them.
+    if let Some(target_id) = target_profile_id
+        .filter(|id| is_other_target(model, id) && model.ctx.profile.auth.is_some())
+    {
         let target_id = target_id.to_owned();
         let found = model
             .profiles_manager
@@ -751,11 +756,14 @@ impl ContentSettingsController {
             return;
         }
         let known = self.runtime.model().is_ok_and(|model| {
-            model
-                .profiles_manager
-                .profiles
-                .iter()
-                .any(|profile| profile.id.0 == trimmed)
+            // Signed out, the manager model still carries the previous
+            // account's stale profile list; refuse to target any of it.
+            model.ctx.profile.auth.is_some()
+                && model
+                    .profiles_manager
+                    .profiles
+                    .iter()
+                    .any(|profile| profile.id.0 == trimmed)
         });
         if !known {
             tracing::warn!(
@@ -2509,5 +2517,43 @@ mod tests {
             "shows promoted after the swap"
         );
         clear_sync_state();
+    }
+
+    #[test]
+    fn target_profile_refused_and_not_projected_while_signed_out() {
+        use stremio_core::types::profile::UserProfile;
+
+        // Signed out, but the profiles-manager model still carries the
+        // previous account's sub-profile (it is unloaded lazily).
+        let mut model =
+            crate::app_model::test_model(Profile::default(), ContentSettingsBucket::default());
+        model.profiles_manager.profiles = vec![UserProfile {
+            id: UserId("sub-1".to_owned()),
+            name: "Kids".to_owned(),
+            has_pin: false,
+            can_manage_addons: true,
+            locked: false,
+            avatar: None,
+            gravatar: None,
+            is_master: Some(false),
+            selected: Some(false),
+            addons: Some(vec![]),
+            content_settings: Some(ContentSettingsBucket::new(Some(UserId("sub-1".to_owned())))),
+        }];
+        let (runtime, controller, ui_state) = runtime_controller_with_model(model);
+
+        controller.set_target_profile("sub-1");
+
+        assert_eq!(
+            ui_state.content_settings_edit_target(),
+            None,
+            "a signed-out session must not target the previous account's sub-profile"
+        );
+        let model = runtime.model().expect("runtime model readable");
+        let snapshot = snapshot_for_sync(&model, Some("sub-1"));
+        assert_eq!(
+            snapshot.target_profile_id, "",
+            "signed-out projections never resolve to a stale manager profile"
+        );
     }
 }

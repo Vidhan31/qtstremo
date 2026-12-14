@@ -91,6 +91,14 @@ public:
     // tokens) instead of bypassing the conversion layer by emitting
     // BridgeClient signals.
     std::size_t callbackTokenForTest() const;
+    // Test seams: drive the Rust->C++ state handlers directly so
+    // replay-cache lifecycles (populate -> logout -> controller
+    // created later) can be exercised without a live session.
+    void simulateRustRankingSettingsForTest(const QString& mode, bool showFiltered) {
+        handleRustRankingSettings(mode, showFiltered);
+    }
+    void simulateRustCloudProfilesForTest(const CloudProfilesState& state) { handleRustCloudProfilesUpdated(state); }
+    void simulateRustLoggedOutForTest() { handleRustLoggedOut(); }
     bool copyTextToClipboard(const QString& text) const;
 
     void replayProfilesState() const;

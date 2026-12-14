@@ -197,6 +197,25 @@ fn update_cached_key(scope_id: &str, mut value: Vec<u8>) {
     replaced_key.fill(0);
 }
 
+/// Deletes one scope's vault credential (used when its cloud profile
+/// is deleted, so the deleted profile's provider key is not orphaned
+/// in the OS vault forever). If the deleted scope is the currently
+/// active one, its cached key is cleared too; other scopes are
+/// untouched.
+pub async fn delete_scope_credentials(scope_id: &str) -> Result<(), CredentialError> {
+    let reference = tidb_reference(scope_id)?;
+    let store = STORE.get().ok_or(CredentialError::Unavailable)?;
+    store.delete(&reference).await?;
+    let mut active = ACTIVE_SETTINGS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if active.scope_id == scope_id {
+        active.key.fill(0);
+        active.key.clear();
+    }
+    Ok(())
+}
+
 pub async fn set_tidb_api_key(value: &str) -> Result<(), CredentialError> {
     let scope_id = current_scope_for_update()?;
     let reference = tidb_reference(&scope_id)?;

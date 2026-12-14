@@ -105,20 +105,43 @@ fn spatial_audio_mode_label(mode: SpatialAudioMode) -> &'static str {
     }
 }
 
+/// Applies a whole-`Settings` mutation under the shared settings-write
+/// lock, fenced against concurrent writers and identity changes:
+/// upstream `UpdateSettings` replaces the entire settings object, so a
+/// clone taken before another writer (or a profile switch / sign-in /
+/// logout installing a new identity) lands would silently revert
+/// their fields — or overwrite the new profile's settings with the
+/// outgoing profile's. The mutation is applied to a clone, the live
+/// settings are re-read, and only an unchanged base is dispatched;
+/// otherwise the mutation is re-applied onto the fresh clone. Updates
+/// must be idempotent field assignments (all callers are).
 pub fn update_profile_settings(
     runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
-    update: impl FnOnce(&mut ProfileSettings),
+    mut update: impl FnMut(&mut ProfileSettings),
 ) {
-    let Ok(model) = runtime.model() else {
-        return;
-    };
-    let mut settings = model.ctx.profile.settings.clone();
-    drop(model);
-    update(&mut settings);
-    runtime.dispatch(RuntimeAction {
-        field: Some(AppModelField::Ctx),
-        action: Action::Ctx(ActionCtx::UpdateSettings(settings)),
-    });
+    const MAX_ATTEMPTS: usize = 8;
+    let _write_guard = crate::models::profiles_manager::settings_write_guard();
+    for attempt in 0..MAX_ATTEMPTS {
+        let Ok(model) = runtime.model() else {
+            return;
+        };
+        let base_uid = model.ctx.profile.uid();
+        let base = model.ctx.profile.settings.clone();
+        drop(model);
+        let mut candidate = base.clone();
+        update(&mut candidate);
+        let still_current = attempt + 1 == MAX_ATTEMPTS
+            || runtime.model().is_ok_and(|model| {
+                model.ctx.profile.uid() == base_uid && model.ctx.profile.settings == base
+            });
+        if still_current {
+            runtime.dispatch(RuntimeAction {
+                field: Some(AppModelField::Ctx),
+                action: Action::Ctx(ActionCtx::UpdateSettings(candidate)),
+            });
+            return;
+        }
+    }
 }
 
 struct InterfaceLanguage {
@@ -930,43 +953,63 @@ impl SettingsController {
         if lang.is_empty() {
             return;
         }
+        // Capture the identity synchronously: the spawned write must
+        // apply to the profile the user acted on, not whichever
+        // profile happens to be live when the task gets scheduled
+        // (interface_language is per-profile upstream).
+        let target_uid = self
+            .runtime
+            .model()
+            .ok()
+            .and_then(|model| model.ctx.profile.uid());
         let rt = Arc::clone(&self.runtime);
         tokio::spawn(async move {
             let _ = crate::db::set_setting("interface_language", &lang).await;
             let _ =
                 crate::db::insert_log("INFO", &format!("Interface language changed to: {lang}"))
                     .await;
-            if let Ok(model) = rt.model() {
-                let mut settings = model.ctx.profile.settings.clone();
-                settings.interface_language = lang;
-                drop(model);
-                rt.dispatch(RuntimeAction {
-                    field: None,
-                    action: Action::Ctx(ActionCtx::UpdateSettings(settings)),
-                });
+            if !rt
+                .model()
+                .is_ok_and(|model| model.ctx.profile.uid() == target_uid)
+            {
+                tracing::warn!(
+                    "skipping interface language write: profile changed before it landed"
+                );
+                return;
             }
+            update_profile_settings(&rt, |settings| {
+                settings.interface_language.clone_from(&lang);
+            });
         });
     }
 
     pub fn change_subtitles_language(&self, lang: &str) {
         let rt = Arc::clone(&self.runtime);
         let lang = language_code(lang);
+        let target_uid = self
+            .runtime
+            .model()
+            .ok()
+            .and_then(|model| model.ctx.profile.uid());
         tokio::spawn(async move {
             let _ = crate::db::set_setting("subtitles_language", &lang).await;
             let _ =
                 crate::db::insert_log("INFO", &format!("Subtitles language changed to: {lang}"))
                     .await;
-            if let Ok(model) = rt.model() {
-                let mut settings = model.ctx.profile.settings.clone();
+            if !rt
+                .model()
+                .is_ok_and(|model| model.ctx.profile.uid() == target_uid)
+            {
+                tracing::warn!(
+                    "skipping subtitles language write: profile changed before it landed"
+                );
+                return;
+            }
+            update_profile_settings(&rt, |settings| {
                 // An empty preference means "unset" upstream (same
                 // convention as audio_language), never Some("").
-                settings.subtitles_language = (!lang.is_empty()).then_some(lang);
-                drop(model);
-                rt.dispatch(RuntimeAction {
-                    field: None,
-                    action: Action::Ctx(ActionCtx::UpdateSettings(settings)),
-                });
-            }
+                settings.subtitles_language = (!lang.is_empty()).then(|| lang.clone());
+            });
         });
     }
 
@@ -1205,7 +1248,9 @@ impl SettingsController {
     pub fn change_subtitles_font(&self, value: &str) {
         let value = value.trim().to_owned();
         if !value.is_empty() {
-            update_profile_settings(&self.runtime, |settings| settings.subtitles_font = value);
+            update_profile_settings(&self.runtime, |settings| {
+                settings.subtitles_font.clone_from(&value);
+            });
         }
     }
 
@@ -1263,7 +1308,7 @@ impl SettingsController {
         update_profile_settings(&self.runtime, |settings| {
             settings.player_type = (!value.is_empty()
                 && !value.eq_ignore_ascii_case("built-in player"))
-            .then_some(value);
+            .then(|| value.clone());
         });
     }
 
@@ -1378,8 +1423,8 @@ impl SettingsController {
             return;
         }
         let url_str = url.to_string();
-        update_profile_settings(&self.runtime, move |settings| {
-            settings.streaming_server_url = url;
+        update_profile_settings(&self.runtime, |settings| {
+            settings.streaming_server_url.clone_from(&url);
         });
         self.set_connector_url(url_str);
         spawn_streaming_server_config_sync_guarded(&self.connector, self.ui.clone());
@@ -5168,6 +5213,179 @@ mod tests {
         assert!(
             build_board_catalogs_sync(&board_catalogs, &profile, &content_settings).is_none(),
             "identical projection is deduplicated"
+        );
+    }
+
+    fn settings_test_runtime(
+        profile: stremio_core::types::profile::Profile,
+    ) -> Arc<Runtime<DesktopEnv, AppModel>> {
+        let bucket =
+            stremio_core::types::content_settings::ContentSettingsBucket::new(profile.uid());
+        let model = crate::app_model::test_model(profile, bucket);
+        let (runtime, rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 16);
+        std::mem::forget(rx);
+        Arc::new(runtime)
+    }
+
+    fn signed_in_settings_profile() -> stremio_core::types::profile::Profile {
+        use stremio_core::types::profile::{Auth, AuthKey, User};
+        let user: User = serde_json::from_value(serde_json::json!({
+            "_id": "user-1",
+            "email": "viewer@example.com",
+            "lastModified": "2024-01-01T00:00:00Z",
+            "dateRegistered": "2024-01-01T00:00:00Z",
+            "gdpr_consent": {"tos": true, "privacy": true, "marketing": false}
+        }))
+        .expect("user fixture");
+        let mut profile = stremio_core::types::profile::Profile {
+            auth: Some(Auth {
+                key: AuthKey("key".to_owned()),
+                user,
+            }),
+            ..stremio_core::types::profile::Profile::default()
+        };
+        profile.settings.binge_watching = false;
+        profile.settings.hide_spoilers = false;
+        profile.settings.hardware_decoding = true;
+        profile
+    }
+
+    #[test]
+    fn settings_write_after_identity_change_applies_to_the_new_profile() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use stremio_core::runtime::msg::Action;
+
+        let runtime = settings_test_runtime(signed_in_settings_profile());
+        let interleaved = Arc::new(AtomicBool::new(false));
+        let competing_done = Arc::clone(&interleaved);
+        let runtime_in_write = Arc::clone(&runtime);
+
+        // The closure runs between the helper's clone of the outgoing
+        // profile's settings and its dispatch — exactly where a profile
+        // switch completing on another thread would land. The competing
+        // writer installs the guest profile with hardware decoding off.
+        update_profile_settings(&runtime, move |settings| {
+            settings.binge_watching = true;
+            if !competing_done.swap(true, Ordering::SeqCst) {
+                runtime_in_write.dispatch(RuntimeAction {
+                    field: Some(AppModelField::Ctx),
+                    action: Action::Ctx(stremio_core::runtime::msg::ActionCtx::Logout),
+                });
+                let mut guest_settings = runtime_in_write
+                    .model()
+                    .expect("model readable")
+                    .ctx
+                    .profile
+                    .settings
+                    .clone();
+                guest_settings.hardware_decoding = false;
+                runtime_in_write.dispatch(RuntimeAction {
+                    field: Some(AppModelField::Ctx),
+                    action: Action::Ctx(stremio_core::runtime::msg::ActionCtx::UpdateSettings(
+                        guest_settings,
+                    )),
+                });
+            }
+        });
+
+        let settings = runtime
+            .model()
+            .expect("model readable")
+            .ctx
+            .profile
+            .settings
+            .clone();
+        assert!(
+            !settings.hardware_decoding,
+            "the competing post-switch write must survive, not be overwritten by the stale clone"
+        );
+        assert!(
+            settings.binge_watching,
+            "the user's toggle is re-applied onto the now-live settings"
+        );
+        assert!(interleaved.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn overlapping_settings_writers_do_not_lose_each_others_fields() {
+        use std::sync::mpsc;
+
+        let runtime = settings_test_runtime(signed_in_settings_profile());
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+
+        let runtime_first = Arc::clone(&runtime);
+        let first = std::thread::spawn(move || {
+            update_profile_settings(&runtime_first, move |settings| {
+                settings.binge_watching = true;
+                let _ = started_tx.send(());
+                // Hold the write open while the second writer runs: its
+                // clone must not be taken from the pre-first-write settings.
+                let _ = release_rx.recv();
+            });
+        });
+        started_rx.recv().expect("first writer started");
+
+        let runtime_second = Arc::clone(&runtime);
+        let second = std::thread::spawn(move || {
+            update_profile_settings(&runtime_second, move |settings| {
+                settings.hide_spoilers = true;
+            });
+        });
+        // Give the second writer its chance to clone/dispatch, then let
+        // the first writer finish.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let _ = release_tx.send(());
+        first.join().expect("first writer finished");
+        second.join().expect("second writer finished");
+
+        let settings = runtime
+            .model()
+            .expect("model readable")
+            .ctx
+            .profile
+            .settings
+            .clone();
+        assert!(settings.binge_watching, "first writer's field survives");
+        assert!(
+            settings.hide_spoilers,
+            "second writer's field survives the overlapping first write"
+        );
+    }
+
+    #[tokio::test]
+    async fn interface_language_write_skipped_when_profile_changes_before_it_lands() {
+        use stremio_core::runtime::msg::{Action, ActionCtx};
+
+        let runtime = settings_test_runtime(signed_in_settings_profile());
+        let (controller, _bootstrap) = SettingsController::new(
+            Arc::clone(&runtime),
+            crate::config::AppConfig::default(),
+            crate::ui::UiHandle::noop(),
+            None,
+        );
+
+        controller.change_interface_language("Deutsch");
+        // The identity changes before the spawned write is scheduled
+        // (current-thread runtime: queued until the test awaits).
+        runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Ctx),
+            action: Action::Ctx(ActionCtx::Logout),
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        let language = runtime
+            .model()
+            .expect("model readable")
+            .ctx
+            .profile
+            .settings
+            .interface_language
+            .clone();
+        assert_ne!(
+            language, "deu",
+            "a language change made under the previous profile must not land on the guest profile"
         );
     }
 }

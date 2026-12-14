@@ -1126,6 +1126,25 @@ void BridgeClient::handleRustLoggedOut() {
     m_impl->lastContentSettingsError.clear();
     m_impl->lastSettings.reset();
     m_impl->lastBoardCatalogs.reset();
+    // Mirror the profile-switch cleanup: identity-bound replay caches
+    // must not resurrect the signed-out account's board/library/
+    // streams/ranking state for a controller created later. Rust
+    // re-sends each of these for the guest identity (including the
+    // ranking reload on logout), repopulating the caches.
+    m_impl->lastProfiles.reset();
+    m_impl->lastBoard.reset();
+    m_impl->lastDiscover.reset();
+    m_impl->lastLibrary.reset();
+    m_impl->lastLibraryContinueWatchingMode.reset();
+    m_impl->lastCalendar.reset();
+    m_impl->lastCalendarLoading.reset();
+    m_impl->lastDetails.reset();
+    m_impl->lastStreams.reset();
+    m_impl->lastProviders.clear();
+    m_impl->lastRankingSettings.reset();
+    m_impl->lastSearchResults.reset();
+    m_impl->lastAddons.reset();
+    m_impl->lastAddonDetails.reset();
     // Startup snapshots (bootstrap options, streaming-server config)
     // are account-independent and are not re-sent after logout, so
     // keep their caches like the profile-switch cleanup does.

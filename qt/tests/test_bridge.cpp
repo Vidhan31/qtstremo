@@ -2659,6 +2659,58 @@ private slots:
         QVERIFY(picker.selectedProfileName().isEmpty());
     }
 
+    void loggedOutClearsReplayCachesForLateControllers() {
+        stremio::qt::BridgeClient bridge;
+
+        stremio::qt::ProfileEntry owner;
+        owner.id = QStringLiteral("master-1");
+        owner.name = QStringLiteral("Main");
+        owner.isMaster = true;
+        owner.selected = true;
+        stremio::qt::CloudProfilesState state;
+        state.profiles = {owner};
+        state.isMasterAccount = true;
+        state.activeProfileId = owner.id;
+
+        // Populate the replay caches through the real Rust-facing
+        // handlers, and prove a controller created now replays them.
+        bridge.simulateRustRankingSettingsForTest(QStringLiteral("Quality"), true);
+        bridge.simulateRustCloudProfilesForTest(state);
+        {
+            stremio::qt::DetailsController details(&bridge);
+            QCOMPARE(details.rankingMode(), QStringLiteral("Quality"));
+            QVERIFY(details.showFilteredStreams());
+        }
+        {
+            stremio::qt::ProfilePickerController picker(&bridge);
+            QCOMPARE(picker.profiles()->count(), 1);
+        }
+
+        // Logout must drop the identity-bound replay caches: a
+        // controller created afterwards starts from neutral state,
+        // not the signed-out account's ranking mode or profile list.
+        bridge.simulateRustLoggedOutForTest();
+        {
+            stremio::qt::DetailsController details(&bridge);
+            QCOMPARE(details.rankingMode(), QStringLiteral("Smart"));
+            QVERIFY(!details.showFilteredStreams());
+        }
+        {
+            stremio::qt::ProfilePickerController picker(&bridge);
+            QCOMPARE(picker.profiles()->count(), 0);
+            QVERIFY(picker.selectedProfileName().isEmpty());
+        }
+
+        // The guest identity's own ranking emission repopulates the
+        // cache for later-created controllers.
+        bridge.simulateRustRankingSettingsForTest(QStringLiteral("Original"), false);
+        {
+            stremio::qt::DetailsController details(&bridge);
+            QCOMPARE(details.rankingMode(), QStringLiteral("Original"));
+            QVERIFY(!details.showFilteredStreams());
+        }
+    }
+
     void profileManagerFailureClearsLoadingAndSurfacesError() {
         // Successful dispatch without a live Rust session, so the
         // pending-operation paths run deterministically. (The suite's
