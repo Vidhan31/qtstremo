@@ -138,7 +138,21 @@ pub async fn init_db(database_path: &Path) -> anyhow::Result<()> {
         *conn_slot = Some(conn);
     }
     if let Err(error) = core_env::install_database(core_database) {
-        tracing::debug!(%error, "core storage database was initialized before app storage");
+        // Core storage would keep writing to the previously installed
+        // database while app storage uses this one: a split-brain where
+        // profile/library writes land in a file nothing else opens.
+        // Roll the slots back and fail initialization instead of
+        // continuing against two databases.
+        lock_slot(DB.get_or_init(|| Mutex::new(None))).take();
+        DB_CONNECTION
+            .get_or_init(|| AsyncMutex::new(None))
+            .lock()
+            .await
+            .take();
+        return Err(anyhow::anyhow!(
+            "core storage database was already installed ({error}); \
+             refusing to split app and core storage across two databases"
+        ));
     }
 
     tracing::info!(
@@ -223,6 +237,14 @@ async fn run_migrations(conn: &mut Connection) -> anyhow::Result<()> {
         .transpose()?
         .unwrap_or_default();
     drop(rows);
+
+    if current_version > LATEST_SCHEMA_VERSION {
+        return Err(anyhow::anyhow!(
+            "database schema version {current_version} is newer than this \
+             build supports ({LATEST_SCHEMA_VERSION}); refusing to run \
+             against it instead of silently skipping migrations"
+        ));
+    }
 
     for version in (current_version + 1)..=LATEST_SCHEMA_VERSION {
         let transaction = conn.transaction().await?;
@@ -943,5 +965,395 @@ mod tests {
             )],
             "a completed migration neither recopies after reset nor copies into another profile"
         );
+    }
+
+    fn temp_db_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "stremio-db-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    async fn single_string_setting(conn: &Connection, scope_id: &str, key: &str) -> Option<String> {
+        let mut rows = conn
+            .query(
+                "SELECT value FROM profile_settings WHERE profile_id = ? AND key = ?",
+                (scope_id, key),
+            )
+            .await
+            .expect("query setting");
+        let value = rows
+            .next()
+            .await
+            .expect("setting row")
+            .map(|row| row.get::<String>(0).expect("setting value"));
+        drop(rows);
+        value
+    }
+
+    async fn migration_marker_count(conn: &Connection, key: &str) -> i64 {
+        let mut rows = conn
+            .query(
+                "SELECT COUNT(*) FROM app_state WHERE key LIKE ?",
+                [format!("legacy_profile_setting_migrated:%:{key}")],
+            )
+            .await
+            .expect("query markers");
+        let count: i64 = rows
+            .next()
+            .await
+            .expect("marker count row")
+            .expect("marker count row")
+            .get(0)
+            .expect("marker count");
+        drop(rows);
+        count
+    }
+
+    #[tokio::test]
+    async fn migrations_refuse_a_newer_schema_version_without_touching_stamps() {
+        let conn = memory_connection().await;
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                 version INTEGER PRIMARY KEY,
+                 applied_at INTEGER NOT NULL
+             );",
+        )
+        .await
+        .expect("create schema_migrations");
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+            (LATEST_SCHEMA_VERSION + 1, 1_700_000_000_i64),
+        )
+        .await
+        .expect("stamp newer version");
+
+        let mut conn = conn;
+        let error = run_migrations(&mut conn)
+            .await
+            .expect_err("a newer schema version must be refused, not silently skipped");
+        assert!(
+            format!("{error:#}").contains("newer"),
+            "error names the refusal: {error:#}"
+        );
+
+        let mut rows = conn
+            .query(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                (),
+            )
+            .await
+            .expect("read stamp");
+        let stamp: i64 = rows
+            .next()
+            .await
+            .expect("stamp row")
+            .expect("stamp row")
+            .get(0)
+            .expect("stamp value");
+        assert_eq!(stamp, LATEST_SCHEMA_VERSION + 1, "the stamp is untouched");
+        drop(rows);
+
+        let mut rows = conn
+            .query(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'profile_settings'",
+                (),
+            )
+            .await
+            .expect("query final table presence");
+        let count: i64 = rows
+            .next()
+            .await
+            .expect("count row")
+            .expect("count row")
+            .get(0)
+            .expect("count");
+        assert_eq!(count, 0, "no migration step may run against a newer schema");
+    }
+
+    #[tokio::test]
+    async fn migrations_preserve_final_schema_data_and_are_idempotent() {
+        let mut conn = memory_connection().await;
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                 version INTEGER PRIMARY KEY,
+                 applied_at INTEGER NOT NULL
+             );
+             CREATE TABLE app_state (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             );
+             CREATE TABLE profile_settings (
+                 profile_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+                 PRIMARY KEY(profile_id, key)
+             );",
+        )
+        .await
+        .expect("create final schema");
+        conn.execute_batch(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (5, 1700000000);
+             INSERT INTO app_state (key, value) VALUES ('active_profile_id', 'legacy-keep');
+             INSERT INTO profile_settings VALUES ('upstream-keep', 'home-layout-preset', 'Top Bar');",
+        )
+        .await
+        .expect("seed final-schema data at version 5");
+
+        run_migrations(&mut conn).await.expect("migrate to latest");
+        run_migrations(&mut conn)
+            .await
+            .expect("rerunning migrations is a no-op");
+
+        let mut rows = conn
+            .query(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                (),
+            )
+            .await
+            .expect("read stamp");
+        let stamp: i64 = rows
+            .next()
+            .await
+            .expect("stamp row")
+            .expect("stamp row")
+            .get(0)
+            .expect("stamp value");
+        assert_eq!(stamp, LATEST_SCHEMA_VERSION);
+        drop(rows);
+
+        assert_eq!(
+            single_string_setting(&conn, "upstream-keep", "home-layout-preset")
+                .await
+                .as_deref(),
+            Some("Top Bar"),
+            "final-schema settings survive the legacy-table drop"
+        );
+        let mut rows = conn
+            .query(
+                "SELECT value FROM app_state WHERE key = 'active_profile_id'",
+                (),
+            )
+            .await
+            .expect("read app_state");
+        let legacy_id: String = rows
+            .next()
+            .await
+            .expect("app_state row")
+            .expect("app_state row")
+            .get(0)
+            .expect("legacy id");
+        assert_eq!(legacy_id, "legacy-keep");
+    }
+
+    #[test]
+    fn pre_migration_backup_copies_database_and_sidecars_exactly_once() {
+        let temp_dir = temp_db_dir("backup");
+        let db_path = temp_dir.join("app.db");
+        fs::write(&db_path, b"db-bytes-payload").expect("seed db file");
+        fs::write(temp_dir.join("app.db-wal"), b"wal-bytes").expect("seed wal");
+        fs::write(temp_dir.join("app.db-shm"), b"shm-bytes").expect("seed shm");
+
+        let backup = create_pre_migration_backup(&db_path)
+            .expect("backup succeeds")
+            .expect("a backup is created for an existing database");
+        assert_eq!(
+            backup
+                .parent()
+                .and_then(|dir| dir.parent())
+                .and_then(|dir| dir.file_name()),
+            Some(std::ffi::OsStr::new("database-backups")),
+            "backup lives under database-backups/<timestamp>/: {}",
+            backup.display()
+        );
+        assert_eq!(
+            fs::read(&backup).expect("read db backup"),
+            b"db-bytes-payload"
+        );
+        let wal_backup = backup.with_file_name("app.db-wal");
+        assert_eq!(
+            fs::read(&wal_backup).expect("read wal backup"),
+            b"wal-bytes"
+        );
+        let shm_backup = backup.with_file_name("app.db-shm");
+        assert_eq!(
+            fs::read(&shm_backup).expect("read shm backup"),
+            b"shm-bytes"
+        );
+
+        let marker = temp_dir.join(".profile-migration-v1-backup-complete");
+        let marker_content = fs::read(&marker).expect("completion marker written");
+        assert_eq!(
+            marker_content,
+            backup.to_string_lossy().as_bytes(),
+            "the marker records which backup completed the migration"
+        );
+
+        // The database changes after the backup; a second call must not
+        // overwrite the one pre-migration snapshot.
+        fs::write(&db_path, b"changed-after-backup").expect("mutate db file");
+        let second = create_pre_migration_backup(&db_path).expect("second call succeeds");
+        assert_eq!(second, None, "the backup is taken exactly once");
+        assert_eq!(
+            fs::read(&backup).expect("reread db backup"),
+            b"db-bytes-payload",
+            "the original backup is not overwritten"
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn pre_migration_backup_is_skipped_for_a_fresh_database() {
+        let temp_dir = temp_db_dir("fresh");
+        let db_path = temp_dir.join("missing.db");
+
+        let backup = create_pre_migration_backup(&db_path).expect("fresh database is fine");
+        assert_eq!(backup, None);
+        assert!(
+            !temp_dir.join("database-backups").exists(),
+            "no backup directory is created when there is nothing to back up"
+        );
+        assert!(
+            !temp_dir
+                .join(".profile-migration-v1-backup-complete")
+                .exists(),
+            "the completion marker belongs to init_db, not the backup step"
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn legacy_setting_migration_hard_cases_never_copy_or_overwrite() {
+        let conn = memory_connection().await;
+        conn.execute_batch(
+            "CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE profile_settings (
+                 profile_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+                 PRIMARY KEY(profile_id, key)
+             );",
+        )
+        .await
+        .expect("create schema");
+
+        // (a) Legacy profile *is* the destination: nothing to copy, and
+        // no completion marker is recorded for a same-scope no-op.
+        conn.execute_batch(
+            "INSERT INTO app_state (key, value) VALUES ('active_profile_id', 'upstream-same');
+             INSERT INTO profile_settings VALUES ('upstream-same', 'home-layout-preset', 'Top Bar');",
+        )
+        .await
+        .expect("seed same-scope case");
+        migrate_legacy_profile_setting_on(&conn, "upstream-same", "home-layout-preset")
+            .await
+            .expect("same-scope migration is a no-op");
+        assert_eq!(
+            single_string_setting(&conn, "upstream-same", "home-layout-preset")
+                .await
+                .as_deref(),
+            Some("Top Bar")
+        );
+        assert_eq!(
+            migration_marker_count(&conn, "home-layout-preset").await,
+            0,
+            "a same-scope no-op must not record completion"
+        );
+
+        // (b) Destination holds an intentionally cleared (empty) value:
+        // it counts as a saved value and is never overwritten, but
+        // completion is still recorded so later startups stay quiet.
+        conn.execute_batch(
+            "UPDATE app_state SET value = 'legacy-9' WHERE key = 'active_profile_id';
+             INSERT INTO profile_settings VALUES ('legacy-9', 'home-layout-preset', 'Top Bar');
+             INSERT INTO profile_settings VALUES ('upstream-2', 'home-layout-preset', '');",
+        )
+        .await
+        .expect("seed empty-destination case");
+        migrate_legacy_profile_setting_on(&conn, "upstream-2", "home-layout-preset")
+            .await
+            .expect("empty destination still migrates (marker only)");
+        assert_eq!(
+            single_string_setting(&conn, "upstream-2", "home-layout-preset")
+                .await
+                .as_deref(),
+            Some(""),
+            "an intentional empty destination value must survive"
+        );
+        assert_eq!(
+            migration_marker_count(&conn, "home-layout-preset").await,
+            1,
+            "completion is recorded for the preserved empty value"
+        );
+
+        // (c) The legacy profile has no such setting: nothing is created
+        // and no marker is recorded, so the check stays retryable.
+        migrate_legacy_profile_setting_on(&conn, "upstream-2", "stream-ranking-mode")
+            .await
+            .expect("missing legacy value is a no-op");
+        assert_eq!(
+            single_string_setting(&conn, "upstream-2", "stream-ranking-mode").await,
+            None,
+            "no destination row is invented from a missing legacy value"
+        );
+        assert_eq!(
+            migration_marker_count(&conn, "stream-ranking-mode").await,
+            0,
+            "a missing legacy value records no completion"
+        );
+
+        // (d) No legacy profile was ever recorded: pure no-op.
+        conn.execute("DELETE FROM app_state WHERE key = 'active_profile_id'", ())
+            .await
+            .expect("clear legacy id");
+        migrate_legacy_profile_setting_on(&conn, "upstream-3", "home-layout-preset")
+            .await
+            .expect("no legacy profile is a no-op");
+        assert_eq!(
+            single_string_setting(&conn, "upstream-3", "home-layout-preset").await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn init_db_refuses_split_brain_when_core_database_was_preinstalled() {
+        let _lifecycle_guard = crate::db::DB_LIFECYCLE_TEST_LOCK.lock().await;
+        let temp_dir = temp_db_dir("split-brain");
+        let db_path = temp_dir.join("split.db");
+
+        // A database installed into core-env behind init_db's back: app
+        // storage opening its own file would split profile/library
+        // writes across two databases.
+        let foreign_db = Builder::new_local(":memory:")
+            .build()
+            .await
+            .expect("build foreign core db");
+        core_env::install_database(foreign_db).expect("preinstall core db");
+
+        let error = init_db(&db_path)
+            .await
+            .expect_err("init_db must refuse to split storage across two databases");
+        assert!(
+            format!("{error:#}").contains("split"),
+            "error names the split-brain refusal: {error:#}"
+        );
+        assert!(
+            get_conn().await.is_err(),
+            "the failed init rolls its slots back instead of half-initializing"
+        );
+
+        core_env::shutdown_database().await;
+        init_db(&db_path)
+            .await
+            .expect("init succeeds once the foreign core db is released");
+        close_and_checkpoint_db()
+            .await
+            .expect("shutdown after successful init");
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

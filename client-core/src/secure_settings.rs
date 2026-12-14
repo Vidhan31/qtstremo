@@ -58,6 +58,12 @@ impl std::fmt::Debug for PreparedScope {
     }
 }
 
+impl Drop for PreparedScope {
+    fn drop(&mut self) {
+        self.key.fill(0);
+    }
+}
+
 async fn prepare_scope(
     scope_id: &str,
     legacy_tidb_key: Option<String>,
@@ -91,16 +97,16 @@ async fn prepare_scope(
 
 /// Publishes a prepared scope only if its generation is still the
 /// newest claimed one. Returns whether the scope was published.
-fn commit_prepared_scope(prepared: PreparedScope, generation: u64) -> bool {
+fn commit_prepared_scope(mut prepared: PreparedScope, generation: u64) -> bool {
     let mut active = ACTIVE_SETTINGS
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if generation != claimed_generation() {
         return false;
     }
-    let mut replaced_key = std::mem::replace(&mut active.key, prepared.key);
+    let mut replaced_key = std::mem::replace(&mut active.key, std::mem::take(&mut prepared.key));
     replaced_key.fill(0);
-    active.scope_id = prepared.scope_id;
+    active.scope_id = std::mem::take(&mut prepared.scope_id);
     active.committed_generation = generation;
     true
 }
@@ -168,16 +174,23 @@ fn current_scope_for_update() -> Result<String, CredentialError> {
     if active.committed_generation != claimed_generation() {
         return Err(CredentialError::OperationFailed);
     }
+    // The initial state (no activation ever committed) has an empty scope
+    // with generation 0 == claimed 0; updates must not land on the orphan
+    // `provider//theintrodb` entry before any scope is bound.
+    if active.scope_id.is_empty() {
+        return Err(CredentialError::OperationFailed);
+    }
     Ok(active.scope_id.clone())
 }
 
 /// Refreshes the cached key after a credential update, unless the
 /// bound scope changed while the update was in flight.
-fn update_cached_key(scope_id: &str, value: Vec<u8>) {
+fn update_cached_key(scope_id: &str, mut value: Vec<u8>) {
     let mut active = ACTIVE_SETTINGS
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if active.scope_id != scope_id || active.committed_generation != claimed_generation() {
+        value.fill(0);
         return;
     }
     let mut replaced_key = std::mem::replace(&mut active.key, value);
@@ -223,6 +236,9 @@ pub fn has_tidb_api_key() -> bool {
 }
 
 fn tidb_reference(scope_id: &str) -> Result<CredentialRef, CredentialError> {
+    if scope_id.trim().is_empty() {
+        return Err(CredentialError::InvalidReference);
+    }
     CredentialRef::new(format!("provider/{scope_id}/theintrodb"))
 }
 
@@ -235,6 +251,32 @@ mod tests {
         assert_ne!(
             tidb_reference("owner").expect("reference"),
             tidb_reference("kids").expect("reference")
+        );
+    }
+
+    #[test]
+    fn empty_or_whitespace_scope_has_no_tidb_reference() {
+        // Before any scope activation the bound scope is empty; credential
+        // updates must never land on the orphan `provider//theintrodb`
+        // entry that the empty scope would otherwise construct.
+        assert_eq!(tidb_reference(""), Err(CredentialError::InvalidReference));
+        assert_eq!(
+            tidb_reference("   "),
+            Err(CredentialError::InvalidReference)
+        );
+        assert!(tidb_reference("default").is_ok());
+        assert!(tidb_reference("5f3d2c1b-user").is_ok());
+    }
+
+    #[test]
+    fn scope_ids_with_injection_characters_are_rejected() {
+        assert_eq!(
+            tidb_reference("owner\ninjected"),
+            Err(CredentialError::InvalidReference)
+        );
+        assert_eq!(
+            tidb_reference("owner?token=x"),
+            Err(CredentialError::InvalidReference)
         );
     }
 

@@ -24,7 +24,11 @@ use stremio_core::{
 
 mod http_cache;
 
-static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+/// Hard cap on any HTTP response body read through this environment. The
+/// cache-eligibility cap is far smaller; this bound only stops a hostile or
+/// broken server from exhausting memory with an unbounded body.
+pub(crate) const MAX_HTTP_BODY_BYTES: usize = 64 * 1024 * 1024;
 static TOKIO_HANDLE: RwLock<Option<Handle>> = RwLock::new(None);
 #[cfg(feature = "in-process")]
 static IN_PROCESS_ROUTER: OnceLock<axum::Router> = OnceLock::new();
@@ -241,7 +245,7 @@ fn submit_sequential(
     }
 }
 
-fn get_http_client() -> &'static reqwest::Client {
+fn get_http_client() -> &'static Result<reqwest::Client, String> {
     HTTP_CLIENT.get_or_init(|| {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
@@ -253,14 +257,60 @@ fn get_http_client() -> &'static reqwest::Client {
             reqwest::header::HeaderValue::from_static("https://app.strem.io/"),
         );
 
+        // A client build failure (e.g. a broken TLS backend) must surface
+        // as a fetch error, not panic the first caller that touches it.
         reqwest::Client::builder()
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Stremio/4.4.168 Chrome/110.0.0.0 Safari/537.36")
             .default_headers(headers)
             .timeout(std::time::Duration::from_secs(15))
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()
-            .expect("Failed to build HTTP client")
+            .map_err(|error| error.to_string())
     })
+}
+
+/// Reads a response body chunk by chunk, failing once `max_bytes` is
+/// exceeded instead of loading an unbounded body into memory first.
+pub(crate) async fn read_response_body_capped(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, EnvError> {
+    if let Some(content_length) = response.content_length()
+        && u64::try_from(max_bytes).is_ok_and(|max| content_length > max)
+    {
+        return Err(EnvError::Fetch(format!(
+            "response body exceeds {max_bytes} bytes"
+        )));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| EnvError::Fetch(error.without_url().to_string()))?
+    {
+        if body.len() + chunk.len() > max_bytes {
+            return Err(EnvError::Fetch(format!(
+                "response body exceeds {max_bytes} bytes"
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// Deserializes a response body. Empty success bodies (204 replies and
+/// unit responses) deserialize as `null` rather than failing on EOF:
+/// `()` accepts `null`, `Value` yields `Null`, and structured payloads
+/// still fail with a normal missing-field/type error.
+pub(crate) fn deserialize_response_body<OUT>(body: &[u8]) -> Result<OUT, serde_json::Error>
+where
+    for<'de> OUT: Deserialize<'de>,
+{
+    if body.is_empty() {
+        serde_json::from_slice(b"null")
+    } else {
+        serde_json::from_slice(body)
+    }
 }
 
 pub(crate) fn sanitized_url_for_log(raw: &str) -> String {
@@ -329,7 +379,9 @@ impl DesktopEnv {
         for<'de> OUT: Deserialize<'de> + Send + 'static,
     {
         let (parts, body) = request.into_parts();
-        let client = get_http_client();
+        let client = get_http_client()
+            .as_ref()
+            .map_err(|error| EnvError::Fetch(error.clone()))?;
         if let Some(cache_request) = http_cache::CacheRequest::classify(&parts) {
             return http_cache::fetch(cache_request, client.clone()).await;
         }
@@ -388,8 +440,12 @@ impl DesktopEnv {
         // "successfully" today without this check).
         if !resp.status().is_success() {
             let status = resp.status();
-            let body_text = resp.text().await.unwrap_or_default();
-            let snippet: String = body_text.chars().take(512).collect();
+            // Only the snippet is used, so cap the read: an oversized error
+            // body must not be loaded whole just to log 512 characters.
+            let snippet: String = match read_response_body_capped(resp, 8192).await {
+                Ok(body) => String::from_utf8_lossy(&body).chars().take(512).collect(),
+                Err(_) => String::new(),
+            };
             tracing::error!(url = %log_url, %status, "Core API request failed with error status");
             return Err(EnvError::Fetch(format!(
                 "HTTP {}: {snippet}",
@@ -397,10 +453,9 @@ impl DesktopEnv {
             )));
         }
 
-        let val: OUT = resp
-            .json()
-            .await
-            .map_err(|error| EnvError::Fetch(error.without_url().to_string()))?;
+        let body = read_response_body_capped(resp, MAX_HTTP_BODY_BYTES).await?;
+        let val: OUT =
+            deserialize_response_body(&body).map_err(|error| EnvError::Fetch(error.to_string()))?;
 
         Ok(val)
     }
@@ -435,10 +490,91 @@ pub fn install_credential_store(store: Arc<dyn credential_store::CredentialStore
 /// Returns an error if the database query, vault rehydration, or JSON deserialization fails.
 pub async fn load_profile() -> Result<Option<stremio_core::types::profile::Profile>, EnvError> {
     let raw = read_profile_storage_json(PROFILE_STORAGE_KEY).await?;
-    raw.map(|value| {
-        serde_json::from_value(value).map_err(|error| EnvError::Serde(error.to_string()))
-    })
-    .transpose()
+    match raw {
+        Some(value) => deserialize_stored_value(PROFILE_STORAGE_KEY, value)
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Prefix for the single-slot backup row that preserves a corrupt stored
+/// value before any caller can overwrite it with a default.
+///
+/// Startup reads treat a failed bucket read as "empty" and the next write
+/// of that bucket persists the default over the original row. Without a
+/// preserved copy, a recoverable corruption (e.g. one field written by a
+/// newer core build) becomes silent, permanent data loss. The backup is
+/// one slot per key — the most recent corrupt raw value — under a key the
+/// upstream storage layer never enumerates.
+const CORRUPT_BACKUP_KEY_PREFIX: &str = "corrupt-backup:";
+
+fn corrupt_backup_key(key: &str) -> String {
+    format!("{CORRUPT_BACKUP_KEY_PREFIX}{key}")
+}
+
+/// Preserves `raw` under the backup key for `key`, best effort: a failed
+/// quarantine never masks the read error that triggered it.
+async fn quarantine_corrupt_value(key: &str, raw: &str) {
+    if key.starts_with(CORRUPT_BACKUP_KEY_PREFIX) {
+        return;
+    }
+    let conn = match get_db_conn().await {
+        Ok(conn) => conn,
+        Err(error) => {
+            tracing::warn!(key, %error, "could not quarantine corrupt storage value");
+            return;
+        }
+    };
+    if let Err(error) = conn
+        .execute(
+            "INSERT INTO core_storage (key, value) VALUES (?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (corrupt_backup_key(key), raw.to_owned()),
+        )
+        .await
+    {
+        tracing::warn!(key, %error, "failed to quarantine corrupt storage value");
+    }
+}
+
+/// Serializes a parsed value for quarantine. Profile secrets are replaced
+/// with their vault sentinels first: a shape-corrupt profile value here is
+/// the *hydrated* form (plaintext auth/master keys), and the backup copy
+/// must never write those secrets back to disk in plaintext.
+fn value_for_quarantine(key: &str, value: &serde_json::Value) -> String {
+    if key == PROFILE_STORAGE_KEY {
+        let mut redacted = value.clone();
+        if let Some(slot) = profile_auth_key(&mut redacted) {
+            *slot = serde_json::Value::String(AUTH_VAULT_SENTINEL.to_owned());
+        }
+        if let Some(slot) = profile_master_key(&mut redacted) {
+            *slot = serde_json::Value::String(MASTER_KEY_VAULT_SENTINEL.to_owned());
+        }
+        serde_json::to_string(&redacted).unwrap_or_default()
+    } else {
+        serde_json::to_string(value).unwrap_or_default()
+    }
+}
+
+async fn quarantine_corrupt_json_value(key: &str, value: &serde_json::Value) {
+    quarantine_corrupt_value(key, &value_for_quarantine(key, value)).await;
+}
+
+/// Deserializes a stored JSON value as `T`. On failure the raw value is
+/// quarantined first (see [`quarantine_corrupt_value`]) so the corrupt row
+/// survives the default-value overwrite a failed startup read leads to.
+async fn deserialize_stored_value<T>(key: &str, json: serde_json::Value) -> Result<T, EnvError>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    match serde_json::from_value(json.clone()) {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            quarantine_corrupt_json_value(key, &json).await;
+            Err(EnvError::Serde(error.to_string()))
+        }
+    }
 }
 
 async fn query_storage_value(key: &str) -> Result<Option<String>, EnvError> {
@@ -470,9 +606,13 @@ async fn read_profile_storage_json_with(
         let Some(value) = query_storage_value(key).await? else {
             return Ok(None);
         };
-        return serde_json::from_str(&value)
-            .map(Some)
-            .map_err(|error| EnvError::Serde(error.to_string()));
+        return match serde_json::from_str(&value) {
+            Ok(parsed) => Ok(Some(parsed)),
+            Err(error) => {
+                quarantine_corrupt_value(key, &value).await;
+                Err(EnvError::Serde(error.to_string()))
+            }
+        };
     }
 
     // Serialize against profile writes and plaintext migrations (both take
@@ -483,8 +623,16 @@ async fn read_profile_storage_json_with(
     let Some(value) = query_storage_value(key).await? else {
         return Ok(None);
     };
-    let mut raw: serde_json::Value =
-        serde_json::from_str(&value).map_err(|error| EnvError::Serde(error.to_string()))?;
+    let mut raw: serde_json::Value = match serde_json::from_str(&value) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            // The corrupt row already lives in this same table, so the
+            // backup copy adds no new exposure; it only stops a later
+            // default-value write from destroying the sole remaining copy.
+            quarantine_corrupt_value(key, &value).await;
+            return Err(EnvError::Serde(error.to_string()));
+        }
+    };
     rehydrate_profile_from_vault_with(store, &mut raw).await?;
     Ok(Some(raw))
 }
@@ -492,18 +640,45 @@ async fn read_profile_storage_json_with(
 /// Ensures upstream storage schema migrations have run (or are safely
 /// stamped) before profile storage is read at startup.
 ///
+/// Serializes concurrent `ensure_storage_schema_current` callers: the
+/// upstream migration chain is a get/mutate/set sequence per step, and two
+/// interleaved chains could stamp and mutate over each other.
+static SCHEMA_ENSURE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+
+async fn storage_has_any_row() -> Result<bool, EnvError> {
+    let conn = get_db_conn().await?;
+    let mut rows = conn
+        .query("SELECT 1 FROM core_storage LIMIT 1", ())
+        .await
+        .map_err(|error| EnvError::StorageReadError(error.to_string()))?;
+    let exists = rows
+        .next()
+        .await
+        .map_err(|error| EnvError::StorageReadError(error.to_string()))?
+        .is_some();
+    drop(rows);
+    Ok(exists)
+}
+
 /// Desktop builds historically never recorded `schema_version`, even
-/// though the stored profile was written by current `stremio-core`.
+/// though stored buckets were written by current `stremio-core`.
 /// Running the full upstream chain against such data would be wrong:
 /// the v1 step deletes the profile and library buckets. So a missing
-/// or zero version with an existing profile is stamped at the current
-/// version, while a genuinely older stamped version runs the upstream
-/// migration chain and a fresh install (no profile) runs it too.
+/// or zero version with *any* stored bucket is stamped at the current
+/// version (checking only the profile would wipe a library whose
+/// profile row is absent — e.g. after a partial restore), while a
+/// genuinely older stamped version runs the upstream migration chain
+/// and a fresh install (no rows at all) runs it too.
 ///
 /// # Errors
 ///
 /// Returns an error if storage cannot be read or migrated.
 pub async fn ensure_storage_schema_current() -> Result<(), EnvError> {
+    let _guard = SCHEMA_ENSURE_LOCK.lock().await;
+    ensure_storage_schema_current_inner().await
+}
+
+async fn ensure_storage_schema_current_inner() -> Result<(), EnvError> {
     use stremio_core::constants::{SCHEMA_VERSION, SCHEMA_VERSION_STORAGE_KEY};
 
     let version = DesktopEnv::get_storage::<u32>(SCHEMA_VERSION_STORAGE_KEY).await?;
@@ -515,11 +690,10 @@ pub async fn ensure_storage_schema_current() -> Result<(), EnvError> {
         Some(version) if version >= SCHEMA_VERSION => Ok(()),
         Some(version) if version > 0 => DesktopEnv::migrate_storage_schema().await,
         _ => {
-            // Raw existence only: deserializing the profile here would
-            // hydrate it from the credential vault (and could fail on a
-            // locked vault) just to decide whether to stamp the version.
-            let profile_exists = query_storage_value(PROFILE_STORAGE_KEY).await?.is_some();
-            if profile_exists {
+            // Raw existence only: deserializing buckets here would
+            // hydrate the profile from the credential vault (and could
+            // fail on a locked vault) just to decide the stamp.
+            if storage_has_any_row().await? {
                 DesktopEnv::set_storage(SCHEMA_VERSION_STORAGE_KEY, Some(&SCHEMA_VERSION)).await
             } else {
                 DesktopEnv::migrate_storage_schema().await
@@ -539,9 +713,7 @@ pub async fn get_profile_storage<T: for<'de> Deserialize<'de> + Send + 'static>(
     let Some(json) = read_profile_storage_json(key).await? else {
         return Ok(None);
     };
-    serde_json::from_value(json)
-        .map(Some)
-        .map_err(|error| EnvError::Serde(error.to_string()))
+    deserialize_stored_value(key, json).await.map(Some)
 }
 
 /// Serializes and writes (or deletes when `value` is `None`) a key in
@@ -826,7 +998,9 @@ async fn restore_secret_slots(
             None => store.delete(&reference).await,
         };
         if let Err(error) = result {
-            tracing::warn!(
+            // A failed rollback can leave the vault holding a split
+            // credential pair, so this is an error, not routine noise.
+            tracing::error!(
                 "Failed to restore profile credential slot after failed write: {:?}",
                 error
             );
@@ -3182,5 +3356,725 @@ mod tests {
             serde_json::from_slice::<String>(auth.expose()).expect("decode auth"),
             "auth-second"
         );
+    }
+
+    async fn install_empty_core_storage() {
+        let db = turso::Builder::new_local(":memory:")
+            .build()
+            .await
+            .expect("build db");
+        let _ = super::install_database(db);
+        seed_storage_rows(&[]).await;
+    }
+
+    #[tokio::test]
+    async fn corrupt_syntax_bucket_is_quarantined_and_original_row_preserved() {
+        use credential_store::MemoryCredentialStore;
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        let raw = "{\"items\":{";
+        seed_storage_rows(&[(stremio_core::constants::LIBRARY_STORAGE_KEY, raw.to_owned())]).await;
+
+        let store = MemoryCredentialStore::default();
+        let error = super::read_profile_storage_json_with(
+            stremio_core::constants::LIBRARY_STORAGE_KEY,
+            &store,
+        )
+        .await
+        .expect_err("invalid JSON syntax must error, not read as an empty bucket");
+        assert!(
+            matches!(error, super::EnvError::Serde(_)),
+            "expected Serde error, got {error:?}"
+        );
+
+        assert_eq!(
+            super::query_storage_value(stremio_core::constants::LIBRARY_STORAGE_KEY)
+                .await
+                .expect("read library row")
+                .as_deref(),
+            Some(raw),
+            "a failed read must not modify the corrupt row"
+        );
+        assert_eq!(
+            super::query_storage_value(&super::corrupt_backup_key(
+                stremio_core::constants::LIBRARY_STORAGE_KEY
+            ))
+            .await
+            .expect("read backup row")
+            .as_deref(),
+            Some(raw),
+            "the corrupt value must be preserved verbatim before any default overwrite"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn shape_corrupt_bucket_is_quarantined_and_original_row_preserved() {
+        use credential_store::MemoryCredentialStore;
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        let raw = "{\"items\":42}";
+        seed_storage_rows(&[(stremio_core::constants::LIBRARY_STORAGE_KEY, raw.to_owned())]).await;
+
+        let store = MemoryCredentialStore::default();
+        let value = super::read_profile_storage_json_with(
+            stremio_core::constants::LIBRARY_STORAGE_KEY,
+            &store,
+        )
+        .await
+        .expect("syntactically valid JSON reads as a Value")
+        .expect("bucket present");
+
+        let error = super::deserialize_stored_value::<Vec<u32>>(
+            stremio_core::constants::LIBRARY_STORAGE_KEY,
+            value,
+        )
+        .await
+        .expect_err("valid JSON of the wrong shape must error for a typed read");
+        assert!(matches!(error, super::EnvError::Serde(_)));
+
+        assert_eq!(
+            super::query_storage_value(stremio_core::constants::LIBRARY_STORAGE_KEY)
+                .await
+                .expect("read library row")
+                .as_deref(),
+            Some(raw),
+            "typed-read failure must not modify the stored row"
+        );
+        let backup = super::query_storage_value(&super::corrupt_backup_key(
+            stremio_core::constants::LIBRARY_STORAGE_KEY,
+        ))
+        .await
+        .expect("read backup row")
+        .expect("backup row present");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&backup).expect("backup parses"),
+            serde_json::json!({"items": 42}),
+            "backup preserves the shape-corrupt value for recovery"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn shape_corrupt_profile_backup_never_contains_plaintext_secrets() {
+        use credential_store::{CredentialStore as _, MemoryCredentialStore};
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        // Plaintext secrets (pre-vault era shape) plus a field of the wrong
+        // type, so the typed Profile read fails *after* rehydration.
+        seed_storage_rows(&[(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            "{\"auth\":{\"key\":\"PLAINTEXT_AUTH\"},\"masterKey\":\"PLAINTEXT_MASTER\",\"addons\":42}"
+                .to_owned(),
+        )])
+        .await;
+
+        let store = MemoryCredentialStore::default();
+        let value = super::read_profile_storage_json_with(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            &store,
+        )
+        .await
+        .expect("plaintext profile rehydrates")
+        .expect("profile present");
+
+        let error = super::deserialize_stored_value::<stremio_core::types::profile::Profile>(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            value,
+        )
+        .await
+        .expect_err("wrong-typed addons field must fail the typed Profile read");
+        assert!(matches!(error, super::EnvError::Serde(_)));
+
+        let backup = super::query_storage_value(&super::corrupt_backup_key(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+        ))
+        .await
+        .expect("read backup row")
+        .expect("backup row present");
+        assert!(
+            !backup.contains("PLAINTEXT_AUTH") && !backup.contains("PLAINTEXT_MASTER"),
+            "the quarantine copy must redact hydrated secrets, got: {backup}"
+        );
+        let backup_json: serde_json::Value = serde_json::from_str(&backup).expect("backup parses");
+        assert_eq!(backup_json["auth"]["key"], super::AUTH_VAULT_SENTINEL);
+        assert_eq!(backup_json["masterKey"], super::MASTER_KEY_VAULT_SENTINEL);
+        assert!(
+            store.get(&super::auth_vault_reference()).await.is_ok(),
+            "the plaintext migration itself still vaults the secrets"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn corrupt_schema_version_values_fail_ensure_without_touching_any_row() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+
+        for raw in ["\"31\"", "31.5", "not-json{{{"] {
+            install_empty_core_storage().await;
+            seed_storage_rows(&[
+                (
+                    stremio_core::constants::SCHEMA_VERSION_STORAGE_KEY,
+                    raw.to_owned(),
+                ),
+                (
+                    stremio_core::constants::LIBRARY_STORAGE_KEY,
+                    "{\"keep\":1}".to_owned(),
+                ),
+            ])
+            .await;
+
+            let error = super::ensure_storage_schema_current()
+                .await
+                .expect_err("a corrupt schema_version must fail loudly, not stamp or wipe");
+            assert!(
+                matches!(error, super::EnvError::Serde(_)),
+                "raw {raw:?}: expected Serde error, got {error:?}"
+            );
+            assert_eq!(
+                super::query_storage_value(stremio_core::constants::SCHEMA_VERSION_STORAGE_KEY)
+                    .await
+                    .expect("read schema row")
+                    .as_deref(),
+                Some(raw),
+                "raw {raw:?}: schema row must be untouched"
+            );
+            assert_eq!(
+                super::query_storage_value(stremio_core::constants::LIBRARY_STORAGE_KEY)
+                    .await
+                    .expect("read library row")
+                    .as_deref(),
+                Some("{\"keep\":1}"),
+                "raw {raw:?}: library row must be untouched"
+            );
+            assert_eq!(
+                super::query_storage_value(&super::corrupt_backup_key(
+                    stremio_core::constants::SCHEMA_VERSION_STORAGE_KEY
+                ))
+                .await
+                .expect("read schema backup")
+                .as_deref(),
+                Some(raw),
+                "raw {raw:?}: corrupt schema value must be quarantined verbatim"
+            );
+
+            super::shutdown_database().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn unstamped_library_only_storage_is_stamped_not_wiped() {
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        let library_raw = serde_json::json!({"items": {"tt1": {"id": "tt1"}}}).to_string();
+        seed_storage_rows(&[(
+            stremio_core::constants::LIBRARY_STORAGE_KEY,
+            library_raw.clone(),
+        )])
+        .await;
+
+        super::ensure_storage_schema_current()
+            .await
+            .expect("unstamped storage with data stamps current");
+
+        assert_eq!(
+            super::query_storage_value(stremio_core::constants::LIBRARY_STORAGE_KEY)
+                .await
+                .expect("read library row")
+                .as_deref(),
+            Some(library_raw.as_str()),
+            "the upstream v1 step must not run against unstamped local data"
+        );
+        let version =
+            super::get_profile_storage::<u32>(stremio_core::constants::SCHEMA_VERSION_STORAGE_KEY)
+                .await
+                .expect("read schema version");
+        assert_eq!(version, Some(stremio_core::constants::SCHEMA_VERSION));
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn missing_storage_keys_read_as_none_without_creating_backups() {
+        use credential_store::MemoryCredentialStore;
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        let store = MemoryCredentialStore::default();
+
+        for key in [
+            stremio_core::constants::LIBRARY_STORAGE_KEY,
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+        ] {
+            let value = super::read_profile_storage_json_with(key, &store)
+                .await
+                .expect("missing key reads without error");
+            assert_eq!(value, None, "missing {key} must read as None");
+            assert_eq!(
+                super::query_storage_value(&super::corrupt_backup_key(key))
+                    .await
+                    .expect("read backup slot"),
+                None,
+                "a plain missing key is not corruption and must not be quarantined"
+            );
+        }
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn sentinel_profile_without_vault_secret_errors_and_preserves_the_row() {
+        use credential_store::{CredentialStore as _, MemoryCredentialStore};
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        let raw = serde_json::json!({
+            "auth": {"key": super::AUTH_VAULT_SENTINEL},
+            "masterKey": super::MASTER_KEY_VAULT_SENTINEL,
+        })
+        .to_string();
+        seed_storage_rows(&[(stremio_core::constants::PROFILE_STORAGE_KEY, raw.clone())]).await;
+
+        let store = MemoryCredentialStore::default();
+        let error = super::read_profile_storage_json_with(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            &store,
+        )
+        .await
+        .expect_err("a sentinel profile whose vault secret is gone must error, not reset");
+        assert!(
+            format!("{error:?}").contains("missing"),
+            "error must name the missing credential: {error:?}"
+        );
+        assert_eq!(
+            super::query_storage_value(stremio_core::constants::PROFILE_STORAGE_KEY)
+                .await
+                .expect("read profile row")
+                .as_deref(),
+            Some(raw.as_str()),
+            "the failed read must leave the sentinel row untouched for recovery"
+        );
+        assert_eq!(
+            store.get(&super::auth_vault_reference()).await,
+            Err(credential_store::CredentialError::Missing),
+            "a failed read must not invent or clear vault entries"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn locked_vault_blocks_profile_read_then_recovers_after_unlock() {
+        use credential_store::{
+            CredentialStore as _, MemoryCredentialStore, SecretKind, SecretValue,
+        };
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        let raw = serde_json::json!({"auth": {"key": super::AUTH_VAULT_SENTINEL}}).to_string();
+        seed_storage_rows(&[(stremio_core::constants::PROFILE_STORAGE_KEY, raw.clone())]).await;
+
+        let store = MemoryCredentialStore::default();
+        store
+            .put(
+                &super::auth_vault_reference(),
+                SecretKind::StremioAuth,
+                SecretValue::new(
+                    serde_json::to_vec(&serde_json::json!("the-auth-token"))
+                        .expect("serialize secret"),
+                ),
+            )
+            .await
+            .expect("seed vault secret");
+
+        store
+            .force_error(Some(credential_store::CredentialError::Locked))
+            .await;
+        let error = super::read_profile_storage_json_with(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            &store,
+        )
+        .await
+        .expect_err("a locked vault must fail the read, not fall back to a guest profile");
+        assert!(
+            format!("{error:?}").contains("locked"),
+            "error must name the locked vault: {error:?}"
+        );
+        assert_eq!(
+            super::query_storage_value(stremio_core::constants::PROFILE_STORAGE_KEY)
+                .await
+                .expect("read profile row")
+                .as_deref(),
+            Some(raw.as_str()),
+            "a locked-vault read must not touch the stored row"
+        );
+
+        store.force_error(None).await;
+        let recovered = super::read_profile_storage_json_with(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            &store,
+        )
+        .await
+        .expect("read succeeds once the vault unlocks")
+        .expect("profile present");
+        assert_eq!(
+            recovered["auth"]["key"],
+            serde_json::json!("the-auth-token")
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn profile_write_with_locked_vault_fails_before_touching_row_or_pair() {
+        use credential_store::{CredentialStore as _, MemoryCredentialStore};
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        let store = MemoryCredentialStore::default();
+
+        let original = serde_json::json!({
+            "auth": {"key": "ORIG_AUTH"}, "masterKey": "ORIG_MASTER", "name": "orig",
+        });
+        super::set_profile_storage_json_with(
+            &store,
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            Some(original),
+        )
+        .await
+        .expect("seed profile write");
+
+        store
+            .force_error(Some(credential_store::CredentialError::Locked))
+            .await;
+        let replacement = serde_json::json!({
+            "auth": {"key": "NEW_AUTH"}, "masterKey": "NEW_MASTER", "name": "new",
+        });
+        let error = super::set_profile_storage_json_with(
+            &store,
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            Some(replacement),
+        )
+        .await
+        .expect_err("a locked vault must fail the profile write");
+        assert!(format!("{error:?}").contains("locked"), "{error:?}");
+
+        store.force_error(None).await;
+        let row = super::query_storage_value(stremio_core::constants::PROFILE_STORAGE_KEY)
+            .await
+            .expect("read row")
+            .expect("row present");
+        let row_json: serde_json::Value = serde_json::from_str(&row).expect("row parses");
+        assert_eq!(row_json["name"], "orig", "the previous row must survive");
+        assert_eq!(
+            serde_json::from_slice::<String>(
+                store
+                    .get(&super::auth_vault_reference())
+                    .await
+                    .unwrap()
+                    .expose()
+            )
+            .expect("decode auth"),
+            "ORIG_AUTH",
+            "the previous auth generation must survive"
+        );
+        assert_eq!(
+            serde_json::from_slice::<String>(
+                store
+                    .get(&super::master_key_vault_reference())
+                    .await
+                    .unwrap()
+                    .expose()
+            )
+            .expect("decode master"),
+            "ORIG_MASTER",
+            "the previous master generation must survive"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn deleting_profile_removes_row_and_both_vault_slots() {
+        use credential_store::{CredentialError, CredentialStore as _, MemoryCredentialStore};
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        let store = MemoryCredentialStore::default();
+
+        super::set_profile_storage_json_with(
+            &store,
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            Some(serde_json::json!({
+                "auth": {"key": "DEL_AUTH"}, "masterKey": "DEL_MASTER",
+            })),
+        )
+        .await
+        .expect("seed profile");
+        assert!(
+            super::query_storage_value(stremio_core::constants::PROFILE_STORAGE_KEY)
+                .await
+                .expect("read row")
+                .is_some()
+        );
+
+        super::set_profile_storage_json_with(
+            &store,
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            None,
+        )
+        .await
+        .expect("delete profile (logout)");
+
+        assert_eq!(
+            super::query_storage_value(stremio_core::constants::PROFILE_STORAGE_KEY)
+                .await
+                .expect("read row"),
+            None,
+            "logout must remove the profile row"
+        );
+        for reference in [
+            super::auth_vault_reference(),
+            super::master_key_vault_reference(),
+        ] {
+            assert_eq!(
+                store.get(&reference).await,
+                Err(CredentialError::Missing),
+                "{} must be cleared on logout",
+                reference.expose_id()
+            );
+        }
+        let read_back = super::read_profile_storage_json_with(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            &store,
+        )
+        .await
+        .expect("read after logout");
+        assert_eq!(read_back, None, "a deleted profile reads as absent");
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_profile_writes_never_split_the_credential_pair() {
+        use credential_store::MemoryCredentialStore;
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        let store: Arc<dyn credential_store::CredentialStore> =
+            Arc::new(MemoryCredentialStore::default());
+
+        let mut tasks = Vec::new();
+        for writer in 0..8 {
+            let task_store = Arc::clone(&store);
+            tasks.push(tokio::spawn(async move {
+                super::set_profile_storage_json_with(
+                    task_store.as_ref(),
+                    stremio_core::constants::PROFILE_STORAGE_KEY,
+                    Some(serde_json::json!({
+                        "auth": {"key": format!("auth-{writer}")},
+                        "masterKey": format!("master-{writer}"),
+                        "writer": writer,
+                    })),
+                )
+                .await
+            }));
+        }
+        for task in tasks {
+            task.await.expect("writer task").expect("concurrent write");
+        }
+
+        let stored = super::read_profile_storage_json_with(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            store.as_ref(),
+        )
+        .await
+        .expect("read final profile")
+        .expect("profile present");
+        let writer = stored["writer"].as_u64().expect("writer number");
+        assert_eq!(
+            stored["auth"]["key"],
+            serde_json::json!(format!("auth-{writer}")),
+            "auth slot must belong to the same write as the row"
+        );
+        assert_eq!(
+            stored["masterKey"],
+            serde_json::json!(format!("master-{writer}")),
+            "master slot must belong to the same write as the row (no split pair)"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn plaintext_migration_failure_keeps_row_and_recovers_on_retry() {
+        use credential_store::{CredentialStore as _, MemoryCredentialStore};
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        seed_storage_rows(&[(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            "{\"auth\":{\"key\":\"PLAIN_AUTH\"},\"masterKey\":\"PLAIN_MASTER\"}".to_owned(),
+        )])
+        .await;
+
+        let shared = MemoryCredentialStore::default();
+        let failing = FaultyStore {
+            inner: shared.clone(),
+            fail_master_puts: true,
+        };
+        let error = super::read_profile_storage_json_with(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            &failing,
+        )
+        .await
+        .expect_err("master-key migration failure must fail the read");
+        assert!(format!("{error:?}").contains("failed"), "{error:?}");
+
+        let row = super::query_storage_value(stremio_core::constants::PROFILE_STORAGE_KEY)
+            .await
+            .expect("read row")
+            .expect("row present");
+        let row_json: serde_json::Value = serde_json::from_str(&row).expect("row parses");
+        assert_eq!(
+            row_json["auth"]["key"],
+            serde_json::json!("PLAIN_AUTH"),
+            "a failed migration leaves the original row for retry"
+        );
+        assert_eq!(row_json["masterKey"], serde_json::json!("PLAIN_MASTER"));
+        // Characterization of the partial state: auth migrated before the
+        // master put failed, so the vault holds auth but not master. The
+        // row still carries both plaintext secrets, so retry is exact.
+        assert_eq!(
+            serde_json::from_slice::<String>(
+                shared
+                    .get(&super::auth_vault_reference())
+                    .await
+                    .unwrap()
+                    .expose()
+            )
+            .expect("decode auth"),
+            "PLAIN_AUTH"
+        );
+        assert_eq!(
+            shared.get(&super::master_key_vault_reference()).await,
+            Err(credential_store::CredentialError::Missing)
+        );
+
+        let healthy = FaultyStore {
+            inner: shared,
+            fail_master_puts: false,
+        };
+        let recovered = super::read_profile_storage_json_with(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            &healthy,
+        )
+        .await
+        .expect("retry migrates successfully")
+        .expect("profile present");
+        assert_eq!(recovered["auth"]["key"], serde_json::json!("PLAIN_AUTH"));
+        assert_eq!(recovered["masterKey"], serde_json::json!("PLAIN_MASTER"));
+
+        let row = super::query_storage_value(stremio_core::constants::PROFILE_STORAGE_KEY)
+            .await
+            .expect("read row")
+            .expect("row present");
+        let row_json: serde_json::Value = serde_json::from_str(&row).expect("row parses");
+        assert_eq!(row_json["auth"]["key"], super::AUTH_VAULT_SENTINEL);
+        assert_eq!(row_json["masterKey"], super::MASTER_KEY_VAULT_SENTINEL);
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn fetch_http_empty_success_body_deserializes_as_null_and_unit() {
+        let (base, _captured, server) = serve_once_capture(http_response("200 OK", "", "")).await;
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("{base}/api"))
+            .body(())
+            .expect("request");
+        let value: serde_json::Value =
+            super::DesktopEnv::fetch_http::<(), serde_json::Value>(request)
+                .await
+                .expect("empty 200 body reads as null");
+        assert_eq!(value, serde_json::Value::Null);
+        server.await.expect("capture server");
+
+        let (base, _captured, server) =
+            serve_once_capture(http_response("204 No Content", "", "")).await;
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("{base}/api"))
+            .body(())
+            .expect("request");
+        super::DesktopEnv::fetch_http::<(), ()>(request)
+            .await
+            .expect("empty 204 body reads as unit");
+        server.await.expect("capture server");
+    }
+
+    #[tokio::test]
+    async fn fetch_http_error_status_keeps_status_without_loading_huge_error_body() {
+        let huge_body = "x".repeat(20_000);
+        let (base, _captured, server) =
+            serve_once_capture(http_response("503 Service Unavailable", "", &huge_body)).await;
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("{base}/api"))
+            .body(())
+            .expect("request");
+        let error = super::DesktopEnv::fetch_http::<(), serde_json::Value>(request)
+            .await
+            .expect_err("503 must error");
+        let message = format!("{error:?}");
+        assert!(message.contains("503"), "status preserved: {message}");
+        assert!(
+            !message.contains(&"x".repeat(600)),
+            "the error snippet must stay bounded, got {} bytes",
+            message.len()
+        );
+        server.await.expect("capture server");
+    }
+
+    #[tokio::test]
+    async fn response_body_cap_rejects_oversized_bodies_and_accepts_under_cap() {
+        let body = "y".repeat(4096);
+
+        let (base, _captured, server) =
+            serve_once_capture(http_response("200 OK", "", &body)).await;
+        let response = reqwest::Client::new()
+            .get(format!("{base}/blob"))
+            .send()
+            .await
+            .expect("request succeeds");
+        let error = super::read_response_body_capped(response, 1024)
+            .await
+            .expect_err("a body over the cap must be rejected");
+        let message = format!("{error:?}");
+        assert!(
+            message.contains("exceeds 1024"),
+            "cap named in error: {message}"
+        );
+        server.await.expect("capture server");
+
+        let (base, _captured, server) =
+            serve_once_capture(http_response("200 OK", "", &body)).await;
+        let response = reqwest::Client::new()
+            .get(format!("{base}/blob"))
+            .send()
+            .await
+            .expect("request succeeds");
+        let read = super::read_response_body_capped(response, 8192)
+            .await
+            .expect("a body under the cap reads fully");
+        assert_eq!(read, body.as_bytes());
+        server.await.expect("capture server");
     }
 }
