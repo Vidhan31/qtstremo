@@ -404,12 +404,27 @@ pub fn project_catalog_section(
 ) -> Option<BoardSectionView> {
     let first_page = catalog.first()?;
     let request = &first_page.request;
-    let (loading, error_message, project_items) = match &first_page.content {
+    let (loading, mut error_message, project_items) = match &first_page.content {
         None | Some(Loadable::Loading) => (true, String::new(), false),
         Some(Loadable::Ready(_)) => (false, String::new(), true),
         Some(Loadable::Err(ResourceError::EmptyContent)) => return None,
         Some(Loadable::Err(error)) => (false, error.to_string(), false),
     };
+
+    // A failed later page (e.g. page two of a paged search) must not
+    // blank the successfully loaded cards, but it has to be visible:
+    // surface the first non-empty-content error so the shelf can
+    // offer a retry for the missing results.
+    if project_items {
+        for page in catalog.iter().skip(1) {
+            if let Some(Loadable::Err(error)) = &page.content
+                && !matches!(error, ResourceError::EmptyContent)
+            {
+                error_message = error.to_string();
+                break;
+            }
+        }
+    }
 
     let mut cards = Vec::with_capacity(CATALOG_PREVIEW_SIZE);
     if project_items {
@@ -746,5 +761,31 @@ mod tests {
         let section = project_catalog_section(0, &loading_last, "Top", None).expect("section");
         assert!(!section.has_next_page);
         assert!(section.loading_next_page);
+
+        // A failed later page keeps the loaded cards, surfaces its
+        // error for the shelf retry, and advertises no next page.
+        let mut failed_last = vec![page(&["m1"]), page(&["m2"])];
+        failed_last[1].content = Some(Loadable::Err(
+            stremio_core::models::common::ResourceError::UnexpectedResponse("boom".to_owned()),
+        ));
+        let section = project_catalog_section(0, &failed_last, "Top", None).expect("section");
+        let ids: Vec<&str> = section.items.iter().map(|card| card.id.as_str()).collect();
+        assert_eq!(ids, vec!["m1"], "loaded cards survive a later-page failure");
+        assert!(
+            section.error_message.contains("boom"),
+            "later-page failure must surface as the section error: {:?}",
+            section.error_message
+        );
+        assert!(!section.has_next_page);
+        assert!(!section.loading_next_page);
+
+        // An empty-content later page is exhaustion, not an error.
+        let mut empty_last = vec![page(&["m1"]), page(&["m2"])];
+        empty_last[1].content = Some(Loadable::Err(
+            stremio_core::models::common::ResourceError::EmptyContent,
+        ));
+        let section = project_catalog_section(0, &empty_last, "Top", None).expect("section");
+        assert_eq!(section.error_message, String::new());
+        assert!(!section.has_next_page);
     }
 }

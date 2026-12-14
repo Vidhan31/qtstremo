@@ -86,6 +86,38 @@ impl SearchController {
     /// unless the catalog declares `skip` and its last page is ready,
     /// so repeated end-of-shelf triggers while a page is in flight
     /// are harmless.
+    /// Retries a failed search catalog by replacing it wholesale:
+    /// upstream `LoadNextPage` only accepts a ready last page, and a
+    /// plain reload of the same selection reuses the existing
+    /// catalog (matched by its first-page request), failed page
+    /// included. Unloading first drops the failed page so the reload
+    /// refetches it; the visibility loader then re-requests the
+    /// retrying row's range. Loaded earlier pages are refetched as
+    /// the first page; further pages re-page via end-of-shelf.
+    pub fn catalog_retry(&self, index: i32) {
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        let selected = self
+            .runtime
+            .model()
+            .ok()
+            .and_then(|model| model.search.selected.clone());
+        let Some(selected) = selected else {
+            return;
+        };
+        invalidate_results_sync();
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Search),
+            action: Action::Unload,
+        });
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Search),
+            action: Action::Load(ActionLoad::CatalogsWithExtra(selected)),
+        });
+        let _ = self.catalog_loader.try_send(index);
+    }
+
     pub fn catalog_load_next_page(&self, index: i32) {
         let Ok(index) = usize::try_from(index) else {
             return;
@@ -422,6 +454,17 @@ pub fn build_results_sync(
                 addon,
                 catalog,
             ));
+            // Whether this catalog may page is manifest-only state
+            // (the `skip` extra); without it here, an addon update
+            // toggling `skip` alone would hit the fingerprint dedupe
+            // and keep advertising (or hiding) paging from the stale
+            // manifest.
+            fingerprint.bool(
+                catalog
+                    .extra
+                    .iter()
+                    .any(|extra| extra.name == stremio_core::constants::SKIP_EXTRA_PROP.name),
+            );
         }
     }
     fingerprint_catalog_projection(&mut fingerprint, search, None);
@@ -582,6 +625,17 @@ mod tests {
             paged.sections[0].has_next_page,
             "a skip-declaring catalog with a non-empty page may page"
         );
+
+        // Losing the skip declaration alone (same URL/id/type/name,
+        // same loaded items) must also re-emit: the fingerprint
+        // covers manifest skip capability, not just catalog identity.
+        let unpaged = build_results_sync(
+            &search,
+            std::slice::from_ref(&addon),
+            &bucket_with_title("Renamed Finds"),
+        )
+        .expect("skip removal re-emits despite unchanged catalog items");
+        assert!(!unpaged.sections[0].has_next_page);
     }
 
     #[test]

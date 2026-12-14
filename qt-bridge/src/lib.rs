@@ -948,6 +948,7 @@ mod bridge_impl {
             ) -> Result<()>;
             fn search_catalog_visible(&self, index: i32) -> Result<()>;
             fn search_catalog_load_next_page(&self, index: i32) -> Result<()>;
+            fn search_catalog_retry(&self, index: i32) -> Result<()>;
 
             // Content Settings (catalog & stream-addon customization)
             fn move_content_item(&self, key: &str, target_position: u32) -> Result<()>;
@@ -1998,6 +1999,10 @@ mod bridge_impl {
 
         fn search_catalog_load_next_page(&self, index: i32) -> Result<(), String> {
             self.with_controllers(|c| c.search.catalog_load_next_page(index))
+        }
+
+        fn search_catalog_retry(&self, index: i32) -> Result<(), String> {
+            self.with_controllers(|c| c.search.catalog_retry(index))
         }
 
         fn move_content_item(&self, key: &str, target_position: u32) -> Result<(), String> {

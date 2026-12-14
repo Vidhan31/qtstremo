@@ -693,9 +693,23 @@ pub fn start_event_loop(
                         data_export_sync_needed.then(|| model.data_export.clone());
                     let calendar_cloned = calendar_sync_needed.then(|| model.calendar.clone());
                     let search_cloned = search_sync_needed.then(|| model.search.clone());
-                    let local_search_cloned = fields
-                        .contains(&AppModelField::LocalSearch)
-                        .then(|| model.local_search.clone());
+                    // Decide the index-refresh action and readiness
+                    // while the model guard is held; carrying only
+                    // those out avoids cloning the LocalSearch model
+                    // (and its feed vectors) on every query edit.
+                    let local_search_refresh_cloned =
+                        fields.contains(&AppModelField::LocalSearch).then(|| {
+                            (
+                                models::search::local_search_refresh(
+                                    &model.local_search,
+                                    models::search::LocalSearchRefreshState {
+                                        index_was_ready: local_search_was_ready,
+                                        retry_done: local_search_retry_done,
+                                    },
+                                ),
+                                model.local_search.searcher.is_some(),
+                            )
+                        });
                     let search_history_cloned =
                         search_history_sync_needed.then(|| model.ctx.search_history.clone());
                     let search_addons_cloned =
@@ -807,15 +821,8 @@ pub fn start_event_loop(
                     // the index becomes ready instead of waiting for
                     // the next keystroke. A feed that failed before
                     // indexing anything gets one reload.
-                    if let Some(local_search) = &local_search_cloned {
-                        let index_ready = local_search.searcher.is_some();
-                        match models::search::local_search_refresh(
-                            local_search,
-                            models::search::LocalSearchRefreshState {
-                                index_was_ready: local_search_was_ready,
-                                retry_done: local_search_retry_done,
-                            },
-                        ) {
+                    if let Some((refresh, index_ready)) = &local_search_refresh_cloned {
+                        match refresh {
                             models::search::LocalSearchRefresh::RunCurrentQuery => {
                                 local_search_retry_done = false;
                                 let (query, generation) = ui_state.local_search_query();
@@ -852,7 +859,7 @@ pub fn start_event_loop(
                             }
                             models::search::LocalSearchRefresh::None => {}
                         }
-                        local_search_was_ready = index_ready;
+                        local_search_was_ready = *index_ready;
                     }
 
                     if let Some(history) = &search_history_cloned {
@@ -1487,6 +1494,16 @@ fn handle_core_event(
             ui_state.set_guest_mode(false);
             let _ = ui_state.consume_profile_manager_operation();
             ui.emit(UiEvent::ProfileSwitchedCleanup);
+            // The cleanup also clears the frontend's recent searches.
+            // Core preserves the bucket for a same-profile switch
+            // (unlock), so the model-change sync's dedupe cache would
+            // suppress re-emitting the unchanged list; publish the
+            // incoming profile's history unconditionally here.
+            if let Ok(model) = runtime.model() {
+                let recents = models::search::build_recent_searches(&model.ctx.search_history);
+                drop(model);
+                ui.emit(UiEvent::SearchHistorySynced(recents));
+            }
             // The cleanup clears the frontend's auth state; re-emit the
             // incoming identity's auth unconditionally (see
             // `emit_auth_updated_for_current`) so it cannot strand the
@@ -3175,7 +3192,13 @@ mod tests {
             ..stremio_core::types::profile::Profile::default()
         };
         let uid = profile.uid();
-        let model = crate::app_model::test_model(profile, ContentSettingsBucket::new(uid.clone()));
+        let mut model =
+            crate::app_model::test_model(profile, ContentSettingsBucket::new(uid.clone()));
+        model
+            .ctx
+            .search_history
+            .items
+            .insert("dune".to_owned(), chrono::Utc::now());
         let (runtime, rx) = Runtime::<core_env::DesktopEnv, _>::new(model, vec![], 16);
         std::mem::forget(rx);
         let runtime = Arc::new(runtime);
@@ -3207,10 +3230,23 @@ mod tests {
             let auth_idx = recorded.iter().position(|e| {
                 matches!(e, UiEvent::AuthUpdated { email, .. } if email == "viewer@example.com")
             });
+            // The cleanup clears the frontend's recent searches, so
+            // the preserved bucket must be re-published right after
+            // it even though the profile (and its history) may be
+            // unchanged by a same-profile unlock.
+            let history_idx = recorded.iter().position(|e| {
+                matches!(e, UiEvent::SearchHistorySynced(entries)
+                    if entries.len() == 1 && entries[0].query == "dune")
+            });
+            assert_eq!(
+                history_idx,
+                Some(cleanup_idx + 1),
+                "preserved search history must follow cleanup immediately: {recorded:?}"
+            );
             assert_eq!(
                 auth_idx,
-                Some(cleanup_idx + 1),
-                "auth recovery must follow cleanup immediately: {recorded:?}"
+                Some(cleanup_idx + 2),
+                "auth recovery must follow cleanup and history republication: {recorded:?}"
             );
         }
 

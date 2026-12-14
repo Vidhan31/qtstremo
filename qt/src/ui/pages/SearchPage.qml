@@ -97,7 +97,7 @@ Item {
                     width: searchResultsList.width
                     showSeeAll: false
                     onItemFocused: searchResultsList.positionViewAtIndex(searchShelf.index, ListView.Contain)
-                    onRetryTriggered: SearchController.submitSearch(SearchController.submittedQuery)
+                    onRetryTriggered: idx => SearchController.catalogRetry(idx)
                     onVisibleTriggered: idx => SearchController.catalogVisible(idx)
                     onEndReached: idx => SearchController.loadNextPage(idx)
                     onItemSelected: (mediaId, mediaType, videoId) => SearchController.openItem(mediaId, mediaType,

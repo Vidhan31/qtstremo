@@ -57,6 +57,7 @@ public:
     Q_INVOKABLE void openItem(const QString& mediaId, const QString& mediaType, const QString& videoId);
     Q_INVOKABLE void catalogVisible(int index);
     Q_INVOKABLE void loadNextPage(int index);
+    Q_INVOKABLE void catalogRetry(int index);
     Q_INVOKABLE void clearSuggestions();
 
 signals:

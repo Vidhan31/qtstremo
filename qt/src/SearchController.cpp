@@ -128,6 +128,13 @@ void SearchController::catalogVisible(int index) {
     m_bridge->withActiveSession([index](const auto& session) { session.search_catalog_visible(index); });
 }
 
+void SearchController::catalogRetry(int index) {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    m_bridge->withActiveSession([index](const auto& session) { session.search_catalog_retry(index); });
+}
+
 void SearchController::loadNextPage(int index) {
     if (m_bridge.isNull()) {
         return;
