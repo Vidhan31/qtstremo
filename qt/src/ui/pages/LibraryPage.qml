@@ -251,6 +251,7 @@ Item {
 
                 PageState {
                     Layout.alignment: Qt.AlignHCenter
+                    visible: LibraryController.itemsModel.count === 0
                     iconName: "library-outline"
                     title: {
                         if (!LibraryController.authenticated) {

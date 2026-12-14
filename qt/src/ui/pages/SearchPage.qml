@@ -23,12 +23,19 @@ Item {
         function onResultsChanged(): void {
             if (!SearchController.loading && SearchController.submittedQuery.length > 0) {
                 const query = SearchController.submittedQuery;
-                const catalogsWithResults = SearchController.resultsModel.count;
-                const message = catalogsWithResults === 0 ? qsTr("No results for \"%1\"").arg(query) : qsTr(
-                                                                "%1 %2 with results for \"%3\"").arg(
-                                                                catalogsWithResults).arg(catalogsWithResults === 1
-                                                                                         ? qsTr("catalog") : qsTr(
-                                                                                               "catalogs")).arg(query);
+                const catalogsWithResults = SearchController.catalogsWithResults;
+                const failedCatalogs = SearchController.failedCatalogCount;
+                let message = catalogsWithResults === 0 ? qsTr("No results for \"%1\"").arg(query) : qsTr(
+                                                              "%1 %2 with results for \"%3\"").arg(
+                                                              catalogsWithResults).arg(catalogsWithResults === 1 ? qsTr(
+                                                                                                                       "catalog") :
+                                                                                                                   qsTr("catalogs")).arg(
+                                                              query);
+                if (failedCatalogs > 0) {
+                    const failedText = failedCatalogs === 1 ? qsTr("%1 catalog failed to load").arg(failedCatalogs) : qsTr(
+                                                                  "%1 catalogs failed to load").arg(failedCatalogs);
+                    message = qsTr("%1. %2").arg(message).arg(failedText);
+                }
                 A11y.say(searchPageRoot, message, false);
             }
         }

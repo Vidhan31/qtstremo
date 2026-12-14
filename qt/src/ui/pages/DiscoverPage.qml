@@ -260,6 +260,7 @@ Item {
                             AppBusyIndicator {
                                 implicitWidth: 20
                                 implicitHeight: 20
+                                accessibleLabel: ""
                                 Accessible.ignored: true
                             }
 

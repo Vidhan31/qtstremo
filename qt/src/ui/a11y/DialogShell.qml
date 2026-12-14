@@ -53,8 +53,8 @@ T.Popup {
     onFirstTrapItemChanged: wireTrap()
     onLastTrapItemChanged: wireTrap()
 
+    onAboutToShow: capturePreviousFocus()
     onOpened: {
-        capturePreviousFocus();
         if (firstFocusItem !== null) {
             firstFocusItem.forceActiveFocus();
             return;

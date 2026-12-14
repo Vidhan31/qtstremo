@@ -215,7 +215,7 @@ public:
     Q_INVOKABLE void copyText(const QString& text);
     Q_INVOKABLE void copyVersionDetails();
     Q_INVOKABLE void exportData();
-    Q_INVOKABLE void addStreamingServerUrl(const QString& value);
+    Q_INVOKABLE bool addStreamingServerUrl(const QString& value);
     Q_INVOKABLE void selectStreamingServerUrl(const QString& value);
     Q_INVOKABLE void reloadStreamingServer();
     Q_INVOKABLE void deleteStreamingServerUrl(const QString& value);
@@ -225,7 +225,7 @@ public:
     Q_INVOKABLE void changeStreamingHttpsEndpoint(const QString& value);
     Q_INVOKABLE void changeStreamingTranscodeProfile(const QString& value);
     Q_INVOKABLE void applyCacheSettings(double gb);
-    Q_INVOKABLE void applyCacheSettingsText(const QString& text);
+    Q_INVOKABLE bool applyCacheSettingsText(const QString& text);
     Q_INVOKABLE void changeCacheSize(const QString& option);
     Q_INVOKABLE void copyRemoteUrl();
     Q_INVOKABLE void refreshLogs();
@@ -243,11 +243,11 @@ public:
     Q_INVOKABLE void setBtSsrfMitigation(bool enabled);
     Q_INVOKABLE void changeBtProxyType(const QString& proxyType);
     Q_INVOKABLE void changeBtProxyHost(const QString& host);
-    Q_INVOKABLE void changeBtProxyPort(int port);
-    Q_INVOKABLE void changeBtProxyPortText(const QString& portText);
+    Q_INVOKABLE bool changeBtProxyPort(int port);
+    Q_INVOKABLE bool changeBtProxyPortText(const QString& portText);
     Q_INVOKABLE void changeBtProxyUsername(const QString& username);
     Q_INVOKABLE void changeBtProxyPassword(const QString& password);
-    Q_INVOKABLE void changeBtProxyHostPort(const QString& host, const QString& portText);
+    Q_INVOKABLE bool changeBtProxyHostPort(const QString& host, const QString& portText);
     Q_INVOKABLE void changeBtProxyCredentials(const QString& username, const QString& password);
     Q_INVOKABLE void setBtProxyHostnames(bool enabled);
     Q_INVOKABLE void setBtProxyPeerConnections(bool enabled);

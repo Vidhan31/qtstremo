@@ -10,6 +10,7 @@ Item {
 
     property real hostHeight: 0
     property bool hostExpanded: false
+    property Item spotlightActionItem: null
 
     readonly property bool spotlightActive: BoardController.hasSpotlight || (BoardController.spotlightEnabled
                                                                              && BoardController.spotlightLoading)
@@ -34,7 +35,13 @@ Item {
     onVisibleChanged: {
         if (visible) {
             A11y.say(boardPageRoot, qsTr("%1 page").arg(qsTr("Board")), false);
-            boardHeading.forceActiveFocus();
+            if (boardHeading.visible) {
+                boardHeading.forceActiveFocus();
+            } else if (boardPageRoot.spotlightActionItem !== null) {
+                boardPageRoot.spotlightActionItem.forceActiveFocus();
+            } else {
+                boardList.forceActiveFocus();
+            }
         }
     }
 
@@ -181,6 +188,8 @@ Item {
                         width: parent.width
                         height: boardPageRoot.spotlightHeroHeight
                         visible: boardPageRoot.spotlightActive
+                        onActiveSlideActionItemChanged: boardPageRoot.spotlightActionItem = activeSlideActionItem
+                        Component.onCompleted: boardPageRoot.spotlightActionItem = activeSlideActionItem
                         // Intersect the hero's actual bounds, mapped
                         // into the list's content coordinates, with
                         // the list viewport rect. Reading contentX/Y

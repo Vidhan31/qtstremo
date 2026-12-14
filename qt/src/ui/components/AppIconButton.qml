@@ -82,6 +82,7 @@ T.Button {
 
         contentItem: Text {
             text: appToolTip.text
+            textFormat: Text.PlainText
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontCaption

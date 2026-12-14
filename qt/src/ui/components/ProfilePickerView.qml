@@ -122,6 +122,9 @@ Rectangle {
     function resetToPick(): void {
         profilePickerViewRoot.mode = "pick";
         profilePickerViewRoot.activeManagerOperationId = 0;
+        if (profilePickerViewRoot.deleteConfirmArmed) {
+            A11y.reset(profilePickerViewRoot.deleteConfirmMessage());
+        }
         profilePickerViewRoot.deleteConfirmArmed = false;
         deleteConfirmTimer.stop();
         pinInput.clearInput();
@@ -181,16 +184,21 @@ Rectangle {
         }
     }
 
+    function deleteConfirmMessage(): string {
+        return qsTr("Press again to delete profile %1. This cannot be undone.").arg(
+                    profilePickerViewRoot.pendingProfileName);
+    }
+
     function handleDeleteProfileActivation(): void {
         if (profilePickerViewRoot.deleteConfirmArmed) {
             profilePickerViewRoot.deleteConfirmArmed = false;
             deleteConfirmTimer.stop();
+            A11y.reset(profilePickerViewRoot.deleteConfirmMessage());
             profilePickerViewRoot.submitDeleteProfile();
         } else {
             profilePickerViewRoot.deleteConfirmArmed = true;
             deleteConfirmTimer.restart();
-            A11y.say(deleteProfileButton, qsTr("Press again to delete profile %1. This cannot be undone.").arg(
-                         profilePickerViewRoot.pendingProfileName), true);
+            A11y.say(deleteProfileButton, profilePickerViewRoot.deleteConfirmMessage(), true);
         }
     }
 
@@ -219,7 +227,10 @@ Rectangle {
 
         interval: 5000
         repeat: false
-        onTriggered: profilePickerViewRoot.deleteConfirmArmed = false
+        onTriggered: {
+            profilePickerViewRoot.deleteConfirmArmed = false;
+            A11y.reset(profilePickerViewRoot.deleteConfirmMessage());
+        }
     }
 
     Connections {
@@ -979,7 +990,7 @@ Rectangle {
                                  && profilePickerViewRoot.pendingProfileId !== ProfilePickerController.selectedProfileId
                         Layout.fillWidth: true
                         variant: "danger"
-                        text: qsTr("Delete")
+                        text: profilePickerViewRoot.deleteConfirmArmed ? qsTr("Confirm delete") : qsTr("Delete")
                         accessibleName: profilePickerViewRoot.deleteConfirmArmed ? qsTr("Confirm delete %1?").arg(
                                                                                        profilePickerViewRoot.pendingProfileName) :
                                                                                    ""

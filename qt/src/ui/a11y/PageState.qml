@@ -30,12 +30,16 @@ Item {
     Accessible.name: title
     Accessible.description: description
 
-    onVisibleChanged: {
+    function announceState(): void {
         if (visible && announceOnShow) {
             const message = description.length > 0 ? qsTr("%1: %2").arg(title).arg(description) : title;
             A11y.say(pageStateRoot, message, isError);
         }
     }
+
+    onVisibleChanged: announceState()
+    onTitleChanged: announceState()
+    onDescriptionChanged: announceState()
 
     ColumnLayout {
         id: stateColumn
@@ -54,6 +58,7 @@ Item {
 
         Text {
             text: pageStateRoot.title
+            textFormat: Text.PlainText
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontH2
@@ -68,6 +73,7 @@ Item {
         Text {
             visible: pageStateRoot.description.length > 0
             text: pageStateRoot.description
+            textFormat: Text.PlainText
             color: Theme.textSecondary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody
