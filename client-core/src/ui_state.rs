@@ -30,6 +30,10 @@ pub struct AppUiState {
     guest_mode: AtomicBool,
     profile_addons_sync: Mutex<ProfileAddonsSyncState>,
     profile_manager_operation: Mutex<bool>,
+    /// Desktop scope of a profile whose cloud deletion is still
+    /// pending; its local settings are cleaned up only once the
+    /// deletion is confirmed, and discarded when it fails.
+    pending_deleted_profile_scope: Mutex<Option<String>>,
     profile_switch_started_ms: AtomicI64,
     profile_picker_open: AtomicBool,
     profile_picker_locked: AtomicBool,
@@ -315,6 +319,7 @@ impl AppUiState {
             guest_mode: AtomicBool::new(false),
             profile_addons_sync: Mutex::new(ProfileAddonsSyncState::default()),
             profile_manager_operation: Mutex::new(false),
+            pending_deleted_profile_scope: Mutex::new(None),
             profile_switch_started_ms: AtomicI64::new(0),
             profile_picker_open: AtomicBool::new(false),
             profile_picker_locked: AtomicBool::new(false),
@@ -526,15 +531,44 @@ impl AppUiState {
         true
     }
 
+    /// Records the desktop scope of a profile deletion just claimed
+    /// with [`Self::begin_profile_manager_operation`], so its local
+    /// settings survive until the cloud deletion settles.
+    pub fn note_pending_profile_deletion(&self, scope: String) {
+        *self
+            .pending_deleted_profile_scope
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scope);
+    }
+
+    /// Takes the pending deleted-profile scope, if any. The confirmed
+    /// success path takes it to run cleanup; failure paths drop the
+    /// taken value so a failed deletion leaves local settings intact.
+    pub fn take_pending_profile_deletion(&self) -> Option<String> {
+        self.pending_deleted_profile_scope
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
     /// Consumes the in-flight manager operation claim. Returns whether an
     /// operation was in flight, so the caller can attribute a completion
-    /// or failure to that operation exactly once.
+    /// or failure to that operation exactly once. Consuming also drops
+    /// any pending deleted-profile scope: callers on the confirmed
+    /// success path must take it via
+    /// [`Self::take_pending_profile_deletion`] first.
     pub fn consume_profile_manager_operation(&self) -> bool {
-        let mut in_flight = self
-            .profile_manager_operation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::take(&mut *in_flight)
+        let in_flight = {
+            let mut in_flight = self
+                .profile_manager_operation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *in_flight)
+        };
+        if in_flight {
+            let _ = self.take_pending_profile_deletion();
+        }
+        in_flight
     }
 
     #[must_use]
@@ -1499,6 +1533,29 @@ mod tests {
         assert!(ui_state.consume_profile_manager_operation());
         assert!(!ui_state.profile_manager_operation_in_flight());
         assert!(!ui_state.consume_profile_manager_operation());
+    }
+
+    #[test]
+    fn pending_profile_deletion_scope_survives_until_taken_or_consumed() {
+        let ui_state = AppUiState::new();
+        assert_eq!(ui_state.take_pending_profile_deletion(), None);
+
+        assert!(ui_state.begin_profile_manager_operation());
+        ui_state.note_pending_profile_deletion("deleted-user".to_owned());
+        assert_eq!(
+            ui_state.take_pending_profile_deletion().as_deref(),
+            Some("deleted-user"),
+            "the confirmed-success path takes the scope for cleanup"
+        );
+        assert_eq!(ui_state.take_pending_profile_deletion(), None);
+        assert!(ui_state.consume_profile_manager_operation());
+
+        // A failed deletion that is consumed without taking the scope
+        // discards it instead of leaking it into the next operation.
+        assert!(ui_state.begin_profile_manager_operation());
+        ui_state.note_pending_profile_deletion("deleted-user".to_owned());
+        assert!(ui_state.consume_profile_manager_operation());
+        assert_eq!(ui_state.take_pending_profile_deletion(), None);
     }
 
     #[test]

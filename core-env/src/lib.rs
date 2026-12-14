@@ -626,10 +626,12 @@ async fn read_profile_storage_json_with(
     let mut raw: serde_json::Value = match serde_json::from_str(&value) {
         Ok(parsed) => parsed,
         Err(error) => {
-            // The corrupt row already lives in this same table, so the
-            // backup copy adds no new exposure; it only stops a later
-            // default-value write from destroying the sole remaining copy.
-            quarantine_corrupt_value(key, &value).await;
+            // A profile value that fails to parse cannot be securely
+            // redacted (its
+            // auth/master secrets may be present in plaintext), so it
+            // is not copied verbatim into the backup row. Shape-corrupt
+            // values that do parse are quarantined with their secret
+            // slots replaced by vault sentinels instead.
             return Err(EnvError::Serde(error.to_string()));
         }
     };
@@ -1175,6 +1177,26 @@ async fn rehydrate_profile_from_vault_with(
     Ok(())
 }
 
+/// Whether `uri` names the embedded streaming server itself: plain
+/// HTTP on a loopback host at the embedded server's bound port (the
+/// default port before the server has bound). Every other loopback
+/// authority (e.g. a locally served addon at `127.0.0.1:8080`) is a
+/// different server and must be reached over HTTP.
+#[cfg(feature = "in-process")]
+fn is_embedded_server_uri(uri: &http::Uri) -> bool {
+    let embedded_port = stream_server::GLOBAL_STATE
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|state| state.http_addr.port()))
+        .unwrap_or(stream_server::DEFAULT_HTTP_PORT);
+    uri.scheme_str() == Some("http")
+        && matches!(
+            uri.host(),
+            Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+        )
+        && uri.port_u16() == Some(embedded_port)
+}
+
 #[cfg(feature = "in-process")]
 fn in_process_router() -> Result<axum::Router, EnvError> {
     if let Some(router) = IN_PROCESS_ROUTER.get() {
@@ -1318,8 +1340,7 @@ impl Env for DesktopEnv {
         #[cfg(feature = "in-process")]
         {
             let uri = request.uri().clone();
-            let is_local = uri.host() == Some("127.0.0.1") || uri.host() == Some("localhost");
-            if is_local {
+            if is_embedded_server_uri(&uri) {
                 return Self::fetch_in_process(request).boxed();
             }
         }
@@ -2092,6 +2113,27 @@ mod tests {
             super::http_cache::ResourceKind::Catalog,
             url,
         )
+    }
+
+    #[cfg(feature = "in-process")]
+    #[test]
+    fn embedded_server_uri_matches_only_the_embedded_authority() {
+        let uri = |raw: &str| raw.parse::<http::Uri>().expect("valid uri");
+        assert!(super::is_embedded_server_uri(&uri(
+            "http://127.0.0.1:11470/manifest.json"
+        )));
+        assert!(super::is_embedded_server_uri(&uri(
+            "http://localhost:11470/manifest.json"
+        )));
+        assert!(!super::is_embedded_server_uri(&uri(
+            "http://127.0.0.1:8080/manifest.json"
+        )));
+        assert!(!super::is_embedded_server_uri(&uri(
+            "https://127.0.0.1:11470/manifest.json"
+        )));
+        assert!(!super::is_embedded_server_uri(&uri(
+            "http://server.example:11470/manifest.json"
+        )));
     }
 
     #[tokio::test]
@@ -3405,6 +3447,39 @@ mod tests {
             .as_deref(),
             Some(raw),
             "the corrupt value must be preserved verbatim before any default overwrite"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn corrupt_syntax_profile_is_not_copied_verbatim_into_the_backup_row() {
+        use credential_store::MemoryCredentialStore;
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        // Truncated JSON carrying plaintext secrets: it cannot be
+        // parsed, so it cannot be securely redacted for quarantine.
+        let raw = "{\"auth\":{\"key\":\"PLAINTEXT_AUTH\"},\"masterKey\":\"PLAINTEXT_MASTER\"";
+        seed_storage_rows(&[(stremio_core::constants::PROFILE_STORAGE_KEY, raw.to_owned())]).await;
+
+        let store = MemoryCredentialStore::default();
+        let error = super::read_profile_storage_json_with(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            &store,
+        )
+        .await
+        .expect_err("invalid JSON syntax must error");
+        assert!(matches!(error, super::EnvError::Serde(_)));
+
+        assert_eq!(
+            super::query_storage_value(&super::corrupt_backup_key(
+                stremio_core::constants::PROFILE_STORAGE_KEY
+            ))
+            .await
+            .expect("read backup row"),
+            None,
+            "a profile value that fails to parse must not be quarantined verbatim"
         );
 
         super::shutdown_database().await;

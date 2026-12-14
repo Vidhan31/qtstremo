@@ -3621,11 +3621,18 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connector_mutators_rebind_a_stale_connector_to_the_profile_server() {
-        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        // The profile selects a disposable test server: rebinding
+        // replaces the fake connector with a real HTTP connector, so
+        // the read-modify-write must target only this server — never
+        // the default embedded endpoint a developer may be running.
+        let server = start_test_streaming_server();
+        let mut profile = stremio_core::types::profile::Profile::default();
+        profile.settings.streaming_server_url =
+            url::Url::parse(&server.base_url).expect("valid test server url");
+        let runtime = runtime_for_profile(profile);
         let (ui, _events) = recording_ui();
-        // The fake reports a stale endpoint (the profile selects the
-        // default loopback server), so the write must rebind instead
-        // of going to the stale destination.
+        // The fake reports a stale endpoint, so the write must rebind
+        // instead of going to the stale destination.
         let (controller, applied) = fake_connector_controller(
             &runtime,
             ui,
@@ -3636,8 +3643,19 @@ mod tests {
 
         assert_eq!(
             controller.raw_current_connector().server_url().as_deref(),
-            Some("http://127.0.0.1:11470"),
+            Some(server.base_url.as_str()),
             "a stale connector must be replaced by one bound to the profile server"
+        );
+        // The GET and POST landed on the disposable server.
+        wait_for_post_body(&server, |body| {
+            body.get("btEnableDht") == Some(&serde_json::json!(false))
+        })
+        .await;
+        assert!(
+            recorded_requests(&server.requests)
+                .iter()
+                .any(|request| request.method == "GET" && request.path == "/settings"),
+            "the settings read must target the disposable server"
         );
         settle().await;
         assert!(
@@ -3651,10 +3669,11 @@ mod tests {
         // A connector already bound to the selected server (trailing
         // slash difference only) is kept and receives the write.
         let (ui, _events) = recording_ui();
+        let selected_url = format!("{}/", server.base_url.trim_end_matches('/'));
         let (controller, applied) = fake_connector_controller(
             &runtime,
             ui,
-            FakeConnector::new(SEEDED_STREAMING_SETTINGS).with_url("http://127.0.0.1:11470/"),
+            FakeConnector::new(SEEDED_STREAMING_SETTINGS).with_url(&selected_url),
         );
         controller.change_dht_enabled(false);
         let payloads = wait_for_applied(&applied, 1).await;
@@ -4087,9 +4106,9 @@ mod tests {
     fn start_test_streaming_server() -> TestStreamingServer {
         use std::io::{Read, Write};
 
-        // IPv6 loopback on purpose: the in-process transport intercepts
-        // every fetch whose host is 127.0.0.1/localhost and routes it to
-        // the embedded server router, which would shadow this server.
+        // IPv6 loopback on purpose: it can never collide with the
+        // embedded server's authority, which the in-process transport
+        // intercepts.
         let listener = std::net::TcpListener::bind("[::1]:0").expect("bind test server");
         let port = listener.local_addr().expect("test server addr").port();
         let base_url = format!("http://[::1]:{port}");

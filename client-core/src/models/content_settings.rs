@@ -300,7 +300,9 @@ fn normalized_rank(
 ) -> (usize, usize) {
     let mut entries: Vec<(&ContentSettingsKey, &ContentSettings)> = items
         .iter()
-        .filter(|(_, settings)| settings.group == *group)
+        .filter(|(key, settings)| {
+            settings.group == *group && key.id.is_some() == key.r#type.is_some()
+        })
         .collect();
     entries.sort_by(|(a_key, a), (b_key, b)| {
         a.position

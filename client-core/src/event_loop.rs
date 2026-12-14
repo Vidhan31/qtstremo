@@ -1262,8 +1262,17 @@ fn handle_core_event(
             // A profile modification refreshes the user through this same
             // success event; settle any in-flight manager operation with it
             // and acknowledge the completion to its submitter.
+            let pending_deletion_scope = ui_state.take_pending_profile_deletion();
             if ui_state.consume_profile_manager_operation() {
                 ui.emit(UiEvent::ProfileManagerCompleted);
+                // Only a confirmed deletion drops the deleted profile's
+                // local settings; a failed delete (handled below) leaves
+                // them untouched.
+                if let Some(scope) = pending_deletion_scope {
+                    core_env::spawn_on_runtime(async move {
+                        crate::profile_scope::cleanup_deleted_profile_scope(&scope).await;
+                    });
+                }
             }
             let outcome = ui_state.consume_user_pull_success();
             if outcome.completed_refresh && ui_state.take_pending_sync() {
@@ -1494,7 +1503,9 @@ fn handle_core_event(
                 // modification's follow-up user fetch reports its failure
                 // as a user-pull error. Attribute it to the picker (which
                 // clears its loading state on `ProfileManagerError`)
-                // instead of the global error surface.
+                // instead of the global error surface. A failed delete
+                // discards its pending scope without cleanup.
+                let _ = ui_state.take_pending_profile_deletion();
                 if ui_state.consume_profile_manager_operation() {
                     let message = format_ctx_error(error);
                     tracing::warn!(%message, "profile manager operation failed");
@@ -1517,7 +1528,11 @@ fn handle_core_event(
             }
             Event::ProfileSwitched { .. } => {
                 // Wrong PIN or another upstream switch failure: keep the
-                // picker open and surface the reason there.
+                // picker open and surface the reason there. Clear the
+                // switch marker so logout/guest login are not blocked
+                // until its timeout; it stays set while a switch is
+                // actually pending.
+                ui_state.clear_profile_switch_in_flight();
                 let _ = ui_state.consume_profile_manager_operation();
                 let message = format_ctx_error(error);
                 tracing::warn!(%message, "profile switch failed");
@@ -1530,6 +1545,9 @@ fn handle_core_event(
                 // fetches report through this source; while a manager
                 // operation is in flight or the picker is open, surface
                 // the failure in the picker rather than discarding it.
+                // A failed delete discards its pending scope without
+                // cleanup, as in the user-pull failure path above.
+                let _ = ui_state.take_pending_profile_deletion();
                 let manager_operation = ui_state.consume_profile_manager_operation();
                 if manager_operation || ui_state.profile_picker_open() {
                     let message = format_ctx_error(error);
@@ -2017,6 +2035,44 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(recorded.len(), 1);
         assert!(matches!(&recorded[0], UiEvent::AuthError(msg) if msg == "Wrong password"));
+    }
+
+    #[test]
+    fn failed_profile_switch_clears_switch_marker() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let ui_state = Arc::new(AppUiState::new());
+        let runtime = test_runtime();
+        ui_state.mark_profile_switch_started();
+        assert!(ui_state.profile_switch_in_flight());
+
+        handle_core_event(
+            &Event::Error {
+                error: CtxError::API(APIError {
+                    code: 2,
+                    message: "Wrong PIN".to_owned(),
+                }),
+                source: Box::new(Event::ProfileSwitched { uid: None }),
+            },
+            &runtime,
+            &ui,
+            &ui_state,
+            &crate::navigation::NavigationController::new(0),
+            &Arc::new(crate::playback::PlaybackSelections::default()),
+            &crate::community_addons::CommunityAddonsController::new(),
+        );
+
+        assert!(
+            !ui_state.profile_switch_in_flight(),
+            "a failed switch must release the logout/guest guards immediately"
+        );
+        let recorded = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(recorded.iter().any(|event| matches!(
+            event,
+            UiEvent::ProfileManagerError(message) if message.contains("Could not switch profile")
+        )));
     }
 
     #[test]

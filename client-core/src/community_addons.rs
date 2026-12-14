@@ -430,7 +430,11 @@ pub fn validate_configuration_url(
         .map_err(|_| CommunityAddonError::UntrustedConfigurationUrl)?;
     let configuration = url::Url::parse(configuration_url)
         .map_err(|_| CommunityAddonError::UntrustedConfigurationUrl)?;
-    if configuration.scheme() != "https"
+    let loopback_http = configuration.scheme() == "http"
+        && manifest.scheme() == "http"
+        && is_loopback_host(manifest.host_str())
+        && is_loopback_host(configuration.host_str());
+    if (configuration.scheme() != "https" && !loopback_http)
         || configuration.host_str().is_none()
         || manifest.host_str() != configuration.host_str()
         || manifest.port_or_known_default() != configuration.port_or_known_default()
@@ -828,6 +832,28 @@ mod tests {
             validate_configuration_url(
                 "https://addon.example/manifest.json",
                 "https://evil.example/configure"
+            ),
+            Err(CommunityAddonError::UntrustedConfigurationUrl)
+        );
+        // Same-origin HTTP is allowed only for loopback add-ons.
+        assert!(
+            validate_configuration_url(
+                "http://127.0.0.1:8080/manifest.json",
+                "http://127.0.0.1:8080/configure"
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            validate_configuration_url(
+                "http://addon.example/manifest.json",
+                "http://addon.example/configure"
+            ),
+            Err(CommunityAddonError::UntrustedConfigurationUrl)
+        );
+        assert_eq!(
+            validate_configuration_url(
+                "http://127.0.0.1:8080/manifest.json",
+                "http://127.0.0.1:9090/configure"
             ),
             Err(CommunityAddonError::UntrustedConfigurationUrl)
         );

@@ -480,26 +480,18 @@ impl ProfilesManagerController {
             return;
         }
         self.ui.emit(UiEvent::ProfileManagerError(String::new()));
-        // Desktop settings keyed by the deleted profile's scope are dropped
-        // now (best-effort, known keys only): nothing may read them again
-        // for this uid, and keeping them would retain a deleted profile's
-        // local state indefinitely. If the server rejects the delete, the
-        // profile merely falls back to default ranking preferences.
+        // Keep the deleted profile's scope with the pending operation:
+        // its desktop settings are dropped only after the cloud
+        // deletion is confirmed (see the event loop's success path),
+        // so a rejected delete leaves ranking/filter preferences
+        // unchanged instead of reverting a still-existing profile to
+        // defaults.
         let deleted_scope = crate::profile_scope::scope_for_uid(Some(&profile_id));
+        self.ui_state.note_pending_profile_deletion(deleted_scope);
         self.runtime.dispatch(RuntimeAction {
             field: Some(AppModelField::ProfilesManager),
             action: Action::ProfilesManager(ActionProfilesManager::DeleteProfile { profile_id }),
         });
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move {
-                    crate::profile_scope::cleanup_deleted_profile_scope(&deleted_scope).await;
-                });
-            }
-            Err(error) => {
-                tracing::warn!(%error, %deleted_scope, "could not spawn deleted-profile scope cleanup");
-            }
-        }
     }
 }
 

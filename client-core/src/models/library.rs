@@ -318,19 +318,18 @@ impl LibraryController {
         if id.is_empty() {
             return;
         }
-        // Play the saved stream for the same video the card projects:
-        // the resume video only while `time_offset > 0`, otherwise the
-        // metadata default. A stale `state.video_id` left behind by a
-        // rewind/mark-as-watched (both clear the offset) must not
-        // resurrect the old episode's stream.
-        let videos_first = !self.ui_state.continue_watching_mode();
+        // Quick Play always targets the resume video while
+        // `time_offset > 0`, in every library mode; only the card's
+        // details navigation keeps the videos-first selection. A stale
+        // `state.video_id` left behind by a rewind/mark-as-watched
+        // (both clear the offset) must not resurrect the old episode.
         let saved_stream = self.runtime.model().ok().and_then(|model| {
             let item = model.ctx.library.items.get(id)?;
             let video_id = library_details_video_id(
                 item.state.video_id.as_deref(),
                 item.state.time_offset,
                 item.behavior_hints.default_video_id.as_deref(),
-                videos_first,
+                false,
             )?;
             model
                 .ctx
@@ -440,7 +439,16 @@ pub fn build_sync<F: LibraryFilter>(
             !continue_watching_mode,
         );
         fingerprint.optional_str(effective_video_id);
-        fingerprint.bool(effective_video_id.is_some_and(|video_id| {
+        // Quick Play resolves the resume video first, independently of
+        // the details-navigation video above.
+        let play_video_id = library_details_video_id(
+            item.state.video_id.as_deref(),
+            item.state.time_offset,
+            item.behavior_hints.default_video_id.as_deref(),
+            false,
+        );
+        fingerprint.optional_str(play_video_id);
+        fingerprint.bool(play_video_id.is_some_and(|video_id| {
             saved_stream_keys.contains(&StreamsItemKey {
                 meta_id: item.id.clone(),
                 video_id: video_id.to_owned(),
@@ -513,7 +521,13 @@ pub fn build_sync<F: LibraryFilter>(
                         .min(99),
                 )
                 .unwrap_or(99),
-                can_play: effective_video_id.is_some_and(|video_id| {
+                can_play: library_details_video_id(
+                    item.state.video_id.as_deref(),
+                    item.state.time_offset,
+                    item.behavior_hints.default_video_id.as_deref(),
+                    false,
+                )
+                .is_some_and(|video_id| {
                     saved_stream_keys.contains(&StreamsItemKey {
                         meta_id: item.id.clone(),
                         video_id: video_id.to_owned(),
