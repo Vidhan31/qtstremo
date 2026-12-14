@@ -407,6 +407,10 @@ struct CallbackAccess {
         postToReceiver(receiver, [state](BridgeClient* client) { client->handleRustSettingsSynced(state); });
     }
 
+    static void onBoardCatalogsSynced(std::size_t receiver, const BoardCatalogsSyncState& state) {
+        postToReceiver(receiver, [state](BridgeClient* client) { client->handleRustBoardCatalogsSynced(state); });
+    }
+
     static void onSettingsBootstrapped(std::size_t receiver, const SettingsBootstrapState& state) {
         postToReceiver(receiver, [state](BridgeClient* client) { client->handleRustSettingsBootstrapped(state); });
     }
@@ -416,8 +420,16 @@ struct CallbackAccess {
                        [state](BridgeClient* client) { client->handleRustStreamingServerConfigUpdated(state); });
     }
 
+    static void onTidbSettingsUpdated(std::size_t receiver, const TidbSettingsState& state) {
+        postToReceiver(receiver, [state](BridgeClient* client) { client->handleRustTidbSettingsUpdated(state); });
+    }
+
     static void onTorrentCacheSize(std::size_t receiver, const QString& cacheSize) {
         postToReceiver(receiver, [cacheSize](BridgeClient* client) { client->handleRustTorrentCacheSize(cacheSize); });
+    }
+
+    static void onStreamingLogsText(std::size_t receiver, const QString& logsText) {
+        postToReceiver(receiver, [logsText](BridgeClient* client) { client->handleRustStreamingLogsText(logsText); });
     }
 
     static void onAddonsSynced(std::size_t receiver, const AddonsSyncState& state) {
@@ -500,8 +512,10 @@ struct BridgeClient::Impl {
     std::optional<ContentSettingsSyncState> lastContentSettings;
     QString lastContentSettingsError;
     std::optional<SettingsSyncState> lastSettings;
+    std::optional<BoardCatalogsSyncState> lastBoardCatalogs;
     std::optional<SettingsBootstrapState> lastSettingsBootstrap;
     std::optional<StreamingServerConfigState> lastStreamingServerConfig;
+    std::optional<TidbSettingsState> lastTidbSettings;
 };
 
 BridgeClient::BridgeClient(QObject* parent)
@@ -580,6 +594,15 @@ bool BridgeClient::sessionErrorIsDataFolderFailure() const {
            m_sessionError.contains(QStringLiteral("failed to create"));
 }
 
+bool BridgeClient::sessionErrorIsStreamingServerBindFailure() const {
+    // The server crate prefixes listener failures with "failed to bind
+    // HTTP listener on <addr>", followed by the OS cause. The splash
+    // screen turns this into recovery advice (another Stremio instance
+    // — e.g. the official desktop app — holding the port) instead of
+    // showing the raw error.
+    return m_sessionError.contains(QStringLiteral("failed to bind HTTP listener"));
+}
+
 QString BridgeClient::globalError() const {
     return m_globalError;
 }
@@ -614,6 +637,9 @@ void BridgeClient::startSession() {
     }
 
     m_impl->lastNav.reset();
+    // Session-scoped: a replay must never hand the previous session's
+    // board-catalog snapshot to a controller of the new session.
+    m_impl->lastBoardCatalogs.reset();
     m_loading = true;
     m_loadingUiThreadVerified = false;
     m_sessionReady = false;
@@ -964,6 +990,15 @@ void BridgeClient::replaySettingsState() const {
     if (m_impl->lastStreamingServerConfig.has_value()) {
         emit const_cast<BridgeClient*>(this)->streamingServerConfigUpdated(*m_impl->lastStreamingServerConfig);
     }
+    if (m_impl->lastTidbSettings.has_value()) {
+        emit const_cast<BridgeClient*>(this)->tidbSettingsUpdated(*m_impl->lastTidbSettings);
+    }
+}
+
+void BridgeClient::replayBoardCatalogsState() const {
+    if (m_impl->lastBoardCatalogs.has_value()) {
+        emit const_cast<BridgeClient*>(this)->boardCatalogsSynced(*m_impl->lastBoardCatalogs);
+    }
 }
 
 void BridgeClient::handleRustLoading(bool loading) {
@@ -1030,6 +1065,7 @@ void BridgeClient::handleRustProfileSwitchedCleanup() {
     m_impl->lastContentSettings.reset();
     m_impl->lastContentSettingsError.clear();
     m_impl->lastSettings.reset();
+    m_impl->lastBoardCatalogs.reset();
     // lastSettingsBootstrap and lastStreamingServerConfig are
     // startup/server-global snapshots that Rust does not re-send on
     // a profile switch; keep their caches so later-created
@@ -1089,6 +1125,7 @@ void BridgeClient::handleRustLoggedOut() {
     m_impl->lastContentSettings.reset();
     m_impl->lastContentSettingsError.clear();
     m_impl->lastSettings.reset();
+    m_impl->lastBoardCatalogs.reset();
     // Startup snapshots (bootstrap options, streaming-server config)
     // are account-independent and are not re-sent after logout, so
     // keep their caches like the profile-switch cleanup does.
@@ -1254,6 +1291,11 @@ void BridgeClient::handleRustSettingsSynced(const SettingsSyncState& state) {
     emit settingsSynced(state);
 }
 
+void BridgeClient::handleRustBoardCatalogsSynced(const BoardCatalogsSyncState& state) {
+    m_impl->lastBoardCatalogs = state;
+    emit boardCatalogsSynced(state);
+}
+
 void BridgeClient::handleRustSettingsBootstrapped(const SettingsBootstrapState& state) {
     m_impl->lastSettingsBootstrap = state;
     emit settingsBootstrapped(state);
@@ -1264,11 +1306,20 @@ void BridgeClient::handleRustStreamingServerConfigUpdated(const StreamingServerC
     emit streamingServerConfigUpdated(state);
 }
 
+void BridgeClient::handleRustTidbSettingsUpdated(const TidbSettingsState& state) {
+    m_impl->lastTidbSettings = state;
+    emit tidbSettingsUpdated(state);
+}
+
 void BridgeClient::handleRustTorrentCacheSize(const QString& cacheSize) {
     if (m_impl->lastStreamingServerConfig.has_value()) {
         m_impl->lastStreamingServerConfig->cacheSize = cacheSize;
     }
     emit torrentCacheSizeUpdated(cacheSize);
+}
+
+void BridgeClient::handleRustStreamingLogsText(const QString& logsText) {
+    emit streamingLogsTextUpdated(logsText);
 }
 
 void BridgeClient::handleRustAddonsSynced(const AddonsSyncState& state) {
@@ -1453,10 +1504,35 @@ void on_navigation_changed(std::size_t receiver, const NavigationStateData& stat
 }
 
 void on_board_synced(std::size_t receiver, const BoardSyncData& data) {
+    QVector<stremio::qt::SpotlightItemEntry> spotlight;
+    spotlight.reserve(static_cast<qsizetype>(data.spotlight.size()));
+    for (const auto& item : data.spotlight) {
+        spotlight.append(stremio::qt::SpotlightItemEntry {
+            .mediaId = stremio::qt::toQString(item.id),
+            .mediaType = stremio::qt::toQString(item.media_type),
+            .videoId = stremio::qt::toQString(item.video_id),
+            .title = stremio::qt::toQString(item.title),
+            .logoUrl = stremio::qt::toQString(item.logo_url),
+            .backgroundUrl = stremio::qt::toQString(item.background_url),
+            .posterUrl = stremio::qt::toQString(item.poster_url),
+            .description = stremio::qt::toQString(item.description),
+            .releaseInfo = stremio::qt::toQString(item.release_info),
+            .runtime = stremio::qt::toQString(item.runtime),
+            .imdbRating = stremio::qt::toQString(item.imdb_rating),
+            .genres = stremio::qt::toStringList(item.genres),
+            .inLibrary = item.in_library,
+            .watched = item.watched,
+            .hasTrailer = item.has_trailer,
+        });
+    }
+
     stremio::qt::CallbackAccess::onBoardSynced(
         receiver, stremio::qt::BoardSyncState {
                       .firstSyncComplete = data.first_sync_complete,
                       .showServerWarning = data.show_server_warning,
+                      .spotlightEnabled = data.spotlight_enabled,
+                      .spotlightLoading = data.spotlight_loading,
+                      .spotlight = std::move(spotlight),
                       .continueWatching = stremio::qt::convertMediaCards(data.continue_watching),
                       .sections = stremio::qt::convertBoardSections(data.sections),
                   });
@@ -1777,19 +1853,70 @@ void on_content_settings_sync_error(std::size_t receiver, rust::Str message) {
 
 void on_settings_synced(std::size_t receiver, const SettingsSyncData& data) {
     stremio::qt::CallbackAccess::onSettingsSynced(
-        receiver, stremio::qt::SettingsSyncState {
-                      .interfaceLanguage = stremio::qt::toQString(data.interface_language),
-                      .subtitlesLanguage = stremio::qt::toQString(data.subtitles_language),
-                      .audioLanguage = stremio::qt::toQString(data.audio_language),
-                      .hardwareAcceleration = data.hardware_acceleration,
-                      .bingeWatching = data.binge_watching,
-                      .discordRpcEnabled = data.discord_rpc_enabled,
-                      .hideSpoilers = data.hide_spoilers,
-                      .gamepadSupport = data.gamepad_support,
-                      .traktAuthenticated = data.trakt_authenticated,
-                      .streamingServerUrls = stremio::qt::toStringList(data.streaming_server_urls),
-                      .streamingHttpsEndpoint = stremio::qt::toQString(data.streaming_https_endpoint),
-                      .streamingTranscodeProfile = stremio::qt::toQString(data.streaming_transcode_profile),
+        receiver,
+        stremio::qt::SettingsSyncState {
+            .interfaceLanguage = stremio::qt::toQString(data.interface_language),
+            .subtitlesLanguage = stremio::qt::toQString(data.subtitles_language),
+            .audioLanguage = stremio::qt::toQString(data.audio_language),
+            .hardwareAcceleration = data.hardware_acceleration,
+            .bingeWatching = data.binge_watching,
+            .discordRpcEnabled = data.discord_rpc_enabled,
+            .hideSpoilers = data.hide_spoilers,
+            .gamepadSupport = data.gamepad_support,
+            .playInBackground = data.play_in_background,
+            .pauseOnMinimize = data.pause_on_minimize,
+            .quitOnClose = data.quit_on_close,
+            .escExitFullscreen = data.esc_exit_fullscreen,
+            .boardSpotlightEnabled = data.board_spotlight_enabled,
+            .boardSpotlightShowCatalogRows = data.board_spotlight_show_catalog_rows,
+            .interfaceScale = static_cast<int>(data.interface_scale),
+            .userId = stremio::qt::toQString(data.user_id),
+            .traktAuthenticated = data.trakt_authenticated,
+            .streamingServerUrl = stremio::qt::toQString(data.streaming_server_url),
+            .streamingServerUrls = stremio::qt::toStringList(data.streaming_server_urls),
+            .streamingServerStatus = stremio::qt::toQString(data.streaming_server_status),
+            .streamingHttpsEndpoint = stremio::qt::toQString(data.streaming_https_endpoint),
+            .streamingHttpsEndpointOptions = stremio::qt::toStringList(data.streaming_https_endpoint_options),
+            .streamingTranscodeProfile = stremio::qt::toQString(data.streaming_transcode_profile),
+            .streamingTranscodeProfileOptions = stremio::qt::toStringList(data.streaming_transcode_profile_options),
+            .streamingRemoteUrl = stremio::qt::toQString(data.streaming_remote_url),
+        });
+}
+
+void on_board_catalogs_synced(std::size_t receiver, const BoardCatalogsSyncData& data) {
+    QVector<stremio::qt::BoardCatalogEntry> catalogs;
+    catalogs.reserve(static_cast<qsizetype>(data.catalogs.size()));
+    for (const auto& entry : data.catalogs) {
+        catalogs.append(stremio::qt::BoardCatalogEntry {
+            .catalogId = stremio::qt::toQString(entry.id),
+            .name = stremio::qt::toQString(entry.name),
+            .catalogType = stremio::qt::toQString(entry.catalog_type),
+            .addonName = stremio::qt::toQString(entry.addon_name),
+            .addonBase = stremio::qt::toQString(entry.addon_base),
+            .title = stremio::qt::toQString(entry.title),
+            .selected = entry.selected,
+            .selectedIndex = entry.selected_index,
+            .isDefault = entry.is_default,
+            .loading = entry.loading,
+            .errorMessage = stremio::qt::toQString(entry.error_message),
+            .previewBackgroundUrl = stremio::qt::toQString(entry.preview_background_url),
+            .previewLogoUrl = stremio::qt::toQString(entry.preview_logo_url),
+            .previewName = stremio::qt::toQString(entry.preview_name),
+            .previewCount = entry.preview_count,
+        });
+    }
+    stremio::qt::CallbackAccess::onBoardCatalogsSynced(
+        receiver, stremio::qt::BoardCatalogsSyncState {
+                      .loaded = data.loaded,
+                      .loadedAll = data.loaded_all,
+                      .maxCatalogs = data.max_catalogs,
+                      .showCatalogRows = data.show_catalog_rows,
+                      .hasCustomCatalogs = data.has_custom_catalogs,
+                      .previewBackgroundUrl = stremio::qt::toQString(data.preview_background_url),
+                      .previewLogoUrl = stremio::qt::toQString(data.preview_logo_url),
+                      .previewName = stremio::qt::toQString(data.preview_name),
+                      .previewCount = data.preview_count,
+                      .catalogs = std::move(catalogs),
                   });
 }
 
@@ -1797,6 +1924,12 @@ void on_settings_bootstrapped(std::size_t receiver, const SettingsBootstrapData&
     stremio::qt::CallbackAccess::onSettingsBootstrapped(
         receiver, stremio::qt::SettingsBootstrapState {
                       .interfaceLanguageOptions = stremio::qt::toStringList(data.interface_language_options),
+                      .tidbShowIntro = data.tidb_show_intro,
+                      .tidbShowRecap = data.tidb_show_recap,
+                      .tidbShowCredits = data.tidb_show_credits,
+                      .tidbShowPreview = data.tidb_show_preview,
+                      .appVersion = stremio::qt::toQString(data.app_version),
+                      .buildVersion = stremio::qt::toQString(data.build_version),
                   });
 }
 
@@ -1804,17 +1937,47 @@ void on_streaming_server_config_updated(std::size_t receiver, const StreamingSer
     stremio::qt::CallbackAccess::onStreamingServerConfigUpdated(
         receiver, stremio::qt::StreamingServerConfigState {
                       .cacheSize = stremio::qt::toQString(data.cache_size),
+                      .cacheRoot = stremio::qt::toQString(data.cache_root),
                       .seeding = data.seeding,
                       .dht = data.dht,
                       .pex = data.pex,
                       .lsd = data.lsd,
                       .serverVersion = stremio::qt::toQString(data.server_version),
                       .torrentProfile = stremio::qt::toQString(data.torrent_profile),
+                      .proxyStreamsEnabled = data.proxy_streams_enabled,
+                      .btEncryptionMode = stremio::qt::toQString(data.bt_encryption_mode),
+                      .btAnonymousMode = data.bt_anonymous_mode,
+                      .btAllowMultipleConnectionsPerIp = data.bt_allow_multiple_connections_per_ip,
+                      .btValidateHttpsTrackers = data.bt_validate_https_trackers,
+                      .btSsrfMitigation = data.bt_ssrf_mitigation,
+                      .btProxyType = stremio::qt::toQString(data.bt_proxy_type),
+                      .btProxyHost = stremio::qt::toQString(data.bt_proxy_host),
+                      .btProxyPort = data.bt_proxy_port,
+                      .btProxyUsername = stremio::qt::toQString(data.bt_proxy_username),
+                      .btProxyPassword = stremio::qt::toQString(data.bt_proxy_password),
+                      .btProxyHostnames = data.bt_proxy_hostnames,
+                      .btProxyPeerConnections = data.bt_proxy_peer_connections,
+                      .btProxyTrackerConnections = data.bt_proxy_tracker_connections,
+                      .btProxySendHostInConnect = data.bt_proxy_send_host_in_connect,
                   });
+}
+
+void on_tidb_settings_updated(std::size_t receiver, const TidbSettingsData& data) {
+    stremio::qt::CallbackAccess::onTidbSettingsUpdated(receiver, stremio::qt::TidbSettingsState {
+                                                                     .hasApiKey = data.has_api_key,
+                                                                     .showIntro = data.show_intro,
+                                                                     .showRecap = data.show_recap,
+                                                                     .showCredits = data.show_credits,
+                                                                     .showPreview = data.show_preview,
+                                                                 });
 }
 
 void on_torrent_cache_size(std::size_t receiver, rust::Str cache_size) {
     stremio::qt::CallbackAccess::onTorrentCacheSize(receiver, stremio::qt::toQString(cache_size));
+}
+
+void on_streaming_logs_text(std::size_t receiver, rust::Str logs_text) {
+    stremio::qt::CallbackAccess::onStreamingLogsText(receiver, stremio::qt::toQString(logs_text));
 }
 
 void on_addons_synced(std::size_t receiver, const AddonsSyncData& data) {

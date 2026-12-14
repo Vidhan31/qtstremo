@@ -42,13 +42,79 @@ pub struct BoardSectionView {
     pub poster_shape: String,
 }
 
+/// UI-agnostic Board Spotlight hero item view model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpotlightItemView {
+    pub id: String,
+    pub media_type: String,
+    pub video_id: String,
+    pub title: String,
+    pub logo_url: String,
+    pub background_url: String,
+    pub poster_url: String,
+    pub description: String,
+    pub release_info: String,
+    pub runtime: String,
+    pub imdb_rating: String,
+    pub genres: Vec<String>,
+    pub in_library: bool,
+    pub watched: bool,
+    pub has_trailer: bool,
+}
+
 /// UI-agnostic Board page projection snapshot.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "sync state and spotlight loading are independent frontend flags"
+)]
 pub struct BoardSyncView {
     pub first_sync_complete: bool,
     pub show_server_warning: bool,
+    pub spotlight_enabled: bool,
+    pub spotlight_loading: bool,
+    pub spotlight: Vec<SpotlightItemView>,
     pub continue_watching: Vec<MediaCardView>,
     pub sections: Vec<BoardSectionView>,
+}
+
+/// UI-agnostic Board Spotlight catalog picker entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoardCatalogEntryView {
+    pub id: String,
+    pub name: String,
+    pub catalog_type: String,
+    pub addon_name: String,
+    pub addon_base: String,
+    pub title: String,
+    pub selected: bool,
+    pub selected_index: i32,
+    pub is_default: bool,
+    pub loading: bool,
+    pub error_message: String,
+    pub preview_background_url: String,
+    pub preview_logo_url: String,
+    pub preview_name: String,
+    pub preview_count: i32,
+}
+
+/// UI-agnostic Board Spotlight catalog picker snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "picker loading and settings preferences are independent frontend flags"
+)]
+pub struct BoardCatalogsSyncView {
+    pub loaded: bool,
+    pub loaded_all: bool,
+    pub max_catalogs: i32,
+    pub show_catalog_rows: bool,
+    pub has_custom_catalogs: bool,
+    pub preview_background_url: String,
+    pub preview_logo_url: String,
+    pub preview_name: String,
+    pub preview_count: i32,
+    pub catalogs: Vec<BoardCatalogEntryView>,
 }
 
 /// UI-agnostic extra filter option on Discover.
@@ -336,11 +402,20 @@ pub struct SettingsSyncView {
     pub subtitles_outline_color: Option<RgbaColor>,
     pub user_id: String,
     pub trakt_authenticated: bool,
+    pub streaming_server_url: String,
     pub streaming_server_urls: Vec<String>,
+    pub streaming_server_status: String,
     pub streaming_https_endpoint: Option<String>,
+    pub streaming_https_endpoint_options: Vec<String>,
     pub streaming_transcode_profile: Option<String>,
+    pub streaming_transcode_profile_options: Vec<String>,
+    pub streaming_remote_url: String,
     pub pause_on_minimize: bool,
     pub quit_on_close: bool,
+    pub esc_exit_fullscreen: bool,
+    pub board_spotlight_enabled: bool,
+    pub board_spotlight_show_catalog_rows: bool,
+    pub interface_scale: u8,
     pub player_seek_step_seconds: f32,
     pub player_subtitle_size_percent: f32,
     pub player_subtitle_offset_percent: f32,
@@ -820,6 +895,8 @@ pub enum UiEvent {
 
     /// Settings state projected.
     SettingsSynced(SettingsSyncView),
+    /// Board spotlight catalog picker & preview snapshot updated.
+    BoardCatalogsSynced(BoardCatalogsSyncView),
     /// Content-settings (catalog/stream customization) snapshot updated.
     ContentSettingsSynced(ContentSettingsSyncView),
     /// Content-settings cloud/storage sync status; empty clears the error.
@@ -832,15 +909,39 @@ pub enum UiEvent {
     },
     /// Spatial audio status banner text updated.
     SpatialAudioStatus(String),
-    /// Streaming server runtime settings (cache/seeding/DHT/PEX/LSD/profile) updated.
+    /// Streaming server runtime settings (cache/seeding/DHT/PEX/LSD/profile/privacy/proxy) updated.
     StreamingServerConfigUpdated {
         cache_size: String,
+        cache_root: String,
         seeding: bool,
         dht: bool,
         pex: bool,
         lsd: bool,
         server_version: String,
         torrent_profile: String,
+        proxy_streams_enabled: bool,
+        bt_encryption_mode: String,
+        bt_anonymous_mode: bool,
+        bt_allow_multiple_connections_per_ip: bool,
+        bt_validate_https_trackers: bool,
+        bt_ssrf_mitigation: bool,
+        bt_proxy_type: String,
+        bt_proxy_host: String,
+        bt_proxy_port: u16,
+        bt_proxy_username: String,
+        bt_proxy_password: String,
+        bt_proxy_hostnames: bool,
+        bt_proxy_peer_connections: bool,
+        bt_proxy_tracker_connections: bool,
+        bt_proxy_send_host_in_connect: bool,
+    },
+    /// TIDB (`TheIntroDB`) integration settings updated.
+    TidbSettingsUpdated {
+        has_api_key: bool,
+        show_intro: bool,
+        show_recap: bool,
+        show_credits: bool,
+        show_preview: bool,
     },
     /// Streaming server cache size text updated.
     TorrentCacheSize(String),

@@ -158,13 +158,71 @@ mod bridge_impl {
             poster_shape: String,
         }
 
+        /// Board Spotlight hero item projected for Qt.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct SpotlightItemData {
+            id: String,
+            media_type: String,
+            video_id: String,
+            title: String,
+            logo_url: String,
+            background_url: String,
+            poster_url: String,
+            description: String,
+            release_info: String,
+            runtime: String,
+            imdb_rating: String,
+            genres: Vec<String>,
+            in_library: bool,
+            watched: bool,
+            has_trailer: bool,
+        }
+
         /// Full Board state snapshot.
         #[derive(Debug, Clone, PartialEq)]
         struct BoardSyncData {
             first_sync_complete: bool,
             show_server_warning: bool,
+            spotlight_enabled: bool,
+            spotlight_loading: bool,
+            spotlight: Vec<SpotlightItemData>,
             continue_watching: Vec<MediaCardData>,
             sections: Vec<BoardSectionData>,
+        }
+
+        /// Board Spotlight catalog picker entry projected for Qt.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct BoardCatalogEntryData {
+            id: String,
+            name: String,
+            catalog_type: String,
+            addon_name: String,
+            addon_base: String,
+            title: String,
+            selected: bool,
+            selected_index: i32,
+            is_default: bool,
+            loading: bool,
+            error_message: String,
+            preview_background_url: String,
+            preview_logo_url: String,
+            preview_name: String,
+            preview_count: i32,
+        }
+
+        /// Full Board Spotlight catalog picker & preview snapshot.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct BoardCatalogsSyncData {
+            loaded: bool,
+            loaded_all: bool,
+            max_catalogs: i32,
+            show_catalog_rows: bool,
+            has_custom_catalogs: bool,
+            preview_background_url: String,
+            preview_logo_url: String,
+            preview_name: String,
+            preview_count: i32,
+            catalogs: Vec<BoardCatalogEntryData>,
         }
 
         /// Extra catalog filter pill option on Discover.
@@ -335,28 +393,73 @@ mod bridge_impl {
             discord_rpc_enabled: bool,
             hide_spoilers: bool,
             gamepad_support: bool,
+            play_in_background: bool,
+            pause_on_minimize: bool,
+            quit_on_close: bool,
+            esc_exit_fullscreen: bool,
+            board_spotlight_enabled: bool,
+            board_spotlight_show_catalog_rows: bool,
+            interface_scale: u8,
+            user_id: String,
             trakt_authenticated: bool,
+            streaming_server_url: String,
             streaming_server_urls: Vec<String>,
+            streaming_server_status: String,
             streaming_https_endpoint: String,
+            streaming_https_endpoint_options: Vec<String>,
             streaming_transcode_profile: String,
+            streaming_transcode_profile_options: Vec<String>,
+            streaming_remote_url: String,
         }
 
         /// Streaming-server runtime configuration snapshot.
         #[derive(Debug, Clone, PartialEq, Eq)]
         struct StreamingServerConfigData {
             cache_size: String,
+            cache_root: String,
             seeding: bool,
             dht: bool,
             pex: bool,
             lsd: bool,
             server_version: String,
             torrent_profile: String,
+            proxy_streams_enabled: bool,
+            bt_encryption_mode: String,
+            bt_anonymous_mode: bool,
+            bt_allow_multiple_connections_per_ip: bool,
+            bt_validate_https_trackers: bool,
+            bt_ssrf_mitigation: bool,
+            bt_proxy_type: String,
+            bt_proxy_host: String,
+            bt_proxy_port: u16,
+            bt_proxy_username: String,
+            bt_proxy_password: String,
+            bt_proxy_hostnames: bool,
+            bt_proxy_peer_connections: bool,
+            bt_proxy_tracker_connections: bool,
+            bt_proxy_send_host_in_connect: bool,
+        }
+
+        /// TIDB (`TheIntroDB`) integration settings snapshot.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct TidbSettingsData {
+            has_api_key: bool,
+            show_intro: bool,
+            show_recap: bool,
+            show_credits: bool,
+            show_preview: bool,
         }
 
         /// Startup settings snapshot sent before the first sync lands.
         #[derive(Debug, Clone, PartialEq, Eq)]
         struct SettingsBootstrapData {
             interface_language_options: Vec<String>,
+            tidb_show_intro: bool,
+            tidb_show_recap: bool,
+            tidb_show_credits: bool,
+            tidb_show_preview: bool,
+            app_version: String,
+            build_version: String,
         }
 
         /// Player opening banner metadata.
@@ -549,12 +652,15 @@ mod bridge_impl {
             fn on_content_settings_synced(receiver: usize, data: &BridgeContentSettingsSync);
             fn on_content_settings_sync_error(receiver: usize, message: &str);
             fn on_settings_synced(receiver: usize, data: &SettingsSyncData);
+            fn on_board_catalogs_synced(receiver: usize, data: &BoardCatalogsSyncData);
             fn on_settings_bootstrapped(receiver: usize, data: &SettingsBootstrapData);
             fn on_streaming_server_config_updated(
                 receiver: usize,
                 data: &StreamingServerConfigData,
             );
+            fn on_tidb_settings_updated(receiver: usize, data: &TidbSettingsData);
             fn on_torrent_cache_size(receiver: usize, cache_size: &str);
+            fn on_streaming_logs_text(receiver: usize, logs_text: &str);
 
             fn on_addons_synced(receiver: usize, data: &AddonsSyncData);
             fn on_addon_details_synced(receiver: usize, data: &AddonDetailsSyncData);
@@ -606,7 +712,7 @@ mod bridge_impl {
                 pin: &str,
                 can_manage_addons: bool,
                 avatar: i32,
-                gravatar_hash: &str,
+                gravatar_email: &str,
             ) -> Result<()>;
             fn update_profile(
                 &self,
@@ -616,7 +722,8 @@ mod bridge_impl {
                 remove_pin: bool,
                 can_manage_addons: bool,
                 avatar: i32,
-                gravatar_hash: &str,
+                gravatar_email: &str,
+                remove_gravatar: bool,
             ) -> Result<()>;
             fn delete_profile(&self, profile_id: &str) -> Result<()>;
 
@@ -654,10 +761,30 @@ mod bridge_impl {
             fn settings_change_discord_rpc_enabled(&self, enabled: bool) -> Result<()>;
             fn settings_change_hide_spoilers(&self, enabled: bool) -> Result<()>;
             fn settings_change_gamepad_support(&self, enabled: bool) -> Result<()>;
+            fn settings_change_play_in_background(&self, enabled: bool) -> Result<()>;
+            fn settings_change_pause_on_minimize(&self, enabled: bool) -> Result<()>;
+            fn settings_change_quit_on_close(&self, enabled: bool) -> Result<()>;
+            fn settings_change_esc_exit_fullscreen(&self, enabled: bool) -> Result<()>;
+            fn settings_change_board_spotlight_enabled(&self, enabled: bool) -> Result<()>;
+            fn settings_change_board_spotlight_show_catalog_rows(&self, show: bool) -> Result<()>;
+            fn settings_load_board_catalogs(&self, load_all: bool) -> Result<()>;
+            fn settings_unload_board_catalogs(&self) -> Result<()>;
+            fn settings_toggle_board_spotlight_catalog(
+                &self,
+                addon_base: &str,
+                catalog_type: &str,
+                catalog_id: &str,
+            ) -> Result<()>;
+            fn settings_reset_board_spotlight_catalogs(&self) -> Result<()>;
+            fn settings_change_interface_scale(&self, scale: u8) -> Result<()>;
             fn settings_clear_search_history(&self) -> Result<()>;
             fn settings_toggle_trakt(&self) -> Result<()>;
+            fn settings_subscribe_calendar(&self) -> Result<()>;
             fn settings_add_streaming_server_url(&self, value: &str) -> Result<()>;
+            fn settings_select_streaming_server_url(&self, value: &str) -> Result<()>;
+            fn settings_reload_streaming_server(&self) -> Result<()>;
             fn settings_delete_streaming_server_url(&self, value: &str) -> Result<()>;
+            fn settings_change_cache_root(&self, value: &str) -> Result<()>;
             fn settings_change_streaming_https_endpoint(&self, value: &str) -> Result<()>;
             fn settings_change_streaming_transcode_profile(&self, value: &str) -> Result<()>;
             fn settings_change_seeding_enabled(&self, enabled: bool) -> Result<()>;
@@ -665,6 +792,38 @@ mod bridge_impl {
             fn settings_change_pex_enabled(&self, enabled: bool) -> Result<()>;
             fn settings_change_lsd_enabled(&self, enabled: bool) -> Result<()>;
             fn settings_apply_cache_settings(&self, gb: f32) -> Result<()>;
+            fn settings_copy_remote_url(&self, value: &str) -> Result<()>;
+            fn settings_refresh_logs(&self) -> Result<()>;
+            fn settings_open_logs_folder(&self) -> Result<()>;
+            fn settings_change_tidb_api_key(&self, value: &str) -> Result<()>;
+            fn settings_change_tidb_show_intro(&self, enabled: bool) -> Result<()>;
+            fn settings_change_tidb_show_recap(&self, enabled: bool) -> Result<()>;
+            fn settings_change_tidb_show_credits(&self, enabled: bool) -> Result<()>;
+            fn settings_change_tidb_show_preview(&self, enabled: bool) -> Result<()>;
+            fn settings_change_proxy_streams_enabled(&self, enabled: bool) -> Result<()>;
+            fn settings_change_bt_encryption_mode(&self, mode: &str) -> Result<()>;
+            fn settings_change_bt_anonymous_mode(&self, enabled: bool) -> Result<()>;
+            fn settings_change_bt_allow_multiple_connections_per_ip(
+                &self,
+                enabled: bool,
+            ) -> Result<()>;
+            fn settings_change_bt_validate_https_trackers(&self, enabled: bool) -> Result<()>;
+            fn settings_change_bt_ssrf_mitigation(&self, enabled: bool) -> Result<()>;
+            fn settings_change_bt_proxy_type(&self, proxy_type: &str) -> Result<()>;
+            fn settings_change_bt_proxy_host(&self, host: &str) -> Result<()>;
+            fn settings_change_bt_proxy_port(&self, port: u16) -> Result<()>;
+            fn settings_change_bt_proxy_username(&self, username: &str) -> Result<()>;
+            fn settings_change_bt_proxy_password(&self, password: &str) -> Result<()>;
+            fn settings_change_bt_proxy_host_port(&self, host: &str, port: u16) -> Result<()>;
+            fn settings_change_bt_proxy_credentials(
+                &self,
+                username: &str,
+                password: &str,
+            ) -> Result<()>;
+            fn settings_change_bt_proxy_hostnames(&self, enabled: bool) -> Result<()>;
+            fn settings_change_bt_proxy_peer_connections(&self, enabled: bool) -> Result<()>;
+            fn settings_change_bt_proxy_tracker_connections(&self, enabled: bool) -> Result<()>;
+            fn settings_change_bt_proxy_send_host_in_connect(&self, enabled: bool) -> Result<()>;
 
             // Authentication
             fn auth_submit_login(&self, email: &str, password: &str) -> Result<()>;
@@ -694,6 +853,8 @@ mod bridge_impl {
             fn board_dismiss_server_warning(&self) -> Result<()>;
             fn board_dismiss_server_warning_on_reload(&self) -> Result<()>;
             fn board_dismiss_server_warning_on_open_settings(&self) -> Result<()>;
+            fn board_toggle_spotlight_library(&self, id: &str) -> Result<()>;
+            fn board_play_spotlight_trailer(&self, id: &str) -> Result<()>;
 
             // Discover
             fn discover_load_next_page(&self) -> Result<()>;
@@ -1002,7 +1163,7 @@ mod bridge_impl {
             pin: &str,
             can_manage_addons: bool,
             avatar: i32,
-            gravatar_hash: &str,
+            gravatar_email: &str,
         ) -> Result<(), String> {
             self.with_controllers(|c| {
                 c.profiles.create_profile(
@@ -1011,7 +1172,7 @@ mod bridge_impl {
                     pin,
                     can_manage_addons,
                     avatar,
-                    gravatar_hash,
+                    gravatar_email,
                 );
             })
         }
@@ -1024,7 +1185,8 @@ mod bridge_impl {
             remove_pin: bool,
             can_manage_addons: bool,
             avatar: i32,
-            gravatar_hash: &str,
+            gravatar_email: &str,
+            remove_gravatar: bool,
         ) -> Result<(), String> {
             self.with_controllers(|c| {
                 c.profiles.update_profile(
@@ -1034,7 +1196,8 @@ mod bridge_impl {
                     remove_pin,
                     can_manage_addons,
                     avatar,
-                    gravatar_hash,
+                    gravatar_email,
+                    remove_gravatar,
                 );
             })
         }
@@ -1172,6 +1335,61 @@ mod bridge_impl {
             self.with_controllers(|c| c.settings.change_gamepad_support(enabled))
         }
 
+        fn settings_change_play_in_background(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_play_in_background(enabled))
+        }
+
+        fn settings_change_pause_on_minimize(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_pause_on_minimize(enabled))
+        }
+
+        fn settings_change_quit_on_close(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_quit_on_close(enabled))
+        }
+
+        fn settings_change_esc_exit_fullscreen(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_esc_exit_fullscreen(enabled))
+        }
+
+        fn settings_change_board_spotlight_enabled(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_board_spotlight_enabled(enabled))
+        }
+
+        fn settings_change_board_spotlight_show_catalog_rows(
+            &self,
+            show: bool,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_board_spotlight_show_catalog_rows(show))
+        }
+
+        fn settings_load_board_catalogs(&self, load_all: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.load_board_catalogs(load_all))
+        }
+
+        fn settings_unload_board_catalogs(&self) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.unload_board_catalogs())
+        }
+
+        fn settings_toggle_board_spotlight_catalog(
+            &self,
+            addon_base: &str,
+            catalog_type: &str,
+            catalog_id: &str,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.settings
+                    .toggle_board_spotlight_catalog(addon_base, catalog_type, catalog_id);
+            })
+        }
+
+        fn settings_reset_board_spotlight_catalogs(&self) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.reset_board_spotlight_catalogs())
+        }
+
+        fn settings_change_interface_scale(&self, scale: u8) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_interface_scale(scale))
+        }
+
         fn settings_clear_search_history(&self) -> Result<(), String> {
             self.with_controllers(|c| c.settings.clear_search_history())
         }
@@ -1180,12 +1398,28 @@ mod bridge_impl {
             self.with_controllers(|c| c.settings.toggle_trakt())
         }
 
+        fn settings_subscribe_calendar(&self) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.subscribe_calendar())
+        }
+
         fn settings_add_streaming_server_url(&self, value: &str) -> Result<(), String> {
             self.with_controllers(|c| c.settings.add_streaming_server_url(value))
         }
 
+        fn settings_select_streaming_server_url(&self, value: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.select_streaming_server_url(value))
+        }
+
+        fn settings_reload_streaming_server(&self) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.reload_streaming_server())
+        }
+
         fn settings_delete_streaming_server_url(&self, value: &str) -> Result<(), String> {
             self.with_controllers(|c| c.settings.delete_streaming_server_url(value))
+        }
+
+        fn settings_change_cache_root(&self, value: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_cache_root(value))
         }
 
         fn settings_change_streaming_https_endpoint(&self, value: &str) -> Result<(), String> {
@@ -1214,6 +1448,122 @@ mod bridge_impl {
 
         fn settings_apply_cache_settings(&self, gb: f32) -> Result<(), String> {
             self.with_controllers(|c| c.settings.apply_cache_settings(gb))
+        }
+
+        fn settings_copy_remote_url(&self, value: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.copy_remote_url(value))
+        }
+
+        fn settings_refresh_logs(&self) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.refresh_logs())
+        }
+
+        fn settings_open_logs_folder(&self) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.open_logs_folder())
+        }
+
+        fn settings_change_tidb_api_key(&self, value: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_tidb_api_key(value))
+        }
+
+        fn settings_change_tidb_show_intro(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_tidb_show_intro(enabled))
+        }
+
+        fn settings_change_tidb_show_recap(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_tidb_show_recap(enabled))
+        }
+
+        fn settings_change_tidb_show_credits(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_tidb_show_credits(enabled))
+        }
+
+        fn settings_change_tidb_show_preview(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_tidb_show_preview(enabled))
+        }
+
+        fn settings_change_proxy_streams_enabled(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_proxy_streams_enabled(enabled))
+        }
+
+        fn settings_change_bt_encryption_mode(&self, mode: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_encryption_mode(mode))
+        }
+
+        fn settings_change_bt_anonymous_mode(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_anonymous_mode(enabled))
+        }
+
+        fn settings_change_bt_allow_multiple_connections_per_ip(
+            &self,
+            enabled: bool,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.settings
+                    .change_bt_allow_multiple_connections_per_ip(enabled);
+            })
+        }
+
+        fn settings_change_bt_validate_https_trackers(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_validate_https_trackers(enabled))
+        }
+
+        fn settings_change_bt_ssrf_mitigation(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_ssrf_mitigation(enabled))
+        }
+
+        fn settings_change_bt_proxy_type(&self, proxy_type: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_proxy_type(proxy_type))
+        }
+
+        fn settings_change_bt_proxy_host(&self, host: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_proxy_host(host))
+        }
+
+        fn settings_change_bt_proxy_port(&self, port: u16) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_proxy_port(port))
+        }
+
+        fn settings_change_bt_proxy_username(&self, username: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_proxy_username(username))
+        }
+
+        fn settings_change_bt_proxy_password(&self, password: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_proxy_password(password))
+        }
+
+        fn settings_change_bt_proxy_host_port(&self, host: &str, port: u16) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_proxy_host_port(host, port))
+        }
+
+        fn settings_change_bt_proxy_credentials(
+            &self,
+            username: &str,
+            password: &str,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_proxy_credentials(username, password))
+        }
+
+        fn settings_change_bt_proxy_hostnames(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_proxy_hostnames(enabled))
+        }
+
+        fn settings_change_bt_proxy_peer_connections(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_proxy_peer_connections(enabled))
+        }
+
+        fn settings_change_bt_proxy_tracker_connections(
+            &self,
+            enabled: bool,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_proxy_tracker_connections(enabled))
+        }
+
+        fn settings_change_bt_proxy_send_host_in_connect(
+            &self,
+            enabled: bool,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_bt_proxy_send_host_in_connect(enabled))
         }
 
         fn auth_submit_login(&self, email: &str, password: &str) -> Result<(), String> {
@@ -1304,6 +1654,14 @@ mod bridge_impl {
 
         fn board_dismiss_server_warning_on_open_settings(&self) -> Result<(), String> {
             self.with_controllers(|c| c.board.dismiss_server_warning_on_open_settings())
+        }
+
+        fn board_toggle_spotlight_library(&self, id: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.board.toggle_spotlight_library(id.to_owned()))
+        }
+
+        fn board_play_spotlight_trailer(&self, id: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.board.play_spotlight_trailer(id))
         }
 
         fn discover_load_next_page(&self) -> Result<(), String> {
@@ -1941,7 +2299,11 @@ mod bridge_impl {
                     Ok(session)
                 }
                 Err(error) => {
-                    let mut message = error.to_string();
+                    // The splash screen tells the user to check the log
+                    // file, so the full cause chain must land there: the
+                    // UI only ever shows a sanitized summary.
+                    tracing::error!(error = %format!("{error:#}"), "application session startup failed");
+                    let mut message = format!("{error:#}");
                     if let Err(checkpoint_error) = client_core::db::close_and_checkpoint_db().await
                     {
                         message = format!(

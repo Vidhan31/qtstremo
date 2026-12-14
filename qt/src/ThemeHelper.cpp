@@ -6,6 +6,7 @@
 #include <QByteArray>
 #include <QGuiApplication>
 #include <QStyleHints>
+#include <QUrlQuery>
 #include <QtMath>
 
 #include <algorithm>
@@ -114,6 +115,46 @@ QString encodeMediaImageUrl(const QString& rawUrl) {
 QUrl ThemeHelper::mediaImageUrl(const QString& rawUrl) const {
     const QString url = encodeMediaImageUrl(rawUrl);
     return url.isEmpty() ? QUrl {} : QUrl(url);
+}
+
+int ThemeHelper::avatarPresetCount() const {
+    return kAvatarPresetCount;
+}
+
+QString ThemeHelper::avatarPresetUrl(int index) const {
+    return avatarPresetImageUrl(index);
+}
+
+QString ThemeHelper::profileAvatarSource(const QString& gravatar, int avatarIndex) const {
+    return profileAvatarImageSource(gravatar, avatarIndex);
+}
+
+QString avatarPresetImageUrl(int index) {
+    if (index < 0 || index >= kAvatarPresetCount) {
+        return {};
+    }
+    return u"https://www.stremio.com/images/avatars/avatar-%1.png"_s.arg(index);
+}
+
+QString profileAvatarImageSource(const QString& gravatar, int avatarIndex) {
+    const QString trimmed = gravatar.trimmed();
+    if (!trimmed.isEmpty()) {
+        const QString preset = avatarPresetImageUrl(avatarIndex);
+        if (!preset.isEmpty()) {
+            // Gravatar serves the `d` URL when the address has no
+            // picture, so a linked email without one still shows the
+            // preset instead of failing to the letter fallback.
+            QUrl url(trimmed);
+            QUrlQuery query(url);
+            if (!query.hasQueryItem(QStringLiteral("d"))) {
+                query.addQueryItem(QStringLiteral("d"), preset);
+                url.setQuery(query);
+            }
+            return encodeMediaImageUrl(url.toString());
+        }
+        return encodeMediaImageUrl(trimmed);
+    }
+    return encodeMediaImageUrl(avatarPresetImageUrl(avatarIndex));
 }
 
 int ThemeHelper::cappedLogicalSize(int logicalSize, qreal dpr, int maxPhysicalPixels) const {

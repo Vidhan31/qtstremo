@@ -40,6 +40,8 @@ class BridgeClient final : public QObject {
     Q_PROPERTY(QString sessionError READ sessionError NOTIFY sessionStateChanged FINAL)
     Q_PROPERTY(bool sessionErrorIsDataFolderFailure READ sessionErrorIsDataFolderFailure NOTIFY
                sessionStateChanged FINAL)
+    Q_PROPERTY(bool sessionErrorIsStreamingServerBindFailure READ
+               sessionErrorIsStreamingServerBindFailure NOTIFY sessionStateChanged FINAL)
     Q_PROPERTY(QString globalError READ globalError NOTIFY globalErrorChanged FINAL)
     Q_PROPERTY(QString serverUrl READ serverUrl NOTIFY serverStatusChanged FINAL)
     Q_PROPERTY(QString serverStatus READ serverStatus NOTIFY serverStatusChanged FINAL)
@@ -59,6 +61,7 @@ public:
     QString sessionStatus() const;
     QString sessionError() const;
     bool sessionErrorIsDataFolderFailure() const;
+    bool sessionErrorIsStreamingServerBindFailure() const;
     QString globalError() const;
     QString serverUrl() const;
     QString serverStatus() const;
@@ -103,6 +106,7 @@ public:
     void replayAddonsState() const;
     void replayContentSettingsState() const;
     void replaySettingsState() const;
+    void replayBoardCatalogsState() const;
 
 signals:
     void lastPongChanged();
@@ -164,9 +168,12 @@ signals:
     void contentSettingsSyncError(const QString& message);
 
     void settingsSynced(const stremio::qt::SettingsSyncState& state);
+    void boardCatalogsSynced(const stremio::qt::BoardCatalogsSyncState& state);
     void settingsBootstrapped(const stremio::qt::SettingsBootstrapState& state);
     void streamingServerConfigUpdated(const stremio::qt::StreamingServerConfigState& state);
+    void tidbSettingsUpdated(const stremio::qt::TidbSettingsState& state);
     void torrentCacheSizeUpdated(const QString& cacheSize);
+    void streamingLogsTextUpdated(const QString& logsText);
 
     void addonsSynced(const stremio::qt::AddonsSyncState& state);
     void addonDetailsSynced(const stremio::qt::AddonDetailsSyncState& state);
@@ -225,9 +232,12 @@ private:
     void handleRustContentSettingsSynced(const ContentSettingsSyncState& state);
     void handleRustContentSettingsSyncError(const QString& message);
     void handleRustSettingsSynced(const SettingsSyncState& state);
+    void handleRustBoardCatalogsSynced(const BoardCatalogsSyncState& state);
     void handleRustSettingsBootstrapped(const SettingsBootstrapState& state);
     void handleRustStreamingServerConfigUpdated(const StreamingServerConfigState& state);
+    void handleRustTidbSettingsUpdated(const TidbSettingsState& state);
     void handleRustTorrentCacheSize(const QString& cacheSize);
+    void handleRustStreamingLogsText(const QString& logsText);
     void handleRustAddonsSynced(const AddonsSyncState& state);
     void handleRustAddonDetailsSynced(const AddonDetailsSyncState& state);
     void handleRustOpenAddonDetails(const QString& transportUrl);

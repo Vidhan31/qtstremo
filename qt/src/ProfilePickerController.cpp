@@ -2,6 +2,7 @@
 
 #include "BridgeClient.h"
 #include "ControllerUtils.h"
+#include "ThemeHelper.h"
 #include "qt_bridge_cxx/lib.h"
 
 #include <QByteArray>
@@ -103,8 +104,12 @@ QString ProfilePickerController::activeProfileName() const {
     return m_selectedProfileName;
 }
 
-QString ProfilePickerController::activeProfileGravatar() const {
-    return m_activeProfileGravatar;
+QString ProfilePickerController::activeProfileAvatarSource() const {
+    return m_activeProfileAvatarSource;
+}
+
+QString ProfilePickerController::activeProfileAvatarLetter() const {
+    return m_activeProfileAvatarLetter;
 }
 
 bool ProfilePickerController::loading() const {
@@ -229,7 +234,7 @@ void ProfilePickerController::selectProfileForEdit(const QString& profileId) {
 }
 
 void ProfilePickerController::createProfile(const QString& name, bool cloneAddons, const QString& pin,
-                                            bool canManageAddons, int avatar, const QString& gravatarHash) {
+                                            bool canManageAddons, int avatar, const QString& gravatarEmail) {
     const quint64 operationId = beginManagerOperation();
     if (operationId == 0) {
         return;
@@ -238,7 +243,7 @@ void ProfilePickerController::createProfile(const QString& name, bool cloneAddon
     setLoading(true);
     const QByteArray nameUtf8 = name.toUtf8();
     const QByteArray pinUtf8 = pin.toUtf8();
-    const QByteArray gravatarUtf8 = gravatarHash.toUtf8();
+    const QByteArray gravatarUtf8 = gravatarEmail.toUtf8();
     if (!m_bridge->withActiveSession([&](const auto& session) {
             session.create_profile(toRustStr(nameUtf8), cloneAddons, toRustStr(pinUtf8), canManageAddons, avatar,
                                    toRustStr(gravatarUtf8));
@@ -250,7 +255,7 @@ void ProfilePickerController::createProfile(const QString& name, bool cloneAddon
 
 void ProfilePickerController::updateProfile(const QString& profileId, const QString& name, const QString& pin,
                                             bool removePin, bool canManageAddons, int avatar,
-                                            const QString& gravatarHash) {
+                                            const QString& gravatarEmail, bool removeGravatar) {
     const quint64 operationId = beginManagerOperation();
     if (operationId == 0) {
         return;
@@ -260,10 +265,10 @@ void ProfilePickerController::updateProfile(const QString& profileId, const QStr
     const QByteArray idUtf8 = profileId.toUtf8();
     const QByteArray nameUtf8 = name.toUtf8();
     const QByteArray pinUtf8 = pin.toUtf8();
-    const QByteArray gravatarUtf8 = gravatarHash.toUtf8();
+    const QByteArray gravatarUtf8 = gravatarEmail.toUtf8();
     if (!m_bridge->withActiveSession([&](const auto& session) {
             session.update_profile(toRustStr(idUtf8), toRustStr(nameUtf8), toRustStr(pinUtf8), removePin,
-                                   canManageAddons, avatar, toRustStr(gravatarUtf8));
+                                   canManageAddons, avatar, toRustStr(gravatarUtf8), removeGravatar);
         })) {
         clearPendingManagerOperation();
         setLoading(false);
@@ -443,12 +448,14 @@ void ProfilePickerController::handleProfilesUpdated(const CloudProfilesState& st
     m_anyProfileHasPin = false;
     m_selectedProfileId = state.activeProfileId;
     m_selectedProfileName.clear();
-    m_activeProfileGravatar.clear();
+    m_activeProfileAvatarSource.clear();
+    m_activeProfileAvatarLetter.clear();
     for (const auto& entry : state.profiles) {
         m_anyProfileHasPin = m_anyProfileHasPin || entry.hasPin;
         if (entry.id == m_selectedProfileId) {
             m_selectedProfileName = entry.name;
-            m_activeProfileGravatar = entry.gravatar;
+            m_activeProfileAvatarSource = profileAvatarImageSource(entry.gravatar, entry.avatar);
+            m_activeProfileAvatarLetter = entry.name.left(1).toUpper();
         }
     }
     // Seed the idle clocks from the persisted timestamp (the wall-clock
@@ -496,7 +503,8 @@ void ProfilePickerController::handleLoggedOut() {
     m_anyProfileHasPin = false;
     m_selectedProfileId.clear();
     m_selectedProfileName.clear();
-    m_activeProfileGravatar.clear();
+    m_activeProfileAvatarSource.clear();
+    m_activeProfileAvatarLetter.clear();
     m_isMasterAccount = false;
     m_canManageProfiles = false;
     m_idleLockEligible = false;

@@ -1,5 +1,7 @@
 #include "ProfileListModel.h"
 
+#include "ThemeHelper.h"
+
 namespace stremio::qt {
 
 ProfileListModel::ProfileListModel(QObject* parent)
@@ -31,6 +33,8 @@ QVariant ProfileListModel::data(const QModelIndex& index, int role) const {
             return profile.avatar;
         case GravatarRole:
             return profile.gravatar;
+        case AvatarSourceRole:
+            return profileAvatarImageSource(profile.gravatar, profile.avatar);
         case IsMasterRole:
             return profile.isMaster;
         case SelectedRole:
@@ -50,6 +54,7 @@ QHash<int, QByteArray> ProfileListModel::roleNames() const {
         {LockedRole, "locked"},
         {AvatarRole, "avatar"},
         {GravatarRole, "gravatar"},
+        {AvatarSourceRole, "avatarSource"},
         {IsMasterRole, "isMaster"},
         {SelectedRole, "selected"},
     };

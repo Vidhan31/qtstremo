@@ -2,6 +2,7 @@ use stremio_core::{
     Model,
     models::{
         addon_details::AddonDetails,
+        board_catalogs::BoardCatalogs,
         calendar::Calendar,
         catalog_with_filters::CatalogWithFilters,
         catalogs_with_extra::CatalogsWithExtra,
@@ -30,6 +31,7 @@ pub struct AppModel {
     pub data_export: DataExport,
     pub continue_watching_preview: ContinueWatchingPreview,
     pub board: CatalogsWithExtra,
+    pub board_catalogs: BoardCatalogs,
     pub discover: CatalogWithFilters<MetaItemPreview>,
     pub library: LibraryWithFilters<NotRemovedFilter>,
     pub continue_watching: LibraryWithFilters<ContinueWatchingFilter>,
@@ -52,15 +54,27 @@ pub(crate) fn test_model(
     profile: stremio_core::types::profile::Profile,
     content_settings: stremio_core::types::content_settings::ContentSettingsBucket,
 ) -> AppModel {
+    test_model_with_effects(profile, content_settings).0
+}
+
+/// Like [`test_model`], but also returns the streaming server's initial
+/// fetch effects so tests can pass them to `Runtime::new` and let the
+/// model reach its `Ready` settings state against a local test server
+/// instead of staying in `Loading` forever.
+#[cfg(test)]
+pub(crate) fn test_model_with_effects(
+    profile: stremio_core::types::profile::Profile,
+    content_settings: stremio_core::types::content_settings::ContentSettingsBucket,
+) -> (AppModel, Vec<stremio_core::runtime::Effect>) {
     use stremio_core::types::{
         events::DismissedEventsBucket, library::LibraryBucket, notifications::NotificationsBucket,
         search_history::SearchHistoryBucket, server_urls::ServerUrlsBucket,
         stream_presets::StreamPresetsBucket, streams::StreamsBucket,
     };
 
-    let (streaming_server, _) = StreamingServer::new::<DesktopEnv>(&profile);
+    let (streaming_server, effects) = StreamingServer::new::<DesktopEnv>(&profile);
     let uid = profile.uid();
-    AppModel {
+    let model = AppModel {
         ctx: Ctx::new(
             profile,
             LibraryBucket::new(uid.clone(), vec![]),
@@ -76,6 +90,7 @@ pub(crate) fn test_model(
         data_export: DataExport::default(),
         continue_watching_preview: ContinueWatchingPreview::default(),
         board: CatalogsWithExtra::default(),
+        board_catalogs: BoardCatalogs::default(),
         discover: CatalogWithFilters::default(),
         library: LibraryWithFilters::default(),
         continue_watching: LibraryWithFilters::default(),
@@ -89,7 +104,8 @@ pub(crate) fn test_model(
         addon_details: AddonDetails::default(),
         streaming_server,
         profiles_manager: ProfilesManager::default(),
-    }
+    };
+    (model, effects.into_iter().collect())
 }
 
 pub fn format_rate(bytes_per_second: f64) -> String {

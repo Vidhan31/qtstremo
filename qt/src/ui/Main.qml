@@ -15,6 +15,11 @@ T.ApplicationWindow {
     readonly property bool profilePickerActive: ProfilePickerController.open && AuthController.authenticated
     readonly property bool inPlayerRoute: workspaceActive && NavigationState.showPlayer
     readonly property bool inDetailsRoute: workspaceActive && !inPlayerRoute && NavigationState.showDetails
+    readonly property bool boardSpotlightFullBleed: workspaceActive && !inDetailsRoute && !inPlayerRoute
+                                                    && NavigationState.activeTab === NavigationState.BoardTab && (
+                                                        BoardController.hasSpotlight || (
+                                                            BoardController.spotlightEnabled
+                                                            && BoardController.spotlightLoading))
 
     // No real playback is integrated yet (PlayerPlaceholderPage), so the
     // playback-active flag stays false; wire it to actual playback state
@@ -78,6 +83,38 @@ T.ApplicationWindow {
         onActivated: NavigationState.forward()
     }
 
+    Shortcut {
+        sequences: ["F11"]
+        onActivated: {
+            window.visibility = (window.visibility === Window.FullScreen) ? Window.Windowed : Window.FullScreen;
+        }
+    }
+
+    Shortcut {
+        sequences: ["Escape"]
+        enabled: SettingsController.escExitFullscreen && window.visibility === Window.FullScreen &&
+                 !window.profilePickerActive && !addonDetailsDialog.opened && !ContentSettingsController.dialogOpen
+        onActivated: window.visibility = Window.Windowed
+    }
+
+    Shortcut {
+        sequences: [StandardKey.ZoomOut]
+        enabled: window.workspaceActive
+        onActivated: SettingsController.stepInterfaceScale(-1)
+    }
+
+    Shortcut {
+        sequences: [StandardKey.ZoomIn, "Ctrl+="]
+        enabled: window.workspaceActive
+        onActivated: SettingsController.stepInterfaceScale(1)
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+0"]
+        enabled: window.workspaceActive
+        onActivated: SettingsController.stepInterfaceScale(0)
+    }
+
     Component.onCompleted: {
         BridgeClient.startSession();
     }
@@ -137,30 +174,21 @@ T.ApplicationWindow {
             activeFocusOnTab: true
         }
 
-        ColumnLayout {
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 0
-
-            TopBar {
-                id: topBar
-
-                Layout.fillWidth: true
-                activeFocusOnTab: true
-                showSearchBar: !window.inDetailsRoute
-                isFullscreen: window.visibility === Window.FullScreen
-                onFullscreenToggleRequested: {
-                    window.visibility = (window.visibility === Window.FullScreen) ? Window.Windowed : Window.FullScreen;
-                }
-                onQuitRequested: window.close()
-            }
 
             Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+                anchors.fill: parent
+                anchors.topMargin: window.boardSpotlightFullBleed ? 0 : Theme.topBarHeight
 
                 BoardPage {
+                    id: boardPage
+
                     anchors.fill: parent
+                    hostHeight: window.height
+                    hostExpanded: window.visibility === Window.FullScreen || window.visibility === Window.Maximized
+                                  || window.height >= 860
                     visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.BoardTab
                 }
 
@@ -209,6 +237,23 @@ T.ApplicationWindow {
                     anchors.fill: parent
                     visible: window.inDetailsRoute
                 }
+            }
+
+            TopBar {
+                id: topBar
+
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                z: 2
+                activeFocusOnTab: true
+                showSearchBar: !window.inDetailsRoute
+                isFullscreen: window.visibility === Window.FullScreen
+                scrimActive: window.boardSpotlightFullBleed && boardPage.scrolledPastHero
+                onFullscreenToggleRequested: {
+                    window.visibility = (window.visibility === Window.FullScreen) ? Window.Windowed : Window.FullScreen;
+                }
+                onQuitRequested: window.close()
             }
         }
     }

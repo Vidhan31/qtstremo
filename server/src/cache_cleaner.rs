@@ -109,14 +109,18 @@ pub(crate) fn start(state: Arc<AppState>) -> JoinHandle<()> {
 async fn clean_cache(state: &Arc<AppState>) -> anyhow::Result<()> {
     state.prune_expired_archive_sessions();
     let settings = state.settings.read().await;
+    let Some(cache_size) = settings.cache_size else {
+        drop(settings);
+        return Ok(());
+    };
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         clippy::as_conversions,
         reason = "Validated finite non-negative cache size in bytes"
     )]
-    let limit = if settings.cache_size.is_finite() && settings.cache_size >= 0.0 {
-        settings.cache_size as u64
+    let limit = if cache_size.is_finite() && cache_size >= 0.0 {
+        cache_size as u64
     } else {
         0
     };

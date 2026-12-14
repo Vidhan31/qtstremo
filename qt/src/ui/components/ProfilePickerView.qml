@@ -13,6 +13,7 @@ Rectangle {
     property string pendingProfileId: ""
     property string pendingProfileName: ""
     property int pendingProfileAvatar: 0
+    property bool pendingProfileHasGravatar: false
     property bool pendingProfileHasPin: false
     property bool pendingProfileCanManageAddons: true
     property bool pendingProfileIsMaster: false
@@ -20,10 +21,9 @@ Rectangle {
     property int editAvatarIndex: 0
     property double activeManagerOperationId: 0
     property Item previouslyFocusedItem: null
-    // Display colors for the upstream avatar presets (indices 0..7); the
-    // presets themselves are server-defined, these only label the choices.
-    readonly property list<string> avatarColors: ["#7b5bf5", "#e5484d", "#f5a623", "#22b365", "#3b82f6", "#ec5fa8",
-        "#14b8a6", "#f5c518"]
+    // Preset pictures are the upstream-hosted images for indices
+    // 0..ThemeHelper.avatarPresetCount-1; the stored profile value is
+    // just the index, which syncs with the account like the Gravatar.
     readonly property list<int> autoLockPresetValues: [0, 300000, 900000, 1800000, 3600000, 14400000]
     property bool lockAnnounced: false
 
@@ -102,11 +102,15 @@ Rectangle {
         createCloneAddonsCheck.checked = true;
         createCanManageCheck.checked = true;
         profilePickerViewRoot.createAvatarIndex = 0;
+        createGravatarEmailInput.clearInput();
         editNameInput.clearInput();
         editNewPinInput.clearInput();
         editRemovePinCheck.checked = false;
         profilePickerViewRoot.editAvatarIndex = 0;
         editCanManageCheck.checked = true;
+        editGravatarEmailInput.clearInput();
+        editRemoveGravatarCheck.checked = false;
+        profilePickerViewRoot.pendingProfileHasGravatar = false;
         ProfilePickerController.clearError();
         initialFocusTimer.restart();
     }
@@ -117,13 +121,11 @@ Rectangle {
     }
 
     function submitCreateProfile(): void {
-        // No gravatar_hash is collected: the server returns a full gravatar
-        // URL, but creation takes a hash, and the raw field encouraged
-        // pasting the URL. An empty hash leaves the new profile gravatar-free
-        // until proper avatar support is built.
+        // The email linked to the Gravatar is hashed on its way to the
+        // API; a blank field leaves the new profile Gravatar-free.
         ProfilePickerController.createProfile(createNameInput.text, createCloneAddonsCheck.checked, createPinInput.text,
                                               createCanManageCheck.checked, profilePickerViewRoot.createAvatarIndex,
-                                              "");
+                                              createGravatarEmailInput.text);
         const operationId = ProfilePickerController.lastSubmittedOperationId;
         if (operationId !== 0) {
             profilePickerViewRoot.activeManagerOperationId = operationId;
@@ -131,11 +133,12 @@ Rectangle {
     }
 
     function submitUpdateProfile(): void {
-        // As in create, no gravatar_hash is sent (empty keeps the existing
-        // gravatar), so editing never overwrites it with its own URL.
+        // A blank Gravatar email keeps the existing picture unless
+        // removal was ticked; a typed email replaces it.
         ProfilePickerController.updateProfile(profilePickerViewRoot.pendingProfileId, editNameInput.text,
                                               editNewPinInput.text, editRemovePinCheck.checked,
-                                              editCanManageCheck.checked, profilePickerViewRoot.editAvatarIndex, "");
+                                              editCanManageCheck.checked, profilePickerViewRoot.editAvatarIndex,
+                                              editGravatarEmailInput.text, editRemoveGravatarCheck.checked);
         const operationId = ProfilePickerController.lastSubmittedOperationId;
         if (operationId !== 0) {
             profilePickerViewRoot.activeManagerOperationId = operationId;
@@ -337,6 +340,7 @@ Rectangle {
                         required property bool locked
                         required property int avatar
                         required property string gravatar
+                        required property string avatarSource
                         required property bool isMaster
                         required property bool selected
 
@@ -379,7 +383,7 @@ Rectangle {
 
                                 AppAvatar {
                                     Layout.alignment: Qt.AlignHCenter
-                                    avatarSource: profileTile.gravatar
+                                    avatarSource: profileTile.avatarSource
                                     avatarLetter: profileTile.avatarLetter
                                     avatarSize: 52
                                 }
@@ -464,17 +468,20 @@ Rectangle {
                                     profilePickerViewRoot.pendingProfileId = profileTile.profileId;
                                     profilePickerViewRoot.pendingProfileName = profileTile.name;
                                     profilePickerViewRoot.pendingProfileAvatar = profileTile.avatar;
+                                    profilePickerViewRoot.pendingProfileHasGravatar = profileTile.gravatar.length > 0;
                                     profilePickerViewRoot.pendingProfileHasPin = profileTile.hasPin;
                                     profilePickerViewRoot.pendingProfileCanManageAddons = profileTile.canManageAddons;
                                     profilePickerViewRoot.pendingProfileIsMaster = profileTile.isMaster;
                                     editNameInput.text = profileTile.name;
-                                    profilePickerViewRoot.editAvatarIndex = Math.max(0, Math.min(7,
-                                                                                                 profileTile.avatar));
-
+                                    profilePickerViewRoot.editAvatarIndex = Math.max(0, Math.min(
+                                                                                         ThemeHelper.avatarPresetCount
+                                                                                         - 1, profileTile.avatar));
 
                                     editCanManageCheck.checked = profileTile.canManageAddons;
                                     editNewPinInput.clearInput();
                                     editRemovePinCheck.checked = false;
+                                    editGravatarEmailInput.clearInput();
+                                    editRemoveGravatarCheck.checked = false;
                                     profilePickerViewRoot.enterMode("edit");
                                     editNameInput.forceInputFocus();
                                 }
@@ -499,6 +506,7 @@ Rectangle {
                         createCloneAddonsCheck.checked = true;
                         createCanManageCheck.checked = true;
                         profilePickerViewRoot.createAvatarIndex = 0;
+                        createGravatarEmailInput.clearInput();
                         profilePickerViewRoot.enterMode("create");
                         createNameInput.forceInputFocus();
                     }
@@ -642,20 +650,23 @@ Rectangle {
                         font.weight: Font.Medium
                     }
 
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: Theme.spaceSm
+                        Layout.alignment: Qt.AlignHCenter
+                        columns: 6
+                        columnSpacing: Theme.spaceSm
+                        rowSpacing: Theme.spaceSm
 
                         Repeater {
-                            model: profilePickerViewRoot.avatarColors.length
+                            model: ThemeHelper.avatarPresetCount
 
                             delegate: T.Button {
                                 id: createAvatarSwatch
 
                                 required property int index
 
-                                implicitWidth: 36
-                                implicitHeight: 36
+                                Layout.preferredWidth: 36
+                                Layout.preferredHeight: 36
                                 padding: 0
                                 checkable: true
                                 checked: index === profilePickerViewRoot.createAvatarIndex
@@ -665,14 +676,37 @@ Rectangle {
                                 onClicked: profilePickerViewRoot.createAvatarIndex = index
 
                                 background: Rectangle {
+                                    id: createAvatarBackground
+
                                     radius: createAvatarSwatch.height / 2
-                                    color: profilePickerViewRoot.avatarColors[createAvatarSwatch.index]
+                                    clip: true
+                                    color: Theme.surface
                                     border.color: createAvatarSwatch.visualFocus ? Theme.focusRingColor : (
                                                                                        createAvatarSwatch.checked
                                                                                        ? Theme.textPrimary :
                                                                                          "transparent")
                                     border.width: createAvatarSwatch.visualFocus ? Theme.focusRingWidth :
                                                                                    Theme.borderWidth
+
+                                    Image {
+                                        objectName: "createAvatarPresetImage"
+                                        anchors.fill: parent
+                                        // Inset by the border so the opaque
+                                        // image cannot cover the focus ring.
+                                        anchors.margins: createAvatarBackground.border.width
+                                        // Only load while the create form is shown: the
+                                        // hidden form exists from startup, before the
+                                        // session image provider is ready.
+                                        source: profilePickerViewRoot.mode === "create"
+                                                ? ThemeHelper.profileAvatarSource("", createAvatarSwatch.index) : ""
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        cache: true
+                                        sourceSize.width: ThemeHelper.cappedLogicalSize(36, Screen.devicePixelRatio,
+                                                                                        256)
+                                        sourceSize.height: ThemeHelper.cappedLogicalSize(36, Screen.devicePixelRatio,
+                                                                                         256)
+                                    }
                                 }
 
                                 contentItem: Item {
@@ -687,6 +721,14 @@ Rectangle {
                             }
                         }
                     }
+                }
+
+                AppTextField {
+                    id: createGravatarEmailInput
+
+                    Layout.fillWidth: true
+                    label: qsTr("Gravatar email (optional)")
+                    placeholderText: qsTr("Email linked to your Gravatar picture")
                 }
 
                 RowLayout {
@@ -763,20 +805,23 @@ Rectangle {
                         font.weight: Font.Medium
                     }
 
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: Theme.spaceSm
+                        Layout.alignment: Qt.AlignHCenter
+                        columns: 6
+                        columnSpacing: Theme.spaceSm
+                        rowSpacing: Theme.spaceSm
 
                         Repeater {
-                            model: profilePickerViewRoot.avatarColors.length
+                            model: ThemeHelper.avatarPresetCount
 
                             delegate: T.Button {
                                 id: editAvatarSwatch
 
                                 required property int index
 
-                                implicitWidth: 36
-                                implicitHeight: 36
+                                Layout.preferredWidth: 36
+                                Layout.preferredHeight: 36
                                 padding: 0
                                 checkable: true
                                 checked: index === profilePickerViewRoot.editAvatarIndex
@@ -786,14 +831,34 @@ Rectangle {
                                 onClicked: profilePickerViewRoot.editAvatarIndex = index
 
                                 background: Rectangle {
+                                    id: editAvatarBackground
+
                                     radius: editAvatarSwatch.height / 2
-                                    color: profilePickerViewRoot.avatarColors[editAvatarSwatch.index]
+                                    clip: true
+                                    color: Theme.surface
                                     border.color: editAvatarSwatch.visualFocus ? Theme.focusRingColor : (
                                                                                      editAvatarSwatch.checked
                                                                                      ? Theme.textPrimary :
                                                                                        "transparent")
                                     border.width: editAvatarSwatch.visualFocus ? Theme.focusRingWidth :
                                                                                  Theme.borderWidth
+
+                                    Image {
+                                        objectName: "editAvatarPresetImage"
+                                        anchors.fill: parent
+                                        anchors.margins: editAvatarBackground.border.width
+                                        // Only load while the edit form is shown (see create).
+                                        source: profilePickerViewRoot.mode === "edit" ? ThemeHelper.profileAvatarSource(
+                                                                                            "", editAvatarSwatch.index) :
+                                                                                        ""
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        cache: true
+                                        sourceSize.width: ThemeHelper.cappedLogicalSize(36, Screen.devicePixelRatio,
+                                                                                        256)
+                                        sourceSize.height: ThemeHelper.cappedLogicalSize(36, Screen.devicePixelRatio,
+                                                                                         256)
+                                    }
                                 }
 
                                 contentItem: Item {
@@ -808,6 +873,25 @@ Rectangle {
                             }
                         }
                     }
+                }
+
+                AppTextField {
+                    id: editGravatarEmailInput
+
+                    Layout.fillWidth: true
+                    label: qsTr("Gravatar email (optional)")
+                    placeholderText: profilePickerViewRoot.pendingProfileHasGravatar ? qsTr(
+                                                                                           "Leave blank to keep current Gravatar picture") :
+                                                                                       qsTr("Email linked to your Gravatar picture")
+                    enabled: !editRemoveGravatarCheck.checked
+                }
+
+                AppCheckBox {
+                    id: editRemoveGravatarCheck
+
+                    visible: profilePickerViewRoot.pendingProfileHasGravatar
+                    Layout.fillWidth: true
+                    text: qsTr("Remove Gravatar picture")
                 }
 
                 RowLayout {

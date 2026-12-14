@@ -503,6 +503,7 @@ fn find_meta_preview<'a>(model: &'a AppModel, meta_id: &str) -> Option<&'a MetaI
         .iter()
         .chain(model.search.catalogs.iter())
         .flatten()
+        .chain(model.board.spotlight.iter())
         .chain(model.discover.catalog.iter())
         .find_map(|page| match page.content.as_ref() {
             Some(Loadable::Ready(items)) => items.iter().find(|item| item.id == meta_id),

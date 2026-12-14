@@ -84,9 +84,30 @@ struct BoardSectionEntry {
     QString posterShape;
 };
 
+struct SpotlightItemEntry {
+    QString mediaId;
+    QString mediaType;
+    QString videoId;
+    QString title;
+    QString logoUrl;
+    QString backgroundUrl;
+    QString posterUrl;
+    QString description;
+    QString releaseInfo;
+    QString runtime;
+    QString imdbRating;
+    QStringList genres;
+    bool inLibrary = false;
+    bool watched = false;
+    bool hasTrailer = false;
+};
+
 struct BoardSyncState {
     bool firstSyncComplete = false;
     bool showServerWarning = false;
+    bool spotlightEnabled = false;
+    bool spotlightLoading = false;
+    QVector<SpotlightItemEntry> spotlight;
     QVector<MediaCardEntry> continueWatching;
     QVector<BoardSectionEntry> sections;
 };
@@ -229,24 +250,67 @@ struct SettingsSyncState {
     bool discordRpcEnabled = false;
     bool hideSpoilers = false;
     bool gamepadSupport = false;
+    bool playInBackground = true;
+    bool pauseOnMinimize = false;
+    bool quitOnClose = false;
+    bool escExitFullscreen = true;
+    bool boardSpotlightEnabled = false;
+    bool boardSpotlightShowCatalogRows = true;
+    int interfaceScale = 100;
+    QString userId;
     bool traktAuthenticated = false;
+    QString streamingServerUrl;
     QStringList streamingServerUrls;
+    QString streamingServerStatus;
     QString streamingHttpsEndpoint;
+    QStringList streamingHttpsEndpointOptions;
     QString streamingTranscodeProfile;
+    QStringList streamingTranscodeProfileOptions;
+    QString streamingRemoteUrl;
 };
 
 struct StreamingServerConfigState {
     QString cacheSize;
+    QString cacheRoot;
     bool seeding = false;
     bool dht = false;
     bool pex = false;
     bool lsd = false;
     QString serverVersion;
     QString torrentProfile;
+    bool proxyStreamsEnabled = false;
+    QString btEncryptionMode;
+    bool btAnonymousMode = false;
+    bool btAllowMultipleConnectionsPerIp = false;
+    bool btValidateHttpsTrackers = true;
+    bool btSsrfMitigation = true;
+    QString btProxyType;
+    QString btProxyHost;
+    std::uint16_t btProxyPort = 0;
+    QString btProxyUsername;
+    QString btProxyPassword;
+    bool btProxyHostnames = false;
+    bool btProxyPeerConnections = false;
+    bool btProxyTrackerConnections = false;
+    bool btProxySendHostInConnect = false;
+};
+
+struct TidbSettingsState {
+    bool hasApiKey = false;
+    bool showIntro = true;
+    bool showRecap = true;
+    bool showCredits = true;
+    bool showPreview = true;
 };
 
 struct SettingsBootstrapState {
     QStringList interfaceLanguageOptions;
+    bool tidbShowIntro = true;
+    bool tidbShowRecap = true;
+    bool tidbShowCredits = true;
+    bool tidbShowPreview = true;
+    QString appVersion;
+    QString buildVersion;
 };
 
 struct PlayerOpeningEntry {
@@ -335,6 +399,37 @@ struct ContentSettingsSyncState {
     int searchVisible = 0;
     int streamsTotal = 0;
     int streamsVisible = 0;
+};
+
+struct BoardCatalogEntry {
+    QString catalogId;
+    QString name;
+    QString catalogType;
+    QString addonName;
+    QString addonBase;
+    QString title;
+    bool selected = false;
+    int selectedIndex = -1;
+    bool isDefault = false;
+    bool loading = false;
+    QString errorMessage;
+    QString previewBackgroundUrl;
+    QString previewLogoUrl;
+    QString previewName;
+    int previewCount = 0;
+};
+
+struct BoardCatalogsSyncState {
+    bool loaded = false;
+    bool loadedAll = false;
+    int maxCatalogs = 3;
+    bool showCatalogRows = true;
+    bool hasCustomCatalogs = false;
+    QString previewBackgroundUrl;
+    QString previewLogoUrl;
+    QString previewName;
+    int previewCount = 0;
+    QVector<BoardCatalogEntry> catalogs;
 };
 
 } // namespace stremio::qt

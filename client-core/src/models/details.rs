@@ -2318,6 +2318,7 @@ mod tests {
             continue_watching_preview:
                 stremio_core::models::continue_watching_preview::ContinueWatchingPreview::default(),
             board: stremio_core::models::catalogs_with_extra::CatalogsWithExtra::default(),
+            board_catalogs: stremio_core::models::board_catalogs::BoardCatalogs::default(),
             discover: stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
             library: stremio_core::models::library_with_filters::LibraryWithFilters::default(),
             continue_watching:
@@ -2497,6 +2498,7 @@ mod tests {
                 continue_watching_preview:
                     stremio_core::models::continue_watching_preview::ContinueWatchingPreview::default(),
                 board: stremio_core::models::catalogs_with_extra::CatalogsWithExtra::default(),
+                board_catalogs: stremio_core::models::board_catalogs::BoardCatalogs::default(),
                 discover:
                     stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
                 library: stremio_core::models::library_with_filters::LibraryWithFilters::default(),

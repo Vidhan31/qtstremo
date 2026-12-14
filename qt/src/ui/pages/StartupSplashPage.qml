@@ -16,12 +16,15 @@ Rectangle {
     // at; it gets its own path-free recovery instruction. Other startup
     // errors keep the generic message. The raw error is never shown or
     // announced: it can contain the full local application-data path.
-    // BridgeClient identifies the data-folder failure because string
-    // searching does not compile under strict AOT.
+    // BridgeClient identifies the data-folder and streaming-server
+    // bind failures because string searching does not compile under
+    // strict AOT.
     readonly property string startupErrorMessage: BridgeClient.sessionError.length === 0 ? "" : (
                                                                                                BridgeClient.sessionErrorIsDataFolderFailure
                                                                                                ? qsTr("Stremio could not create its application data folder. Check that there is enough free disk space and that your account can write to your local data folder, then try again.") :
-                                                                                                 qsTr("Stremio could not initialize. Try again, or check the log file if the problem continues."))
+                                                                                                 BridgeClient.sessionErrorIsStreamingServerBindFailure
+                                                                                                 ? qsTr("Stremio could not start its local streaming server: its port is already in use or unavailable. Close the other Stremio app (for example the official one) and any other app using that port, then try again.") :
+                                                                                                   qsTr("Stremio could not initialize. Try again, or check the log file if the problem continues."))
 
     Connections {
         target: BridgeClient
@@ -30,10 +33,7 @@ Rectangle {
             if (BridgeClient.sessionError.length > 0 && BridgeClient.sessionError
                     !== startupSplashPageRoot.lastAnnouncedError) {
                 startupSplashPageRoot.lastAnnouncedError = BridgeClient.sessionError;
-                ThemeHelper.announce(startupSplashPageRoot, BridgeClient.sessionErrorIsDataFolderFailure ? qsTr(
-                                                                                                               "Stremio could not create its application data folder. Check that there is enough free disk space and that your account can write to your local data folder, then try again.") :
-                                                                                                           qsTr("Stremio could not initialize. Try again, or check the log file if the problem continues."),
-                                     true);
+                ThemeHelper.announce(startupSplashPageRoot, startupSplashPageRoot.startupErrorMessage, true);
             } else if (BridgeClient.sessionError.length === 0) {
                 startupSplashPageRoot.lastAnnouncedError = "";
             }

@@ -656,7 +656,7 @@ impl AppSession {
         let server_handle = server_task
             .await
             .map_err(|error| anyhow::anyhow!("stream-server startup task failed: {error}"))?
-            .map_err(|error| anyhow::anyhow!("failed to start stream-server: {error}"))?;
+            .map_err(|error| anyhow::anyhow!("failed to start stream-server: {error:#}"))?;
         let mut startup_storage = storage_task
             .await
             .map_err(|error| anyhow::anyhow!("storage startup task failed: {error}"))?;
@@ -713,6 +713,7 @@ impl AppSession {
             data_export: stremio_core::models::data_export::DataExport::default(),
             continue_watching_preview,
             board: CatalogsWithExtra::default(),
+            board_catalogs: stremio_core::models::board_catalogs::BoardCatalogs::default(),
             discover: discover_model,
             library: library_model,
             continue_watching: continue_watching_model,
@@ -1170,20 +1171,72 @@ pub fn sync_tab_from_model(
                         .unwrap_or_default(),
                     model.ctx.profile.has_trakt::<DesktopEnv>(),
                     model.ctx.streaming_server_urls.clone(),
+                    models::settings::streaming_server_status_label(
+                        &model.streaming_server.settings,
+                    ),
                     match &model.streaming_server.settings {
                         Loadable::Ready(settings) => Some(settings.clone()),
                         _ => None,
                     },
+                    match &model.streaming_server.network_info {
+                        Loadable::Ready(info) => Some(info.clone()),
+                        _ => None,
+                    },
+                    match &model.streaming_server.device_info {
+                        Loadable::Ready(info) => Some(info.clone()),
+                        _ => None,
+                    },
+                    model
+                        .streaming_server
+                        .remote_url
+                        .as_ref()
+                        .map(ToString::to_string),
+                    model.board_catalogs.clone(),
+                    model.ctx.profile.clone(),
+                    model.ctx.content_settings.clone(),
                 )
             });
-            if let Some((settings, user_id, trakt, server_urls, streaming_settings)) = snapshot {
+            if let Some((
+                settings,
+                user_id,
+                trakt,
+                server_urls,
+                streaming_server_status,
+                streaming_settings,
+                network_info,
+                device_info,
+                streaming_remote_url,
+                board_catalogs,
+                profile,
+                content_settings,
+            )) = snapshot
+            {
                 models::settings::sync(
                     ui,
                     &settings,
                     &user_id,
                     trakt,
                     &server_urls,
+                    streaming_server_status,
                     streaming_settings.as_ref(),
+                    network_info.as_ref(),
+                    device_info.as_ref(),
+                    streaming_remote_url.as_deref(),
+                );
+                if board_catalogs.selected.is_none() {
+                    runtime.dispatch(RuntimeAction {
+                        field: Some(AppModelField::BoardCatalogs),
+                        action: Action::Load(ActionLoad::BoardCatalogs(
+                            stremio_core::models::board_catalogs::Selected { all: false },
+                        )),
+                    });
+                }
+                models::settings::clear_board_catalogs_sync_state();
+                models::settings::sync_board_catalogs(
+                    ui,
+                    &board_catalogs,
+                    &profile,
+                    &content_settings,
                 );
             }
         }

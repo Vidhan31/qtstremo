@@ -25,6 +25,7 @@ public:
         LockedRole,
         AvatarRole,
         GravatarRole,
+        AvatarSourceRole,
         IsMasterRole,
         SelectedRole,
     };

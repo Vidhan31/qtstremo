@@ -2,10 +2,16 @@
 
 #include "BridgeClient.h"
 #include "ControllerUtils.h"
+#include "ThemeHelper.h"
 #include "qt_bridge_cxx/lib.h"
 
 #include <QByteArray>
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QGuiApplication>
+#include <QUrl>
 
+#include <algorithm>
 #include <cmath>
 
 namespace stremio::qt {
@@ -19,20 +25,30 @@ bool dispatchString(BridgeClient* bridge, const QString& value, const auto& call
     return bridge->withActiveSession([&utf8, &call](const auto& session) { call(session, toRustStr(utf8)); });
 }
 
+bool dispatchBool(BridgeClient* bridge, bool enabled, const auto& call) {
+    return bridge != nullptr &&
+           bridge->withActiveSession([enabled, &call](const auto& session) { call(session, enabled); });
+}
+
 } // namespace
 
 SettingsController::SettingsController(BridgeClient* bridge, QObject* parent)
     : QObject(parent)
-    , m_bridge(bridge) {
+    , m_bridge(bridge)
+    , m_boardCatalogsModel(new BoardCatalogListModel(this)) {
     if (m_bridge != nullptr) {
         connect(m_bridge, &BridgeClient::settingsSynced, this, &SettingsController::handleSettingsSynced);
+        connect(m_bridge, &BridgeClient::boardCatalogsSynced, this, &SettingsController::handleBoardCatalogsSynced);
         connect(m_bridge, &BridgeClient::settingsBootstrapped, this, &SettingsController::handleSettingsBootstrapped);
         connect(m_bridge, &BridgeClient::streamingServerConfigUpdated, this,
                 &SettingsController::handleStreamingServerConfigUpdated);
+        connect(m_bridge, &BridgeClient::tidbSettingsUpdated, this, &SettingsController::handleTidbSettingsUpdated);
         connect(m_bridge, &BridgeClient::torrentCacheSizeUpdated, this, &SettingsController::handleTorrentCacheSize);
+        connect(m_bridge, &BridgeClient::streamingLogsTextUpdated, this, &SettingsController::handleStreamingLogsText);
         connect(m_bridge, &BridgeClient::profileSwitchedCleanup, this, &SettingsController::handleProfileReset);
         connect(m_bridge, &BridgeClient::loggedOut, this, &SettingsController::handleProfileReset);
         m_bridge->replaySettingsState();
+        m_bridge->replayBoardCatalogsState();
     }
 }
 
@@ -72,20 +88,116 @@ bool SettingsController::gamepadSupport() const {
     return m_gamepadSupport;
 }
 
+bool SettingsController::playInBackground() const {
+    return m_playInBackground;
+}
+
+bool SettingsController::pauseOnMinimize() const {
+    return m_pauseOnMinimize;
+}
+
+bool SettingsController::quitOnClose() const {
+    return m_quitOnClose;
+}
+
+bool SettingsController::escExitFullscreen() const {
+    return m_escExitFullscreen;
+}
+
+bool SettingsController::boardSpotlightEnabled() const {
+    return m_boardSpotlightEnabled;
+}
+
+bool SettingsController::boardSpotlightShowCatalogRows() const {
+    return m_boardSpotlightShowCatalogRows;
+}
+
+bool SettingsController::boardCatalogsLoaded() const {
+    return m_boardCatalogsLoaded;
+}
+
+bool SettingsController::boardCatalogsLoadedAll() const {
+    return m_boardCatalogsLoadedAll;
+}
+
+int SettingsController::boardSpotlightMaxCatalogs() const {
+    return m_boardSpotlightMaxCatalogs;
+}
+
+int SettingsController::boardSpotlightSelectedCount() const {
+    return m_boardSpotlightSelectedCount;
+}
+
+bool SettingsController::boardSpotlightHasCustomCatalogs() const {
+    return m_boardSpotlightHasCustomCatalogs;
+}
+
+QString SettingsController::boardSpotlightCatalogsSummary() const {
+    return m_boardSpotlightCatalogsSummary;
+}
+
+QString SettingsController::boardSpotlightPreviewBackgroundSource() const {
+    return encodeMediaImageUrl(m_boardSpotlightPreviewBackgroundUrl);
+}
+
+QString SettingsController::boardSpotlightPreviewLogoSource() const {
+    return encodeMediaImageUrl(m_boardSpotlightPreviewLogoUrl);
+}
+
+QString SettingsController::boardSpotlightPreviewName() const {
+    return m_boardSpotlightPreviewName;
+}
+
+int SettingsController::boardSpotlightPreviewCount() const {
+    return m_boardSpotlightPreviewCount;
+}
+
+BoardCatalogListModel* SettingsController::boardCatalogsModel() const {
+    return m_boardCatalogsModel;
+}
+
+int SettingsController::interfaceScale() const {
+    return m_interfaceScale;
+}
+
+QList<int> SettingsController::interfaceScaleOptions() const {
+    return m_interfaceScaleOptions;
+}
+
+QString SettingsController::userId() const {
+    return m_userId;
+}
+
 bool SettingsController::traktAuthenticated() const {
     return m_traktAuthenticated;
+}
+
+QString SettingsController::streamingServerUrl() const {
+    return m_streamingServerUrl;
 }
 
 QStringList SettingsController::streamingServerUrls() const {
     return m_streamingServerUrls;
 }
 
+QString SettingsController::streamingServerStatus() const {
+    return m_streamingServerStatus;
+}
+
 QString SettingsController::streamingHttpsEndpoint() const {
     return m_streamingHttpsEndpoint;
 }
 
+QStringList SettingsController::streamingHttpsEndpointOptions() const {
+    return m_streamingHttpsEndpointOptions;
+}
+
 QString SettingsController::streamingTranscodeProfile() const {
     return m_streamingTranscodeProfile;
+}
+
+QStringList SettingsController::streamingTranscodeProfileOptions() const {
+    return m_streamingTranscodeProfileOptions;
 }
 
 QStringList SettingsController::interfaceLanguageOptions() const {
@@ -94,6 +206,19 @@ QStringList SettingsController::interfaceLanguageOptions() const {
 
 QString SettingsController::cacheSize() const {
     return m_cacheSize;
+}
+
+QStringList SettingsController::cacheSizeOptions() const {
+    if (!m_cacheSize.isEmpty() && !m_cacheSizeOptions.contains(m_cacheSize)) {
+        QStringList options = m_cacheSizeOptions;
+        options.append(m_cacheSize);
+        return options;
+    }
+    return m_cacheSizeOptions;
+}
+
+QString SettingsController::cacheRoot() const {
+    return m_cacheRoot;
 }
 
 bool SettingsController::seedingEnabled() const {
@@ -124,6 +249,110 @@ QStringList SettingsController::torrentProfileOptions() const {
     return m_torrentProfileOptions;
 }
 
+QString SettingsController::streamingRemoteUrl() const {
+    return m_streamingRemoteUrl;
+}
+
+QString SettingsController::streamingLogsText() const {
+    return m_streamingLogsText;
+}
+
+bool SettingsController::proxyStreamsEnabled() const {
+    return m_proxyStreamsEnabled;
+}
+
+QString SettingsController::btEncryptionMode() const {
+    return m_btEncryptionMode;
+}
+
+QStringList SettingsController::btEncryptionModeOptions() const {
+    return m_btEncryptionModeOptions;
+}
+
+bool SettingsController::btAnonymousMode() const {
+    return m_btAnonymousMode;
+}
+
+bool SettingsController::btAllowMultipleConnectionsPerIp() const {
+    return m_btAllowMultipleConnectionsPerIp;
+}
+
+bool SettingsController::btValidateHttpsTrackers() const {
+    return m_btValidateHttpsTrackers;
+}
+
+bool SettingsController::btSsrfMitigation() const {
+    return m_btSsrfMitigation;
+}
+
+QString SettingsController::btProxyType() const {
+    return m_btProxyType;
+}
+
+QStringList SettingsController::btProxyTypeOptions() const {
+    return m_btProxyTypeOptions;
+}
+
+QString SettingsController::btProxyHost() const {
+    return m_btProxyHost;
+}
+
+int SettingsController::btProxyPort() const {
+    return m_btProxyPort;
+}
+
+QString SettingsController::btProxyUsername() const {
+    return m_btProxyUsername;
+}
+
+QString SettingsController::btProxyPassword() const {
+    return m_btProxyPassword;
+}
+
+bool SettingsController::btProxyHostnames() const {
+    return m_btProxyHostnames;
+}
+
+bool SettingsController::btProxyPeerConnections() const {
+    return m_btProxyPeerConnections;
+}
+
+bool SettingsController::btProxyTrackerConnections() const {
+    return m_btProxyTrackerConnections;
+}
+
+bool SettingsController::btProxySendHostInConnect() const {
+    return m_btProxySendHostInConnect;
+}
+
+bool SettingsController::tidbHasApiKey() const {
+    return m_tidbHasApiKey;
+}
+
+bool SettingsController::tidbShowIntro() const {
+    return m_tidbShowIntro;
+}
+
+bool SettingsController::tidbShowRecap() const {
+    return m_tidbShowRecap;
+}
+
+bool SettingsController::tidbShowCredits() const {
+    return m_tidbShowCredits;
+}
+
+bool SettingsController::tidbShowPreview() const {
+    return m_tidbShowPreview;
+}
+
+QString SettingsController::appVersion() const {
+    return m_appVersion;
+}
+
+QString SettingsController::buildVersion() const {
+    return m_buildVersion;
+}
+
 void SettingsController::changeInterfaceLanguage(const QString& lang) {
     dispatchString(m_bridge.data(), lang,
                    [](const auto& session, rust::Str value) { session.settings_change_interface_language(value); });
@@ -140,6 +369,9 @@ void SettingsController::changeAudioLanguage(const QString& lang) {
 }
 
 void SettingsController::changeTorrentProfile(const QString& profile) {
+    if (profile.trimmed().compare(QStringLiteral("Custom"), Qt::CaseInsensitive) == 0) {
+        return;
+    }
     dispatchString(m_bridge.data(), profile,
                    [](const auto& session, rust::Str value) { session.settings_change_torrent_profile(value); });
 }
@@ -194,6 +426,122 @@ void SettingsController::setGamepadSupport(bool enabled) {
     }
 }
 
+void SettingsController::setPlayInBackground(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_play_in_background(val); }) &&
+        m_playInBackground != enabled) {
+        m_playInBackground = enabled;
+        emit settingsChanged();
+    }
+}
+
+void SettingsController::setPauseOnMinimize(bool enabled) {
+    if (!m_bridge.isNull() && m_bridge->withActiveSession([enabled](const auto& session) {
+            session.settings_change_pause_on_minimize(enabled);
+        }) &&
+        m_pauseOnMinimize != enabled) {
+        m_pauseOnMinimize = enabled;
+        emit settingsChanged();
+    }
+}
+
+void SettingsController::setQuitOnClose(bool enabled) {
+    if (!m_bridge.isNull() && m_bridge->withActiveSession([enabled](const auto& session) {
+            session.settings_change_quit_on_close(enabled);
+        }) &&
+        m_quitOnClose != enabled) {
+        m_quitOnClose = enabled;
+        emit settingsChanged();
+    }
+}
+
+void SettingsController::setEscExitFullscreen(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_esc_exit_fullscreen(val); }) &&
+        m_escExitFullscreen != enabled) {
+        m_escExitFullscreen = enabled;
+        emit settingsChanged();
+    }
+}
+
+void SettingsController::setBoardSpotlightEnabled(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_board_spotlight_enabled(val); }) &&
+        m_boardSpotlightEnabled != enabled) {
+        m_boardSpotlightEnabled = enabled;
+        emit settingsChanged();
+    }
+}
+
+void SettingsController::setBoardSpotlightShowCatalogRows(bool show) {
+    if (dispatchBool(
+            m_bridge.data(), show,
+            [](const auto& session, bool val) { session.settings_change_board_spotlight_show_catalog_rows(val); }) &&
+        m_boardSpotlightShowCatalogRows != show) {
+        m_boardSpotlightShowCatalogRows = show;
+        emit settingsChanged();
+    }
+}
+
+void SettingsController::loadBoardCatalogs(bool loadAll) {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    m_bridge->withActiveSession([loadAll](const auto& session) { session.settings_load_board_catalogs(loadAll); });
+}
+
+void SettingsController::unloadBoardCatalogs() {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    m_bridge->withActiveSession([](const auto& session) { session.settings_unload_board_catalogs(); });
+}
+
+void SettingsController::toggleBoardSpotlightCatalog(const QString& addonBase, const QString& catalogType,
+                                                     const QString& catalogId) {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    const QByteArray baseUtf8 = addonBase.toUtf8();
+    const QByteArray typeUtf8 = catalogType.toUtf8();
+    const QByteArray idUtf8 = catalogId.toUtf8();
+    m_bridge->withActiveSession([&baseUtf8, &typeUtf8, &idUtf8](const auto& session) {
+        session.settings_toggle_board_spotlight_catalog(toRustStr(baseUtf8), toRustStr(typeUtf8), toRustStr(idUtf8));
+    });
+}
+
+void SettingsController::resetBoardSpotlightCatalogs() {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    m_bridge->withActiveSession([](const auto& session) { session.settings_reset_board_spotlight_catalogs(); });
+}
+
+void SettingsController::changeInterfaceScale(int scale) {
+    const int normalized = m_interfaceScaleOptions.contains(scale) ? scale : 100;
+    if (!m_bridge.isNull() && m_bridge->withActiveSession([normalized](const auto& session) {
+            session.settings_change_interface_scale(static_cast<std::uint8_t>(normalized));
+        }) &&
+        m_interfaceScale != normalized) {
+        m_interfaceScale = normalized;
+        emit settingsChanged();
+    }
+}
+
+void SettingsController::stepInterfaceScale(int delta) {
+    // delta==0 is the Ctrl+0 reset-zoom shortcut (see Main.qml), not a
+    // no-op step: it always returns to 100%.
+    if (delta == 0) {
+        changeInterfaceScale(100);
+        return;
+    }
+    const qsizetype currentIdx = m_interfaceScaleOptions.indexOf(m_interfaceScale);
+    const qsizetype baseIdx = currentIdx >= 0 ? currentIdx : m_interfaceScaleOptions.indexOf(100);
+    const qsizetype nextIdx =
+        std::clamp(baseIdx + (delta > 0 ? 1 : -1), qsizetype(0), m_interfaceScaleOptions.size() - 1);
+    changeInterfaceScale(m_interfaceScaleOptions.at(nextIdx));
+}
+
 void SettingsController::setSeedingEnabled(bool enabled) {
     if (!m_bridge.isNull() && m_bridge->withActiveSession([enabled](const auto& session) {
             session.settings_change_seeding_enabled(enabled);
@@ -243,6 +591,38 @@ void SettingsController::toggleTrakt() {
     }
 }
 
+void SettingsController::subscribeCalendar() {
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([](const auto& session) { session.settings_subscribe_calendar(); });
+    }
+}
+
+void SettingsController::openChangePassword(const QString& email) {
+    const QString trimmed = email.trimmed();
+    if (trimmed.isEmpty()) {
+        return;
+    }
+    const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(trimmed));
+    QDesktopServices::openUrl(QUrl(QStringLiteral("https://www.strem.io/reset-password/") + encoded));
+}
+
+void SettingsController::copyText(const QString& text) {
+    if (QClipboard* clipboard = QGuiApplication::clipboard(); clipboard != nullptr && !text.isEmpty()) {
+        clipboard->setText(text);
+    }
+}
+
+void SettingsController::copyVersionDetails() {
+    QStringList lines = {
+        QStringLiteral("App Version: %1").arg(m_appVersion),
+        QStringLiteral("Build Version: %1").arg(m_buildVersion),
+    };
+    if (!m_serverVersion.isEmpty()) {
+        lines.append(QStringLiteral("Server Version: %1").arg(m_serverVersion));
+    }
+    copyText(lines.join(QLatin1Char('\n')));
+}
+
 void SettingsController::exportData() {
     if (!m_bridge.isNull()) {
         m_bridge->withActiveSession([](const auto& session) { session.export_account_data(); });
@@ -254,9 +634,69 @@ void SettingsController::addStreamingServerUrl(const QString& value) {
                    [](const auto& session, rust::Str url) { session.settings_add_streaming_server_url(url); });
 }
 
+void SettingsController::selectStreamingServerUrl(const QString& value) {
+    const QUrl parsed(value.trimmed());
+    const bool validScheme =
+        parsed.isValid() && (parsed.scheme() == QLatin1String("http") || parsed.scheme() == QLatin1String("https"));
+    if (dispatchString(m_bridge.data(), value,
+                       [](const auto& session, rust::Str url) { session.settings_select_streaming_server_url(url); }) &&
+        validScheme && m_streamingServerUrl != parsed.toString()) {
+        m_streamingServerUrl = parsed.toString();
+        m_streamingServerStatus = QStringLiteral("Loading");
+        emit settingsChanged();
+    }
+}
+
+void SettingsController::reloadStreamingServer() {
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([](const auto& session) { session.settings_reload_streaming_server(); });
+        m_streamingServerStatus = QStringLiteral("Loading");
+        emit settingsChanged();
+    }
+}
+
 void SettingsController::deleteStreamingServerUrl(const QString& value) {
     dispatchString(m_bridge.data(), value,
                    [](const auto& session, rust::Str url) { session.settings_delete_streaming_server_url(url); });
+}
+
+bool SettingsController::isDefaultStreamingServerUrl(const QString& value) const {
+    QUrl parsed(value.trimmed());
+    if (!parsed.isValid()) {
+        return false;
+    }
+    // QUrl keeps an empty path distinct from "/"; both spellings name
+    // the same default endpoint.
+    if (parsed.path().isEmpty()) {
+        parsed.setPath(QStringLiteral("/"));
+    }
+    return parsed == QUrl(QStringLiteral("http://127.0.0.1:11470/"));
+}
+
+void SettingsController::changeCacheRoot(const QString& path) {
+    QString normalized = path.trimmed();
+    if (normalized.startsWith(QStringLiteral("file://"))) {
+        const QUrl url(normalized);
+        if (url.isLocalFile()) {
+            normalized = url.toLocalFile();
+        }
+    }
+    if (normalized.isEmpty()) {
+        return;
+    }
+    // Dispatch only: m_cacheRoot moves when the server confirms the
+    // new root through handleStreamingServerConfigUpdated, never
+    // optimistically on selection.
+    dispatchString(m_bridge.data(), normalized,
+                   [](const auto& session, rust::Str dir) { session.settings_change_cache_root(dir); });
+}
+
+void SettingsController::changeCacheRootUrl(const QUrl& url) {
+    if (url.isLocalFile()) {
+        changeCacheRoot(url.toLocalFile());
+    } else if (url.isValid()) {
+        changeCacheRoot(url.toString());
+    }
 }
 
 void SettingsController::changeStreamingHttpsEndpoint(const QString& value) {
@@ -288,6 +728,270 @@ void SettingsController::applyCacheSettingsText(const QString& text) {
     }
 }
 
+void SettingsController::changeCacheSize(const QString& option) {
+    const QString trimmed = option.trimmed();
+    if (trimmed.compare(QStringLiteral("No Caching"), Qt::CaseInsensitive) == 0) {
+        applyCacheSettings(0.0);
+        return;
+    }
+    if (trimmed.compare(QStringLiteral("Infinite"), Qt::CaseInsensitive) == 0) {
+        applyCacheSettings(-1.0);
+        return;
+    }
+    const QStringList parts = trimmed.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (!parts.isEmpty()) {
+        applyCacheSettingsText(parts.first());
+    }
+}
+
+void SettingsController::copyRemoteUrl() {
+    dispatchString(m_bridge.data(), m_streamingRemoteUrl,
+                   [](const auto& session, rust::Str value) { session.settings_copy_remote_url(value); });
+}
+
+void SettingsController::refreshLogs() {
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([](const auto& session) { session.settings_refresh_logs(); });
+    }
+}
+
+void SettingsController::openLogsFolder() {
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([](const auto& session) { session.settings_open_logs_folder(); });
+    }
+}
+
+void SettingsController::changeTidbApiKey(const QString& value) {
+    dispatchString(m_bridge.data(), value,
+                   [](const auto& session, rust::Str key) { session.settings_change_tidb_api_key(key); });
+}
+
+void SettingsController::setTidbShowIntro(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool v) { session.settings_change_tidb_show_intro(v); }) &&
+        m_tidbShowIntro != enabled) {
+        m_tidbShowIntro = enabled;
+        emit tidbChanged();
+    }
+}
+
+void SettingsController::setTidbShowRecap(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool v) { session.settings_change_tidb_show_recap(v); }) &&
+        m_tidbShowRecap != enabled) {
+        m_tidbShowRecap = enabled;
+        emit tidbChanged();
+    }
+}
+
+void SettingsController::setTidbShowCredits(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool v) { session.settings_change_tidb_show_credits(v); }) &&
+        m_tidbShowCredits != enabled) {
+        m_tidbShowCredits = enabled;
+        emit tidbChanged();
+    }
+}
+
+void SettingsController::setTidbShowPreview(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool v) { session.settings_change_tidb_show_preview(v); }) &&
+        m_tidbShowPreview != enabled) {
+        m_tidbShowPreview = enabled;
+        emit tidbChanged();
+    }
+}
+
+void SettingsController::setProxyStreamsEnabled(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool v) { session.settings_change_proxy_streams_enabled(v); }) &&
+        m_proxyStreamsEnabled != enabled) {
+        m_proxyStreamsEnabled = enabled;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::changeBtEncryptionMode(const QString& mode) {
+    if (dispatchString(m_bridge.data(), mode,
+                       [](const auto& session, rust::Str v) { session.settings_change_bt_encryption_mode(v); }) &&
+        m_btEncryptionMode != mode) {
+        m_btEncryptionMode = mode;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::setBtAnonymousMode(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool v) { session.settings_change_bt_anonymous_mode(v); }) &&
+        m_btAnonymousMode != enabled) {
+        m_btAnonymousMode = enabled;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::setBtAllowMultipleConnectionsPerIp(bool enabled) {
+    if (dispatchBool(
+            m_bridge.data(), enabled,
+            [](const auto& session, bool v) { session.settings_change_bt_allow_multiple_connections_per_ip(v); }) &&
+        m_btAllowMultipleConnectionsPerIp != enabled) {
+        m_btAllowMultipleConnectionsPerIp = enabled;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::setBtValidateHttpsTrackers(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool v) { session.settings_change_bt_validate_https_trackers(v); }) &&
+        m_btValidateHttpsTrackers != enabled) {
+        m_btValidateHttpsTrackers = enabled;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::setBtSsrfMitigation(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool v) { session.settings_change_bt_ssrf_mitigation(v); }) &&
+        m_btSsrfMitigation != enabled) {
+        m_btSsrfMitigation = enabled;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::changeBtProxyType(const QString& proxyType) {
+    if (dispatchString(m_bridge.data(), proxyType,
+                       [](const auto& session, rust::Str v) { session.settings_change_bt_proxy_type(v); }) &&
+        m_btProxyType != proxyType) {
+        m_btProxyType = proxyType;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::changeBtProxyHost(const QString& host) {
+    const QString trimmed = host.trimmed();
+    if (dispatchString(m_bridge.data(), trimmed,
+                       [](const auto& session, rust::Str v) { session.settings_change_bt_proxy_host(v); }) &&
+        m_btProxyHost != trimmed) {
+        m_btProxyHost = trimmed;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::changeBtProxyPort(int port) {
+    const int clamped = std::clamp(port, 0, 65535);
+    if (!m_bridge.isNull() && m_bridge->withActiveSession([clamped](const auto& session) {
+            session.settings_change_bt_proxy_port(static_cast<std::uint16_t>(clamped));
+        }) &&
+        m_btProxyPort != clamped) {
+        m_btProxyPort = clamped;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::changeBtProxyPortText(const QString& portText) {
+    const QString trimmed = portText.trimmed();
+    if (trimmed.isEmpty()) {
+        changeBtProxyPort(0);
+        return;
+    }
+    bool ok = false;
+    const int parsed = trimmed.toInt(&ok);
+    if (ok) {
+        changeBtProxyPort(parsed);
+    }
+}
+
+void SettingsController::changeBtProxyUsername(const QString& username) {
+    const QString trimmed = username.trimmed();
+    if (dispatchString(m_bridge.data(), trimmed,
+                       [](const auto& session, rust::Str v) { session.settings_change_bt_proxy_username(v); }) &&
+        m_btProxyUsername != trimmed) {
+        m_btProxyUsername = trimmed;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::changeBtProxyHostPort(const QString& host, const QString& portText) {
+    const QString trimmedHost = host.trimmed();
+    const QString trimmedPort = portText.trimmed();
+    int port = 0;
+    if (!trimmedPort.isEmpty()) {
+        bool ok = false;
+        port = trimmedPort.toInt(&ok);
+        if (!ok) {
+            return;
+        }
+    }
+    const int clamped = std::clamp(port, 0, 65535);
+    const QByteArray hostUtf8 = trimmedHost.toUtf8();
+    if (!m_bridge.isNull() && m_bridge->withActiveSession([&hostUtf8, clamped](const auto& session) {
+            session.settings_change_bt_proxy_host_port(toRustStr(hostUtf8), static_cast<std::uint16_t>(clamped));
+        })) {
+        // Update both fields before emitting once, so bound text fields
+        // never re-render from a half-saved pair.
+        m_btProxyHost = trimmedHost;
+        m_btProxyPort = clamped;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::changeBtProxyCredentials(const QString& username, const QString& password) {
+    const QString trimmed = username.trimmed();
+    const QByteArray usernameUtf8 = trimmed.toUtf8();
+    const QByteArray passwordUtf8 = password.toUtf8();
+    if (!m_bridge.isNull() && m_bridge->withActiveSession([&usernameUtf8, &passwordUtf8](const auto& session) {
+            session.settings_change_bt_proxy_credentials(toRustStr(usernameUtf8), toRustStr(passwordUtf8));
+        })) {
+        m_btProxyUsername = trimmed;
+        m_btProxyPassword = password;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::changeBtProxyPassword(const QString& password) {
+    if (dispatchString(m_bridge.data(), password,
+                       [](const auto& session, rust::Str v) { session.settings_change_bt_proxy_password(v); }) &&
+        m_btProxyPassword != password) {
+        m_btProxyPassword = password;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::setBtProxyHostnames(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool v) { session.settings_change_bt_proxy_hostnames(v); }) &&
+        m_btProxyHostnames != enabled) {
+        m_btProxyHostnames = enabled;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::setBtProxyPeerConnections(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool v) { session.settings_change_bt_proxy_peer_connections(v); }) &&
+        m_btProxyPeerConnections != enabled) {
+        m_btProxyPeerConnections = enabled;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::setBtProxyTrackerConnections(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool v) { session.settings_change_bt_proxy_tracker_connections(v); }) &&
+        m_btProxyTrackerConnections != enabled) {
+        m_btProxyTrackerConnections = enabled;
+        emit streamingChanged();
+    }
+}
+
+void SettingsController::setBtProxySendHostInConnect(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool v) { session.settings_change_bt_proxy_send_host_in_connect(v); }) &&
+        m_btProxySendHostInConnect != enabled) {
+        m_btProxySendHostInConnect = enabled;
+        emit streamingChanged();
+    }
+}
+
 void SettingsController::handleSettingsSynced(const SettingsSyncState& state) {
     m_interfaceLanguage = state.interfaceLanguage;
     m_subtitlesLanguage = state.subtitlesLanguage;
@@ -297,31 +1001,117 @@ void SettingsController::handleSettingsSynced(const SettingsSyncState& state) {
     m_discordRpcEnabled = state.discordRpcEnabled;
     m_hideSpoilers = state.hideSpoilers;
     m_gamepadSupport = state.gamepadSupport;
+    m_playInBackground = state.playInBackground;
+    m_pauseOnMinimize = state.pauseOnMinimize;
+    m_quitOnClose = state.quitOnClose;
+    m_escExitFullscreen = state.escExitFullscreen;
+    m_boardSpotlightEnabled = state.boardSpotlightEnabled;
+    m_boardSpotlightShowCatalogRows = state.boardSpotlightShowCatalogRows;
+    m_interfaceScale = state.interfaceScale > 0 ? state.interfaceScale : 100;
+    m_userId = state.userId;
     m_traktAuthenticated = state.traktAuthenticated;
+    m_streamingServerUrl = state.streamingServerUrl;
     m_streamingServerUrls = state.streamingServerUrls;
+    m_streamingServerStatus = state.streamingServerStatus;
     m_streamingHttpsEndpoint = state.streamingHttpsEndpoint;
+    m_streamingHttpsEndpointOptions = state.streamingHttpsEndpointOptions.isEmpty()
+                                          ? QStringList {QStringLiteral("Disabled")}
+                                          : state.streamingHttpsEndpointOptions;
     m_streamingTranscodeProfile = state.streamingTranscodeProfile;
+    m_streamingTranscodeProfileOptions = state.streamingTranscodeProfileOptions.isEmpty()
+                                             ? QStringList {QStringLiteral("Disabled")}
+                                             : state.streamingTranscodeProfileOptions;
+    m_streamingRemoteUrl = state.streamingRemoteUrl;
     emit settingsChanged();
+}
+
+void SettingsController::handleBoardCatalogsSynced(const BoardCatalogsSyncState& state) {
+    m_boardCatalogsLoaded = state.loaded;
+    m_boardCatalogsLoadedAll = state.loadedAll;
+    m_boardSpotlightMaxCatalogs = state.maxCatalogs > 0 ? state.maxCatalogs : 3;
+    m_boardSpotlightHasCustomCatalogs = state.hasCustomCatalogs;
+    m_boardSpotlightPreviewBackgroundUrl = state.previewBackgroundUrl;
+    m_boardSpotlightPreviewLogoUrl = state.previewLogoUrl;
+    m_boardSpotlightPreviewName = state.previewName;
+    m_boardSpotlightPreviewCount = state.previewCount;
+
+    QVector<BoardCatalogEntry> selectedEntries;
+    for (const auto& entry : state.catalogs) {
+        if (entry.selected) {
+            selectedEntries.append(entry);
+        }
+    }
+    std::sort(selectedEntries.begin(), selectedEntries.end(),
+              [](const BoardCatalogEntry& a, const BoardCatalogEntry& b) { return a.selectedIndex < b.selectedIndex; });
+    m_boardSpotlightSelectedCount = static_cast<int>(selectedEntries.size());
+
+    if (selectedEntries.isEmpty()) {
+        m_boardSpotlightCatalogsSummary = tr("Default");
+    } else {
+        QStringList labels;
+        labels.reserve(selectedEntries.size());
+        for (const auto& entry : selectedEntries) {
+            QString mediaType = entry.catalogType;
+            if (!mediaType.isEmpty()) {
+                mediaType[0] = mediaType[0].toUpper();
+            }
+            const QString displayTitle = entry.title.isEmpty() ? entry.name : entry.title;
+            labels.append(mediaType.isEmpty() ? displayTitle : QStringLiteral("%1 (%2)").arg(displayTitle, mediaType));
+        }
+        const QString joined = labels.join(QStringLiteral(", "));
+        m_boardSpotlightCatalogsSummary = state.hasCustomCatalogs ? joined : tr("Default: %1").arg(joined);
+    }
+
+    m_boardCatalogsModel->setCatalogs(state.catalogs);
+    emit boardCatalogsChanged();
 }
 
 void SettingsController::handleSettingsBootstrapped(const SettingsBootstrapState& state) {
     m_interfaceLanguageOptions = state.interfaceLanguageOptions;
+    m_tidbShowIntro = state.tidbShowIntro;
+    m_tidbShowRecap = state.tidbShowRecap;
+    m_tidbShowCredits = state.tidbShowCredits;
+    m_tidbShowPreview = state.tidbShowPreview;
+    m_appVersion = state.appVersion;
+    m_buildVersion = state.buildVersion;
     emit bootstrapChanged();
+    emit tidbChanged();
 }
 
 void SettingsController::handleStreamingServerConfigUpdated(const StreamingServerConfigState& state) {
     m_cacheSize = state.cacheSize;
+    m_cacheRoot = state.cacheRoot;
     m_seedingEnabled = state.seeding;
     m_dhtEnabled = state.dht;
     m_pexEnabled = state.pex;
     m_lsdEnabled = state.lsd;
     m_serverVersion = state.serverVersion;
-    // Rust reports display labels ("Ultra Fast"); the picker options
-    // are normalized ids ("ultrafast"), so map labels onto them.
-    QString torrentProfile = state.torrentProfile.trimmed().toLower();
-    torrentProfile.remove(QLatin1Char(' '));
-    m_torrentProfile = torrentProfile;
+    m_torrentProfile = state.torrentProfile;
+    m_proxyStreamsEnabled = state.proxyStreamsEnabled;
+    m_btEncryptionMode = state.btEncryptionMode;
+    m_btAnonymousMode = state.btAnonymousMode;
+    m_btAllowMultipleConnectionsPerIp = state.btAllowMultipleConnectionsPerIp;
+    m_btValidateHttpsTrackers = state.btValidateHttpsTrackers;
+    m_btSsrfMitigation = state.btSsrfMitigation;
+    m_btProxyType = state.btProxyType;
+    m_btProxyHost = state.btProxyHost;
+    m_btProxyPort = static_cast<int>(state.btProxyPort);
+    m_btProxyUsername = state.btProxyUsername;
+    m_btProxyPassword = state.btProxyPassword;
+    m_btProxyHostnames = state.btProxyHostnames;
+    m_btProxyPeerConnections = state.btProxyPeerConnections;
+    m_btProxyTrackerConnections = state.btProxyTrackerConnections;
+    m_btProxySendHostInConnect = state.btProxySendHostInConnect;
     emit streamingChanged();
+}
+
+void SettingsController::handleTidbSettingsUpdated(const TidbSettingsState& state) {
+    m_tidbHasApiKey = state.hasApiKey;
+    m_tidbShowIntro = state.showIntro;
+    m_tidbShowRecap = state.showRecap;
+    m_tidbShowCredits = state.showCredits;
+    m_tidbShowPreview = state.showPreview;
+    emit tidbChanged();
 }
 
 void SettingsController::handleTorrentCacheSize(const QString& cacheSize) {
@@ -329,24 +1119,54 @@ void SettingsController::handleTorrentCacheSize(const QString& cacheSize) {
     emit streamingChanged();
 }
 
+void SettingsController::handleStreamingLogsText(const QString& logsText) {
+    m_streamingLogsText = logsText;
+    emit streamingChanged();
+}
+
 void SettingsController::handleProfileReset() {
     m_interfaceLanguage.clear();
     m_subtitlesLanguage.clear();
     m_audioLanguage.clear();
-    m_hardwareAcceleration = false;
-    m_bingeWatching = false;
+    m_hardwareAcceleration = true;
+    m_bingeWatching = true;
     m_discordRpcEnabled = false;
     m_hideSpoilers = false;
     m_gamepadSupport = false;
+    m_playInBackground = true;
+    m_pauseOnMinimize = false;
+    m_quitOnClose = true;
+    m_escExitFullscreen = true;
+    m_boardSpotlightEnabled = false;
+    m_boardSpotlightShowCatalogRows = true;
+    m_boardCatalogsLoaded = false;
+    m_boardCatalogsLoadedAll = false;
+    m_boardSpotlightMaxCatalogs = 3;
+    m_boardSpotlightSelectedCount = 0;
+    m_boardSpotlightHasCustomCatalogs = false;
+    m_boardSpotlightCatalogsSummary.clear();
+    m_boardSpotlightPreviewBackgroundUrl.clear();
+    m_boardSpotlightPreviewLogoUrl.clear();
+    m_boardSpotlightPreviewName.clear();
+    m_boardSpotlightPreviewCount = 0;
+    m_boardCatalogsModel->clear();
+    m_interfaceScale = 100;
+    m_userId.clear();
     m_traktAuthenticated = false;
+    m_streamingServerUrl.clear();
     m_streamingServerUrls.clear();
+    m_streamingServerStatus.clear();
     m_streamingHttpsEndpoint.clear();
+    m_streamingHttpsEndpointOptions = {QStringLiteral("Disabled")};
     m_streamingTranscodeProfile.clear();
+    m_streamingTranscodeProfileOptions = {QStringLiteral("Disabled")};
+    m_streamingRemoteUrl.clear();
     // The bootstrap language options and the streaming-server config
     // are startup/server-global snapshots that are not re-sent on a
     // profile switch, so keep them instead of blanking the page
     // until restart.
     emit settingsChanged();
+    emit boardCatalogsChanged();
     emit bootstrapChanged();
     emit streamingChanged();
 }

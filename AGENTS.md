@@ -14,3 +14,4 @@
 - Runtime logs are written to `~/.local/share/stremio-native/logs/stremio.log` on Linux.
 - Video player integration is not a priority right now. It's for the last.
 - We don't have any users so don't worry about backward compatibility with respect to our app. Compatibility with upstream is still required.
+- Use /websites/doc_qt_io_qt-6 for Context7 query-docs

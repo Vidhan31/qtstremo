@@ -1,0 +1,492 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Templates as T
+import Stremio
+
+Item {
+    id: spotlightHeroRoot
+
+    // True only while the hero actually intersects the viewport (the
+    // parent supplies this from its scroll position). Page visibility
+    // alone is not enough: a hero scrolled away must not keep
+    // auto-advancing slides nobody can see.
+    property bool inViewport: true
+    property int currentIndex: 0
+    property bool paused: false
+
+    readonly property bool autoAdvanceAllowed: spotlightHeroRoot.inViewport && !spotlightHeroRoot.paused &&
+                                               !Theme.reducedMotion && spotlightHeroRoot.slideCount > 1
+    readonly property int slideCount: BoardController.spotlightModel.count
+
+    function restartAutoAdvanceIfAllowed(): void {
+        if (spotlightHeroRoot.autoAdvanceAllowed) {
+            rotateTimer.restart();
+        }
+    }
+    readonly property bool isLoading: BoardController.spotlightEnabled && BoardController.spotlightLoading
+                                      && slideCount === 0
+
+    function clampIndex(): void {
+        if (slideCount <= 0) {
+            currentIndex = 0;
+        } else if (currentIndex >= slideCount) {
+            currentIndex = 0;
+        } else if (currentIndex < 0) {
+            currentIndex = slideCount - 1;
+        }
+    }
+
+    function nextSlide(): void {
+        if (slideCount <= 1) {
+            return;
+        }
+        currentIndex = (currentIndex + 1) % slideCount;
+        spotlightHeroRoot.restartAutoAdvanceIfAllowed();
+    }
+
+    function previousSlide(): void {
+        if (slideCount <= 1) {
+            return;
+        }
+        currentIndex = (currentIndex - 1 + slideCount) % slideCount;
+        spotlightHeroRoot.restartAutoAdvanceIfAllowed();
+    }
+
+    function goToSlide(idx: int): void {
+        if (idx < 0 || idx >= slideCount) {
+            return;
+        }
+        currentIndex = idx;
+        spotlightHeroRoot.restartAutoAdvanceIfAllowed();
+    }
+
+    onSlideCountChanged: clampIndex()
+
+    Timer {
+        id: rotateTimer
+
+        interval: 8000
+        repeat: true
+        running: spotlightHeroRoot.autoAdvanceAllowed
+        onTriggered: {
+            if (spotlightHeroRoot.slideCount > 1) {
+                spotlightHeroRoot.currentIndex = (spotlightHeroRoot.currentIndex + 1) % spotlightHeroRoot.slideCount;
+            }
+        }
+    }
+
+    // Loading state while spotlight pages are first fetching
+    Rectangle {
+        anchors.fill: parent
+        visible: spotlightHeroRoot.isLoading
+        color: Theme.backgroundElevated
+
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+                GradientStop {
+                    position: 0.0
+                    color: "transparent"
+                }
+                GradientStop {
+                    position: 1.0
+                    color: Theme.background
+                }
+            }
+        }
+
+        AppBusyIndicator {
+            anchors.centerIn: parent
+            implicitWidth: 36
+            implicitHeight: 36
+        }
+    }
+
+    // Active spotlight slides (up to 6 items from stremio-core)
+    Repeater {
+        model: BoardController.spotlightModel
+
+        delegate: Item {
+            id: slideItem
+
+            required property int index
+            required property string mediaId
+            required property string mediaType
+            required property string videoId
+            required property string title
+            required property string logoSource
+            required property string backgroundSource
+            required property string posterSource
+            required property string description
+            required property string releaseInfo
+            required property string runtime
+            required property string imdbRating
+            required property string genresText
+            required property bool inLibrary
+            required property bool hasTrailer
+
+            readonly property bool isActive: slideItem.index === spotlightHeroRoot.currentIndex
+            readonly property string resolvedBackdrop: slideItem.backgroundSource.length > 0
+                                                       ? slideItem.backgroundSource : slideItem.posterSource
+
+            anchors.fill: parent
+            opacity: isActive ? 1.0 : 0.0
+            visible: opacity > 0.0
+            enabled: isActive
+            z: isActive ? 1 : 0
+
+            Behavior on opacity {
+                enabled: !Theme.reducedMotion
+                NumberAnimation {
+                    duration: Theme.animNormal
+                }
+            }
+
+            Image {
+                objectName: "spotlightBackdropImage"
+                anchors.fill: parent
+                source: slideItem.isActive || slideItem.visible ? slideItem.resolvedBackdrop : ""
+                fillMode: Image.PreserveAspectCrop
+                verticalAlignment: Image.AlignTop
+                asynchronous: true
+                cache: true
+                retainWhileLoading: true
+                sourceSize.width: ThemeHelper.cappedLogicalSize(1920, Screen.devicePixelRatio, 1920)
+                sourceSize.height: ThemeHelper.cappedLogicalSize(1080, Screen.devicePixelRatio, 1080)
+                Accessible.ignored: true
+            }
+
+            // Left-to-right readability scrim
+            Rectangle {
+                anchors.fill: parent
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop {
+                        position: 0.0
+                        color: "#eb0c0b11"
+                    }
+                    GradientStop {
+                        position: 0.36
+                        color: "#b30c0b11"
+                    }
+                    GradientStop {
+                        position: 0.68
+                        color: "#330c0b11"
+                    }
+                    GradientStop {
+                        position: 1.0
+                        color: "transparent"
+                    }
+                }
+            }
+
+            // Bottom blend scrim into Theme.background
+            Rectangle {
+                anchors.fill: parent
+                gradient: Gradient {
+                    GradientStop {
+                        position: 0.0
+                        color: "#4d0c0b11"
+                    }
+                    GradientStop {
+                        position: 0.3
+                        color: "transparent"
+                    }
+                    GradientStop {
+                        position: 0.72
+                        color: "#800c0b11"
+                    }
+                    GradientStop {
+                        position: 1.0
+                        color: Theme.background
+                    }
+                }
+            }
+
+            ColumnLayout {
+                anchors.left: parent.left
+                anchors.leftMargin: Theme.spaceXl
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Theme.space2xl
+                anchors.topMargin: Theme.topBarHeight + Theme.spaceMd
+                width: Math.min(540, Math.max(280, parent.width - Theme.spaceXl * 2 - 220))
+                spacing: Theme.spaceMd
+
+                // Logo or title fallback
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: slideLogo.visible ? Math.min(96, slideLogo.implicitHeight > 0
+                                                                         ? slideLogo.implicitHeight : 96) :
+                                                                slideTitle.implicitHeight
+
+                    Image {
+                        id: slideLogo
+
+                        anchors.left: parent.left
+                        anchors.bottom: parent.bottom
+                        width: Math.min(parent.width, 360)
+                        height: 96
+                        source: slideItem.logoSource
+                        fillMode: Image.PreserveAspectFit
+                        horizontalAlignment: Image.AlignLeft
+                        verticalAlignment: Image.AlignBottom
+                        asynchronous: true
+                        cache: true
+                        retainWhileLoading: false
+                        sourceSize.width: ThemeHelper.cappedLogicalSize(360, Screen.devicePixelRatio, 720)
+                        sourceSize.height: ThemeHelper.cappedLogicalSize(96, Screen.devicePixelRatio, 192)
+                        visible: slideItem.logoSource.length > 0 && status === Image.Ready
+                        Accessible.ignored: true
+                    }
+
+                    Text {
+                        id: slideTitle
+
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        visible: !slideLogo.visible
+                        text: slideItem.title
+                        textFormat: Text.PlainText
+                        color: Theme.textPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontDisplay
+                        font.weight: Font.Bold
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                // Metadata line: releaseInfo, runtime, IMDb rating, genres
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceMd
+                    visible: slideItem.releaseInfo.length > 0 || slideItem.runtime.length > 0
+                             || slideItem.imdbRating.length > 0 || slideItem.genresText.length > 0
+
+                    Text {
+                        visible: slideItem.releaseInfo.length > 0
+                        text: slideItem.releaseInfo
+                        textFormat: Text.PlainText
+                        color: Theme.textPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontBody
+                        font.weight: Font.Medium
+                    }
+
+                    Text {
+                        visible: slideItem.runtime.length > 0
+                        text: slideItem.runtime
+                        textFormat: Text.PlainText
+                        color: Theme.textPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontBody
+                        font.weight: Font.Medium
+                    }
+
+                    RowLayout {
+                        visible: slideItem.imdbRating.length > 0
+                        spacing: Theme.spaceXs
+
+                        Text {
+                            text: slideItem.imdbRating
+                            textFormat: Text.PlainText
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontBody
+                            font.weight: Font.DemiBold
+                        }
+
+                        Rectangle {
+                            radius: 3
+                            color: Theme.imdbYellow
+                            implicitWidth: imdbTagText.implicitWidth + 8
+                            implicitHeight: imdbTagText.implicitHeight + 4
+
+                            Text {
+                                id: imdbTagText
+
+                                anchors.centerIn: parent
+                                text: "IMDb"
+                                textFormat: Text.PlainText
+                                color: Theme.textOnLight
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontMicro
+                                font.weight: Font.Black
+                            }
+                        }
+                    }
+
+                    Text {
+                        visible: slideItem.genresText.length > 0
+                        text: slideItem.genresText
+                        textFormat: Text.PlainText
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontBody
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: slideItem.description.length > 0
+                    text: slideItem.description
+                    textFormat: Text.PlainText
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    lineHeight: 1.4
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                    wrapMode: Text.WordWrap
+                }
+
+                RowLayout {
+                    spacing: Theme.spaceMd
+                    Layout.topMargin: Theme.spaceXs
+
+                    AppButton {
+                        objectName: slideItem.isActive ? "spotlightWatchButton" : ""
+                        variant: "primary"
+                        iconName: "play"
+                        text: qsTr("Watch")
+                        buttonRadius: Theme.radiusPill
+                        implicitHeight: 42
+                        onClicked: BoardController.selectItem(slideItem.mediaId, slideItem.mediaType, slideItem.videoId)
+                    }
+
+                    AppIconButton {
+                        objectName: slideItem.isActive ? "spotlightLibraryButton" : ""
+                        iconName: slideItem.inLibrary ? "remove-from-library" : "add-to-library"
+                        iconSize: 18
+                        buttonSize: 42
+                        fillColor: Theme.overlay
+                        hoverColor: Theme.overlayHover
+                        pressedColor: Theme.overlayPressed
+                        iconColor: slideItem.inLibrary ? Theme.accent : Theme.textPrimary
+                        tooltipText: slideItem.inLibrary ? qsTr("Remove from Library") : qsTr("Add to Library")
+                        accessibleName: slideItem.inLibrary ? qsTr("Remove from Library") : qsTr("Add to Library")
+                        onClicked: BoardController.toggleSpotlightLibrary(slideItem.mediaId)
+                    }
+
+                    AppIconButton {
+                        objectName: slideItem.isActive ? "spotlightTrailerButton" : ""
+                        // Hidden until a route can actually play
+                        // trailers: the player route is still the
+                        // non-playing placeholder, and there is no
+                        // trailer-preview surface to send this to yet.
+                        visible: false
+                        iconName: "trailer"
+                        iconSize: 18
+                        buttonSize: 42
+                        fillColor: Theme.overlay
+                        hoverColor: Theme.overlayHover
+                        pressedColor: Theme.overlayPressed
+                        tooltipText: qsTr("Watch Trailer")
+                        accessibleName: qsTr("Watch Trailer")
+                        onClicked: BoardController.playSpotlightTrailer(slideItem.mediaId)
+                    }
+                }
+            }
+        }
+    }
+
+    // Bottom-right carousel controls (<, dots, >, pause/play)
+    RowLayout {
+        id: carouselControls
+
+        anchors.right: parent.right
+        anchors.rightMargin: Theme.spaceXl
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Theme.space2xl
+        visible: spotlightHeroRoot.slideCount > 1
+        spacing: Theme.spaceSm
+        z: 2
+
+        AppIconButton {
+            objectName: "spotlightPrevButton"
+            iconName: "chevron-back"
+            iconSize: 16
+            buttonSize: 36
+            fillColor: Theme.overlay
+            hoverColor: Theme.overlayHover
+            pressedColor: Theme.overlayPressed
+            tooltipText: qsTr("Previous spotlight item")
+            accessibleName: qsTr("Previous spotlight item")
+            onClicked: spotlightHeroRoot.previousSlide()
+        }
+
+        Row {
+            spacing: 6
+            Layout.alignment: Qt.AlignVCenter
+
+            Repeater {
+                model: spotlightHeroRoot.slideCount
+
+                delegate: T.AbstractButton {
+                    id: dotButton
+
+                    required property int index
+                    readonly property bool active: dotButton.index === spotlightHeroRoot.currentIndex
+
+                    implicitWidth: active ? 24 : 10
+                    implicitHeight: 24
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Spotlight item %1 of %2").arg(dotButton.index + 1).arg(
+                                         spotlightHeroRoot.slideCount)
+                    onClicked: spotlightHeroRoot.goToSlide(dotButton.index)
+
+                    contentItem: Item {
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: dotButton.active ? 24 : 8
+                            height: 4
+                            radius: Theme.radiusPill
+                            color: dotButton.active ? Theme.textPrimary : (dotButton.hovered ? Theme.textSecondary :
+                                                                                               "#66ffffff")
+
+                        }
+                    }
+
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: "transparent"
+                        border.color: dotButton.visualFocus ? Theme.focusRingColor : "transparent"
+                        border.width: dotButton.visualFocus ? Theme.focusRingWidth : 0
+                    }
+                }
+            }
+        }
+
+        AppIconButton {
+            objectName: "spotlightNextButton"
+            iconName: "chevron-forward"
+            iconSize: 16
+            buttonSize: 36
+            fillColor: Theme.overlay
+            hoverColor: Theme.overlayHover
+            pressedColor: Theme.overlayPressed
+            tooltipText: qsTr("Next spotlight item")
+            accessibleName: qsTr("Next spotlight item")
+            onClicked: spotlightHeroRoot.nextSlide()
+        }
+
+        AppIconButton {
+            objectName: "spotlightPauseButton"
+            iconName: spotlightHeroRoot.paused ? "play" : "pause"
+            iconSize: 15
+            buttonSize: 36
+            fillColor: Theme.overlay
+            hoverColor: Theme.overlayHover
+            pressedColor: Theme.overlayPressed
+            tooltipText: spotlightHeroRoot.paused ? qsTr("Resume auto-advance") : qsTr("Pause auto-advance")
+            accessibleName: spotlightHeroRoot.paused ? qsTr("Resume auto-advance") : qsTr("Pause auto-advance")
+            onClicked: spotlightHeroRoot.paused = !spotlightHeroRoot.paused
+        }
+    }
+}

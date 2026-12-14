@@ -15,13 +15,22 @@ pub enum SpatialAudioMode {
     SurroundMatrix,
 }
 use stremio_core::{
-    models::{common::Loadable, data_export::DataExport},
+    models::{
+        board_catalogs::BoardCatalogs,
+        common::{
+            Loadable, SPOTLIGHT_CATALOGS_COUNT, board_plan, default_spotlight_requests,
+            spotlight_items, spotlight_requests_from_plan,
+        },
+        data_export::DataExport,
+    },
     runtime::{
         Runtime, RuntimeAction,
         msg::{Action, ActionCtx, ActionLoad, ActionStreamingServer},
     },
     types::{
-        profile::Settings as ProfileSettings, server_urls::ServerUrlsBucket,
+        content_settings::{ContentSettingsBucket, ContentSettingsGroup},
+        profile::{Profile, Settings as ProfileSettings},
+        server_urls::ServerUrlsBucket,
         streaming_server::Settings as StreamingServerSettings,
     },
 };
@@ -29,7 +38,10 @@ use stremio_core::{
 use crate::{
     app_model::{AppModel, AppModelField},
     config::{AppConfig, RgbaColor, parse_rgba_hex},
-    ui::{DataExportSyncView, SettingsSyncView, UiEvent, UiHandle},
+    ui::{
+        BoardCatalogEntryView, BoardCatalogsSyncView, DataExportSyncView, SettingsSyncView,
+        UiEvent, UiHandle,
+    },
 };
 
 const SPATIAL_AUDIO_MODE_SETTING: &str = "spatial_audio_mode";
@@ -42,10 +54,30 @@ pub trait PlaybackSettingsPort: Send + Sync + 'static {
 
 /// Initial settings state returned during startup before async DB/server sync completes.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "TIDB visibility toggles are independent binary preferences"
+)]
 pub struct SettingsBootstrapView {
     pub interface_language_options: Vec<String>,
     pub spatial_audio_mode_label: String,
     pub spatial_audio_status: String,
+    pub tidb_show_intro: bool,
+    pub tidb_show_recap: bool,
+    pub tidb_show_credits: bool,
+    pub tidb_show_preview: bool,
+    pub app_version: String,
+    pub build_version: String,
+}
+
+/// Formats a `stremio-core` `Loadable` streaming-server settings state into a UI status badge string.
+#[must_use]
+pub fn streaming_server_status_label<T, E>(loadable: &Loadable<T, E>) -> &'static str {
+    match loadable {
+        Loadable::Ready(_) => "Online",
+        Loadable::Err(_) => "Error",
+        Loadable::Loading => "Loading",
+    }
 }
 
 fn spatial_audio_mode_from_value(value: &str) -> Option<SpatialAudioMode> {
@@ -470,14 +502,14 @@ pub fn interface_language_options() -> Vec<String> {
 }
 
 #[must_use]
-pub fn format_cache_size(bytes: f64) -> String {
-    if bytes <= 0.0 {
-        "No Caching".to_owned()
-    } else if bytes >= 1024.0 * 1024.0 * 1024.0 * 1024.0 {
-        "Infinite".to_owned()
-    } else {
-        let gb = bytes / 1024.0 / 1024.0 / 1024.0;
-        format!("{gb:.1} GB")
+pub fn format_cache_size(bytes: Option<f64>) -> String {
+    match bytes {
+        None => "Infinite".to_owned(),
+        Some(bytes) if bytes <= 0.0 => "No Caching".to_owned(),
+        Some(bytes) => {
+            let gb = bytes / 1024.0 / 1024.0 / 1024.0;
+            format!("{gb:.1} GB")
+        }
     }
 }
 
@@ -490,22 +522,128 @@ pub fn color_to_hex(color: RgbaColor) -> String {
     )
 }
 
+#[derive(Clone, Copy)]
+struct TorrentProfilePreset {
+    label: &'static str,
+    bt_download_speed_hard_limit: f64,
+    bt_download_speed_soft_limit: f64,
+    bt_handshake_timeout: u64,
+    bt_max_connections: u64,
+    bt_min_peers_for_stable: u64,
+    bt_request_timeout: u64,
+}
+
+const TORRENT_PROFILE_PRESETS: &[TorrentProfilePreset] = &[
+    TorrentProfilePreset {
+        label: "Soft",
+        bt_download_speed_hard_limit: 1_677_721.6,
+        bt_download_speed_soft_limit: 1_677_721.6,
+        bt_handshake_timeout: 20_000,
+        bt_max_connections: 35,
+        bt_min_peers_for_stable: 5,
+        bt_request_timeout: 4_000,
+    },
+    TorrentProfilePreset {
+        label: "Default",
+        bt_download_speed_hard_limit: 3_670_016.0,
+        bt_download_speed_soft_limit: 2_621_440.0,
+        bt_handshake_timeout: 20_000,
+        bt_max_connections: 55,
+        bt_min_peers_for_stable: 5,
+        bt_request_timeout: 4_000,
+    },
+    TorrentProfilePreset {
+        label: "Fast",
+        bt_download_speed_hard_limit: 39_321_600.0,
+        bt_download_speed_soft_limit: 4_194_304.0,
+        bt_handshake_timeout: 20_000,
+        bt_max_connections: 200,
+        bt_min_peers_for_stable: 10,
+        bt_request_timeout: 4_000,
+    },
+    TorrentProfilePreset {
+        label: "Ultra Fast",
+        bt_download_speed_hard_limit: 78_643_200.0,
+        bt_download_speed_soft_limit: 8_388_608.0,
+        bt_handshake_timeout: 25_000,
+        bt_max_connections: 400,
+        bt_min_peers_for_stable: 10,
+        bt_request_timeout: 6_000,
+    },
+];
+
+fn find_torrent_profile_preset(profile: &str) -> Option<&'static TorrentProfilePreset> {
+    let normalized = profile.trim().to_ascii_lowercase().replace(' ', "");
+    TORRENT_PROFILE_PRESETS
+        .iter()
+        .find(|preset| preset.label.to_ascii_lowercase().replace(' ', "") == normalized)
+}
+
+fn derive_torrent_profile(settings: &server_connector::SettingsPayload) -> &'static str {
+    TORRENT_PROFILE_PRESETS
+        .iter()
+        .find(|preset| {
+            (settings.bt_download_speed_hard_limit - preset.bt_download_speed_hard_limit).abs()
+                < 1e-6
+                && (settings.bt_download_speed_soft_limit - preset.bt_download_speed_soft_limit)
+                    .abs()
+                    < 1e-6
+                && settings.bt_handshake_timeout == preset.bt_handshake_timeout
+                && settings.bt_max_connections == preset.bt_max_connections
+                && settings.bt_min_peers_for_stable == preset.bt_min_peers_for_stable
+                && settings.bt_request_timeout == preset.bt_request_timeout
+        })
+        .map_or("Custom", |preset| preset.label)
+}
+
 fn update_streaming_server_settings(
     runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
     update: impl FnOnce(&mut StreamingServerSettings),
-) {
+) -> bool {
     let Ok(model) = runtime.model() else {
-        return;
+        return false;
     };
     let Loadable::Ready(mut settings) = model.streaming_server.settings.clone() else {
-        return;
+        return false;
     };
+    // Upstream drops `UpdateSettings` while a cache-root update is in
+    // flight, so reporting acceptance here would start callers polling
+    // for a dispatch that never happened. Report busy instead; the
+    // same edit is accepted once the root update settles.
+    if matches!(
+        model.streaming_server.cache_root_update,
+        Some(Loadable::Loading)
+    ) {
+        return false;
+    }
     drop(model);
     update(&mut settings);
     runtime.dispatch(RuntimeAction {
         field: Some(AppModelField::StreamingServer),
         action: Action::StreamingServer(ActionStreamingServer::UpdateSettings(settings)),
     });
+    true
+}
+
+/// Whether a newer cache-size edit has superseded the attempt waiting
+/// for `bytes` to be confirmed. `seen_target` records that this
+/// attempt's own dispatch was observed in the model, so a model that
+/// has not applied the dispatch yet never counts as superseded.
+fn cache_size_attempt_superseded(
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    bytes: Option<f64>,
+    seen_target: &mut bool,
+) -> bool {
+    runtime
+        .model()
+        .is_ok_and(|model| match &model.streaming_server.settings {
+            Loadable::Ready(s) if s.cache_size == bytes => {
+                *seen_target = true;
+                false
+            }
+            Loadable::Ready(_) => *seen_target,
+            _ => false,
+        })
 }
 
 /// Controller managing user profile settings, streaming server settings, and spatial audio configuration.
@@ -514,7 +652,11 @@ pub struct SettingsController {
     runtime: Arc<Runtime<DesktopEnv, AppModel>>,
     ui: UiHandle,
     config: AppConfig,
-    connector: Arc<AppServerConnector>,
+    connector: Arc<std::sync::RwLock<Arc<dyn ServerConnector>>>,
+    /// Serializes connector read-modify-write cycles so overlapping
+    /// field edits cannot both read the old settings and then let the
+    /// last full-payload write undo the earlier change.
+    connector_write_lock: Arc<tokio::sync::Mutex<()>>,
     playback: Option<Arc<dyn PlaybackSettingsPort>>,
 }
 
@@ -544,13 +686,21 @@ impl SettingsController {
             || config.server_url.clone(),
             |model| model.ctx.profile.settings.streaming_server_url.to_string(),
         );
-        let connector = Arc::new(AppServerConnector::new(server_url));
+        let connector: Arc<std::sync::RwLock<Arc<dyn ServerConnector>>> = Arc::new(
+            std::sync::RwLock::new(Arc::new(AppServerConnector::new(server_url))),
+        );
 
         let bootstrap = SettingsBootstrapView {
             interface_language_options: interface_language_options(),
             spatial_audio_mode_label: spatial_audio_mode_label(initial_spatial_audio_mode)
                 .to_owned(),
             spatial_audio_status: "Checking spatial audio support…".to_owned(),
+            tidb_show_intro: config.tidb_show_intro,
+            tidb_show_recap: config.tidb_show_recap,
+            tidb_show_credits: config.tidb_show_credits,
+            tidb_show_preview: config.tidb_show_preview,
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            build_version: env!("STREMIO_BUILD_VERSION").to_owned(),
         };
 
         let controller = Self {
@@ -558,6 +708,7 @@ impl SettingsController {
             ui,
             config,
             connector,
+            connector_write_lock: Arc::new(tokio::sync::Mutex::new(())),
             playback,
         };
         controller
@@ -566,6 +717,32 @@ impl SettingsController {
         controller.spawn_initial_sync(initial_spatial_audio_mode);
 
         (controller, bootstrap)
+    }
+
+    fn current_connector(&self) -> Arc<dyn ServerConnector> {
+        current_connector_from(&self.connector)
+    }
+
+    fn set_connector_url(&self, url: String) {
+        set_connector_url_on(&self.connector, url);
+    }
+
+    /// Points the connector at the profile's currently selected server
+    /// when it targets a different endpoint, so the next write cannot
+    /// go to a stale destination. Connectors that cannot report their
+    /// URL are left untouched rather than replaced blindly.
+    fn rebind_connector_to_profile_server(&self) {
+        let selected = match self.runtime.model() {
+            Ok(model) => model.ctx.profile.settings.streaming_server_url.to_string(),
+            Err(_) => return,
+        };
+        let stale = self
+            .current_connector()
+            .server_url()
+            .is_some_and(|url| url.trim_end_matches('/') != selected.trim_end_matches('/'));
+        if stale {
+            self.set_connector_url(selected);
+        }
     }
 
     fn spawn_initial_sync(&self, initial_spatial_audio_mode: SpatialAudioMode) {
@@ -603,64 +780,124 @@ impl SettingsController {
         }
 
         {
-            let conn = Arc::clone(&self.connector);
-            let ui = self.ui.clone();
-            tokio::spawn(async move {
-                if let Ok(snapshot) = conn.get_settings_snapshot().await {
-                    let settings = snapshot.settings;
-                    let server_version = snapshot.server_version;
+            spawn_streaming_server_config_sync_guarded(&self.connector, self.ui.clone());
+        }
 
-                    let torrent_profile = if settings.bt_max_connections >= 200 {
-                        "Ultra Fast"
-                    } else if settings.bt_max_connections >= 100 {
-                        "Fast"
-                    } else {
-                        "Default"
-                    };
-
-                    ui.emit(UiEvent::StreamingServerConfigUpdated {
-                        cache_size: format_cache_size(settings.cache_size),
-                        seeding: settings.seeding_enabled,
-                        dht: settings.bt_enable_dht,
-                        pex: settings.bt_enable_pex,
-                        lsd: settings.bt_enable_lsd,
-                        server_version,
-                        torrent_profile: torrent_profile.to_owned(),
-                    });
-                }
+        {
+            let has_api_key = crate::secure_settings::has_tidb_api_key();
+            self.ui.emit(UiEvent::TidbSettingsUpdated {
+                has_api_key,
+                show_intro: self.config.tidb_show_intro,
+                show_recap: self.config.tidb_show_recap,
+                show_credits: self.config.tidb_show_credits,
+                show_preview: self.config.tidb_show_preview,
             });
         }
     }
 
     pub fn apply_cache_settings(&self, val_gb: f32) {
-        let conn = Arc::clone(&self.connector);
+        // Only the negative sentinel (the "Infinite" combo entry) and
+        // non-finite input clear the limit; every positive custom size
+        // stays a finite cap, however large.
+        let bytes = if val_gb < 0.0 || !val_gb.is_finite() {
+            None
+        } else if val_gb == 0.0 {
+            Some(0.0)
+        } else {
+            Some(f64::from(val_gb) * 1024.0 * 1024.0 * 1024.0)
+        };
+        let accepted = update_streaming_server_settings(&self.runtime, move |settings| {
+            settings.cache_size = bytes;
+        });
+        if !accepted {
+            // Nothing was dispatched (server settings not Ready, or a
+            // cache-root update is in flight): keep the last confirmed
+            // size on screen and say why.
+            self.ui.emit(UiEvent::CoreError(
+                "Streaming server is busy or not ready; cache size unchanged. \
+                 Try again when the server is online."
+                    .to_owned(),
+            ));
+            return;
+        }
+        let cache_size_str = format_cache_size(bytes);
+        let conn = self.current_connector();
+        let connector = Arc::clone(&self.connector);
         let ui = self.ui.clone();
+        let runtime = Arc::clone(&self.runtime);
         tokio::spawn(async move {
-            if let Ok(mut settings) = conn.get_settings().await {
-                let bytes = if val_gb >= 50.0 {
-                    10.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0
-                } else if val_gb <= 0.0 {
-                    0.0
-                } else {
-                    f64::from(val_gb) * 1024.0 * 1024.0 * 1024.0
-                };
-                settings.cache_size = bytes;
-                if conn.apply_settings(settings).await.is_ok() {
-                    let cache_size_str = format_cache_size(bytes);
+            // Publish (and log) only once the server confirms the new
+            // limit. A failed core POST flips settings to Err; poll the
+            // authoritative connector state until it matches, resyncing
+            // the confirmed size on failure.
+            // Generous: the label is only published on confirmation, and
+            // a busy machine must not turn a slow confirm into a failure.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let mut seen_target = false;
+            loop {
+                let core_failed = runtime
+                    .model()
+                    .is_ok_and(|model| matches!(model.streaming_server.settings, Loadable::Err(_)));
+                // A newer cache-size change owns confirmation now; this
+                // attempt was superseded before the server confirmed it.
+                // Only once the optimistic target has been observed: the
+                // dispatch may not have been applied to the model yet.
+                if cache_size_attempt_superseded(&runtime, bytes, &mut seen_target) {
+                    return;
+                }
+                // A server switch replaced the connector: this attempt's
+                // confirmation no longer describes the selected server.
+                if !Arc::ptr_eq(&conn, &current_connector_from(&connector)) {
+                    return;
+                }
+                if !core_failed
+                    && let Ok(settings) = conn.get_settings().await
+                    && settings.cache_size == bytes
+                {
+                    // The GET was in flight while the user may have
+                    // edited the size again or switched servers; only
+                    // publish when this attempt still owns the edit.
+                    if cache_size_attempt_superseded(&runtime, bytes, &mut seen_target)
+                        || !Arc::ptr_eq(&conn, &current_connector_from(&connector))
+                    {
+                        return;
+                    }
+                    ui.emit(UiEvent::TorrentCacheSize(cache_size_str.clone()));
                     let _ = crate::db::insert_log(
                         "INFO",
                         &format!("Cache size adjusted to: {cache_size_str}"),
                     )
                     .await;
-                    ui.emit(UiEvent::TorrentCacheSize(cache_size_str));
+                    return;
                 }
+                if core_failed || std::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
+            // Discard the failure too when a newer edit or a server
+            // switch owns the outcome now (checked at loop top, but
+            // the final GET/sleep may have raced either change).
+            if cache_size_attempt_superseded(&runtime, bytes, &mut seen_target)
+                || !Arc::ptr_eq(&conn, &current_connector_from(&connector))
+            {
+                return;
+            }
+            ui.emit(UiEvent::CoreError(
+                "Cache size could not be saved; showing the last saved size. \
+                 Try again when the server is ready."
+                    .to_owned(),
+            ));
+            spawn_streaming_server_config_sync_guarded(&connector, ui);
         });
     }
 
     pub fn change_interface_language(&self, lang: &str) {
-        let rt = Arc::clone(&self.runtime);
         let lang = interface_language_code(lang);
+        if lang.is_empty() {
+            return;
+        }
+        let rt = Arc::clone(&self.runtime);
         tokio::spawn(async move {
             let _ = crate::db::set_setting("interface_language", &lang).await;
             let _ =
@@ -688,7 +925,9 @@ impl SettingsController {
                     .await;
             if let Ok(model) = rt.model() {
                 let mut settings = model.ctx.profile.settings.clone();
-                settings.subtitles_language = Some(lang);
+                // An empty preference means "unset" upstream (same
+                // convention as audio_language), never Some("").
+                settings.subtitles_language = (!lang.is_empty()).then_some(lang);
                 drop(model);
                 rt.dispatch(RuntimeAction {
                     field: None,
@@ -699,24 +938,64 @@ impl SettingsController {
     }
 
     pub fn change_torrent_profile(&self, profile: &str) {
-        let conn = Arc::clone(&self.connector);
-        let profile = profile.to_owned();
+        let Some(preset) = find_torrent_profile_preset(profile) else {
+            return;
+        };
+        let accepted = update_streaming_server_settings(&self.runtime, move |settings| {
+            settings.bt_download_speed_hard_limit = preset.bt_download_speed_hard_limit;
+            settings.bt_download_speed_soft_limit = preset.bt_download_speed_soft_limit;
+            settings.bt_handshake_timeout = preset.bt_handshake_timeout;
+            settings.bt_max_connections = preset.bt_max_connections;
+            settings.bt_min_peers_for_stable = preset.bt_min_peers_for_stable;
+            settings.bt_request_timeout = preset.bt_request_timeout;
+        });
+        let runtime = Arc::clone(&self.runtime);
+        let connector = Arc::clone(&self.connector);
+        let ui = self.ui.clone();
         tokio::spawn(async move {
-            if let Ok(mut settings) = conn.get_settings().await {
-                if profile == "default" {
-                    settings.bt_max_connections = 35;
-                } else if profile == "fast" {
-                    settings.bt_max_connections = 100;
-                } else if profile == "ultrafast" {
-                    settings.bt_max_connections = 200;
+            let _ = crate::db::insert_log(
+                "INFO",
+                &format!("Torrent connections profile set to: {}", preset.label),
+            )
+            .await;
+            // The profile label is derived from the connector config
+            // snapshot, so refresh it once the core dispatch settles:
+            // wait until the model shows all six preset fields (or the
+            // dispatch failed / timed out), then project the
+            // authoritative snapshot, which updates `torrentProfile`.
+            if accepted {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                loop {
+                    let settled =
+                        runtime
+                            .model()
+                            .is_ok_and(|model| match &model.streaming_server.settings {
+                                Loadable::Ready(settings) => {
+                                    (settings.bt_download_speed_hard_limit
+                                        - preset.bt_download_speed_hard_limit)
+                                        .abs()
+                                        < 1e-6
+                                        && (settings.bt_download_speed_soft_limit
+                                            - preset.bt_download_speed_soft_limit)
+                                            .abs()
+                                            < 1e-6
+                                        && settings.bt_handshake_timeout
+                                            == preset.bt_handshake_timeout
+                                        && settings.bt_max_connections == preset.bt_max_connections
+                                        && settings.bt_min_peers_for_stable
+                                            == preset.bt_min_peers_for_stable
+                                        && settings.bt_request_timeout == preset.bt_request_timeout
+                                }
+                                Loadable::Err(_) => true,
+                                Loadable::Loading => false,
+                            });
+                    if settled || std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
                 }
-                let _ = crate::db::insert_log(
-                    "INFO",
-                    &format!("Torrent connections profile set to: {profile}"),
-                )
-                .await;
-                let _ = conn.apply_settings(settings).await;
             }
+            spawn_streaming_server_config_sync_guarded(&connector, ui);
         });
     }
 
@@ -741,29 +1020,9 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_hardware_acceleration(&self, enabled: bool) {
-        let mut cfg = self.config.clone();
-        cfg.hardware_acceleration = enabled;
-        crate::config::save_config(&cfg);
-        let rt = Arc::clone(&self.runtime);
-        tokio::spawn(async move {
-            let _ = crate::db::set_setting("hardware_acceleration", &enabled.to_string()).await;
-            let _ =
-                crate::db::insert_log("INFO", &format!("Hardware acceleration toggle: {enabled}"))
-                    .await;
-            if let Ok(model) = rt.model() {
-                let mut settings = model.ctx.profile.settings.clone();
-                settings.hardware_decoding = enabled;
-                drop(model);
-                rt.dispatch(RuntimeAction {
-                    field: None,
-                    action: Action::Ctx(ActionCtx::UpdateSettings(settings)),
-                });
-            }
+        update_profile_settings(&self.runtime, |settings| {
+            settings.hardware_decoding = enabled;
         });
-        tracing::info!(
-            "Hardware acceleration toggled to: {}. Restart required.",
-            enabled
-        );
     }
 
     pub fn export_data(&self) {
@@ -817,7 +1076,16 @@ impl SettingsController {
         tokio::spawn(async move {
             if let Err(error) = crate::secure_settings::set_tidb_api_key(&value).await {
                 ui.emit(UiEvent::ErrorMessage(error.to_string()));
+                return;
             }
+            let cfg = crate::config::load_config();
+            ui.emit(UiEvent::TidbSettingsUpdated {
+                has_api_key: !value.trim().is_empty(),
+                show_intro: cfg.tidb_show_intro,
+                show_recap: cfg.tidb_show_recap,
+                show_credits: cfg.tidb_show_credits,
+                show_preview: cfg.tidb_show_preview,
+            });
         });
     }
 
@@ -829,6 +1097,7 @@ impl SettingsController {
         let mut cfg = crate::config::load_config();
         cfg.tidb_show_intro = value;
         crate::config::save_config(&cfg);
+        emit_tidb_state(&self.ui, &cfg);
     }
 
     #[expect(
@@ -839,6 +1108,7 @@ impl SettingsController {
         let mut cfg = crate::config::load_config();
         cfg.tidb_show_recap = value;
         crate::config::save_config(&cfg);
+        emit_tidb_state(&self.ui, &cfg);
     }
 
     #[expect(
@@ -849,6 +1119,7 @@ impl SettingsController {
         let mut cfg = crate::config::load_config();
         cfg.tidb_show_credits = value;
         crate::config::save_config(&cfg);
+        emit_tidb_state(&self.ui, &cfg);
     }
 
     #[expect(
@@ -859,6 +1130,7 @@ impl SettingsController {
         let mut cfg = crate::config::load_config();
         cfg.tidb_show_preview = value;
         crate::config::save_config(&cfg);
+        emit_tidb_state(&self.ui, &cfg);
     }
 
     #[expect(
@@ -1048,12 +1320,298 @@ impl SettingsController {
         }
     }
 
+    pub fn select_streaming_server_url(&self, value: &str) {
+        let Ok(url) = url::Url::parse(value.trim()) else {
+            self.ui.emit(UiEvent::CoreError(
+                "Invalid streaming server URL".to_owned(),
+            ));
+            return;
+        };
+        if !matches!(url.scheme(), "http" | "https") {
+            self.ui.emit(UiEvent::CoreError(
+                "Invalid streaming server URL: must use http or https".to_owned(),
+            ));
+            return;
+        }
+        let url_str = url.to_string();
+        update_profile_settings(&self.runtime, move |settings| {
+            settings.streaming_server_url = url;
+        });
+        self.set_connector_url(url_str);
+        spawn_streaming_server_config_sync_guarded(&self.connector, self.ui.clone());
+    }
+
+    pub fn reload_streaming_server(&self) {
+        if let Ok(model) = self.runtime.model() {
+            let selected = model.ctx.profile.settings.streaming_server_url.to_string();
+            drop(model);
+            self.set_connector_url(selected);
+        }
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::StreamingServer),
+            action: Action::StreamingServer(ActionStreamingServer::Reload),
+        });
+        spawn_streaming_server_config_sync_guarded(&self.connector, self.ui.clone());
+    }
+
     pub fn delete_streaming_server_url(&self, value: &str) {
         if let Ok(url) = url::Url::parse(value.trim()) {
+            let deleted = url.to_string();
+            // Only deleting the actively selected URL changes the
+            // endpoint. Deleting an unused URL must leave the active
+            // connector (and any in-flight confirmation guarding on
+            // its identity) untouched.
+            let was_selected = self.runtime.model().is_ok_and(|model| {
+                model.ctx.profile.settings.streaming_server_url.to_string() == deleted
+            });
             self.runtime.dispatch(RuntimeAction {
                 field: Some(AppModelField::Ctx),
                 action: Action::Ctx(ActionCtx::DeleteServerUrl(url)),
             });
+            if !was_selected {
+                return;
+            }
+            // Deleting the selected URL restores the default selection
+            // asynchronously; rebind the connector once the live
+            // selection no longer points at the deleted server, so
+            // later writes cannot keep targeting it.
+            let runtime = Arc::clone(&self.runtime);
+            let connector = Arc::clone(&self.connector);
+            let ui = self.ui.clone();
+            tokio::spawn(async move {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                loop {
+                    if let Ok(model) = runtime.model() {
+                        let selected = model.ctx.profile.settings.streaming_server_url.to_string();
+                        if selected != deleted {
+                            set_connector_url_on(&connector, selected);
+                            spawn_streaming_server_config_sync_guarded(&connector, ui);
+                            return;
+                        }
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+            });
+        }
+    }
+
+    pub fn change_cache_root(&self, value: &str) {
+        let trimmed = value.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Ok(model) = self.runtime.model() else {
+            return;
+        };
+        let transport_url = model.ctx.profile.settings.streaming_server_url.clone();
+        drop(model);
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::StreamingServer),
+            action: Action::StreamingServer(ActionStreamingServer::UpdateCacheRoot {
+                transport_url,
+                cache_root: trimmed.clone(),
+            }),
+        });
+        let connector = Arc::clone(&self.connector);
+        let ui = self.ui.clone();
+        let runtime = Arc::clone(&self.runtime);
+        tokio::spawn(async move {
+            // Wait for the core cache-root POST to settle before
+            // refreshing: an immediate GET can return the old root and
+            // briefly (or permanently) overwrite the confirmed value.
+            // The deadline only bounds waiting for the core to accept
+            // the request; once the update is in flight, keep waiting
+            // for its terminal result so a slow-but-successful POST
+            // still reconciles instead of being reported as failed.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let outcome = runtime
+                    .model()
+                    .ok()
+                    .map(|model| model.streaming_server.cache_root_update.clone());
+                let in_flight = matches!(outcome, Some(Some(Loadable::Loading)));
+                match outcome {
+                    Some(Some(Loadable::Ready(root))) if root == trimmed => {
+                        let _ = crate::db::insert_log(
+                            "INFO",
+                            &format!("Streaming cache directory changed to: {trimmed}"),
+                        )
+                        .await;
+                        spawn_streaming_server_config_sync_guarded(&connector, ui);
+                        return;
+                    }
+                    // A newer cache-root change superseded this one; its
+                    // own completion flow will refresh the display.
+                    Some(Some(Loadable::Ready(_))) => return,
+                    Some(Some(Loadable::Err(_))) => break,
+                    _ if !in_flight && std::time::Instant::now() >= deadline => break,
+                    _ => {}
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            tracing::warn!(cache_root = %trimmed, "streaming cache directory change did not confirm");
+            ui.emit(UiEvent::CoreError(
+                "Streaming cache directory could not be changed; \
+                 showing the last saved directory."
+                    .to_owned(),
+            ));
+            // Resync so the display returns to the confirmed root.
+            spawn_streaming_server_config_sync_guarded(&connector, ui);
+        });
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_esc_exit_fullscreen(&self, value: bool) {
+        update_profile_settings(&self.runtime, |settings| {
+            settings.esc_exit_fullscreen = value;
+        });
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_board_spotlight_enabled(&self, value: bool) {
+        update_profile_settings(&self.runtime, |settings| {
+            settings.board_spotlight.enabled = value;
+        });
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_board_spotlight_show_catalog_rows(&self, value: bool) {
+        update_profile_settings(&self.runtime, |settings| {
+            settings.board_spotlight.show_catalog_rows = value;
+        });
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "mirrors upstream BoardCatalogs Selected::all"
+    )]
+    pub fn load_board_catalogs(&self, load_all: bool) {
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::BoardCatalogs),
+            action: Action::Load(ActionLoad::BoardCatalogs(
+                stremio_core::models::board_catalogs::Selected { all: load_all },
+            )),
+        });
+    }
+
+    pub fn unload_board_catalogs(&self) {
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::BoardCatalogs),
+            action: Action::Unload,
+        });
+    }
+
+    pub fn toggle_board_spotlight_catalog(
+        &self,
+        addon_base: &str,
+        catalog_type: &str,
+        catalog_id: &str,
+    ) {
+        let Ok(model) = self.runtime.model() else {
+            return;
+        };
+        let plan_requests = board_plan(&model.ctx.profile, &model.ctx.content_settings)
+            .into_iter()
+            .map(|(_, _, request)| request)
+            .collect::<Vec<_>>();
+        let Some(target_request) = plan_requests
+            .iter()
+            .find(|request| {
+                request.base.as_str() == addon_base
+                    && request.path.r#type == catalog_type
+                    && request.path.id == catalog_id
+            })
+            .cloned()
+        else {
+            return;
+        };
+
+        let mut settings = model.ctx.profile.settings.clone();
+        let in_plan_picks_count = settings
+            .board_spotlight
+            .catalogs
+            .iter()
+            .filter(|catalog| plan_requests.contains(catalog))
+            .count();
+
+        let mut next_catalogs = if in_plan_picks_count == 0 {
+            let plan = board_plan(&model.ctx.profile, &model.ctx.content_settings);
+            default_spotlight_requests(&plan)
+        } else {
+            settings.board_spotlight.catalogs.clone()
+        };
+        drop(model);
+
+        if let Some(pos) = next_catalogs.iter().position(|req| *req == target_request) {
+            // The final selected catalog cannot be toggled off: an empty
+            // picks list means "use defaults", so removing it here would
+            // silently restore the defaults instead. Reset to default is
+            // the explicit way back.
+            if next_catalogs.len() <= 1 {
+                return;
+            }
+            next_catalogs.remove(pos);
+        } else {
+            let active_count = next_catalogs
+                .iter()
+                .filter(|catalog| plan_requests.contains(catalog))
+                .count();
+            if active_count >= SPOTLIGHT_CATALOGS_COUNT {
+                return;
+            }
+            next_catalogs.push(target_request);
+        }
+
+        settings.board_spotlight.catalogs = next_catalogs;
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Ctx),
+            action: Action::Ctx(ActionCtx::UpdateSettings(settings)),
+        });
+    }
+
+    pub fn reset_board_spotlight_catalogs(&self) {
+        update_profile_settings(&self.runtime, |settings| {
+            settings.board_spotlight.catalogs.clear();
+        });
+    }
+
+    pub fn change_interface_scale(&self, value: u8) {
+        update_profile_settings(&self.runtime, move |settings| {
+            settings.interface_scale = value;
+        });
+    }
+
+    pub fn subscribe_calendar(&self) {
+        let user_id = self
+            .runtime
+            .model()
+            .ok()
+            .and_then(|model| {
+                model
+                    .ctx
+                    .profile
+                    .auth
+                    .as_ref()
+                    .map(|auth| auth.user.id.0.clone())
+            })
+            .filter(|id| !id.is_empty());
+        let Some(user_id) = user_id else {
+            return;
+        };
+        if let Err(error) = open::that(format!("https://www.strem.io/calendar/{user_id}.ics")) {
+            tracing::warn!(%error, "failed to open calendar subscription URL");
         }
     }
 
@@ -1102,16 +1660,13 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_seeding_enabled(&self, enabled: bool) {
-        let conn = Arc::clone(&self.connector);
-        tokio::spawn(async move {
-            let _ =
-                crate::db::insert_log("INFO", &format!("Torrent seeding changed to: {enabled}"))
-                    .await;
-            if let Ok(mut settings) = conn.get_settings().await {
-                settings.seeding_enabled = enabled;
-                let _ = conn.apply_settings(settings).await;
-            }
-        });
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("Torrent seeding changed to: {enabled}"),
+            move |settings| settings.seeding_enabled = enabled,
+        );
     }
 
     #[expect(
@@ -1119,15 +1674,13 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_dht_enabled(&self, enabled: bool) {
-        let conn = Arc::clone(&self.connector);
-        tokio::spawn(async move {
-            let _ =
-                crate::db::insert_log("INFO", &format!("DHT network changed to: {enabled}")).await;
-            if let Ok(mut settings) = conn.get_settings().await {
-                settings.bt_enable_dht = enabled;
-                let _ = conn.apply_settings(settings).await;
-            }
-        });
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("DHT network changed to: {enabled}"),
+            move |settings| settings.bt_enable_dht = enabled,
+        );
     }
 
     #[expect(
@@ -1135,15 +1688,13 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_pex_enabled(&self, enabled: bool) {
-        let conn = Arc::clone(&self.connector);
-        tokio::spawn(async move {
-            let _ =
-                crate::db::insert_log("INFO", &format!("PEX network changed to: {enabled}")).await;
-            if let Ok(mut settings) = conn.get_settings().await {
-                settings.bt_enable_pex = enabled;
-                let _ = conn.apply_settings(settings).await;
-            }
-        });
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("PEX network changed to: {enabled}"),
+            move |settings| settings.bt_enable_pex = enabled,
+        );
     }
 
     #[expect(
@@ -1151,19 +1702,17 @@ impl SettingsController {
         reason = "the native settings API exposes this preference as a binary setting"
     )]
     pub fn change_lsd_enabled(&self, enabled: bool) {
-        let conn = Arc::clone(&self.connector);
-        tokio::spawn(async move {
-            let _ =
-                crate::db::insert_log("INFO", &format!("LSD network changed to: {enabled}")).await;
-            if let Ok(mut settings) = conn.get_settings().await {
-                settings.bt_enable_lsd = enabled;
-                let _ = conn.apply_settings(settings).await;
-            }
-        });
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("LSD network changed to: {enabled}"),
+            move |settings| settings.bt_enable_lsd = enabled,
+        );
     }
 
     pub fn refresh_logs(&self) {
-        let conn = Arc::clone(&self.connector);
+        let conn = self.current_connector();
         let ui = self.ui.clone();
         tokio::spawn(async move {
             let mut logs_combined = String::new();
@@ -1194,7 +1743,7 @@ impl SettingsController {
     }
 
     pub fn open_logs_folder(&self) {
-        let conn = Arc::clone(&self.connector);
+        let conn = self.current_connector();
         tokio::spawn(async move {
             if let Ok(logs) = conn.get_logs().await {
                 let path = logs.log_dir;
@@ -1209,10 +1758,435 @@ impl SettingsController {
             }
         });
     }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_proxy_streams_enabled(&self, enabled: bool) {
+        update_streaming_server_settings(&self.runtime, move |settings| {
+            settings.proxy_streams_enabled = enabled;
+        });
+        tokio::spawn(async move {
+            let _ = crate::db::insert_log("INFO", &format!("Proxy streams changed to: {enabled}"))
+                .await;
+        });
+    }
+
+    pub fn change_bt_encryption_mode(&self, mode: &str) {
+        let canonical = encryption_mode_canonical(mode).to_owned();
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("BitTorrent encryption mode changed to: {canonical}"),
+            move |settings| settings.bt_encryption_mode = canonical,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_anonymous_mode(&self, enabled: bool) {
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("BitTorrent anonymous mode changed to: {enabled}"),
+            move |settings| settings.bt_anonymous_mode = enabled,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_allow_multiple_connections_per_ip(&self, enabled: bool) {
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("BitTorrent multiple connections per IP changed to: {enabled}"),
+            move |settings| settings.bt_allow_multiple_connections_per_ip = enabled,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_validate_https_trackers(&self, enabled: bool) {
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("BitTorrent validate HTTPS trackers changed to: {enabled}"),
+            move |settings| settings.bt_validate_https_trackers = enabled,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_ssrf_mitigation(&self, enabled: bool) {
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("BitTorrent SSRF mitigation changed to: {enabled}"),
+            move |settings| settings.bt_ssrf_mitigation = enabled,
+        );
+    }
+
+    pub fn change_bt_proxy_type(&self, proxy_type: &str) {
+        let canonical = proxy_type_canonical(proxy_type).to_owned();
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("BitTorrent proxy type changed to: {canonical}"),
+            move |settings| settings.bt_proxy_type = canonical,
+        );
+    }
+
+    pub fn change_bt_proxy_host(&self, host: &str) {
+        let host = host.trim().to_owned();
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            "BitTorrent proxy host updated".to_owned(),
+            move |settings| settings.bt_proxy_host = host,
+        );
+    }
+
+    pub fn change_bt_proxy_port(&self, port: u16) {
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("BitTorrent proxy port changed to: {port}"),
+            move |settings| settings.bt_proxy_port = port,
+        );
+    }
+
+    pub fn change_bt_proxy_username(&self, username: &str) {
+        let username = username.trim().to_owned();
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            "BitTorrent proxy username updated".to_owned(),
+            move |settings| settings.bt_proxy_username = username,
+        );
+    }
+
+    pub fn change_bt_proxy_password(&self, password: &str) {
+        let password = password.to_owned();
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            "BitTorrent proxy password updated".to_owned(),
+            move |settings| settings.bt_proxy_password = password,
+        );
+    }
+
+    /// Saves proxy host and port in a single settings write, so the two
+    /// fields cannot race as separate read-modify-write cycles.
+    pub fn change_bt_proxy_host_port(&self, host: &str, port: u16) {
+        let host = host.trim().to_owned();
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            "BitTorrent proxy host and port updated".to_owned(),
+            move |settings| {
+                settings.bt_proxy_host = host;
+                settings.bt_proxy_port = port;
+            },
+        );
+    }
+
+    /// Saves proxy credentials in a single settings write for the same
+    /// reason as [`Self::change_bt_proxy_host_port`].
+    pub fn change_bt_proxy_credentials(&self, username: &str, password: &str) {
+        // Bind the destination from the selected profile server first:
+        // credentials must never be sent to wherever a stale connector
+        // happens to point, and select/reload/delete rebinding cannot
+        // be relied on to have run.
+        self.rebind_connector_to_profile_server();
+        let username = username.trim().to_owned();
+        let password = password.to_owned();
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            "BitTorrent proxy credentials updated".to_owned(),
+            move |settings| {
+                settings.bt_proxy_username = username;
+                settings.bt_proxy_password = password;
+            },
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_proxy_hostnames(&self, enabled: bool) {
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("BitTorrent proxy hostnames changed to: {enabled}"),
+            move |settings| settings.bt_proxy_hostnames = enabled,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_proxy_peer_connections(&self, enabled: bool) {
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("BitTorrent proxy peer connections changed to: {enabled}"),
+            move |settings| settings.bt_proxy_peer_connections = enabled,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_proxy_tracker_connections(&self, enabled: bool) {
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("BitTorrent proxy tracker connections changed to: {enabled}"),
+            move |settings| settings.bt_proxy_tracker_connections = enabled,
+        );
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_bt_proxy_send_host_in_connect(&self, enabled: bool) {
+        update_connector_settings(
+            Arc::clone(&self.connector),
+            self.ui.clone(),
+            Arc::clone(&self.connector_write_lock),
+            format!("BitTorrent proxy send host in CONNECT changed to: {enabled}"),
+            move |settings| settings.bt_proxy_send_host_in_connect = enabled,
+        );
+    }
+}
+
+fn emit_tidb_state(ui: &UiHandle, cfg: &AppConfig) {
+    let has_api_key = crate::secure_settings::has_tidb_api_key();
+    ui.emit(UiEvent::TidbSettingsUpdated {
+        has_api_key,
+        show_intro: cfg.tidb_show_intro,
+        show_recap: cfg.tidb_show_recap,
+        show_credits: cfg.tidb_show_credits,
+        show_preview: cfg.tidb_show_preview,
+    });
+}
+
+fn current_connector_from(
+    connector: &Arc<std::sync::RwLock<Arc<dyn ServerConnector>>>,
+) -> Arc<dyn ServerConnector> {
+    Arc::clone(
+        &connector
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+fn set_connector_url_on(connector: &Arc<std::sync::RwLock<Arc<dyn ServerConnector>>>, url: String) {
+    let mut guard = connector
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = Arc::new(AppServerConnector::new(url));
+}
+
+/// Drops the snapshot
+/// if the connector was replaced (a different server selected) while
+/// the request was in flight, so a late response from the previous
+/// server cannot overwrite the selected server's displayed settings.
+fn spawn_streaming_server_config_sync_guarded(
+    connector: &Arc<std::sync::RwLock<Arc<dyn ServerConnector>>>,
+    ui: UiHandle,
+) {
+    let conn = current_connector_from(connector);
+    let connector = Arc::clone(connector);
+    tokio::spawn(async move {
+        if let Ok(snapshot) = conn.get_settings_snapshot().await
+            && Arc::ptr_eq(&conn, &current_connector_from(&connector))
+        {
+            emit_streaming_server_config(&ui, snapshot);
+        }
+    });
+}
+
+fn emit_streaming_server_config(ui: &UiHandle, snapshot: server_connector::SettingsSnapshot) {
+    {
+        let settings = snapshot.settings;
+        let server_version = snapshot.server_version;
+
+        let torrent_profile = derive_torrent_profile(&settings);
+
+        ui.emit(UiEvent::StreamingServerConfigUpdated {
+            cache_size: format_cache_size(settings.cache_size),
+            cache_root: settings.cache_root,
+            seeding: settings.seeding_enabled,
+            dht: settings.bt_enable_dht,
+            pex: settings.bt_enable_pex,
+            lsd: settings.bt_enable_lsd,
+            server_version,
+            torrent_profile: torrent_profile.to_owned(),
+            proxy_streams_enabled: settings.proxy_streams_enabled,
+            bt_encryption_mode: encryption_mode_label(&settings.bt_encryption_mode),
+            bt_anonymous_mode: settings.bt_anonymous_mode,
+            bt_allow_multiple_connections_per_ip: settings.bt_allow_multiple_connections_per_ip,
+            bt_validate_https_trackers: settings.bt_validate_https_trackers,
+            bt_ssrf_mitigation: settings.bt_ssrf_mitigation,
+            bt_proxy_type: proxy_type_label(&settings.bt_proxy_type),
+            bt_proxy_host: settings.bt_proxy_host,
+            bt_proxy_port: settings.bt_proxy_port,
+            bt_proxy_username: settings.bt_proxy_username,
+            bt_proxy_password: settings.bt_proxy_password,
+            bt_proxy_hostnames: settings.bt_proxy_hostnames,
+            bt_proxy_peer_connections: settings.bt_proxy_peer_connections,
+            bt_proxy_tracker_connections: settings.bt_proxy_tracker_connections,
+            bt_proxy_send_host_in_connect: settings.bt_proxy_send_host_in_connect,
+        });
+    }
+}
+
+fn update_connector_settings(
+    connector: Arc<std::sync::RwLock<Arc<dyn ServerConnector>>>,
+    ui: UiHandle,
+    write_lock: Arc<tokio::sync::Mutex<()>>,
+    log_msg: String,
+    mutate: impl FnOnce(&mut server_connector::SettingsPayload) + Send + 'static,
+) {
+    tokio::spawn(async move {
+        let conn = current_connector_from(&connector);
+        // Hold the lock across the whole read-modify-write: overlapping
+        // edits must not both read the old payload and then race their
+        // full-payload writes.
+        let guard = write_lock.lock().await;
+        let _ = crate::db::insert_log("INFO", &log_msg).await;
+        let outcome = match conn.get_settings().await {
+            Ok(mut settings) => {
+                mutate(&mut settings);
+                conn.apply_settings(settings).await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = outcome {
+            tracing::warn!(%error, %log_msg, "streaming server settings write failed");
+            ui.emit(UiEvent::CoreError(
+                "Streaming server settings could not be saved; \
+                 showing the last saved values."
+                    .to_owned(),
+            ));
+        }
+        // Re-project the authoritative server settings so the UI keeps
+        // the requested values on success and drops any optimistic
+        // values on failure (guarded against a server switch in flight).
+        // The refresh runs under the write lock: releasing it first
+        // would let the next edit's write and refresh overtake this
+        // GET, and the older snapshot would then overwrite the newer
+        // display when it finally landed.
+        if let Ok(snapshot) = conn.get_settings_snapshot().await
+            && Arc::ptr_eq(&conn, &current_connector_from(&connector))
+        {
+            emit_streaming_server_config(&ui, snapshot);
+        }
+        drop(guard);
+    });
+}
+
+fn encryption_mode_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "allow" | "" => "Allow".to_owned(),
+        "require" | "requireencryption" | "forced" => "Require".to_owned(),
+        "disable" | "disableencryption" | "disabled" => "Disable".to_owned(),
+        _ => trimmed.to_owned(),
+    }
+}
+
+fn encryption_mode_canonical(label: &str) -> &'static str {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "require" | "requireencryption" | "forced" => "require",
+        "disable" | "disableencryption" | "disabled" => "disable",
+        _ => "allow",
+    }
+}
+
+fn proxy_type_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "none" | "" => "None".to_owned(),
+        "socks4" => "SOCKS4".to_owned(),
+        "socks5" => "SOCKS5".to_owned(),
+        "socks5password" | "socks5_password" | "socks5_pw" | "socks5 (password)" => {
+            "SOCKS5 (Password)".to_owned()
+        }
+        "http" => "HTTP".to_owned(),
+        "httppassword" | "http_password" | "http_pw" | "http (password)" => {
+            "HTTP (Password)".to_owned()
+        }
+        _ => trimmed.to_owned(),
+    }
+}
+
+fn proxy_type_canonical(label: &str) -> &'static str {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "socks4" => "socks4",
+        "socks5" => "socks5",
+        "socks5password" | "socks5_password" | "socks5_pw" | "socks5 (password)" => {
+            "socks5Password"
+        }
+        "http" => "http",
+        "httppassword" | "http_password" | "http_pw" | "http (password)" => "httpPassword",
+        _ => "none",
+    }
 }
 
 /// Projects profile + streaming server settings into a UI-agnostic [`SettingsSyncView`].
+fn build_disabled_prefixed_options(available: &[String], current: Option<&str>) -> Vec<String> {
+    let mut options = vec!["Disabled".to_owned()];
+    for item in available {
+        if !item.is_empty() && !item.eq_ignore_ascii_case("disabled") && !options.contains(item) {
+            options.push(item.clone());
+        }
+    }
+    if let Some(current) = current
+        && !current.is_empty()
+        && !current.eq_ignore_ascii_case("disabled")
+        && !options.iter().any(|opt| opt == current)
+    {
+        options.push(current.to_owned());
+    }
+    options
+}
+
 #[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "settings sync projects profile, trakt, server URLs, and streaming server capabilities together"
+)]
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "Trakt authentication is a binary upstream state projected into the UI view"
@@ -1222,15 +2196,23 @@ pub fn build_sync(
     user_id: &str,
     trakt_authenticated: bool,
     server_urls: &ServerUrlsBucket,
+    streaming_server_status: &str,
     streaming_settings: Option<&StreamingServerSettings>,
+    network_info: Option<&stremio_core::types::streaming_server::NetworkInfo>,
+    device_info: Option<&stremio_core::types::streaming_server::DeviceInfo>,
+    streaming_remote_url: Option<&str>,
 ) -> SettingsSyncView {
     let locale = map_interface_language_to_locale(&settings.interface_language).to_owned();
-    let mut urls = server_urls
-        .items
-        .keys()
-        .map(url::Url::to_string)
+    let mut url_entries = server_urls.items.iter().collect::<Vec<_>>();
+    url_entries.sort_unstable_by(|(url_a, mtime_a), (url_b, mtime_b)| {
+        mtime_b
+            .cmp(mtime_a)
+            .then_with(|| url_a.as_str().cmp(url_b.as_str()))
+    });
+    let urls = url_entries
+        .into_iter()
+        .map(|(url, _)| url.to_string())
         .collect::<Vec<_>>();
-    urls.sort_unstable();
 
     SettingsSyncView {
         locale,
@@ -1264,18 +2246,33 @@ pub fn build_sync(
         subtitles_outline_color: parse_rgba_hex(&settings.subtitles_outline_color),
         user_id: user_id.to_owned(),
         trakt_authenticated,
+        streaming_server_url: settings.streaming_server_url.to_string(),
         streaming_server_urls: urls,
+        streaming_server_status: streaming_server_status.to_owned(),
         streaming_https_endpoint: streaming_settings
             .map(|ss| ss.remote_https.as_deref().unwrap_or("Disabled").to_owned()),
+        streaming_https_endpoint_options: build_disabled_prefixed_options(
+            network_info.map_or(&[], |info| info.available_interfaces.as_slice()),
+            streaming_settings.and_then(|ss| ss.remote_https.as_deref()),
+        ),
         streaming_transcode_profile: streaming_settings.map(|ss| {
             ss.transcode_profile
                 .as_deref()
                 .unwrap_or("Disabled")
                 .to_owned()
         }),
+        streaming_transcode_profile_options: build_disabled_prefixed_options(
+            device_info.map_or(&[], |info| info.available_hardware_accelerations.as_slice()),
+            streaming_settings.and_then(|ss| ss.transcode_profile.as_deref()),
+        ),
+        streaming_remote_url: streaming_remote_url.unwrap_or_default().to_owned(),
         profile_lock_timeout_ms: crate::models::profiles_manager::profile_lock_timeout_ms(settings),
         pause_on_minimize: settings.pause_on_minimize,
         quit_on_close: settings.quit_on_close,
+        esc_exit_fullscreen: settings.esc_exit_fullscreen,
+        board_spotlight_enabled: settings.board_spotlight.enabled,
+        board_spotlight_show_catalog_rows: settings.board_spotlight.show_catalog_rows,
+        interface_scale: settings.interface_scale,
         player_seek_step_seconds: seek_millis_to_seconds(settings.seek_time_duration),
         player_subtitle_size_percent: f32::from(settings.subtitles_size),
         player_subtitle_offset_percent: f32::from(settings.subtitles_offset),
@@ -1294,6 +2291,10 @@ fn seek_millis_to_seconds(milliseconds: u32) -> f32 {
 /// Emits [`UiEvent::SettingsSynced`] via `ui`.
 #[tracing::instrument(skip_all)]
 #[expect(
+    clippy::too_many_arguments,
+    reason = "settings sync projects profile, trakt, server URLs, and streaming server capabilities together"
+)]
+#[expect(
     clippy::fn_params_excessive_bools,
     reason = "Trakt authentication is a binary upstream state projected into the UI view"
 )]
@@ -1303,7 +2304,11 @@ pub fn sync(
     user_id: &str,
     trakt_authenticated: bool,
     server_urls: &ServerUrlsBucket,
+    streaming_server_status: &str,
     streaming_settings: Option<&StreamingServerSettings>,
+    network_info: Option<&stremio_core::types::streaming_server::NetworkInfo>,
+    device_info: Option<&stremio_core::types::streaming_server::DeviceInfo>,
+    streaming_remote_url: Option<&str>,
 ) {
     let _span = tracing::info_span!("apply_ui_settings").entered();
     let view = build_sync(
@@ -1311,9 +2316,211 @@ pub fn sync(
         user_id,
         trakt_authenticated,
         server_urls,
+        streaming_server_status,
         streaming_settings,
+        network_info,
+        device_info,
+        streaming_remote_url,
     );
     ui.emit(UiEvent::SettingsSynced(view));
+}
+
+static LAST_BOARD_CATALOGS_SYNC_STATE: std::sync::OnceLock<
+    std::sync::Mutex<Option<crate::models::SyncFingerprint>>,
+> = std::sync::OnceLock::new();
+
+pub fn clear_board_catalogs_sync_state() {
+    crate::models::clear_sync_fingerprint(&LAST_BOARD_CATALOGS_SYNC_STATE);
+}
+
+#[must_use]
+pub fn build_board_catalogs_sync(
+    board_catalogs: &BoardCatalogs,
+    profile: &Profile,
+    content_settings: &ContentSettingsBucket,
+) -> Option<BoardCatalogsSyncView> {
+    let view = project_board_catalogs_sync(board_catalogs, profile, content_settings);
+    let mut fingerprint = crate::models::Fingerprint::new();
+    fingerprint.bool(view.loaded);
+    fingerprint.bool(view.loaded_all);
+    fingerprint.i64(i64::from(view.max_catalogs));
+    fingerprint.bool(view.show_catalog_rows);
+    fingerprint.bool(view.has_custom_catalogs);
+    fingerprint.str(&view.preview_background_url);
+    fingerprint.str(&view.preview_logo_url);
+    fingerprint.str(&view.preview_name);
+    fingerprint.i64(i64::from(view.preview_count));
+    fingerprint.usize(view.catalogs.len());
+    for entry in &view.catalogs {
+        fingerprint.str(&entry.id);
+        fingerprint.str(&entry.name);
+        fingerprint.str(&entry.catalog_type);
+        fingerprint.str(&entry.addon_name);
+        fingerprint.str(&entry.addon_base);
+        fingerprint.str(&entry.title);
+        fingerprint.bool(entry.selected);
+        fingerprint.i64(i64::from(entry.selected_index));
+        fingerprint.bool(entry.is_default);
+        fingerprint.bool(entry.loading);
+        fingerprint.str(&entry.error_message);
+        fingerprint.str(&entry.preview_background_url);
+        fingerprint.str(&entry.preview_logo_url);
+        fingerprint.str(&entry.preview_name);
+        fingerprint.i64(i64::from(entry.preview_count));
+    }
+    if !crate::models::sync_fingerprint_changed(
+        &LAST_BOARD_CATALOGS_SYNC_STATE,
+        fingerprint.finish(),
+    ) {
+        return None;
+    }
+    Some(view)
+}
+
+#[must_use]
+pub fn project_board_catalogs_sync(
+    board_catalogs: &BoardCatalogs,
+    profile: &Profile,
+    content_settings: &ContentSettingsBucket,
+) -> BoardCatalogsSyncView {
+    let plan = board_plan(profile, content_settings);
+    let spotlight_requests = spotlight_requests_from_plan(profile, &plan);
+    let default_requests = default_spotlight_requests(&plan);
+    let effective_titles = crate::models::catalog_effective_titles(
+        &profile.addons,
+        content_settings,
+        &ContentSettingsGroup::Board,
+    );
+
+    let active_pages = spotlight_requests
+        .iter()
+        .filter_map(|req| board_catalogs.catalogs.iter().find(|p| p.request == *req));
+    let (preview_background_url, preview_logo_url, preview_name, preview_count) =
+        summarize_spotlight_preview(active_pages);
+
+    let catalogs = plan
+        .into_iter()
+        .map(|(addon, catalog, request)| {
+            project_board_catalog_entry(
+                addon,
+                catalog,
+                &request,
+                board_catalogs,
+                &spotlight_requests,
+                &default_requests,
+                &effective_titles,
+            )
+        })
+        .collect();
+
+    BoardCatalogsSyncView {
+        loaded: board_catalogs.selected.is_some(),
+        loaded_all: board_catalogs.selected.as_ref().is_some_and(|s| s.all),
+        max_catalogs: i32::try_from(SPOTLIGHT_CATALOGS_COUNT).unwrap_or(3),
+        show_catalog_rows: profile.settings.board_spotlight.show_catalog_rows,
+        has_custom_catalogs: !profile.settings.board_spotlight.catalogs.is_empty(),
+        preview_background_url,
+        preview_logo_url,
+        preview_name,
+        preview_count,
+        catalogs,
+    }
+}
+
+fn summarize_spotlight_preview<'a>(
+    pages: impl Iterator<
+        Item = &'a stremio_core::models::common::CatalogPage<
+            stremio_core::types::resource::MetaItemPreview,
+        >,
+    >,
+) -> (String, String, String, i32) {
+    let items = spotlight_items(pages);
+    items.first().map_or(
+        (String::new(), String::new(), String::new(), 0),
+        |(_, item)| {
+            (
+                item.background
+                    .as_ref()
+                    .map(url::Url::to_string)
+                    .unwrap_or_default(),
+                item.logo
+                    .as_ref()
+                    .map(url::Url::to_string)
+                    .unwrap_or_default(),
+                item.name.clone(),
+                i32::try_from(items.len()).unwrap_or(i32::MAX),
+            )
+        },
+    )
+}
+
+fn project_board_catalog_entry(
+    addon: &stremio_core::types::addon::Descriptor,
+    catalog: &stremio_core::types::addon::ManifestCatalog,
+    request: &stremio_core::types::addon::ResourceRequest,
+    board_catalogs: &BoardCatalogs,
+    spotlight_requests: &[stremio_core::types::addon::ResourceRequest],
+    default_requests: &[stremio_core::types::addon::ResourceRequest],
+    effective_titles: &std::collections::HashMap<(String, String, String), String>,
+) -> BoardCatalogEntryView {
+    let page = board_catalogs
+        .catalogs
+        .iter()
+        .find(|page| page.request == *request);
+    let selected_index = spotlight_requests
+        .iter()
+        .position(|req| *req == *request)
+        .map_or(-1, |idx| i32::try_from(idx).unwrap_or(i32::MAX));
+    let selected = selected_index >= 0;
+    let is_default = default_requests.contains(request);
+    let loading = page.is_some_and(|p| matches!(p.content, Some(Loadable::Loading)));
+    let error_message = page
+        .and_then(|p| match &p.content {
+            Some(Loadable::Err(err)) => Some(err.to_string()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let (entry_bg, entry_logo, entry_name, entry_count) = page.map_or_else(
+        || (String::new(), String::new(), String::new(), 0),
+        |p| summarize_spotlight_preview(std::iter::once(p)),
+    );
+    let title = effective_titles
+        .get(&(
+            addon.transport_url.to_string(),
+            catalog.id.clone(),
+            catalog.r#type.clone(),
+        ))
+        .cloned()
+        .unwrap_or_else(|| catalog.name.clone().unwrap_or_else(|| catalog.id.clone()));
+
+    BoardCatalogEntryView {
+        id: catalog.id.clone(),
+        name: catalog.name.clone().unwrap_or_else(|| catalog.id.clone()),
+        catalog_type: catalog.r#type.clone(),
+        addon_name: addon.manifest.name.clone(),
+        addon_base: request.base.to_string(),
+        title,
+        selected,
+        selected_index,
+        is_default,
+        loading,
+        error_message,
+        preview_background_url: entry_bg,
+        preview_logo_url: entry_logo,
+        preview_name: entry_name,
+        preview_count: entry_count,
+    }
+}
+
+pub fn sync_board_catalogs(
+    ui: &UiHandle,
+    board_catalogs: &BoardCatalogs,
+    profile: &Profile,
+    content_settings: &ContentSettingsBucket,
+) {
+    if let Some(view) = build_board_catalogs_sync(board_catalogs, profile, content_settings) {
+        ui.emit(UiEvent::BoardCatalogsSynced(view));
+    }
 }
 
 /// Builds a [`DataExportSyncView`] and triggers browser export + unload when ready.
@@ -1395,9 +2602,12 @@ mod tests {
 
     #[test]
     fn cache_size_formats_bounds_and_gigabytes() {
-        assert_eq!(format_cache_size(0.0), "No Caching");
-        assert_eq!(format_cache_size(1024.0_f64.powi(4)), "Infinite");
-        assert_eq!(format_cache_size(2.0 * 1024.0_f64.powi(3)), "2.0 GB");
+        assert_eq!(format_cache_size(None), "Infinite");
+        assert_eq!(format_cache_size(Some(0.0)), "No Caching");
+        // Finite values stay finite at any size, however large; only
+        // `None` (the explicit Infinite selection) formats as such.
+        assert_eq!(format_cache_size(Some(1024.0_f64.powi(4))), "1024.0 GB");
+        assert_eq!(format_cache_size(Some(2.0 * 1024.0_f64.powi(3))), "2.0 GB");
     }
 
     #[test]
@@ -1420,5 +2630,2228 @@ mod tests {
             Some(SpatialAudioMode::BinauralHrtf)
         );
         assert_eq!(spatial_audio_mode_from_value("unknown"), None);
+    }
+
+    #[test]
+    fn torrent_profile_derivation_requires_exact_preset_match() {
+        let mut payload: server_connector::SettingsPayload =
+            serde_json::from_str("{}").expect("SettingsPayload deserializes from empty object");
+        assert_eq!(derive_torrent_profile(&payload), "Custom");
+
+        for preset in TORRENT_PROFILE_PRESETS {
+            payload.bt_download_speed_hard_limit = preset.bt_download_speed_hard_limit;
+            payload.bt_download_speed_soft_limit = preset.bt_download_speed_soft_limit;
+            payload.bt_handshake_timeout = preset.bt_handshake_timeout;
+            payload.bt_max_connections = preset.bt_max_connections;
+            payload.bt_min_peers_for_stable = preset.bt_min_peers_for_stable;
+            payload.bt_request_timeout = preset.bt_request_timeout;
+            assert_eq!(derive_torrent_profile(&payload), preset.label);
+        }
+
+        payload.bt_max_connections = 800;
+        assert_eq!(derive_torrent_profile(&payload), "Custom");
+    }
+
+    #[test]
+    fn unknown_bt_labels_preserve_raw_value() {
+        assert_eq!(encryption_mode_label("customMode"), "customMode");
+        assert_eq!(encryption_mode_label(""), "Allow");
+        assert_eq!(proxy_type_label("wireguard"), "wireguard");
+        assert_eq!(proxy_type_label(""), "None");
+    }
+
+    #[test]
+    fn bt_wire_canonical_values_round_trip_through_ui_labels() {
+        // UI labels -> wire values the streaming server expects.
+        assert_eq!(encryption_mode_canonical("Allow"), "allow");
+        assert_eq!(encryption_mode_canonical("Require"), "require");
+        assert_eq!(encryption_mode_canonical("Disable"), "disable");
+        assert_eq!(encryption_mode_canonical(""), "allow");
+        assert_eq!(encryption_mode_canonical("bogus-mode"), "allow");
+
+        assert_eq!(proxy_type_canonical("None"), "none");
+        assert_eq!(proxy_type_canonical("SOCKS4"), "socks4");
+        assert_eq!(proxy_type_canonical("SOCKS5"), "socks5");
+        assert_eq!(proxy_type_canonical("SOCKS5 (Password)"), "socks5Password");
+        assert_eq!(proxy_type_canonical("HTTP"), "http");
+        assert_eq!(proxy_type_canonical("HTTP (Password)"), "httpPassword");
+        assert_eq!(proxy_type_canonical(""), "none");
+        assert_eq!(proxy_type_canonical("wireguard"), "none");
+
+        // Wire -> label -> wire is stable for every value a server
+        // can send back, so a settings round-trip cannot drift.
+        for wire in ["allow", "require", "disable"] {
+            assert_eq!(
+                encryption_mode_canonical(&encryption_mode_label(wire)),
+                wire
+            );
+        }
+        for wire in [
+            "none",
+            "socks4",
+            "socks5",
+            "socks5Password",
+            "http",
+            "httpPassword",
+        ] {
+            assert_eq!(proxy_type_canonical(&proxy_type_label(wire)), wire);
+        }
+    }
+
+    // ---- build_sync projection against the upstream profile model ----
+
+    fn empty_server_urls() -> ServerUrlsBucket {
+        let uid = stremio_core::types::profile::Profile::default().uid();
+        let mut bucket = ServerUrlsBucket::new::<DesktopEnv>(uid);
+        bucket.items.clear();
+        bucket
+    }
+
+    #[test]
+    fn build_sync_projects_upstream_profile_defaults() {
+        // Expected values are stremio-core's own `Settings::default()`
+        // (pinned rev), projected by hand - not derived from build_sync.
+        let view = build_sync(
+            &ProfileSettings::default(),
+            "user-1",
+            false,
+            &empty_server_urls(),
+            "Online",
+            None,
+            None,
+            None,
+            None,
+        );
+
+        assert_eq!(view.locale, "en-US");
+        assert_eq!(view.interface_language, "English");
+        assert_eq!(view.subtitles_language, "English");
+        assert_eq!(view.audio_language, "English");
+        assert!(view.hardware_acceleration);
+        assert!(view.binge_watching);
+        assert!(!view.discord_rpc_enabled);
+        assert!(!view.hide_spoilers);
+        assert!(!view.gamepad_support);
+        assert!(view.play_in_background);
+        assert!(view.subtitles_auto_select);
+        assert_eq!(view.subtitles_font, "Roboto");
+        assert_eq!(view.subtitles_size, "100");
+        assert!(!view.subtitles_bold);
+        assert_eq!(view.subtitles_offset, "5");
+        assert_eq!(view.seek_duration, "10");
+        assert_eq!(view.seek_short_duration, "3");
+        assert_eq!(view.next_video_popup_duration, "35");
+        assert_eq!(view.external_player, "");
+        assert!(!view.ass_subtitles_styling);
+        assert_eq!(
+            view.subtitles_text_color,
+            Some(RgbaColor {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255
+            })
+        );
+        assert_eq!(
+            view.subtitles_background_color,
+            Some(RgbaColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0
+            })
+        );
+        assert_eq!(
+            view.subtitles_outline_color,
+            Some(RgbaColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255
+            })
+        );
+        assert_eq!(view.user_id, "user-1");
+        assert!(!view.trakt_authenticated);
+        assert_eq!(view.streaming_server_url, "http://127.0.0.1:11470/");
+        assert_eq!(view.streaming_server_urls.len(), 0);
+        assert_eq!(view.streaming_server_status, "Online");
+        assert_eq!(view.streaming_https_endpoint, None);
+        assert_eq!(view.streaming_https_endpoint_options, vec!["Disabled"]);
+        assert_eq!(view.streaming_transcode_profile, None);
+        assert_eq!(view.streaming_transcode_profile_options, vec!["Disabled"]);
+        assert_eq!(view.streaming_remote_url, "");
+        assert_eq!(view.profile_lock_timeout_ms, 0);
+        assert!(!view.pause_on_minimize);
+        assert!(view.quit_on_close);
+        assert!(view.esc_exit_fullscreen);
+        assert!(!view.board_spotlight_enabled);
+        assert!(view.board_spotlight_show_catalog_rows);
+        assert_eq!(view.interface_scale, 100);
+        assert_eq!(view.player_seek_step_seconds, 10.0);
+        assert_eq!(view.player_subtitle_size_percent, 100.0);
+        assert_eq!(view.player_subtitle_offset_percent, 5.0);
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one sentinel per projected field in a single settings value"
+    )]
+    fn build_sync_maps_every_nondefault_field_without_swapping() {
+        // Every field carries a distinctive sentinel so a swapped pair
+        // (seek vs seek-short, text vs background color, ...) fails here.
+        let settings = ProfileSettings {
+            interface_language: "deu".to_owned(),
+            interface_scale: 137,
+            hide_spoilers: true,
+            gamepad_support: true,
+            streaming_server_url: url::Url::parse("https://server.example:11470")
+                .expect("valid sentinel url"),
+            player_type: Some("mpv".to_owned()),
+            binge_watching: false,
+            play_in_background: false,
+            hardware_decoding: false,
+            next_video_notification_duration: 9_000,
+            audio_language: Some("jpn".to_owned()),
+            subtitles_language: Some("spa".to_owned()),
+            subtitles_auto_select: false,
+            subtitles_size: 133,
+            subtitles_font: "Monospace".to_owned(),
+            subtitles_bold: true,
+            subtitles_offset: 42,
+            subtitles_text_color: "#11223344".to_owned(),
+            subtitles_background_color: "#55667788".to_owned(),
+            subtitles_outline_color: "#99AABBCC".to_owned(),
+            ass_subtitles_styling: true,
+            esc_exit_fullscreen: false,
+            seek_time_duration: 20_000,
+            seek_short_time_duration: 7_000,
+            pause_on_minimize: true,
+            quit_on_close: false,
+            discord_rpc_enabled: true,
+            profile_lock_timeout: Some(45_000),
+            board_spotlight: stremio_core::types::profile::BoardSpotlight {
+                enabled: true,
+                show_catalog_rows: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let streaming_settings = StreamingServerSettings {
+            app_path: "/opt/stremio-server".to_owned(),
+            cache_root: "/cache".to_owned(),
+            server_version: "9.9.9".to_owned(),
+            remote_https: Some("https://gw.example".to_owned()),
+            transcode_profile: Some("quicksync".to_owned()),
+            cache_size: Some(1_073_741_824.0),
+            proxy_streams_enabled: true,
+            bt_max_connections: 55,
+            bt_handshake_timeout: 20_000,
+            bt_request_timeout: 4_000,
+            bt_download_speed_soft_limit: 2_621_440.0,
+            bt_download_speed_hard_limit: 3_670_016.0,
+            bt_min_peers_for_stable: 5,
+        };
+        let network_info = stremio_core::types::streaming_server::NetworkInfo {
+            available_interfaces: vec![
+                "192.168.1.10".to_owned(),
+                "Disabled".to_owned(),
+                String::new(),
+                "192.168.1.10".to_owned(),
+                "10.0.0.2".to_owned(),
+            ],
+        };
+        let device_info = stremio_core::types::streaming_server::DeviceInfo {
+            available_hardware_accelerations: vec![
+                "nvidia-cuda".to_owned(),
+                "quicksync".to_owned(),
+                "Disabled".to_owned(),
+            ],
+        };
+
+        let view = build_sync(
+            &settings,
+            "user-9",
+            true,
+            &empty_server_urls(),
+            "Error",
+            Some(&streaming_settings),
+            Some(&network_info),
+            Some(&device_info),
+            Some("wss://remote.example"),
+        );
+
+        assert_eq!(view.locale, "de-DE");
+        assert_eq!(view.interface_language, "Deutsch");
+        assert_eq!(view.subtitles_language, "español");
+        assert_eq!(view.audio_language, "日本語 (にほんご)");
+        assert!(!view.hardware_acceleration);
+        assert!(!view.binge_watching);
+        assert!(view.discord_rpc_enabled);
+        assert!(view.hide_spoilers);
+        assert!(view.gamepad_support);
+        assert!(!view.play_in_background);
+        assert!(!view.subtitles_auto_select);
+        assert_eq!(view.subtitles_font, "Monospace");
+        assert_eq!(view.subtitles_size, "133");
+        assert!(view.subtitles_bold);
+        assert_eq!(view.subtitles_offset, "42");
+        assert_eq!(view.seek_duration, "20");
+        assert_eq!(view.seek_short_duration, "7");
+        assert_eq!(view.next_video_popup_duration, "9");
+        assert_eq!(view.external_player, "mpv");
+        assert!(view.ass_subtitles_styling);
+        assert_eq!(
+            view.subtitles_text_color,
+            Some(RgbaColor {
+                r: 0x11,
+                g: 0x22,
+                b: 0x33,
+                a: 0x44
+            })
+        );
+        assert_eq!(
+            view.subtitles_background_color,
+            Some(RgbaColor {
+                r: 0x55,
+                g: 0x66,
+                b: 0x77,
+                a: 0x88
+            })
+        );
+        assert_eq!(
+            view.subtitles_outline_color,
+            Some(RgbaColor {
+                r: 0x99,
+                g: 0xaa,
+                b: 0xbb,
+                a: 0xcc
+            })
+        );
+        assert_eq!(view.user_id, "user-9");
+        assert!(view.trakt_authenticated);
+        assert_eq!(view.streaming_server_url, "https://server.example:11470/");
+        assert_eq!(view.streaming_server_status, "Error");
+        // The current endpoint is not among the advertised interfaces;
+        // it must still be offered (appended once) or the UI could not
+        // show/select the active value. Duplicates, empties and an
+        // advertised "Disabled" collapse into the single leading entry.
+        assert_eq!(
+            view.streaming_https_endpoint,
+            Some("https://gw.example".to_owned())
+        );
+        assert_eq!(
+            view.streaming_https_endpoint_options,
+            vec!["Disabled", "192.168.1.10", "10.0.0.2", "https://gw.example"]
+        );
+        assert_eq!(
+            view.streaming_transcode_profile,
+            Some("quicksync".to_owned())
+        );
+        assert_eq!(
+            view.streaming_transcode_profile_options,
+            vec!["Disabled", "nvidia-cuda", "quicksync"]
+        );
+        assert_eq!(view.streaming_remote_url, "wss://remote.example");
+        assert_eq!(view.profile_lock_timeout_ms, 45_000);
+        assert!(view.pause_on_minimize);
+        assert!(!view.quit_on_close);
+        assert!(!view.esc_exit_fullscreen);
+        assert!(view.board_spotlight_enabled);
+        assert!(!view.board_spotlight_show_catalog_rows);
+        assert_eq!(view.interface_scale, 137);
+        assert_eq!(view.player_seek_step_seconds, 20.0);
+        assert_eq!(view.player_subtitle_size_percent, 133.0);
+        assert_eq!(view.player_subtitle_offset_percent, 42.0);
+    }
+
+    #[test]
+    fn build_sync_sorts_server_urls_by_mtime_desc_then_url() {
+        use chrono::TimeZone;
+
+        let mut bucket = empty_server_urls();
+        bucket.items.insert(
+            url::Url::parse("http://b.example").expect("valid url"),
+            chrono::Utc
+                .timestamp_opt(300, 0)
+                .single()
+                .expect("valid timestamp"),
+        );
+        bucket.items.insert(
+            url::Url::parse("http://a.example").expect("valid url"),
+            chrono::Utc
+                .timestamp_opt(300, 0)
+                .single()
+                .expect("valid timestamp"),
+        );
+        bucket.items.insert(
+            url::Url::parse("http://c.example").expect("valid url"),
+            chrono::Utc
+                .timestamp_opt(400, 0)
+                .single()
+                .expect("valid timestamp"),
+        );
+        bucket.items.insert(
+            url::Url::parse("http://d.example").expect("valid url"),
+            chrono::Utc
+                .timestamp_opt(100, 0)
+                .single()
+                .expect("valid timestamp"),
+        );
+
+        let view = build_sync(
+            &ProfileSettings::default(),
+            "",
+            false,
+            &bucket,
+            "Online",
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            view.streaming_server_urls,
+            vec![
+                "http://c.example/",
+                "http://a.example/",
+                "http://b.example/",
+                "http://d.example/"
+            ],
+            "newest first; equal mtimes fall back to URL order so the list is deterministic"
+        );
+    }
+
+    #[test]
+    fn build_sync_language_fallbacks_and_seek_truncation() {
+        let settings = ProfileSettings {
+            interface_language: "tlh".to_owned(),
+            subtitles_language: Some("xyz".to_owned()),
+            audio_language: None,
+            seek_time_duration: 10_999,
+            next_video_notification_duration: 999,
+            ..Default::default()
+        };
+
+        let streaming_settings = StreamingServerSettings {
+            app_path: "/opt/stremio-server".to_owned(),
+            cache_root: "/cache".to_owned(),
+            server_version: "9.9.9".to_owned(),
+            remote_https: None,
+            transcode_profile: None,
+            cache_size: None,
+            proxy_streams_enabled: false,
+            bt_max_connections: 55,
+            bt_handshake_timeout: 20_000,
+            bt_request_timeout: 4_000,
+            bt_download_speed_soft_limit: 2_621_440.0,
+            bt_download_speed_hard_limit: 3_670_016.0,
+            bt_min_peers_for_stable: 5,
+        };
+        let network_info = stremio_core::types::streaming_server::NetworkInfo {
+            available_interfaces: vec!["192.168.1.10".to_owned()],
+        };
+
+        let view = build_sync(
+            &settings,
+            "",
+            false,
+            &empty_server_urls(),
+            "Loading",
+            Some(&streaming_settings),
+            Some(&network_info),
+            None,
+            None,
+        );
+
+        // Unknown codes pass through untouched (never silently rewritten
+        // to English), while an absent preference displays as English.
+        assert_eq!(view.locale, "en-US");
+        assert_eq!(view.interface_language, "tlh");
+        assert_eq!(view.subtitles_language, "xyz");
+        assert_eq!(view.audio_language, "English");
+        // Millisecond durations are shown in whole seconds.
+        assert_eq!(view.seek_duration, "10");
+        assert!((view.player_seek_step_seconds - 10.999).abs() < 0.001);
+        assert_eq!(view.next_video_popup_duration, "0");
+        assert_eq!(
+            view.streaming_https_endpoint,
+            Some("Disabled".to_owned()),
+            "loaded streaming settings with no remote endpoint project as Disabled, not absent"
+        );
+        assert_eq!(
+            view.streaming_https_endpoint_options,
+            vec!["Disabled", "192.168.1.10"]
+        );
+    }
+
+    // ---- SettingsController mutators against a real core Runtime ----
+
+    struct RecordingSink(Arc<std::sync::Mutex<Vec<UiEvent>>>);
+
+    impl crate::ui::UiSink for RecordingSink {
+        fn send(&self, event: UiEvent) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(event);
+        }
+
+        fn quit(&self) {}
+    }
+
+    #[derive(Clone)]
+    struct RecordingPlayback(Arc<std::sync::Mutex<Vec<SpatialAudioMode>>>);
+
+    impl PlaybackSettingsPort for RecordingPlayback {
+        fn set_spatial_audio_mode(&self, mode: SpatialAudioMode) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(mode);
+        }
+    }
+
+    fn recording_ui() -> (UiHandle, Arc<std::sync::Mutex<Vec<UiEvent>>>) {
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        (UiHandle::new(RecordingSink(Arc::clone(&events))), events)
+    }
+
+    fn recorded(events: &Arc<std::sync::Mutex<Vec<UiEvent>>>) -> Vec<UiEvent> {
+        events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn controller_for(
+        runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+        ui: UiHandle,
+        playback: Option<Arc<dyn PlaybackSettingsPort>>,
+    ) -> SettingsController {
+        controller_with_connector(
+            runtime,
+            ui,
+            Arc::new(AppServerConnector::new("http://127.0.0.1:9")),
+            playback,
+        )
+    }
+
+    fn controller_with_connector(
+        runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+        ui: UiHandle,
+        connector: Arc<dyn ServerConnector>,
+        playback: Option<Arc<dyn PlaybackSettingsPort>>,
+    ) -> SettingsController {
+        // Struct literal, not ::new: construction spawns the startup
+        // syncs (DB + server), which these tests do not want.
+        SettingsController {
+            runtime: Arc::clone(runtime),
+            ui,
+            config: AppConfig::default(),
+            connector: Arc::new(std::sync::RwLock::new(connector)),
+            connector_write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            playback,
+        }
+    }
+
+    fn runtime_for_profile(
+        profile: stremio_core::types::profile::Profile,
+    ) -> Arc<Runtime<DesktopEnv, AppModel>> {
+        let uid = profile.uid();
+        let bucket = stremio_core::types::content_settings::ContentSettingsBucket::new(uid);
+        let model = crate::app_model::test_model(profile, bucket);
+        let (runtime, rx) = Runtime::<DesktopEnv, AppModel>::new(model, vec![], 1_000);
+        // Keep the receiver open (see event_loop tests): handlers emit
+        // events and the runtime panics on a disconnected channel.
+        std::mem::forget(rx);
+        Arc::new(runtime)
+    }
+
+    async fn wait_for_settings(
+        runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+        predicate: impl Fn(&ProfileSettings) -> bool,
+    ) -> ProfileSettings {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let snapshot = runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .clone();
+            if predicate(&snapshot) {
+                return snapshot;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for profile settings; last state: {snapshot:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn wait_for_streaming_settings(
+        runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+        predicate: impl Fn(&StreamingServerSettings) -> bool,
+    ) -> StreamingServerSettings {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let loadable = runtime
+                .model()
+                .expect("runtime model readable")
+                .streaming_server
+                .settings
+                .clone();
+            if let Loadable::Ready(settings) = &loadable
+                && predicate(settings)
+            {
+                return settings.clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for streaming settings; last state: {loadable:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn wait_for_events(
+        events: &Arc<std::sync::Mutex<Vec<UiEvent>>>,
+        predicate: impl Fn(&[UiEvent]) -> bool,
+    ) -> Vec<UiEvent> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let snapshot = recorded(events);
+            if predicate(&snapshot) {
+                return snapshot;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for UI events; recorded: {snapshot:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn settle() {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+
+    #[tokio::test]
+    async fn bool_mutators_write_the_upstream_fields_they_name() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.change_hardware_acceleration(false);
+        controller.change_binge_watching(false);
+        controller.change_discord_rpc_enabled(true);
+        controller.change_hide_spoilers(true);
+        controller.change_gamepad_support(true);
+        controller.change_play_in_background(false);
+        controller.change_subtitles_auto_select(false);
+        controller.change_subtitles_bold(true);
+        controller.change_ass_subtitles_styling(true);
+        controller.change_pause_on_minimize(true);
+        controller.change_quit_on_close(false);
+        controller.change_esc_exit_fullscreen(false);
+        controller.change_board_spotlight_enabled(true);
+        controller.change_interface_scale(150);
+
+        let settings = wait_for_settings(&runtime, |s| {
+            !s.hardware_decoding
+                && !s.binge_watching
+                && s.discord_rpc_enabled
+                && s.hide_spoilers
+                && s.gamepad_support
+                && !s.play_in_background
+                && !s.subtitles_auto_select
+                && s.subtitles_bold
+                && s.ass_subtitles_styling
+                && s.pause_on_minimize
+                && !s.quit_on_close
+                && !s.esc_exit_fullscreen
+                && s.board_spotlight.enabled
+                && s.interface_scale == 150
+        })
+        .await;
+        // Fields none of the calls above named must keep their
+        // upstream defaults (a misrouted write would show up here).
+        assert_eq!(settings.subtitles_font, "Roboto");
+        assert_eq!(settings.subtitles_size, 100);
+        assert_eq!(settings.seek_time_duration, 10_000);
+        assert!(!settings.surround_sound);
+
+        // Setters are assignments, not toggles: repeating the same
+        // value, then flipping back, must land exactly there.
+        controller.change_binge_watching(false);
+        controller.change_binge_watching(true);
+        wait_for_settings(&runtime, |s| s.binge_watching).await;
+    }
+
+    #[tokio::test]
+    async fn numeric_mutators_clamp_and_ignore_unparsable_input() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.change_subtitles_size("20");
+        wait_for_settings(&runtime, |s| s.subtitles_size == 50).await;
+        controller.change_subtitles_size("255");
+        wait_for_settings(&runtime, |s| s.subtitles_size == 200).await;
+        controller.change_subtitles_size("150");
+        wait_for_settings(&runtime, |s| s.subtitles_size == 150).await;
+        controller.change_subtitles_size("abc");
+        controller.change_subtitles_size("12.5");
+        settle().await;
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .subtitles_size,
+            150,
+            "unparsable sizes must not clobber the stored value"
+        );
+
+        controller.change_subtitles_offset("250");
+        wait_for_settings(&runtime, |s| s.subtitles_offset == 100).await;
+        controller.change_subtitles_offset("0");
+        wait_for_settings(&runtime, |s| s.subtitles_offset == 0).await;
+
+        controller.change_seek_duration("0");
+        wait_for_settings(&runtime, |s| s.seek_time_duration == 1_000).await;
+        controller.change_seek_duration("121");
+        wait_for_settings(&runtime, |s| s.seek_time_duration == 120_000).await;
+        controller.change_seek_duration("12");
+        controller.change_seek_short_duration("9");
+        let settings = wait_for_settings(&runtime, |s| {
+            s.seek_time_duration == 12_000 && s.seek_short_time_duration == 9_000
+        })
+        .await;
+        assert_eq!(
+            settings.seek_time_duration, 12_000,
+            "long seek must not be overwritten by the short-seek mutator"
+        );
+
+        controller.change_next_video_popup_duration("301");
+        wait_for_settings(&runtime, |s| s.next_video_notification_duration == 300_000).await;
+        controller.change_next_video_popup_duration("0");
+        wait_for_settings(&runtime, |s| s.next_video_notification_duration == 0).await;
+        controller.change_next_video_popup_duration("bogus");
+        settle().await;
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .next_video_notification_duration,
+            0,
+            "unparsable popup duration must not clobber the stored value"
+        );
+
+        controller.change_subtitles_font("  Courier New ");
+        wait_for_settings(&runtime, |s| s.subtitles_font == "Courier New").await;
+        controller.change_subtitles_font("   ");
+        controller.change_subtitles_font("");
+        settle().await;
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .subtitles_font,
+            "Courier New",
+            "blank font input must not erase the stored font"
+        );
+    }
+
+    #[tokio::test]
+    async fn language_and_player_mutators_store_upstream_codes() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.change_interface_language("Deutsch");
+        wait_for_settings(&runtime, |s| s.interface_language == "de-DE").await;
+        controller.change_interface_language("ger");
+        wait_for_settings(&runtime, |s| s.interface_language == "de-DE").await;
+        controller.change_interface_language("en-US");
+        wait_for_settings(&runtime, |s| s.interface_language == "en-US").await;
+
+        controller.change_subtitles_language("English");
+        wait_for_settings(&runtime, |s| s.subtitles_language.as_deref() == Some("eng")).await;
+        controller.change_subtitles_language("Français");
+        wait_for_settings(&runtime, |s| s.subtitles_language.as_deref() == Some("fra")).await;
+        // Empty clears the preference upstream instead of storing
+        // Some("") (the audio-language mutator already did this).
+        controller.change_subtitles_language("");
+        wait_for_settings(&runtime, |s| s.subtitles_language.is_none()).await;
+        controller.change_subtitles_language("English");
+        wait_for_settings(&runtime, |s| s.subtitles_language.as_deref() == Some("eng")).await;
+        controller.change_interface_language("");
+        settle().await;
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .interface_language,
+            "en-US",
+            "an empty interface language must not overwrite the stored locale"
+        );
+
+        controller.change_audio_language("de");
+        wait_for_settings(&runtime, |s| s.audio_language.as_deref() == Some("deu")).await;
+        controller.change_audio_language("");
+        wait_for_settings(&runtime, |s| s.audio_language.is_none()).await;
+        controller.change_audio_language("  jpn  ");
+        wait_for_settings(&runtime, |s| s.audio_language.as_deref() == Some("jpn")).await;
+
+        controller.change_external_player("mpv");
+        wait_for_settings(&runtime, |s| s.player_type.as_deref() == Some("mpv")).await;
+        controller.change_external_player("Built-in Player");
+        wait_for_settings(&runtime, |s| s.player_type.is_none()).await;
+        controller.change_external_player("VLC");
+        wait_for_settings(&runtime, |s| s.player_type.as_deref() == Some("VLC")).await;
+        controller.change_external_player("");
+        wait_for_settings(&runtime, |s| s.player_type.is_none()).await;
+    }
+
+    #[tokio::test]
+    async fn subtitle_color_mutators_round_trip_through_hex_into_sync() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.change_subtitles_text_color(RgbaColor {
+            r: 0x11,
+            g: 0x22,
+            b: 0x33,
+            a: 0x44,
+        });
+        controller.change_subtitles_background_color(RgbaColor {
+            r: 0x55,
+            g: 0x66,
+            b: 0x77,
+            a: 0x88,
+        });
+        controller.change_subtitles_outline_color(RgbaColor {
+            r: 0x99,
+            g: 0xaa,
+            b: 0xbb,
+            a: 0xcc,
+        });
+
+        let settings = wait_for_settings(&runtime, |s| {
+            s.subtitles_text_color == "#11223344"
+                && s.subtitles_background_color == "#55667788"
+                && s.subtitles_outline_color == "#99AABBCC"
+        })
+        .await;
+        let view = build_sync(
+            &settings,
+            "",
+            false,
+            &empty_server_urls(),
+            "Online",
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            view.subtitles_text_color,
+            Some(RgbaColor {
+                r: 0x11,
+                g: 0x22,
+                b: 0x33,
+                a: 0x44
+            })
+        );
+        assert_eq!(
+            view.subtitles_background_color,
+            Some(RgbaColor {
+                r: 0x55,
+                g: 0x66,
+                b: 0x77,
+                a: 0x88
+            })
+        );
+        assert_eq!(
+            view.subtitles_outline_color,
+            Some(RgbaColor {
+                r: 0x99,
+                g: 0xaa,
+                b: 0xbb,
+                a: 0xcc
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn spatial_audio_mutator_drives_flag_and_playback_port() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let applied = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let controller = controller_for(
+            &runtime,
+            ui,
+            Some(Arc::new(RecordingPlayback(Arc::clone(&applied)))),
+        );
+
+        controller.change_spatial_audio_mode("dolby-atmos");
+        settle().await;
+        assert!(
+            applied
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty(),
+            "an unknown mode must not reach the playback engine"
+        );
+        assert!(
+            recorded(&events).is_empty(),
+            "an unknown mode must not announce a status change"
+        );
+
+        controller.change_spatial_audio_mode("7.1 Virtual Surround");
+        wait_for_settings(&runtime, |s| s.surround_sound).await;
+        controller.change_spatial_audio_mode("Binaural HRTF");
+        wait_for_settings(&runtime, |s| !s.surround_sound).await;
+
+        assert_eq!(
+            *applied
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![
+                SpatialAudioMode::SurroundMatrix,
+                SpatialAudioMode::BinauralHrtf
+            ],
+            "only the surround-matrix mode sets the upstream surround flag"
+        );
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::SpatialAudioStatus(status) if status == "Applying spatial audio mode\u{2026}")
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn streaming_server_url_mutators_validate_and_sync_bucket() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+        let default_url = "http://127.0.0.1:11470/";
+
+        controller.select_streaming_server_url("not a url");
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::CoreError(message) if message == "Invalid streaming server URL")
+            })
+        })
+        .await;
+        controller.select_streaming_server_url("ftp://127.0.0.1:11471");
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::CoreError(message) if message == "Invalid streaming server URL: must use http or https")
+            })
+        })
+        .await;
+        settle().await;
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .profile
+                .settings
+                .streaming_server_url
+                .to_string(),
+            default_url,
+            "rejected URLs must not replace the selected server"
+        );
+
+        controller.select_streaming_server_url("http://127.0.0.1:11471");
+        wait_for_settings(&runtime, |s| {
+            s.streaming_server_url.to_string() == "http://127.0.0.1:11471/"
+        })
+        .await;
+
+        controller.add_streaming_server_url("http://127.0.0.1:11472");
+        controller.add_streaming_server_url("garbage");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let items = runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .streaming_server_urls
+                .items
+                .clone();
+            if items
+                .keys()
+                .any(|url| url.to_string() == "http://127.0.0.1:11472/")
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "added server URL never entered the upstream bucket: {items:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        // Upstream bucket semantics: the default loopback URL can never
+        // be deleted, even when explicitly requested.
+        controller.delete_streaming_server_url(default_url);
+        settle().await;
+        assert!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .streaming_server_urls
+                .items
+                .keys()
+                .any(|url| url.to_string() == default_url),
+            "deleting the default server URL must keep it in the bucket"
+        );
+
+        controller.delete_streaming_server_url("http://127.0.0.1:11472");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let items = runtime
+                .model()
+                .expect("runtime model readable")
+                .ctx
+                .streaming_server_urls
+                .items
+                .clone();
+            if !items
+                .keys()
+                .any(|url| url.to_string() == "http://127.0.0.1:11472/")
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "deleted server URL stayed in the bucket: {items:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        // Deleting the currently selected URL resets the selection to
+        // the upstream default instead of leaving a dangling endpoint.
+        controller.delete_streaming_server_url("http://127.0.0.1:11471");
+        wait_for_settings(&runtime, |s| {
+            s.streaming_server_url.to_string() == default_url
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn export_data_without_auth_reports_not_authenticated() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.export_data();
+
+        let snapshot = wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::DataExportSynced(view) if !view.loading && view.state == Some(1))
+            })
+        })
+        .await;
+        assert!(
+            snapshot.iter().any(|event| matches!(
+                event,
+                UiEvent::DataExportSynced(view)
+                    if !view.loading && view.state == Some(1) && view.detail.as_deref() == Some("")
+            )),
+            "guests get the not-authenticated state, never a loading export: {snapshot:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn tidb_masked_key_is_ignored_and_show_toggles_emit_their_field() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.change_tidb_api_key("\u{2022}".repeat(12).as_str());
+        settle().await;
+        assert!(
+            recorded(&events).is_empty(),
+            "the masked-placeholder key must be a no-op, not stored as a real key"
+        );
+
+        controller.change_tidb_show_intro(false);
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(
+                    event,
+                    UiEvent::TidbSettingsUpdated {
+                        show_intro: false,
+                        show_recap: true,
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+        controller.change_tidb_show_recap(false);
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(
+                    event,
+                    UiEvent::TidbSettingsUpdated {
+                        show_recap: false,
+                        show_intro: true,
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn refresh_logs_reports_engine_failure_instead_of_inventing_logs() {
+        // No DB and no streaming server in this harness: the emitted
+        // text must say retrieval failed, with no fabricated sections.
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.refresh_logs();
+
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::StreamingLogsText(text) if text.contains("Failed to retrieve engine logs."))
+            })
+        })
+        .await;
+        settle().await;
+        for event in recorded(&events) {
+            if let UiEvent::StreamingLogsText(text) = &event {
+                assert!(
+                    !text.contains("No engine logs available."),
+                    "a failed fetch must not be dressed up as an empty-log success: {text}"
+                );
+            }
+        }
+    }
+
+    // ---- streaming-server settings against a local HTTP test server ----
+
+    #[derive(Clone)]
+    struct CapturedRequest {
+        method: String,
+        path: String,
+        body: String,
+    }
+
+    /// Minimal HTTP/1.1 test server speaking just enough of the
+    /// upstream streaming-server contract: `GET /settings` answers in
+    /// the `SettingsResponse` envelope stremio-core parses, `POST
+    /// /settings` answers `{"success":true}` and records the body.
+    /// `cacheRoot` is stateful so the cache-root flow (POST then GET)
+    /// observes the new root exactly like against a real server.
+    struct TestStreamingServer {
+        base_url: String,
+        requests: Arc<std::sync::Mutex<Vec<CapturedRequest>>>,
+    }
+
+    impl TestStreamingServer {
+        fn post_settings_bodies(&self) -> Vec<serde_json::Value> {
+            recorded_requests(&self.requests)
+                .iter()
+                .filter(|request| request.method == "POST" && request.path == "/settings")
+                .filter_map(|request| serde_json::from_str(&request.body).ok())
+                .collect()
+        }
+    }
+
+    fn recorded_requests(
+        requests: &Arc<std::sync::Mutex<Vec<CapturedRequest>>>,
+    ) -> Vec<CapturedRequest> {
+        requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one self-contained HTTP/1.1 test server in a single helper"
+    )]
+    fn start_test_streaming_server() -> TestStreamingServer {
+        use std::io::{Read, Write};
+
+        // IPv6 loopback on purpose: the in-process transport intercepts
+        // every fetch whose host is 127.0.0.1/localhost and routes it to
+        // the embedded server router, which would shadow this server.
+        let listener = std::net::TcpListener::bind("[::1]:0").expect("bind test server");
+        let port = listener.local_addr().expect("test server addr").port();
+        let base_url = format!("http://[::1]:{port}");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let cache_root = Arc::new(std::sync::Mutex::new("/seeded-cache".to_owned()));
+        let cache_size = Arc::new(std::sync::Mutex::new(Some(10_737_418_240.0)));
+
+        let accept_requests = Arc::clone(&requests);
+        let accept_cache_root = Arc::clone(&cache_root);
+        let accept_cache_size = Arc::clone(&cache_size);
+        let accept_base_url = base_url.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let requests = Arc::clone(&accept_requests);
+                let cache_root = Arc::clone(&accept_cache_root);
+                let cache_size = Arc::clone(&accept_cache_size);
+                let base_url = accept_base_url.clone();
+                std::thread::spawn(move || {
+                    stream
+                        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                        .expect("set read timeout");
+                    let mut buffer: Vec<u8> = Vec::new();
+                    let mut chunk = [0_u8; 4096];
+                    let header_end = loop {
+                        if let Some(end) =
+                            buffer.windows(4).position(|window| window == b"\r\n\r\n")
+                        {
+                            break end;
+                        }
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => return,
+                            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+                        }
+                    };
+                    let headers = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+                    let mut lines = headers.lines();
+                    let request_line = lines.next().unwrap_or_default().to_owned();
+                    let content_length = lines
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    let body_start = header_end + 4;
+                    while buffer.len() < body_start + content_length {
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => break,
+                            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+                        }
+                    }
+                    let body = String::from_utf8_lossy(&buffer[body_start..]).into_owned();
+                    let mut parts = request_line.split_whitespace();
+                    let method = parts.next().unwrap_or_default().to_owned();
+                    let path = parts.next().unwrap_or_default().to_owned();
+
+                    let (status, payload) = match (method.as_str(), path.as_str()) {
+                        ("GET", "/settings") => (
+                            200,
+                            serde_json::json!({
+                                "baseUrl": format!("{base_url}/"),
+                                "options": [],
+                                "values": {
+                                    "appPath": "/opt/stremio-server",
+                                    "serverVersion": "9.9.9-test",
+                                    "cacheRoot": *cache_root.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+                                    "cacheSize": *cache_size.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+                                    "proxyStreamsEnabled": true,
+                                    "btMaxConnections": 55,
+                                    "btHandshakeTimeout": 20000,
+                                    "btRequestTimeout": 4000,
+                                    "btDownloadSpeedSoftLimit": 2_621_440.0,
+                                    "btDownloadSpeedHardLimit": 3_670_016.0,
+                                    "btMinPeersForStable": 5,
+                                    "remoteHttps": null,
+                                    "transcodeProfile": null
+                                }
+                            })
+                            .to_string(),
+                        ),
+                        ("POST", "/settings") => {
+                            if let Ok(value) =
+                                serde_json::from_str::<serde_json::Value>(&body)
+                            {
+                                if let Some(root) =
+                                    value.get("cacheRoot").and_then(|root| root.as_str())
+                                {
+                                    *cache_root
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                        root.to_owned();
+                                }
+                                if let Some(size) = value.get("cacheSize") {
+                                    *cache_size
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                        size.as_f64();
+                                }
+                            }
+                            (200, "{\"success\":true}".to_owned())
+                        }
+                        _ => (404, "{\"error\":\"not found\"}".to_owned()),
+                    };
+                    // Record only after the POST side effects above have
+                    // been stored, so tests waiting on a captured body
+                    // also observe the stored state (concurrent POSTs
+                    // from earlier steps cannot land afterwards).
+                    requests
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(CapturedRequest { method, path, body });
+                    let response = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                });
+            }
+        });
+
+        TestStreamingServer { base_url, requests }
+    }
+
+    async fn wait_for_post_body(
+        server: &TestStreamingServer,
+        predicate: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(body) = server
+                .post_settings_bodies()
+                .iter()
+                .find(|body| predicate(body))
+            {
+                return body.clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for a matching POST /settings body; captured: {:?}",
+                server.post_settings_bodies()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one server-backed sequence covers preset, endpoint, cache and cache-root updates"
+    )]
+    async fn streaming_mutators_post_upstream_wire_shape_and_preserve_other_fields() {
+        let server = start_test_streaming_server();
+
+        let mut profile = stremio_core::types::profile::Profile::default();
+        profile.settings.streaming_server_url =
+            url::Url::parse(&server.base_url).expect("valid test server url");
+        let uid = profile.uid();
+        let bucket = stremio_core::types::content_settings::ContentSettingsBucket::new(uid);
+        let (model, effects) = crate::app_model::test_model_with_effects(profile, bucket);
+        let (runtime, rx) = Runtime::<DesktopEnv, AppModel>::new(model, effects, 1_000);
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+
+        let (ui, events) = recording_ui();
+        let controller = controller_with_connector(
+            &runtime,
+            ui,
+            Arc::new(AppServerConnector::new(server.base_url.clone())),
+            None,
+        );
+
+        let seeded = wait_for_streaming_settings(&runtime, |settings| {
+            settings.cache_root == "/seeded-cache" && settings.bt_max_connections == 55
+        })
+        .await;
+        assert_eq!(seeded.cache_size, Some(10_737_418_240.0));
+        assert!(seeded.proxy_streams_enabled);
+
+        // Torrent preset: all six upstream preset fields change to the
+        // Fast literals, everything else is preserved on the wire.
+        controller.change_torrent_profile("Fast");
+        let fast =
+            wait_for_streaming_settings(&runtime, |settings| settings.bt_max_connections == 200)
+                .await;
+        assert_eq!(fast.bt_download_speed_hard_limit, 39_321_600.0);
+        assert_eq!(fast.bt_download_speed_soft_limit, 4_194_304.0);
+        assert_eq!(fast.bt_handshake_timeout, 20_000);
+        assert_eq!(fast.bt_min_peers_for_stable, 10);
+        assert_eq!(fast.bt_request_timeout, 4_000);
+        assert_eq!(fast.cache_root, "/seeded-cache");
+        assert_eq!(fast.cache_size, Some(10_737_418_240.0));
+        assert!(fast.proxy_streams_enabled);
+
+        let fast_body = wait_for_post_body(&server, |body| {
+            body.get("btMaxConnections") == Some(&serde_json::json!(200))
+        })
+        .await;
+        assert_eq!(fast_body["btDownloadSpeedHardLimit"], 39_321_600.0);
+        assert_eq!(fast_body["btDownloadSpeedSoftLimit"], 4_194_304.0);
+        assert_eq!(fast_body["btHandshakeTimeout"], 20_000);
+        assert_eq!(fast_body["btRequestTimeout"], 4_000);
+        assert_eq!(fast_body["btMinPeersForStable"], 10);
+        assert_eq!(fast_body["cacheSize"], 10_737_418_240.0);
+        assert_eq!(fast_body["proxyStreamsEnabled"], true);
+        assert!(
+            fast_body.get("cacheRoot").is_none(),
+            "an unchanged cache root must not be re-sent: {fast_body}"
+        );
+        // Upstream serializes an absent remote endpoint as "" (its
+        // empty-string-as-null convention), not JSON null.
+        assert_eq!(fast_body["remoteHttps"], "");
+        assert_eq!(fast_body["transcodeProfile"], serde_json::Value::Null);
+
+        // Unknown presets are ignored entirely: no dispatch, no POST.
+        let posts_before = server.post_settings_bodies().len();
+        controller.change_torrent_profile("Ludicrous Speed");
+        settle().await;
+        assert_eq!(
+            server.post_settings_bodies().len(),
+            posts_before,
+            "an unknown torrent profile must not reach the server"
+        );
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .streaming_server
+                .settings
+                .ready()
+                .expect("settings ready")
+                .bt_max_connections,
+            200
+        );
+
+        controller.change_streaming_https_endpoint("https://gw.example:443");
+        wait_for_streaming_settings(&runtime, |settings| {
+            settings.remote_https.as_deref() == Some("https://gw.example:443")
+        })
+        .await;
+        let https_body = wait_for_post_body(&server, |body| {
+            body.get("remoteHttps") == Some(&serde_json::json!("https://gw.example:443"))
+        })
+        .await;
+        assert_eq!(https_body["btMaxConnections"], 200);
+
+        controller.change_streaming_https_endpoint("Disabled");
+        wait_for_streaming_settings(&runtime, |settings| settings.remote_https.is_none()).await;
+
+        controller.change_streaming_transcode_profile("quicksync");
+        wait_for_streaming_settings(&runtime, |settings| {
+            settings.transcode_profile.as_deref() == Some("quicksync")
+        })
+        .await;
+        controller.change_streaming_transcode_profile("");
+        wait_for_streaming_settings(&runtime, |settings| settings.transcode_profile.is_none())
+            .await;
+
+        controller.change_proxy_streams_enabled(false);
+        let after_proxy =
+            wait_for_streaming_settings(&runtime, |settings| !settings.proxy_streams_enabled).await;
+        // Let this POST land (and store) before the cache-size sequence:
+        // concurrent core POSTs may otherwise arrive out of order.
+        wait_for_post_body(&server, |body| {
+            body.get("proxyStreamsEnabled") == Some(&serde_json::json!(false))
+        })
+        .await;
+        assert_eq!(after_proxy.bt_max_connections, 200);
+        assert_eq!(after_proxy.cache_size, Some(10_737_418_240.0));
+
+        // Cache-size mapping at the boundaries, with the UI label the
+        // settings page displays from the same call.
+        // Each change is confirmed before the next is issued: the UI
+        // label is only published once the server reports the new size.
+        // Each expectation only accepts events recorded after the
+        // offset captured before its edit, so a repeated label (the
+        // second "Infinite") cannot pass on an earlier edit's event.
+        let expect_cache_label = |label: &'static str, offset: usize| {
+            let events = Arc::clone(&events);
+            async move {
+                // Matches the production confirmation budget; the shared
+                // 10s event wait is too tight under parallel test load.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                loop {
+                    if recorded(&events).iter().skip(offset).any(
+                        |event| matches!(event, UiEvent::TorrentCacheSize(text) if text == label),
+                    ) {
+                        return;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "timed out waiting for cache size label {label}; recorded: {:?}",
+                        recorded(&events)
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }
+        };
+        let mut offset = recorded(&events).len();
+        controller.apply_cache_settings(-1.0);
+        wait_for_streaming_settings(&runtime, |settings| settings.cache_size.is_none()).await;
+        expect_cache_label("Infinite", offset).await;
+        offset = recorded(&events).len();
+        controller.apply_cache_settings(0.0);
+        wait_for_streaming_settings(&runtime, |settings| settings.cache_size == Some(0.0)).await;
+        expect_cache_label("No Caching", offset).await;
+        offset = recorded(&events).len();
+        controller.apply_cache_settings(2.5);
+        wait_for_streaming_settings(&runtime, |settings| {
+            settings.cache_size == Some(2_684_354_560.0)
+        })
+        .await;
+        expect_cache_label("2.5 GB", offset).await;
+        // A large positive custom size stays a finite cap; only the
+        // negative sentinel above selects Infinite.
+        offset = recorded(&events).len();
+        controller.apply_cache_settings(50.0);
+        wait_for_streaming_settings(&runtime, |settings| {
+            settings.cache_size == Some(53_687_091_200.0)
+        })
+        .await;
+        expect_cache_label("50.0 GB", offset).await;
+        controller.apply_cache_settings(49.5);
+        wait_for_streaming_settings(&runtime, |settings| {
+            settings.cache_size == Some(53_150_220_288.0)
+        })
+        .await;
+
+        // A blank cache root is rejected before dispatch; a real one
+        // goes through upstream's dedicated cache-root flow (POST of
+        // exactly {"cacheRoot": ...}, then the new root is read back).
+        controller.change_cache_root("   ");
+        settle().await;
+        assert!(
+            server
+                .post_settings_bodies()
+                .iter()
+                .all(|body| body.get("cacheRoot").is_none_or(|root| root != "   ")),
+            "a blank cache root must never reach the server"
+        );
+        assert_eq!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .streaming_server
+                .settings
+                .ready()
+                .expect("settings ready")
+                .cache_root,
+            "/seeded-cache"
+        );
+        assert!(
+            runtime
+                .model()
+                .expect("runtime model readable")
+                .streaming_server
+                .cache_root_update
+                .is_none(),
+            "a blank cache root must not start an update"
+        );
+
+        controller.change_cache_root("/tmp/new-cache");
+        let root_body = wait_for_post_body(&server, |body| {
+            body.get("cacheRoot") == Some(&serde_json::json!("/tmp/new-cache"))
+        })
+        .await;
+        assert_eq!(
+            root_body,
+            serde_json::json!({ "cacheRoot": "/tmp/new-cache" }),
+            "the cache-root flow posts only the new root"
+        );
+        let updated = wait_for_streaming_settings(&runtime, |settings| {
+            settings.cache_root == "/tmp/new-cache"
+        })
+        .await;
+        assert_eq!(updated.bt_max_connections, 200);
+        assert_eq!(updated.cache_size, Some(53_150_220_288.0));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let update = runtime
+                .model()
+                .expect("runtime model readable")
+                .streaming_server
+                .cache_root_update
+                .clone();
+            if matches!(&update, Some(Loadable::Ready(root)) if root == "/tmp/new-cache") {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cache root update never completed; state: {update:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    // ---- connector-backed mutators against a fake ServerConnector ----
+
+    /// Records every applied payload so tests can assert exactly what
+    /// a mutator would POST to the streaming server, and serves the
+    /// last applied payload back on the next read (like a real
+    /// server), which is what makes chained mutators compose.
+    struct FakeConnector {
+        current: Arc<std::sync::Mutex<server_connector::SettingsPayload>>,
+        applied: Arc<std::sync::Mutex<Vec<server_connector::SettingsPayload>>>,
+        logs: server_connector::LogsSnapshot,
+        fail_apply: bool,
+    }
+
+    impl FakeConnector {
+        fn new(wire_json: &str) -> Self {
+            Self {
+                current: Arc::new(std::sync::Mutex::new(
+                    serde_json::from_str(wire_json).expect("seed payload parses"),
+                )),
+                applied: Arc::new(std::sync::Mutex::new(Vec::new())),
+                logs: server_connector::LogsSnapshot {
+                    log_dir: String::new(),
+                    current_human_log: None,
+                    current_json_log: None,
+                },
+                fail_apply: false,
+            }
+        }
+
+        fn with_apply_failure(mut self) -> Self {
+            self.fail_apply = true;
+            self
+        }
+
+        fn with_logs(mut self, current_human_log: &str) -> Self {
+            self.logs.current_human_log = Some(current_human_log.to_owned());
+            self
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ServerConnector for FakeConnector {
+        async fn get_settings_snapshot(
+            &self,
+        ) -> anyhow::Result<server_connector::SettingsSnapshot> {
+            Ok(server_connector::SettingsSnapshot {
+                settings: self.get_settings().await?,
+                server_version: "9.9.9-test".to_owned(),
+            })
+        }
+
+        async fn get_settings(&self) -> anyhow::Result<server_connector::SettingsPayload> {
+            Ok(self
+                .current
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone())
+        }
+
+        async fn apply_settings(
+            &self,
+            settings: server_connector::SettingsPayload,
+        ) -> anyhow::Result<()> {
+            if self.fail_apply {
+                anyhow::bail!("simulated apply failure");
+            }
+            *self
+                .current
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = settings.clone();
+            self.applied
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(settings);
+            Ok(())
+        }
+
+        async fn get_logs(&self) -> anyhow::Result<server_connector::LogsSnapshot> {
+            Ok(self.logs.clone())
+        }
+
+        async fn get_current_log(&self) -> anyhow::Result<server_connector::CurrentLogTail> {
+            Ok(server_connector::CurrentLogTail {
+                path: None,
+                content: String::new(),
+            })
+        }
+
+        async fn get_changelog(
+            &self,
+            _force: bool,
+        ) -> anyhow::Result<server_connector::ChangelogPayload> {
+            anyhow::bail!("changelog not served by the fake connector")
+        }
+
+        async fn export_diagnostics(&self) -> anyhow::Result<Vec<u8>> {
+            anyhow::bail!("diagnostics not served by the fake connector")
+        }
+    }
+
+    fn fake_connector_controller(
+        runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+        ui: UiHandle,
+        fake: FakeConnector,
+    ) -> (
+        SettingsController,
+        Arc<std::sync::Mutex<Vec<server_connector::SettingsPayload>>>,
+    ) {
+        let applied = Arc::clone(&fake.applied);
+        let connector: Arc<dyn ServerConnector> = Arc::new(fake);
+        (
+            controller_with_connector(runtime, ui, connector, None),
+            applied,
+        )
+    }
+
+    async fn wait_for_applied(
+        applied: &Arc<std::sync::Mutex<Vec<server_connector::SettingsPayload>>>,
+        count: usize,
+    ) -> Vec<server_connector::SettingsPayload> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let snapshot = applied
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if snapshot.len() >= count {
+                return snapshot;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {count} applied payloads; got {}",
+                snapshot.len()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    const SEEDED_STREAMING_SETTINGS: &str = r#"{
+        "cacheRoot": "/data/cache",
+        "cacheSize": 5368709120.0,
+        "proxyStreamsEnabled": true,
+        "btMaxConnections": 123,
+        "btHandshakeTimeout": 20000,
+        "btRequestTimeout": 4000,
+        "btDownloadSpeedSoftLimit": 2621440.0,
+        "btDownloadSpeedHardLimit": 3670016.0,
+        "btMinPeersForStable": 5,
+        "btEnableDht": true,
+        "btEnablePex": false,
+        "btEnableLsd": false,
+        "btEncryptionMode": "allow",
+        "btAnonymousMode": false,
+        "btAllowMultipleConnectionsPerIp": false,
+        "btListenInterfaces": "192.168.1.10",
+        "btOutgoingInterfaces": "",
+        "btOutgoingPort": 0,
+        "btNumOutgoingPorts": 0,
+        "btProxyType": "none",
+        "btProxyHost": "proxy.example",
+        "btProxyPort": 1080,
+        "btProxyUsername": "alice",
+        "btProxyPassword": "s3cret",
+        "btProxyHostnames": true,
+        "btProxyPeerConnections": false,
+        "btProxyTrackerConnections": true,
+        "btProxySendHostInConnect": false,
+        "btValidateHttpsTrackers": true,
+        "btSsrfMitigation": true,
+        "autoUpdateEnabled": true,
+        "updateChannel": "stable",
+        "updateCheckIntervalHours": 6,
+        "seedingEnabled": true
+    }"#;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connector_mutators_post_only_their_field_and_preserve_the_rest() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let (controller, applied) =
+            fake_connector_controller(&runtime, ui, FakeConnector::new(SEEDED_STREAMING_SETTINGS));
+
+        controller.change_seeding_enabled(false);
+        wait_for_applied(&applied, 1).await;
+        controller.change_dht_enabled(false);
+        wait_for_applied(&applied, 2).await;
+        controller.change_pex_enabled(true);
+        wait_for_applied(&applied, 3).await;
+        controller.change_lsd_enabled(true);
+        wait_for_applied(&applied, 4).await;
+        controller.change_bt_encryption_mode("Require");
+        wait_for_applied(&applied, 5).await;
+        controller.change_bt_proxy_type("SOCKS5 (Password)");
+        wait_for_applied(&applied, 6).await;
+        controller.change_bt_proxy_host(" new.example ");
+        wait_for_applied(&applied, 7).await;
+        controller.change_bt_proxy_port(9090);
+        wait_for_applied(&applied, 8).await;
+        controller.change_bt_proxy_username(" bob ");
+        wait_for_applied(&applied, 9).await;
+        controller.change_bt_proxy_password("n3w pass");
+        wait_for_applied(&applied, 10).await;
+        controller.change_bt_anonymous_mode(true);
+        wait_for_applied(&applied, 11).await;
+        controller.change_bt_allow_multiple_connections_per_ip(true);
+        wait_for_applied(&applied, 12).await;
+        controller.change_bt_validate_https_trackers(false);
+        wait_for_applied(&applied, 13).await;
+        controller.change_bt_ssrf_mitigation(false);
+        wait_for_applied(&applied, 14).await;
+        controller.change_bt_proxy_hostnames(false);
+        wait_for_applied(&applied, 15).await;
+        controller.change_bt_proxy_peer_connections(true);
+        wait_for_applied(&applied, 16).await;
+        controller.change_bt_proxy_tracker_connections(false);
+        wait_for_applied(&applied, 17).await;
+        controller.change_bt_proxy_send_host_in_connect(true);
+        let payloads = wait_for_applied(&applied, 18).await;
+
+        // The final payload must equal the seed with exactly the
+        // fields above changed (canonical wire values included) and
+        // nothing else - a mutator writing the wrong field, or a
+        // read-modify-write dropping a field, breaks this equality.
+        let expected: serde_json::Value = serde_json::from_str(
+            r#"{
+                "cacheRoot": "/data/cache",
+                "cacheSize": 5368709120.0,
+                "proxyStreamsEnabled": true,
+                "btMaxConnections": 123,
+                "btHandshakeTimeout": 20000,
+                "btRequestTimeout": 4000,
+                "btDownloadSpeedSoftLimit": 2621440.0,
+                "btDownloadSpeedHardLimit": 3670016.0,
+                "btMinPeersForStable": 5,
+                "btEnableDht": false,
+                "btEnablePex": true,
+                "btEnableLsd": true,
+                "btEncryptionMode": "require",
+                "btAnonymousMode": true,
+                "btAllowMultipleConnectionsPerIp": true,
+                "btListenInterfaces": "192.168.1.10",
+                "btOutgoingInterfaces": "",
+                "btOutgoingPort": 0,
+                "btNumOutgoingPorts": 0,
+                "btProxyType": "socks5Password",
+                "btProxyHost": "new.example",
+                "btProxyPort": 9090,
+                "btProxyUsername": "bob",
+                "btProxyPassword": "n3w pass",
+                "btProxyHostnames": false,
+                "btProxyPeerConnections": true,
+                "btProxyTrackerConnections": false,
+                "btProxySendHostInConnect": true,
+                "btValidateHttpsTrackers": false,
+                "btSsrfMitigation": false,
+                "autoUpdateEnabled": true,
+                "updateChannel": "stable",
+                "updateCheckIntervalHours": 6,
+                "seedingEnabled": false
+            }"#,
+        )
+        .expect("expected payload literal parses");
+        assert_eq!(
+            serde_json::to_value(&payloads[17]).expect("applied payload serializes"),
+            expected
+        );
+
+        // Unknown labels fall back to the canonical defaults rather
+        // than leaking UI strings onto the wire.
+        controller.change_bt_encryption_mode("bogus-mode");
+        let payloads = wait_for_applied(&applied, 19).await;
+        assert_eq!(payloads[18].bt_encryption_mode, "allow");
+        controller.change_bt_proxy_type("wireguard");
+        let payloads = wait_for_applied(&applied, 20).await;
+        assert_eq!(payloads[19].bt_proxy_type, "none");
+        assert_eq!(payloads[19].bt_proxy_host, "new.example");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn combined_proxy_mutators_write_both_fields_in_one_payload() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, _events) = recording_ui();
+        let (controller, applied) =
+            fake_connector_controller(&runtime, ui, FakeConnector::new(SEEDED_STREAMING_SETTINGS));
+
+        controller.change_bt_proxy_host_port(" new.example ", 9090);
+        let payloads = wait_for_applied(&applied, 1).await;
+        assert_eq!(payloads[0].bt_proxy_host, "new.example");
+        assert_eq!(payloads[0].bt_proxy_port, 9090);
+        assert_eq!(
+            payloads[0].bt_proxy_username, "alice",
+            "untouched fields preserved"
+        );
+
+        controller.change_bt_proxy_credentials(" bob ", "n3w pass");
+        let payloads = wait_for_applied(&applied, 2).await;
+        assert_eq!(payloads[1].bt_proxy_username, "bob");
+        assert_eq!(payloads[1].bt_proxy_password, "n3w pass");
+        assert_eq!(
+            payloads[1].bt_proxy_host, "new.example",
+            "previous save preserved"
+        );
+        assert_eq!(payloads[1].bt_proxy_port, 9090);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_connector_write_reports_error_and_resyncs_saved_values() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let (controller, applied) = fake_connector_controller(
+            &runtime,
+            ui,
+            FakeConnector::new(SEEDED_STREAMING_SETTINGS).with_apply_failure(),
+        );
+
+        controller.change_bt_encryption_mode("Require");
+
+        let snapshot = wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::CoreError(message) if message.contains("could not be saved"))
+            }) && events.iter().any(|event| {
+                matches!(event, UiEvent::StreamingServerConfigUpdated { bt_encryption_mode, .. } if bt_encryption_mode == "Allow")
+            })
+        })
+        .await;
+        let _ = snapshot;
+        assert!(
+            applied
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty(),
+            "failed write must not be recorded as applied"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cache_size_change_reports_not_ready_without_publishing_new_size() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        // The test runtime's streaming-server settings stay Loading, so
+        // dispatch is refused and no optimistic size may be published.
+        controller.apply_cache_settings(2.0);
+
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::CoreError(message) if message.contains("not ready"))
+            })
+        })
+        .await;
+        settle().await;
+        assert!(
+            !recorded(&events)
+                .iter()
+                .any(|event| matches!(event, UiEvent::TorrentCacheSize(_))),
+            "no unconfirmed cache size may be displayed"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connector_config_sync_projects_labels_and_derived_profile() {
+        let (ui, events) = recording_ui();
+        let fake = FakeConnector::new(
+            r#"{
+                "cacheRoot": "/data/cache",
+                "cacheSize": 10737418240.0,
+                "proxyStreamsEnabled": true,
+                "btMaxConnections": 55,
+                "btHandshakeTimeout": 20000,
+                "btRequestTimeout": 4000,
+                "btDownloadSpeedSoftLimit": 2621440.0,
+                "btDownloadSpeedHardLimit": 3670016.0,
+                "btMinPeersForStable": 5,
+                "btEnableDht": true,
+                "btEnablePex": false,
+                "btEnableLsd": true,
+                "btEncryptionMode": "require",
+                "btAnonymousMode": true,
+                "btAllowMultipleConnectionsPerIp": false,
+                "btProxyType": "socks5Password",
+                "btProxyHost": "proxy.example",
+                "btProxyPort": 1080,
+                "btProxyUsername": "alice",
+                "btProxyPassword": "s3cret",
+                "btProxyHostnames": true,
+                "btProxyPeerConnections": false,
+                "btProxyTrackerConnections": true,
+                "btProxySendHostInConnect": false,
+                "btValidateHttpsTrackers": false,
+                "btSsrfMitigation": true,
+                "seedingEnabled": true
+            }"#,
+        );
+        let connector: Arc<dyn ServerConnector> = Arc::new(fake);
+        spawn_streaming_server_config_sync_guarded(
+            &Arc::new(std::sync::RwLock::new(connector)),
+            ui,
+        );
+
+        let snapshot = wait_for_events(&events, |events| {
+            events
+                .iter()
+                .any(|event| matches!(event, UiEvent::StreamingServerConfigUpdated { .. }))
+        })
+        .await;
+        let Some(UiEvent::StreamingServerConfigUpdated {
+            cache_size,
+            cache_root,
+            seeding,
+            dht,
+            pex,
+            lsd,
+            server_version,
+            torrent_profile,
+            proxy_streams_enabled,
+            bt_encryption_mode,
+            bt_anonymous_mode,
+            bt_allow_multiple_connections_per_ip,
+            bt_validate_https_trackers,
+            bt_ssrf_mitigation,
+            bt_proxy_type,
+            bt_proxy_host,
+            bt_proxy_port,
+            bt_proxy_username,
+            bt_proxy_password,
+            bt_proxy_hostnames,
+            bt_proxy_peer_connections,
+            bt_proxy_tracker_connections,
+            bt_proxy_send_host_in_connect,
+        }) = snapshot
+            .iter()
+            .find(|event| matches!(event, UiEvent::StreamingServerConfigUpdated { .. }))
+        else {
+            panic!("expected a streaming config event in {snapshot:?}");
+        };
+
+        assert_eq!(cache_size, "10.0 GB");
+        assert_eq!(cache_root, "/data/cache");
+        assert!(*seeding);
+        assert!(*dht);
+        assert!(!*pex);
+        assert!(*lsd);
+        assert_eq!(server_version, "9.9.9-test");
+        assert_eq!(torrent_profile, "Default");
+        assert!(*proxy_streams_enabled);
+        assert_eq!(bt_encryption_mode, "Require");
+        assert!(*bt_anonymous_mode);
+        assert!(!*bt_allow_multiple_connections_per_ip);
+        assert!(!*bt_validate_https_trackers);
+        assert!(*bt_ssrf_mitigation);
+        assert_eq!(bt_proxy_type, "SOCKS5 (Password)");
+        assert_eq!(bt_proxy_host, "proxy.example");
+        assert_eq!(*bt_proxy_port, 1080);
+        assert_eq!(bt_proxy_username, "alice");
+        assert_eq!(bt_proxy_password, "s3cret");
+        assert!(*bt_proxy_hostnames);
+        assert!(!*bt_proxy_peer_connections);
+        assert!(*bt_proxy_tracker_connections);
+        assert!(!*bt_proxy_send_host_in_connect);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refresh_logs_surfaces_fake_engine_logs_on_success() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let (controller, _applied) = fake_connector_controller(
+            &runtime,
+            ui,
+            FakeConnector::new("{}").with_logs("engine exploded\nsecond line"),
+        );
+
+        controller.refresh_logs();
+
+        wait_for_events(&events, |events| {
+            events.iter().any(|event| {
+                matches!(event, UiEvent::StreamingLogsText(text) if text.contains("engine exploded"))
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn board_spotlight_catalog_toggle_caps_at_three_and_reset_clears() {
+        let mut profile = stremio_core::types::profile::Profile::default();
+        profile.addons.clear();
+        profile.addons.push(crate::models::fixture_addon(
+            "https://addon-a.example/manifest.json",
+            "Addon A",
+            serde_json::json!([
+                {"id": "top", "type": "movie", "name": "Top Movies"},
+                {"id": "top", "type": "series", "name": "Top Series"},
+                {"id": "anime", "type": "anime", "name": "Top Anime"},
+                {"id": "indie", "type": "movie", "name": "Indie Movies"}
+            ]),
+        ));
+        let runtime = runtime_for_profile(profile);
+        let (ui, _events) = recording_ui();
+        let (controller, _applied) =
+            fake_connector_controller(&runtime, ui, FakeConnector::new("{}"));
+
+        // Starting from empty (defaults: movie/top + series/top), toggling anime adds it as the 3rd pick.
+        controller.toggle_board_spotlight_catalog(
+            "https://addon-a.example/manifest.json",
+            "anime",
+            "anime",
+        );
+        let settings = wait_for_settings(&runtime, |s| s.board_spotlight.catalogs.len() == 3).await;
+        assert_eq!(settings.board_spotlight.catalogs[0].path.r#type, "movie");
+        assert_eq!(settings.board_spotlight.catalogs[1].path.r#type, "series");
+        assert_eq!(settings.board_spotlight.catalogs[2].path.id, "anime");
+
+        // Attempting to add a 4th pick is rejected (max 3).
+        controller.toggle_board_spotlight_catalog(
+            "https://addon-a.example/manifest.json",
+            "movie",
+            "indie",
+        );
+        settle().await;
+        {
+            let model = runtime.model().expect("model");
+            assert_eq!(model.ctx.profile.settings.board_spotlight.catalogs.len(), 3);
+        }
+
+        // Toggling an existing pick removes it.
+        controller.toggle_board_spotlight_catalog(
+            "https://addon-a.example/manifest.json",
+            "series",
+            "top",
+        );
+        let settings = wait_for_settings(&runtime, |s| s.board_spotlight.catalogs.len() == 2).await;
+        assert!(
+            settings
+                .board_spotlight
+                .catalogs
+                .iter()
+                .all(|req| req.path.r#type != "series")
+        );
+
+        // Removing down to a single pick works, but the final pick
+        // cannot be toggled off (an empty list would mean defaults).
+        controller.toggle_board_spotlight_catalog(
+            "https://addon-a.example/manifest.json",
+            "anime",
+            "anime",
+        );
+        wait_for_settings(&runtime, |s| s.board_spotlight.catalogs.len() == 1).await;
+        controller.toggle_board_spotlight_catalog(
+            "https://addon-a.example/manifest.json",
+            "movie",
+            "top",
+        );
+        settle().await;
+        {
+            let model = runtime.model().expect("model");
+            assert_eq!(
+                model.ctx.profile.settings.board_spotlight.catalogs.len(),
+                1,
+                "the final selected catalog must survive a toggle-off attempt"
+            );
+        }
+
+        // Reset clears custom picks back to empty.
+        controller.reset_board_spotlight_catalogs();
+        wait_for_settings(&runtime, |s| s.board_spotlight.catalogs.is_empty()).await;
+
+        // Show catalog rows setter updates profile settings.
+        controller.change_board_spotlight_show_catalog_rows(false);
+        wait_for_settings(&runtime, |s| !s.board_spotlight.show_catalog_rows).await;
+    }
+
+    #[test]
+    fn board_catalogs_projection_marks_defaults_previews_and_dedupes() {
+        use stremio_core::{
+            models::{
+                board_catalogs::{BoardCatalogs, Selected},
+                common::{Loadable, ResourceLoadable},
+            },
+            types::{
+                addon::{ResourcePath, ResourceRequest},
+                content_settings::ContentSettingsBucket,
+                profile::Profile,
+                resource::MetaItemPreview,
+            },
+        };
+
+        let mut profile = Profile::default();
+        profile.addons.clear();
+        let addon = crate::models::fixture_addon(
+            "https://addon-bc.example/manifest.json",
+            "Addon BC",
+            serde_json::json!([
+                {"id": "top", "type": "movie", "name": "Top Movies"},
+                {"id": "top", "type": "series", "name": "Top Series"}
+            ]),
+        );
+        profile.addons.push(addon.clone());
+        let movie_req = ResourceRequest {
+            base: addon.transport_url,
+            path: ResourcePath {
+                resource: "catalog".to_owned(),
+                r#type: "movie".to_owned(),
+                id: "top".to_owned(),
+                extra: vec![],
+            },
+        };
+        let item: MetaItemPreview = serde_json::from_value(serde_json::json!({
+            "id": "tt99",
+            "type": "movie",
+            "name": "Hero Title",
+            "background": "https://img.example/hero-bg.jpg",
+            "logo": "https://img.example/hero-logo.png"
+        }))
+        .expect("meta");
+        let board_catalogs = BoardCatalogs {
+            selected: Some(Selected { all: false }),
+            catalogs: vec![ResourceLoadable {
+                request: movie_req,
+                content: Some(Loadable::Ready(vec![item])),
+            }],
+        };
+        let content_settings = ContentSettingsBucket::new(None);
+
+        clear_board_catalogs_sync_state();
+        let view = build_board_catalogs_sync(&board_catalogs, &profile, &content_settings)
+            .expect("first projection emits");
+        assert!(view.loaded);
+        assert!(!view.loaded_all);
+        assert_eq!(view.max_catalogs, 3);
+        assert!(!view.has_custom_catalogs);
+        assert_eq!(
+            view.preview_background_url,
+            "https://img.example/hero-bg.jpg"
+        );
+        assert_eq!(view.preview_logo_url, "https://img.example/hero-logo.png");
+        assert_eq!(view.preview_name, "Hero Title");
+        assert_eq!(view.preview_count, 1);
+
+        let movie_entry = view
+            .catalogs
+            .iter()
+            .find(|c| c.catalog_type == "movie")
+            .expect("movie entry");
+        assert!(movie_entry.selected);
+        assert_eq!(movie_entry.selected_index, 0);
+        assert!(movie_entry.is_default);
+        assert_eq!(movie_entry.preview_count, 1);
+
+        assert!(
+            build_board_catalogs_sync(&board_catalogs, &profile, &content_settings).is_none(),
+            "identical projection is deduplicated"
+        );
     }
 }

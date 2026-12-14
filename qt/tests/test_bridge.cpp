@@ -1,6 +1,7 @@
 #include "AddonListModel.h"
 #include "AddonsController.h"
 #include "AuthController.h"
+#include "BoardCatalogListModel.h"
 #include "BoardController.h"
 #include "BoardSectionModel.h"
 #include "BridgeClient.h"
@@ -15,6 +16,7 @@
 #include "ProfilePickerController.h"
 #include "SearchController.h"
 #include "SettingsController.h"
+#include "SpotlightListModel.h"
 #include "StremioIconProvider.h"
 #include "StremioImageProvider.h"
 #include "ThemeHelper.h"
@@ -32,6 +34,7 @@
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQmlExtensionPlugin>
+#include <QQmlIncubationController>
 #include <QQuickItem>
 #include <QQuickTextureFactory>
 #include <QQuickWindow>
@@ -42,12 +45,15 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QtTest/QTest>
 
+#include <algorithm>
 #include <climits>
 #include <clocale>
 #include <cstdio>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <thread>
@@ -64,6 +70,15 @@ QQuickWindow* createMainWindow(QQmlEngine& engine, QScopedPointer<QObject>& owne
     }
     owner.reset(component.create());
     return qobject_cast<QQuickWindow*>(owner.data());
+}
+
+// Decodes an `image://stremio/b64/...` source back to the URL it
+// wraps, so tests can assert which picture was chosen without
+// re-deriving the encoding.
+QString decodedMediaImageSource(const QString& source) {
+    const QString encoded = source.section(QStringLiteral("/b64/"), 1);
+    return QString::fromUtf8(
+        QByteArray::fromBase64(encoded.toLatin1(), QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
 }
 
 } // namespace
@@ -663,6 +678,39 @@ private slots:
 
         const QUrl mediaUrl = helper.mediaImageUrl(QStringLiteral("https://example.com/poster.jpg"));
         QVERIFY(mediaUrl.toString().startsWith(QStringLiteral("image://stremio/b64/")));
+
+        // Cloud-profile pictures: upstream preset indices 0..11 map to
+        // the hosted preset images, a Gravatar wins over the preset,
+        // and out-of-range indices yield no source (letter fallback).
+        QCOMPARE(helper.avatarPresetCount(), 12);
+        QCOMPARE(helper.avatarPresetUrl(0), QStringLiteral("https://www.stremio.com/images/avatars/avatar-0.png"));
+        QCOMPARE(helper.avatarPresetUrl(11), QStringLiteral("https://www.stremio.com/images/avatars/avatar-11.png"));
+        QVERIFY(helper.avatarPresetUrl(12).isEmpty());
+        QVERIFY(helper.avatarPresetUrl(-1).isEmpty());
+        const QUrl gravatarUrl(
+            decodedMediaImageSource(helper.profileAvatarSource(QStringLiteral("https://gravatar.com/avatar/abc"), 3)));
+        QCOMPARE(gravatarUrl.scheme(), QStringLiteral("https"));
+        QCOMPARE(gravatarUrl.host(), QStringLiteral("gravatar.com"));
+        QCOMPARE(gravatarUrl.path(), QStringLiteral("/avatar/abc"));
+        // The preset is the Gravatar default picture, so an email with
+        // no Gravatar still shows the preset instead of a letter.
+        QCOMPARE(QUrlQuery(gravatarUrl).queryItemValue(QStringLiteral("d")),
+                 QStringLiteral("https://www.stremio.com/images/avatars/avatar-3.png"));
+        QCOMPARE(decodedMediaImageSource(helper.profileAvatarSource(QString(), 3)),
+                 QStringLiteral("https://www.stremio.com/images/avatars/avatar-3.png"));
+        QVERIFY(helper.profileAvatarSource(QString(), 12).isEmpty());
+
+        stremio::qt::ProfileEntry entry;
+        entry.id = QStringLiteral("sub-9");
+        entry.name = QStringLiteral("Kids");
+        entry.avatar = 9;
+        stremio::qt::ProfileListModel profileModel;
+        profileModel.setProfiles({entry});
+        QVERIFY(profileModel.roleNames().values().contains(QByteArray("avatarSource")));
+        QCOMPARE(
+            decodedMediaImageSource(
+                profileModel.data(profileModel.index(0), stremio::qt::ProfileListModel::AvatarSourceRole).toString()),
+            QStringLiteral("https://www.stremio.com/images/avatars/avatar-9.png"));
 
         const auto roles = board.continueWatchingModel()->roleNames().values();
         QVERIFY(roles.contains(QByteArray("mediaId")));
@@ -1675,14 +1723,13 @@ private slots:
         config.pex = true;
         config.lsd = false;
         config.serverVersion = QStringLiteral("2.0.0");
-        // Rust sends display labels; the picker expects normalized ids.
         config.torrentProfile = QStringLiteral("Ultra Fast");
         emit bridge.streamingServerConfigUpdated(config);
         QCOMPARE(settings.cacheSize(), QStringLiteral("10 GB"));
         QVERIFY(settings.seedingEnabled());
         QVERIFY(!settings.dhtEnabled());
         QVERIFY(settings.pexEnabled());
-        QCOMPARE(settings.torrentProfile(), QStringLiteral("ultrafast"));
+        QCOMPARE(settings.torrentProfile(), QStringLiteral("Ultra Fast"));
 
         emit bridge.torrentCacheSizeUpdated(QStringLiteral("20 GB"));
         QCOMPARE(settings.cacheSize(), QStringLiteral("20 GB"));
@@ -1707,8 +1754,367 @@ private slots:
         QCOMPARE(settings.interfaceLanguageOptions().size(), 2);
         QCOMPARE(settings.cacheSize(), QStringLiteral("20 GB"));
         QVERIFY(settings.seedingEnabled());
-        QCOMPARE(settings.torrentProfile(), QStringLiteral("ultrafast"));
+        QCOMPARE(settings.torrentProfile(), QStringLiteral("Ultra Fast"));
         QCOMPARE(settings.serverVersion(), QStringLiteral("2.0.0"));
+    }
+
+    void settingsMutatorsFlipOnlyTheirOwnFieldOnDispatchSuccess() {
+        // Forced dispatch reports success without a live Rust session.
+        // Every setter must move exactly its own property (a
+        // copy-pasted member assignment flips the wrong field) and
+        // emit its change signal once per actual change.
+        stremio::qt::BridgeClient bridge;
+        bridge.setForcedDispatchResultForTest(true);
+        stremio::qt::SettingsController settings(&bridge);
+        QSignalSpy settingsSpy(&settings, &stremio::qt::SettingsController::settingsChanged);
+        QSignalSpy streamingSpy(&settings, &stremio::qt::SettingsController::streamingChanged);
+        QSignalSpy tidbSpy(&settings, &stremio::qt::SettingsController::tidbChanged);
+
+        // Profile-synced booleans start from the member defaults, which
+        // mirror upstream Settings::default().
+        settings.setHardwareAcceleration(false);
+        QVERIFY(!settings.hardwareAcceleration());
+        QVERIFY(settings.bingeWatching());
+        settings.setBingeWatching(false);
+        QVERIFY(!settings.bingeWatching());
+        QVERIFY(!settings.hardwareAcceleration());
+        settings.setDiscordRpcEnabled(true);
+        QVERIFY(settings.discordRpcEnabled());
+        settings.setHideSpoilers(true);
+        QVERIFY(settings.hideSpoilers());
+        QVERIFY(settings.discordRpcEnabled());
+        settings.setGamepadSupport(true);
+        QVERIFY(settings.gamepadSupport());
+        QVERIFY(settings.playInBackground());
+        settings.setPlayInBackground(false);
+        QVERIFY(!settings.playInBackground());
+        settings.setPauseOnMinimize(true);
+        QVERIFY(settings.pauseOnMinimize());
+        QVERIFY(settings.quitOnClose());
+        settings.setQuitOnClose(false);
+        QVERIFY(!settings.quitOnClose());
+        settings.setEscExitFullscreen(false);
+        QVERIFY(!settings.escExitFullscreen());
+        settings.setBoardSpotlightEnabled(true);
+        QVERIFY(settings.boardSpotlightEnabled());
+        settings.setBoardSpotlightShowCatalogRows(false);
+        QVERIFY(!settings.boardSpotlightShowCatalogRows());
+        QCOMPARE(settingsSpy.count(), 11);
+
+        // Re-setting the current value is not a change: no signal.
+        settings.setHideSpoilers(true);
+        settings.setBingeWatching(false);
+        QCOMPARE(settingsSpy.count(), 11);
+
+        // Streaming-server toggles start from a seeded server config.
+        stremio::qt::StreamingServerConfigState config;
+        config.seeding = true;
+        config.dht = true;
+        config.btValidateHttpsTrackers = true;
+        config.btSsrfMitigation = true;
+        config.btEncryptionMode = QStringLiteral("Allow");
+        config.btProxyType = QStringLiteral("None");
+        emit bridge.streamingServerConfigUpdated(config);
+        streamingSpy.clear();
+
+        settings.setSeedingEnabled(false);
+        QVERIFY(!settings.seedingEnabled());
+        QVERIFY(settings.dhtEnabled());
+        settings.setDhtEnabled(false);
+        QVERIFY(!settings.dhtEnabled());
+        settings.setPexEnabled(true);
+        QVERIFY(settings.pexEnabled());
+        QVERIFY(!settings.lsdEnabled());
+        settings.setLsdEnabled(true);
+        QVERIFY(settings.lsdEnabled());
+        settings.setProxyStreamsEnabled(true);
+        QVERIFY(settings.proxyStreamsEnabled());
+        settings.setBtAnonymousMode(true);
+        QVERIFY(settings.btAnonymousMode());
+        settings.setBtAllowMultipleConnectionsPerIp(true);
+        QVERIFY(settings.btAllowMultipleConnectionsPerIp());
+        settings.setBtValidateHttpsTrackers(false);
+        QVERIFY(!settings.btValidateHttpsTrackers());
+        settings.setBtSsrfMitigation(false);
+        QVERIFY(!settings.btSsrfMitigation());
+        settings.setBtProxyHostnames(true);
+        QVERIFY(settings.btProxyHostnames());
+        settings.setBtProxyPeerConnections(true);
+        QVERIFY(settings.btProxyPeerConnections());
+        QVERIFY(!settings.btProxyTrackerConnections());
+        settings.setBtProxyTrackerConnections(true);
+        QVERIFY(settings.btProxyTrackerConnections());
+        settings.setBtProxySendHostInConnect(true);
+        QVERIFY(settings.btProxySendHostInConnect());
+        settings.changeBtEncryptionMode(QStringLiteral("Require"));
+        QCOMPARE(settings.btEncryptionMode(), QStringLiteral("Require"));
+        settings.changeBtProxyType(QStringLiteral("SOCKS5"));
+        QCOMPARE(settings.btProxyType(), QStringLiteral("SOCKS5"));
+        settings.changeBtProxyHost(QStringLiteral("  proxy.example "));
+        QCOMPARE(settings.btProxyHost(), QStringLiteral("proxy.example"));
+        settings.changeBtProxyPort(1080);
+        QCOMPARE(settings.btProxyPort(), 1080);
+        settings.changeBtProxyUsername(QStringLiteral(" alice "));
+        QCOMPARE(settings.btProxyUsername(), QStringLiteral("alice"));
+        settings.changeBtProxyPassword(QStringLiteral("s3cr et"));
+        QCOMPARE(settings.btProxyPassword(), QStringLiteral("s3cr et"));
+        QCOMPARE(streamingSpy.count(), 19);
+
+        // Combined saves update both fields with a single emission, so
+        // bound fields never re-render from a half-saved pair.
+        streamingSpy.clear();
+        settings.changeBtProxyHostPort(QStringLiteral("  other.example "), QStringLiteral(" 9090 "));
+        QCOMPARE(settings.btProxyHost(), QStringLiteral("other.example"));
+        QCOMPARE(settings.btProxyPort(), 9090);
+        QCOMPARE(streamingSpy.count(), 1);
+        settings.changeBtProxyCredentials(QStringLiteral(" bob "), QStringLiteral("pw2"));
+        QCOMPARE(settings.btProxyUsername(), QStringLiteral("bob"));
+        QCOMPARE(settings.btProxyPassword(), QStringLiteral("pw2"));
+        QCOMPARE(streamingSpy.count(), 2);
+        settings.changeBtProxyHostPort(QStringLiteral("bad.example"), QStringLiteral("abc"));
+        QCOMPARE(settings.btProxyHost(), QStringLiteral("other.example"));
+        QCOMPARE(settings.btProxyPort(), 9090);
+        QCOMPARE(streamingSpy.count(), 2);
+
+        // TIDB visibility toggles flip independently.
+        settings.setTidbShowIntro(false);
+        QVERIFY(!settings.tidbShowIntro());
+        QVERIFY(settings.tidbShowRecap());
+        settings.setTidbShowRecap(false);
+        QVERIFY(!settings.tidbShowRecap());
+        settings.setTidbShowCredits(false);
+        QVERIFY(!settings.tidbShowCredits());
+        settings.setTidbShowPreview(false);
+        QVERIFY(!settings.tidbShowPreview());
+        QCOMPARE(tidbSpy.count(), 4);
+    }
+
+    void settingsRejectedDispatchKeepsSyncedState() {
+        // Without a successful dispatch (no live session), no mutator
+        // may move local state: the UI must keep showing the last
+        // synced values instead of an optimistic lie Rust never stored.
+        stremio::qt::BridgeClient bridge;
+        stremio::qt::SettingsController settings(&bridge);
+
+        stremio::qt::SettingsSyncState sync;
+        sync.bingeWatching = true;
+        sync.hardwareAcceleration = true;
+        sync.interfaceScale = 125;
+        sync.streamingServerUrl = QStringLiteral("http://127.0.0.1:11470/");
+        emit bridge.settingsSynced(sync);
+        stremio::qt::StreamingServerConfigState config;
+        config.seeding = true;
+        config.btEncryptionMode = QStringLiteral("Allow");
+        config.btProxyPort = 8080;
+        emit bridge.streamingServerConfigUpdated(config);
+
+        settings.setBingeWatching(false);
+        settings.setHardwareAcceleration(false);
+        settings.changeInterfaceScale(150);
+        settings.setSeedingEnabled(false);
+        settings.changeBtProxyPort(1080);
+        settings.setTidbShowIntro(false);
+        settings.selectStreamingServerUrl(QStringLiteral("https://server.example:11470"));
+        settings.changeCacheRoot(QStringLiteral("/var/cache"));
+        settings.changeBtEncryptionMode(QStringLiteral("Require"));
+
+        QVERIFY(settings.bingeWatching());
+        QVERIFY(settings.hardwareAcceleration());
+        QCOMPARE(settings.interfaceScale(), 125);
+        QVERIFY(settings.seedingEnabled());
+        QCOMPARE(settings.btProxyPort(), 8080);
+        QVERIFY(settings.tidbShowIntro());
+        QCOMPARE(settings.streamingServerUrl(), QStringLiteral("http://127.0.0.1:11470/"));
+        QVERIFY(settings.cacheRoot().isEmpty());
+        QCOMPARE(settings.btEncryptionMode(), QStringLiteral("Allow"));
+    }
+
+    void settingsControllerNormalizesInputsAtTheQtBoundary() {
+        stremio::qt::BridgeClient bridge;
+        bridge.setForcedDispatchResultForTest(true);
+        stremio::qt::SettingsController settings(&bridge);
+
+        // Interface scale: only the advertised options are valid;
+        // anything else resets to 100 rather than storing garbage.
+        settings.changeInterfaceScale(125);
+        QCOMPARE(settings.interfaceScale(), 125);
+        settings.changeInterfaceScale(137);
+        QCOMPARE(settings.interfaceScale(), 100);
+        settings.changeInterfaceScale(75);
+        QCOMPARE(settings.interfaceScale(), 75);
+        settings.stepInterfaceScale(1);
+        QCOMPARE(settings.interfaceScale(), 100);
+        settings.stepInterfaceScale(-1);
+        QCOMPARE(settings.interfaceScale(), 75);
+        settings.stepInterfaceScale(-1);
+        QCOMPARE(settings.interfaceScale(), 75);
+        settings.changeInterfaceScale(175);
+        settings.stepInterfaceScale(1);
+        QCOMPARE(settings.interfaceScale(), 175);
+        // delta==0 is the Ctrl+0 reset shortcut from Main.qml: it
+        // always returns to 100%, it is not a no-op step.
+        settings.changeInterfaceScale(150);
+        settings.stepInterfaceScale(0);
+        QCOMPARE(settings.interfaceScale(), 100);
+
+        // "Custom" torrent profile is a derived label, not a preset:
+        // selecting it must not dispatch or move local state. Real
+        // presets also await the server echo before updating.
+        stremio::qt::StreamingServerConfigState config;
+        config.torrentProfile = QStringLiteral("Fast");
+        emit bridge.streamingServerConfigUpdated(config);
+        settings.changeTorrentProfile(QStringLiteral("Custom"));
+        QCOMPARE(settings.torrentProfile(), QStringLiteral("Fast"));
+        settings.changeTorrentProfile(QStringLiteral("Ultra Fast"));
+        QCOMPARE(settings.torrentProfile(), QStringLiteral("Fast"));
+
+        // Server URL selection is optimistic only for http(s) URLs.
+        settings.selectStreamingServerUrl(QStringLiteral("https://server.example:11470"));
+        QCOMPARE(settings.streamingServerUrl(), QStringLiteral("https://server.example:11470"));
+        QCOMPARE(settings.streamingServerStatus(), QStringLiteral("Loading"));
+        settings.selectStreamingServerUrl(QStringLiteral("ftp://server.example"));
+        QCOMPARE(settings.streamingServerUrl(), QStringLiteral("https://server.example:11470"));
+        settings.selectStreamingServerUrl(QStringLiteral("not a url"));
+        QCOMPARE(settings.streamingServerUrl(), QStringLiteral("https://server.example:11470"));
+
+        QVERIFY(settings.isDefaultStreamingServerUrl(QStringLiteral("http://127.0.0.1:11470")));
+        QVERIFY(settings.isDefaultStreamingServerUrl(QStringLiteral("http://127.0.0.1:11470/")));
+        QVERIFY(settings.isDefaultStreamingServerUrl(QStringLiteral("  http://127.0.0.1:11470/ ")));
+        QVERIFY(!settings.isDefaultStreamingServerUrl(QStringLiteral("https://127.0.0.1:11470/")));
+        QVERIFY(!settings.isDefaultStreamingServerUrl(QStringLiteral("http://127.0.0.1:11471/")));
+        QVERIFY(!settings.isDefaultStreamingServerUrl(QStringLiteral("not a url")));
+        QVERIFY(!settings.isDefaultStreamingServerUrl(QString()));
+
+        // Cache root: file:// URLs normalize to local paths and blanks
+        // drop, but the displayed root is never optimistic: it retains
+        // the last server-confirmed value until a config echo arrives.
+        config.cacheRoot = QStringLiteral("/previous/cache");
+        emit bridge.streamingServerConfigUpdated(config);
+        QCOMPARE(settings.cacheRoot(), QStringLiteral("/previous/cache"));
+        settings.changeCacheRoot(QStringLiteral("file:///tmp/cache"));
+        QCOMPARE(settings.cacheRoot(), QStringLiteral("/previous/cache"));
+        settings.changeCacheRoot(QString());
+        QCOMPARE(settings.cacheRoot(), QStringLiteral("/previous/cache"));
+        settings.changeCacheRoot(QStringLiteral("   "));
+        QCOMPARE(settings.cacheRoot(), QStringLiteral("/previous/cache"));
+        settings.changeCacheRoot(QStringLiteral(" /var/cache "));
+        QCOMPARE(settings.cacheRoot(), QStringLiteral("/previous/cache"));
+        settings.changeCacheRootUrl(QUrl(QStringLiteral("file:///tmp/other")));
+        QCOMPARE(settings.cacheRoot(), QStringLiteral("/previous/cache"));
+        config.cacheRoot = QStringLiteral("/tmp/other");
+        emit bridge.streamingServerConfigUpdated(config);
+        QCOMPARE(settings.cacheRoot(), QStringLiteral("/tmp/other"));
+
+        // Proxy port clamps into the u16 range at this boundary.
+        settings.changeBtProxyPort(70000);
+        QCOMPARE(settings.btProxyPort(), 65535);
+        settings.changeBtProxyPort(-1);
+        QCOMPARE(settings.btProxyPort(), 0);
+        settings.changeBtProxyPort(8080);
+        settings.changeBtProxyPortText(QStringLiteral("abc"));
+        QCOMPARE(settings.btProxyPort(), 8080);
+        settings.changeBtProxyPortText(QStringLiteral(" 123 "));
+        QCOMPARE(settings.btProxyPort(), 123);
+        settings.changeBtProxyPortText(QString());
+        QCOMPARE(settings.btProxyPort(), 0);
+
+        // Cache size local state moves only on the Rust echo
+        // (torrentCacheSizeUpdated), never optimistically.
+        emit bridge.torrentCacheSizeUpdated(QStringLiteral("10.0 GB"));
+        settings.changeCacheSize(QStringLiteral("2.0 GB"));
+        QCOMPARE(settings.cacheSize(), QStringLiteral("10.0 GB"));
+        settings.changeCacheSize(QStringLiteral("banana"));
+        QCOMPARE(settings.cacheSize(), QStringLiteral("10.0 GB"));
+        emit bridge.torrentCacheSizeUpdated(QStringLiteral("2.0 GB"));
+        QCOMPARE(settings.cacheSize(), QStringLiteral("2.0 GB"));
+
+        // An echoed size outside the advertised options is appended
+        // exactly once so the current value stays selectable.
+        emit bridge.torrentCacheSizeUpdated(QStringLiteral("7.5 GB"));
+        QVERIFY(settings.cacheSizeOptions().contains(QStringLiteral("7.5 GB")));
+        QCOMPARE(settings.cacheSizeOptions().count(QStringLiteral("7.5 GB")), 1);
+        emit bridge.torrentCacheSizeUpdated(QStringLiteral("Infinite"));
+        QCOMPARE(settings.cacheSizeOptions().count(QStringLiteral("Infinite")), 1);
+    }
+
+    void settingsSyncNormalizesZeroScaleAndEmptyOptionLists() {
+        stremio::qt::BridgeClient bridge;
+        stremio::qt::SettingsController settings(&bridge);
+
+        stremio::qt::SettingsSyncState sync;
+        sync.interfaceScale = 0;
+        emit bridge.settingsSynced(sync);
+        // A zero scale from an older payload means "unset": the UI
+        // must fall back to 100, and empty option lists must still
+        // offer the Disabled choice.
+        QCOMPARE(settings.interfaceScale(), 100);
+        QCOMPARE(settings.streamingHttpsEndpointOptions(), QStringList {QStringLiteral("Disabled")});
+        QCOMPARE(settings.streamingTranscodeProfileOptions(), QStringList {QStringLiteral("Disabled")});
+
+        sync.streamingHttpsEndpointOptions = {QStringLiteral("Disabled"), QStringLiteral("https://gw.example")};
+        sync.streamingTranscodeProfileOptions = {QStringLiteral("Disabled"), QStringLiteral("quicksync")};
+        emit bridge.settingsSynced(sync);
+        QCOMPARE(settings.streamingHttpsEndpointOptions().size(), 2);
+        QCOMPARE(settings.streamingTranscodeProfileOptions().size(), 2);
+    }
+
+    void settingsProfileResetRestoresUpstreamDefaults() {
+        // handleProfileReset's per-profile fields mirror stremio-core
+        // Settings::default(); everything else is cleared.
+        stremio::qt::BridgeClient bridge;
+        stremio::qt::SettingsController settings(&bridge);
+
+        stremio::qt::SettingsSyncState sync;
+        sync.interfaceLanguage = QStringLiteral("Deutsch");
+        sync.hardwareAcceleration = false;
+        sync.bingeWatching = false;
+        sync.discordRpcEnabled = true;
+        sync.hideSpoilers = true;
+        sync.gamepadSupport = true;
+        sync.playInBackground = false;
+        sync.pauseOnMinimize = true;
+        sync.quitOnClose = false;
+        sync.escExitFullscreen = false;
+        sync.boardSpotlightEnabled = true;
+        sync.boardSpotlightShowCatalogRows = false;
+        sync.interfaceScale = 150;
+        sync.userId = QStringLiteral("user-1");
+        sync.traktAuthenticated = true;
+        sync.streamingServerUrl = QStringLiteral("https://server.example:11470/");
+        sync.streamingServerUrls = {QStringLiteral("https://server.example:11470/")};
+        sync.streamingServerStatus = QStringLiteral("Online");
+        sync.streamingHttpsEndpoint = QStringLiteral("https://gw.example");
+        sync.streamingHttpsEndpointOptions = {QStringLiteral("Disabled"), QStringLiteral("https://gw.example")};
+        sync.streamingTranscodeProfile = QStringLiteral("quicksync");
+        sync.streamingTranscodeProfileOptions = {QStringLiteral("Disabled"), QStringLiteral("quicksync")};
+        sync.streamingRemoteUrl = QStringLiteral("wss://remote.example");
+        emit bridge.settingsSynced(sync);
+
+        emit bridge.profileSwitchedCleanup();
+
+        QVERIFY(settings.interfaceLanguage().isEmpty());
+        QVERIFY(settings.hardwareAcceleration());
+        QVERIFY(settings.bingeWatching());
+        QVERIFY(!settings.discordRpcEnabled());
+        QVERIFY(!settings.hideSpoilers());
+        QVERIFY(!settings.gamepadSupport());
+        QVERIFY(settings.playInBackground());
+        QVERIFY(!settings.pauseOnMinimize());
+        QVERIFY(settings.quitOnClose());
+        QVERIFY(settings.escExitFullscreen());
+        QVERIFY(!settings.boardSpotlightEnabled());
+        QVERIFY(settings.boardSpotlightShowCatalogRows());
+        QCOMPARE(settings.interfaceScale(), 100);
+        QVERIFY(settings.userId().isEmpty());
+        QVERIFY(!settings.traktAuthenticated());
+        QVERIFY(settings.streamingServerUrl().isEmpty());
+        QVERIFY(settings.streamingServerUrls().isEmpty());
+        QVERIFY(settings.streamingServerStatus().isEmpty());
+        QVERIFY(settings.streamingHttpsEndpoint().isEmpty());
+        QCOMPARE(settings.streamingHttpsEndpointOptions(), QStringList {QStringLiteral("Disabled")});
+        QVERIFY(settings.streamingTranscodeProfile().isEmpty());
+        QCOMPARE(settings.streamingTranscodeProfileOptions(), QStringList {QStringLiteral("Disabled")});
+        QVERIFY(settings.streamingRemoteUrl().isEmpty());
     }
 
     void mediaCardListModelDropsDuplicateWhenSnapshotShrinks() {
@@ -1939,9 +2345,30 @@ private slots:
         section.is_continue_watching = false;
         section.poster_shape = rust::String("poster");
 
+        stremio::bridge::SpotlightItemData spotlightItem;
+        spotlightItem.id = rust::String("tt900");
+        spotlightItem.media_type = rust::String("series");
+        spotlightItem.video_id = rust::String("tt900:1:1");
+        spotlightItem.title = rust::String("The Hunting Wives");
+        spotlightItem.logo_url = rust::String("https://example.com/logo.png");
+        spotlightItem.background_url = rust::String("https://example.com/bg.jpg");
+        spotlightItem.poster_url = rust::String("https://example.com/poster.jpg");
+        spotlightItem.description = rust::String("Spotlight description");
+        spotlightItem.release_info = rust::String("2025-");
+        spotlightItem.runtime = rust::String("53 min");
+        spotlightItem.imdb_rating = rust::String("6.8");
+        spotlightItem.genres.push_back(rust::String("Drama"));
+        spotlightItem.genres.push_back(rust::String("Mystery"));
+        spotlightItem.in_library = true;
+        spotlightItem.watched = false;
+        spotlightItem.has_trailer = true;
+
         stremio::bridge::BoardSyncData data;
         data.first_sync_complete = true;
         data.show_server_warning = true;
+        data.spotlight_enabled = true;
+        data.spotlight_loading = false;
+        data.spotlight.push_back(spotlightItem);
         data.continue_watching.push_back(continueCard);
         data.sections.push_back(section);
 
@@ -1949,6 +2376,22 @@ private slots:
         QCoreApplication::processEvents();
 
         QVERIFY(board.showServerWarning());
+        QVERIFY(board.spotlightEnabled());
+        QVERIFY(!board.spotlightLoading());
+        QVERIFY(board.hasSpotlight());
+        auto* spotlight = board.spotlightModel();
+        QCOMPARE(spotlight->count(), 1);
+        const QModelIndex spotIdx = spotlight->index(0);
+        QCOMPARE(spotlight->data(spotIdx, stremio::qt::SpotlightListModel::MediaIdRole).toString(),
+                 QStringLiteral("tt900"));
+        QCOMPARE(spotlight->data(spotIdx, stremio::qt::SpotlightListModel::TitleRole).toString(),
+                 QStringLiteral("The Hunting Wives"));
+        QCOMPARE(spotlight->data(spotIdx, stremio::qt::SpotlightListModel::ImdbRatingRole).toString(),
+                 QStringLiteral("6.8"));
+        QCOMPARE(spotlight->data(spotIdx, stremio::qt::SpotlightListModel::GenresTextRole).toString(),
+                 QStringLiteral("Drama, Mystery"));
+        QVERIFY(spotlight->data(spotIdx, stremio::qt::SpotlightListModel::InLibraryRole).toBool());
+        QVERIFY(spotlight->data(spotIdx, stremio::qt::SpotlightListModel::HasTrailerRole).toBool());
         auto* continueWatching = board.continueWatchingModel();
         QCOMPARE(continueWatching->count(), 1);
         const QModelIndex contIndex = continueWatching->index(0);
@@ -2063,12 +2506,15 @@ private slots:
         owner.isMaster = true;
         owner.selected = true;
         owner.hasPin = false;
+        owner.avatar = 9;
 
         stremio::qt::ProfileEntry kids;
         kids.id = QStringLiteral("sub-2");
         kids.name = QStringLiteral("Kids");
         kids.hasPin = true;
         kids.canManageAddons = false;
+        kids.avatar = 3;
+        kids.gravatar = QStringLiteral("https://gravatar.com/avatar/kidshash");
 
         stremio::qt::CloudProfilesState cloudState;
         cloudState.profiles = {owner, kids};
@@ -2086,6 +2532,21 @@ private slots:
         QVERIFY(picker.canManageProfiles());
         QCOMPARE(picker.maxProfiles(), quint32 {5});
         QCOMPARE(picker.activeProfileId(), owner.id);
+        // No Gravatar on the active profile: its preset picture (index
+        // 9, beyond the old 0..7 swatches) is the avatar source, and
+        // the fallback letter comes from the profile name.
+        QCOMPARE(decodedMediaImageSource(picker.activeProfileAvatarSource()),
+                 QStringLiteral("https://www.stremio.com/images/avatars/avatar-9.png"));
+        QCOMPARE(picker.activeProfileAvatarLetter(), QStringLiteral("M"));
+
+        // Switching to a profile with a Gravatar makes the Gravatar win.
+        cloudState.activeProfileId = kids.id;
+        emit bridge.cloudProfilesUpdated(cloudState);
+        QVERIFY(decodedMediaImageSource(picker.activeProfileAvatarSource())
+                    .startsWith(QStringLiteral("https://gravatar.com/avatar/kidshash")));
+        QCOMPARE(picker.activeProfileAvatarLetter(), QStringLiteral("K"));
+        cloudState.activeProfileId = owner.id;
+        emit bridge.cloudProfilesUpdated(cloudState);
 
         emit bridge.profilePickerStateUpdated(true, false, QString());
         QVERIFY(picker.open());
@@ -2103,13 +2564,15 @@ private slots:
 
         // PIN policy is enforced upstream: an invalid PIN is submitted
         // without any local validation message.
-        picker.updateProfile(kids.id, kids.name, QStringLiteral("12a"), false, true, 0, QString());
+        picker.updateProfile(kids.id, kids.name, QStringLiteral("12a"), false, true, 0, QString(), false);
         QVERIFY(picker.managerMessage().isEmpty());
         QVERIFY(!picker.loading());
 
         // Logout closes the picker cleanly.
         emit bridge.loggedOut();
         QVERIFY(!picker.open());
+        QVERIFY(picker.activeProfileAvatarSource().isEmpty());
+        QVERIFY(picker.activeProfileAvatarLetter().isEmpty());
 
         emit bridge.dataExportSynced(false, 3, QString());
         QVERIFY(!auth.dataExportLoading());
@@ -2234,7 +2697,8 @@ private slots:
 
         // The pending operation was settled, so a retry is accepted and
         // stays pending until its failure surfaces the same way.
-        picker.updateProfile(QStringLiteral("sub-2"), QStringLiteral("Kids"), QString(), true, true, 0, QString());
+        picker.updateProfile(QStringLiteral("sub-2"), QStringLiteral("Kids"), QString(), true, true, 0, QString(),
+                             false);
         QVERIFY(picker.loading());
         const quint64 updateOperationId = picker.lastSubmittedOperationId();
         QVERIFY(updateOperationId != 0);
@@ -2270,12 +2734,678 @@ private slots:
 
         // Closing the picker retires the pending operation too,
         // mirroring the Rust claim consumed by close_profiles_manager.
-        picker.updateProfile(QStringLiteral("sub-2"), QStringLiteral("Kids"), QString(), false, true, 0, QString());
+        picker.updateProfile(QStringLiteral("sub-2"), QStringLiteral("Kids"), QString(), false, true, 0, QString(),
+                             false);
         QVERIFY(picker.loading());
         QVERIFY(picker.lastSubmittedOperationId() != 0);
         picker.closePicker();
         QVERIFY(!picker.loading());
         QCOMPARE(picker.lastSubmittedOperationId(), quint64 {0});
+    }
+
+    void profileAvatarSwatchesLoadOnlyWhenTheirFormIsShown() {
+        // Startup regression: the hidden create/edit forms exist from
+        // app start, before the session image provider is ready. Their
+        // preset swatches must not request a source then, or the log
+        // fills with "Session runtime not started" and the swatches
+        // stay blank. A source appears only once the form is shown.
+        QQmlEngine engine;
+        stremio::qt::registerStremioImageProviders(engine);
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/ProfilePickerView.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QQuickItem> view(qobject_cast<QQuickItem*>(component.create(engine.rootContext())));
+        QVERIFY(view != nullptr);
+        // Repeater delegates are only incubated once the view enters a
+        // scene, as in the running app.
+        QQuickWindow window;
+        window.resize(800, 600);
+        view->setParentItem(window.contentItem());
+        view->setWidth(800);
+        view->setHeight(600);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        const auto swatchSource = [](const QQuickItem* swatch) { return swatch->property("source").value<QUrl>(); };
+        // Repeater delegates are visual children, not QObject children,
+        // so walk the item tree rather than using findChildren().
+        const auto findSwatches = [&view](const char* objectName) {
+            QList<QQuickItem*> found;
+            const std::function<void(QQuickItem*)> visit = [&found, &visit, objectName](QQuickItem* item) {
+                for (QQuickItem* child : item->childItems()) {
+                    if (child->objectName() == QString::fromLatin1(objectName)) {
+                        found.append(child);
+                    }
+                    visit(child);
+                }
+            };
+            visit(view.data());
+            return found;
+        };
+        // While both forms are hidden no swatch may carry a source.
+        // (Delegates may not even be incubated yet in this harness;
+        // the per-mode assertions below cover the other hidden form.)
+        for (const QQuickItem* swatch : findSwatches("createAvatarPresetImage")) {
+            QVERIFY2(swatchSource(swatch).isEmpty(), "create swatch requested an image while its form was hidden");
+        }
+        for (const QQuickItem* swatch : findSwatches("editAvatarPresetImage")) {
+            QVERIFY2(swatchSource(swatch).isEmpty(), "edit swatch requested an image while its form was hidden");
+        }
+
+        const auto allEncoded = [&swatchSource](const QList<QQuickItem*>& swatches) {
+            return std::all_of(swatches.cbegin(), swatches.cend(), [&swatchSource](const QQuickItem* swatch) {
+                return swatchSource(swatch).toString().startsWith(QStringLiteral("image://stremio/b64/"));
+            });
+        };
+        const auto allEmpty = [&swatchSource](const QList<QQuickItem*>& swatches) {
+            return std::all_of(swatches.cbegin(), swatches.cend(),
+                               [&swatchSource](const QQuickItem* swatch) { return swatchSource(swatch).isEmpty(); });
+        };
+
+        // Open the picker the way the app does; only then is the view
+        // visible enough for repeater delegates to be incubated.
+        auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(QStringLiteral("Stremio"),
+                                                                            QStringLiteral("BridgeClient"));
+        QVERIFY(bridge != nullptr);
+        emit bridge->authUpdated(stremio::qt::AuthState {
+            .authenticated = true,
+            .guest = false,
+            .email = QStringLiteral("viewer@example.com"),
+            .avatarLetter = QStringLiteral("V"),
+            .avatarUrl = QString(),
+        });
+        emit bridge->profilePickerStateUpdated(true, false, QString());
+
+        view->setProperty("mode", QStringLiteral("create"));
+        QTRY_VERIFY_WITH_TIMEOUT(findSwatches("createAvatarPresetImage").size() == 12, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(allEncoded(findSwatches("createAvatarPresetImage")), 5000);
+        QVERIFY(allEmpty(findSwatches("editAvatarPresetImage")));
+
+        view->setProperty("mode", QStringLiteral("edit"));
+        QTRY_VERIFY_WITH_TIMEOUT(findSwatches("editAvatarPresetImage").size() == 12, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(allEncoded(findSwatches("editAvatarPresetImage")), 5000);
+        QVERIFY(allEmpty(findSwatches("createAvatarPresetImage")));
+    }
+
+    void settingsPageSwitchesDriveControllerProperties() {
+        // Loads the real SettingsPage.qml against the real
+        // SettingsController singleton (forced dispatch = Rust always
+        // accepts). Clicking each switch must flip exactly the
+        // controller property its row is bound to - a miswired
+        // onToggled handler (wrong setter) fails here.
+        QQmlEngine engine;
+        stremio::qt::registerStremioImageProviders(engine);
+        auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(QStringLiteral("Stremio"),
+                                                                            QStringLiteral("BridgeClient"));
+        QVERIFY(bridge != nullptr);
+        bridge->setForcedDispatchResultForTest(true);
+        auto* settings = engine.singletonInstance<stremio::qt::SettingsController*>(
+            QStringLiteral("Stremio"), QStringLiteral("SettingsController"));
+        QVERIFY(settings != nullptr);
+
+        // Oversized offscreen window: the streaming section is taller
+        // than a normal window, and every switch must be inside the
+        // viewport for its click to land like a user's would.
+        QQuickWindow window;
+        window.resize(1400, 4000);
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/SettingsPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        auto* page = qobject_cast<QQuickItem*>(component.create(engine.rootContext()));
+        QVERIFY(page != nullptr);
+        page->setParentItem(window.contentItem());
+        page->setWidth(1400);
+        page->setHeight(4000);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        const auto clickItem = [&window](QQuickItem* item) {
+            const QPointF center = item->mapToItem(window.contentItem(), item->boundingRect().center());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+        };
+        const auto findSwitch = [page](const char* objectName) {
+            return page->findChild<QQuickItem*>(QLatin1String(objectName));
+        };
+
+        // Proxy-dependent rows only exist once a proxy type is
+        // selected; seed one like a user configuring a proxy would.
+        settings->changeBtProxyType(QStringLiteral("SOCKS5"));
+        QCOMPARE(settings->btProxyType(), QStringLiteral("SOCKS5"));
+
+        page->setProperty("activeSection", 3);
+        auto* advancedSwitch = findSwitch("settingsSwitchShowAdvancedTorrent");
+        QVERIFY2(advancedSwitch != nullptr, "settingsSwitchShowAdvancedTorrent");
+        QTRY_VERIFY_WITH_TIMEOUT(advancedSwitch->width() > 0 && advancedSwitch->height() > 0, 5000);
+        clickItem(advancedSwitch);
+        QTRY_VERIFY_WITH_TIMEOUT(page->property("showAdvancedTorrent").toBool(), 5000);
+
+        struct SwitchCase {
+            const char* objectName;
+            bool (stremio::qt::SettingsController::*getter)() const;
+            int section;
+        };
+        const SwitchCase switchCases[] = {
+            {"settingsSwitchHideSpoilers", &stremio::qt::SettingsController::hideSpoilers, 0},
+            {"settingsSwitchGamepadSupport", &stremio::qt::SettingsController::gamepadSupport, 0},
+            {"settingsSwitchPlayInBackground", &stremio::qt::SettingsController::playInBackground, 0},
+            {"settingsSwitchPauseOnMinimize", &stremio::qt::SettingsController::pauseOnMinimize, 0},
+            {"settingsSwitchEscExitFullscreen", &stremio::qt::SettingsController::escExitFullscreen, 0},
+            {"settingsSwitchBoardSpotlightEnabled", &stremio::qt::SettingsController::boardSpotlightEnabled, 0},
+            {"settingsSwitchBoardSpotlightShowCatalogRows",
+             &stremio::qt::SettingsController::boardSpotlightShowCatalogRows, 0},
+            {"settingsSwitchHardwareAcceleration", &stremio::qt::SettingsController::hardwareAcceleration, 1},
+            {"settingsSwitchBingeWatching", &stremio::qt::SettingsController::bingeWatching, 1},
+            {"settingsSwitchDiscordRpcEnabled", &stremio::qt::SettingsController::discordRpcEnabled, 1},
+            {"settingsSwitchTidbShowIntro", &stremio::qt::SettingsController::tidbShowIntro, 1},
+            {"settingsSwitchTidbShowRecap", &stremio::qt::SettingsController::tidbShowRecap, 1},
+            {"settingsSwitchTidbShowCredits", &stremio::qt::SettingsController::tidbShowCredits, 1},
+            {"settingsSwitchTidbShowPreview", &stremio::qt::SettingsController::tidbShowPreview, 1},
+            {"settingsSwitchProxyStreamsEnabled", &stremio::qt::SettingsController::proxyStreamsEnabled, 3},
+            {"settingsSwitchSeedingEnabled", &stremio::qt::SettingsController::seedingEnabled, 3},
+            {"settingsSwitchDhtEnabled", &stremio::qt::SettingsController::dhtEnabled, 3},
+            {"settingsSwitchPexEnabled", &stremio::qt::SettingsController::pexEnabled, 3},
+            {"settingsSwitchLsdEnabled", &stremio::qt::SettingsController::lsdEnabled, 3},
+            {"settingsSwitchBtAnonymousMode", &stremio::qt::SettingsController::btAnonymousMode, 3},
+            {"settingsSwitchBtAllowMultipleConnectionsPerIp",
+             &stremio::qt::SettingsController::btAllowMultipleConnectionsPerIp, 3},
+            {"settingsSwitchBtValidateHttpsTrackers", &stremio::qt::SettingsController::btValidateHttpsTrackers, 3},
+            {"settingsSwitchBtSsrfMitigation", &stremio::qt::SettingsController::btSsrfMitigation, 3},
+            {"settingsSwitchBtProxyHostnames", &stremio::qt::SettingsController::btProxyHostnames, 3},
+            {"settingsSwitchBtProxyPeerConnections", &stremio::qt::SettingsController::btProxyPeerConnections, 3},
+            {"settingsSwitchBtProxyTrackerConnections", &stremio::qt::SettingsController::btProxyTrackerConnections, 3},
+            {"settingsSwitchBtProxySendHostInConnect", &stremio::qt::SettingsController::btProxySendHostInConnect, 3},
+        };
+
+        for (const SwitchCase& switchCase : switchCases) {
+            page->setProperty("activeSection", switchCase.section);
+            auto* item = findSwitch(switchCase.objectName);
+            QVERIFY2(item != nullptr, switchCase.objectName);
+            QTRY_VERIFY_WITH_TIMEOUT(item->width() > 0 && item->height() > 0, 5000);
+            const bool before = (settings->*switchCase.getter)();
+            clickItem(item);
+            bool flipped = (settings->*switchCase.getter)() == !before;
+            for (int attempt = 0; attempt < 500 && !flipped; ++attempt) {
+                QTest::qWait(10);
+                flipped = (settings->*switchCase.getter)() == !before;
+            }
+            QVERIFY2(flipped, switchCase.objectName);
+            QCOMPARE(item->property("checked").toBool(), !before);
+        }
+    }
+
+    void settingsPageCombosReflectSyncedValuesAndServerUrlSelection() {
+        // Combo currentText/currentIndex bindings must mirror the
+        // controller values (including values appended outside the
+        // advertised options), and clicking a server-URL radio must
+        // select exactly that URL through the controller.
+        QQmlEngine engine;
+        stremio::qt::registerStremioImageProviders(engine);
+        auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(QStringLiteral("Stremio"),
+                                                                            QStringLiteral("BridgeClient"));
+        QVERIFY(bridge != nullptr);
+        bridge->setForcedDispatchResultForTest(true);
+        auto* settings = engine.singletonInstance<stremio::qt::SettingsController*>(
+            QStringLiteral("Stremio"), QStringLiteral("SettingsController"));
+        QVERIFY(settings != nullptr);
+
+        stremio::qt::SettingsBootstrapState bootstrap;
+        bootstrap.interfaceLanguageOptions = {QStringLiteral("English"), QStringLiteral("Deutsch"),
+                                              QStringLiteral("Français"), QStringLiteral("Español")};
+        emit bridge->settingsBootstrapped(bootstrap);
+
+        stremio::qt::SettingsSyncState sync;
+        sync.interfaceLanguage = QStringLiteral("Deutsch");
+        sync.subtitlesLanguage = QStringLiteral("Français");
+        sync.audioLanguage = QStringLiteral("English");
+        sync.streamingServerUrl = QStringLiteral("http://127.0.0.1:11470/");
+        sync.streamingServerUrls = {QStringLiteral("http://127.0.0.1:11470/"),
+                                    QStringLiteral("https://server.example:11470/")};
+        sync.streamingServerStatus = QStringLiteral("Online");
+        sync.streamingHttpsEndpoint = QStringLiteral("https://gw.example");
+        sync.streamingHttpsEndpointOptions = {QStringLiteral("Disabled"), QStringLiteral("https://gw.example")};
+        sync.streamingTranscodeProfile = QStringLiteral("quicksync");
+        sync.streamingTranscodeProfileOptions = {QStringLiteral("Disabled"), QStringLiteral("quicksync")};
+        emit bridge->settingsSynced(sync);
+
+        stremio::qt::StreamingServerConfigState config;
+        config.torrentProfile = QStringLiteral("Fast");
+        config.cacheSize = QStringLiteral("7.5 GB");
+        config.btEncryptionMode = QStringLiteral("Require");
+        config.btProxyType = QStringLiteral("SOCKS5 (Password)");
+        emit bridge->streamingServerConfigUpdated(config);
+
+        QQuickWindow window;
+        window.resize(1400, 4000);
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/SettingsPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        auto* page = qobject_cast<QQuickItem*>(component.create(engine.rootContext()));
+        QVERIFY(page != nullptr);
+        page->setParentItem(window.contentItem());
+        page->setWidth(1400);
+        page->setHeight(4000);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        const auto findItem = [page](const char* objectName) -> QQuickItem* {
+            auto* item = page->findChild<QQuickItem*>(QLatin1String(objectName));
+            if (item == nullptr) {
+                qWarning().noquote() << "missing objectName:" << objectName;
+                QTest::qFail(objectName, __FILE__, __LINE__);
+            }
+            return item;
+        };
+        const auto comboShows = [](QQuickItem* combo, const char* expected) {
+            if (combo == nullptr) {
+                return false;
+            }
+            for (int attempt = 0; attempt < 500; ++attempt) {
+                if (combo->property("currentText").toString() == QString::fromUtf8(expected)) {
+                    return true;
+                }
+                QTest::qWait(10);
+            }
+            qWarning().noquote() << "combo still shows" << combo->property("currentText").toString() << "index"
+                                 << combo->property("currentIndex").toInt() << "expected" << expected;
+            return false;
+        };
+        const auto delegateUrlFor = [](QQuickItem* item) {
+            // Visual ancestors, not QObject parents: repeater
+            // delegates are only parented into the item tree.
+            for (QQuickItem* ancestor = item; ancestor != nullptr; ancestor = ancestor->parentItem()) {
+                const QVariant modelData = ancestor->property("modelData");
+                if (modelData.isValid()) {
+                    return modelData.toString();
+                }
+            }
+            return QString();
+        };
+
+        page->setProperty("activeSection", 0);
+        QVERIFY2(comboShows(findItem("settingsInterfaceLanguageCombo"), "Deutsch"), "interface language combo");
+        QVERIFY2(comboShows(findItem("settingsSubtitlesLanguageCombo"), "Français"), "subtitles language combo");
+        QVERIFY2(comboShows(findItem("settingsAudioLanguageCombo"), "English"), "audio language combo");
+
+        page->setProperty("activeSection", 3);
+        auto* torrentCombo = findItem("settingsTorrentProfileCombo");
+        QVERIFY2(comboShows(torrentCombo, "Fast"), "torrent profile combo");
+        // A cache size outside the advertised options is appended by
+        // the controller and must still be the displayed selection.
+        QVERIFY2(comboShows(findItem("settingsCacheSizeCombo"), "7.5 GB"), "cache size combo");
+        QVERIFY2(comboShows(findItem("settingsHttpsEndpointCombo"), "https://gw.example"), "https endpoint combo");
+        QVERIFY2(comboShows(findItem("settingsTranscodeProfileCombo"), "quicksync"), "transcode profile combo");
+
+        // The combos follow later controller echoes, not just the
+        // values present at page creation.
+        config.torrentProfile = QStringLiteral("Ultra Fast");
+        emit bridge->streamingServerConfigUpdated(config);
+        QVERIFY2(comboShows(torrentCombo, "Ultra Fast"), "torrent profile combo after echo");
+        emit bridge->torrentCacheSizeUpdated(QStringLiteral("Infinite"));
+        QVERIFY2(comboShows(findItem("settingsCacheSizeCombo"), "Infinite"), "cache size combo after echo");
+
+        page->setProperty("showAdvancedTorrent", true);
+        QVERIFY2(comboShows(findItem("settingsBtEncryptionCombo"), "Require"), "bt encryption combo");
+        QVERIFY2(comboShows(findItem("settingsBtProxyTypeCombo"), "SOCKS5 (Password)"), "bt proxy type combo");
+
+        // Server URL radios: the default URL starts selected, its
+        // delete button is disabled, and clicking the other radio
+        // selects that URL through the controller.
+        // Repeater delegates are visual children of the layout, not
+        // QObject descendants of the page, so findChildren() misses
+        // them; walk the item tree instead. Delegates in a
+        // newly-visible section may also incubate asynchronously.
+        const auto collectByObjectName = [](QQuickItem* root, const char* name) {
+            QList<QQuickItem*> found;
+            QList<QQuickItem*> stack {root};
+            while (!stack.isEmpty()) {
+                QQuickItem* item = stack.takeLast();
+                if (item->objectName() == QLatin1String(name)) {
+                    found.append(item);
+                }
+                for (QQuickItem* child : item->childItems()) {
+                    stack.append(child);
+                }
+            }
+            return found;
+        };
+        QList<QQuickItem*> radios;
+        for (int attempt = 0; attempt < 500; ++attempt) {
+            radios = collectByObjectName(page, "settingsServerUrlSelectRadio");
+            if (radios.size() == 2) {
+                break;
+            }
+            // Offscreen windows may not render frames (and thus polish
+            // repeaters in newly-visible sections) on their own; drive
+            // the incubation controller the render loop normally pumps.
+            page->polish();
+            window.contentItem()->polish();
+            window.requestUpdate();
+            if (auto* incubation = engine.incubationController()) {
+                incubation->incubateFor(16);
+            }
+            QTest::qWait(10);
+        }
+        QCOMPARE(radios.size(), 2);
+        QQuickItem* exampleRadio = nullptr;
+        QQuickItem* defaultRadio = nullptr;
+        for (QQuickItem* radio : radios) {
+            const QString url = delegateUrlFor(radio);
+            if (url == QStringLiteral("https://server.example:11470/")) {
+                exampleRadio = radio;
+            } else if (url == QStringLiteral("http://127.0.0.1:11470/")) {
+                defaultRadio = radio;
+            }
+        }
+        QVERIFY(exampleRadio != nullptr);
+        QVERIFY(defaultRadio != nullptr);
+        QVERIFY(defaultRadio->property("checked").toBool());
+        QVERIFY(!exampleRadio->property("checked").toBool());
+
+        const QList<QQuickItem*> deleteButtons = collectByObjectName(page, "settingsServerUrlDeleteButton");
+        QCOMPARE(deleteButtons.size(), 2);
+        for (QQuickItem* button : deleteButtons) {
+            const bool isDefault = delegateUrlFor(button) == QStringLiteral("http://127.0.0.1:11470/");
+            QCOMPARE(button->property("enabled").toBool(), !isDefault);
+        }
+
+        // Click the laid-out control like a user would: this only lands
+        // when the radio has a real hit target (non-zero size from its
+        // indicator and padding), unlike a programmatic click().
+        QTRY_VERIFY_WITH_TIMEOUT(exampleRadio->width() > 0 && exampleRadio->height() > 0, 5000);
+        const QPointF radioCenter =
+            exampleRadio->mapToItem(window.contentItem(), exampleRadio->boundingRect().center());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, radioCenter.toPoint());
+        bool selected = settings->streamingServerUrl() == QStringLiteral("https://server.example:11470/") &&
+                        settings->streamingServerStatus() == QStringLiteral("Loading");
+        for (int attempt = 0; attempt < 500 && !selected; ++attempt) {
+            QTest::qWait(10);
+            selected = settings->streamingServerUrl() == QStringLiteral("https://server.example:11470/") &&
+                       settings->streamingServerStatus() == QStringLiteral("Loading");
+        }
+        QVERIFY2(selected, "clicking the example server radio selects its URL");
+        QVERIFY(exampleRadio->property("checked").toBool());
+    }
+
+    void deleteAccountDialogBlocksEmptyPasswordAndClearsOnSubmit() {
+        // The dialog is the last line of defense before the Rust
+        // delete_account call: submitting with no password must show
+        // the validation error and stay open; a real password must
+        // submit, clear the field and close.
+        QQmlEngine engine;
+        stremio::qt::registerStremioImageProviders(engine);
+        auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(QStringLiteral("Stremio"),
+                                                                            QStringLiteral("BridgeClient"));
+        QVERIFY(bridge != nullptr);
+        bridge->setForcedDispatchResultForTest(true);
+
+        QQuickWindow window;
+        window.resize(1000, 700);
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/DeleteAccountDialog.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QObject* dialog = component.create();
+        QVERIFY(dialog != nullptr);
+        dialog->setProperty("parent", QVariant::fromValue<QQuickItem*>(window.contentItem()));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto* passwordInput = dialog->findChild<QQuickItem*>(QStringLiteral("deleteAccountPasswordInput"));
+        auto* deleteButton = dialog->findChild<QQuickItem*>(QStringLiteral("deleteAccountDeleteButton"));
+        auto* cancelButton = dialog->findChild<QQuickItem*>(QStringLiteral("deleteAccountCancelButton"));
+        QVERIFY(passwordInput != nullptr);
+        QVERIFY(deleteButton != nullptr);
+        QVERIFY(cancelButton != nullptr);
+
+        const auto clickItem = [&window](QQuickItem* item) {
+            const QPointF center = item->mapToItem(window.contentItem(), item->boundingRect().center());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+        };
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), 5000);
+
+        // Empty password: validation error, dialog stays open.
+        clickItem(deleteButton);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("validationError").toString() ==
+                                     QStringLiteral("Please enter your account password to confirm."),
+                                 5000);
+        QVERIFY(dialog->property("opened").toBool());
+
+        // With a password: submits (forced dispatch accepts), clears
+        // the field and closes.
+        passwordInput->setProperty("text", QStringLiteral("hunter2"));
+        clickItem(deleteButton);
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("opened").toBool(), 5000);
+        QCOMPARE(passwordInput->property("text").toString(), QString());
+        QCOMPARE(dialog->property("validationError").toString(), QString());
+
+        // Reopening starts blank; Cancel closes and clears typed text.
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), 5000);
+        passwordInput->setProperty("text", QStringLiteral("typed-but-abandoned"));
+        clickItem(cancelButton);
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("opened").toBool(), 5000);
+        QCOMPARE(passwordInput->property("text").toString(), QString());
+    }
+
+    void boardCatalogsBridgeSyncUpdatesModelSummaryAndResetsOnProfileSwitch() {
+        stremio::qt::BridgeClient bridge;
+        const std::size_t token = bridge.callbackTokenForTest();
+        stremio::qt::SettingsController settings(&bridge);
+        QAbstractItemModelTester modelTester(settings.boardCatalogsModel());
+
+        QSignalSpy spy(&settings, &stremio::qt::SettingsController::boardCatalogsChanged);
+
+        stremio::bridge::BoardCatalogEntryData movieEntry;
+        movieEntry.id = rust::String("top");
+        movieEntry.name = rust::String("Top");
+        movieEntry.catalog_type = rust::String("movie");
+        movieEntry.addon_name = rust::String("Cinemeta");
+        movieEntry.addon_base = rust::String("https://v3-cinemeta.strem.io/manifest.json");
+        movieEntry.title = rust::String("Popular");
+        movieEntry.selected = true;
+        movieEntry.selected_index = 0;
+        movieEntry.is_default = true;
+        movieEntry.loading = false;
+        movieEntry.preview_background_url = rust::String("https://img.example/bg1.jpg");
+        movieEntry.preview_logo_url = rust::String("https://img.example/logo1.png");
+        movieEntry.preview_name = rust::String("First Movie");
+        movieEntry.preview_count = 6;
+
+        stremio::bridge::BoardCatalogsSyncData data;
+        data.loaded = true;
+        data.loaded_all = true;
+        data.max_catalogs = 3;
+        data.show_catalog_rows = false;
+        data.has_custom_catalogs = true;
+        data.preview_background_url = rust::String("https://img.example/bg1.jpg");
+        data.preview_logo_url = rust::String("https://img.example/logo1.png");
+        data.preview_name = rust::String("First Movie");
+        data.preview_count = 6;
+        data.catalogs.push_back(movieEntry);
+
+        stremio::bridge::on_board_catalogs_synced(token, data);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(settings.boardCatalogsLoaded());
+        QVERIFY(settings.boardCatalogsLoadedAll());
+        QVERIFY(settings.boardSpotlightHasCustomCatalogs());
+        QCOMPARE(settings.boardSpotlightSelectedCount(), 1);
+        QCOMPARE(settings.boardSpotlightMaxCatalogs(), 3);
+        QCOMPARE(settings.boardSpotlightPreviewCount(), 6);
+        QCOMPARE(settings.boardSpotlightPreviewName(), QStringLiteral("First Movie"));
+        QVERIFY(!settings.boardSpotlightPreviewBackgroundSource().isEmpty());
+        QCOMPARE(settings.boardSpotlightCatalogsSummary(), QStringLiteral("Popular (Movie)"));
+        QCOMPARE(settings.boardCatalogsModel()->count(), 1);
+
+        const QModelIndex idx = settings.boardCatalogsModel()->index(0);
+        QCOMPARE(settings.boardCatalogsModel()->data(idx, stremio::qt::BoardCatalogListModel::TitleRole).toString(),
+                 QStringLiteral("Popular"));
+        QVERIFY(settings.boardCatalogsModel()->data(idx, stremio::qt::BoardCatalogListModel::SelectedRole).toBool());
+
+        stremio::bridge::on_profile_switched_cleanup(token);
+        QCoreApplication::processEvents();
+        QVERIFY(!settings.boardCatalogsLoaded());
+        QCOMPARE(settings.boardCatalogsModel()->count(), 0);
+        QCOMPARE(settings.boardSpotlightSelectedCount(), 0);
+    }
+
+    void boardPageSpotlightHeroCyclesSlidesAndTogglesPause() {
+        QQmlEngine engine;
+        stremio::qt::registerStremioImageProviders(engine);
+        auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(QStringLiteral("Stremio"),
+                                                                            QStringLiteral("BridgeClient"));
+        auto* board = engine.singletonInstance<stremio::qt::BoardController*>(QStringLiteral("Stremio"),
+                                                                              QStringLiteral("BoardController"));
+        QVERIFY(bridge != nullptr);
+        QVERIFY(board != nullptr);
+
+        stremio::qt::SpotlightItemEntry slide1;
+        slide1.mediaId = QStringLiteral("tt1");
+        slide1.mediaType = QStringLiteral("movie");
+        slide1.title = QStringLiteral("First Spotlight");
+        slide1.backgroundUrl = QStringLiteral("https://img.example/bg1.jpg");
+        slide1.imdbRating = QStringLiteral("7.5");
+        slide1.genres = {QStringLiteral("Action")};
+        slide1.hasTrailer = true;
+
+        stremio::qt::SpotlightItemEntry slide2;
+        slide2.mediaId = QStringLiteral("tt2");
+        slide2.mediaType = QStringLiteral("series");
+        slide2.title = QStringLiteral("Second Spotlight");
+        slide2.backgroundUrl = QStringLiteral("https://img.example/bg2.jpg");
+
+        stremio::qt::MediaCardEntry cwCard;
+        cwCard.mediaId = QStringLiteral("tt_cw1");
+        cwCard.mediaType = QStringLiteral("movie");
+        cwCard.title = QStringLiteral("Continue Movie");
+
+        stremio::qt::BoardSyncState boardState;
+        boardState.firstSyncComplete = true;
+        boardState.spotlightEnabled = true;
+        boardState.spotlight = {slide1, slide2};
+        boardState.continueWatching = {cwCard};
+        emit bridge->boardSynced(boardState);
+
+        QQuickWindow window;
+        window.resize(1280, 800);
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/BoardPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        auto* page = qobject_cast<QQuickItem*>(component.create(engine.rootContext()));
+        QVERIFY(page != nullptr);
+        page->setParentItem(window.contentItem());
+        page->setWidth(1280);
+        page->setHeight(800);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto* nextBtn = page->findChild<QQuickItem*>(QStringLiteral("spotlightNextButton"));
+        auto* prevBtn = page->findChild<QQuickItem*>(QStringLiteral("spotlightPrevButton"));
+        auto* pauseBtn = page->findChild<QQuickItem*>(QStringLiteral("spotlightPauseButton"));
+        auto* hero = nextBtn != nullptr ? nextBtn->parentItem()->parentItem() : nullptr;
+        QVERIFY(nextBtn != nullptr);
+        QVERIFY(prevBtn != nullptr);
+        QVERIFY(pauseBtn != nullptr);
+        QVERIFY(hero != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(nextBtn->width() > 0 && nextBtn->height() > 0, 5000);
+
+        const auto clickItem = [&window](QQuickItem* item) {
+            const QPointF center = item->mapToItem(window.contentItem(), item->boundingRect().center());
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+        };
+
+        QCOMPARE(hero->property("currentIndex").toInt(), 0);
+        clickItem(nextBtn);
+        QTRY_COMPARE_WITH_TIMEOUT(hero->property("currentIndex").toInt(), 1, 5000);
+        clickItem(prevBtn);
+        QTRY_COMPARE_WITH_TIMEOUT(hero->property("currentIndex").toInt(), 0, 5000);
+
+        QVERIFY(!hero->property("paused").toBool());
+        clickItem(pauseBtn);
+        QTRY_VERIFY_WITH_TIMEOUT(hero->property("paused").toBool(), 5000);
+
+        const auto findVisualChild = [](QQuickItem* root, const QString& name) -> QQuickItem* {
+            QVector<QQuickItem*> stack {root};
+            while (!stack.isEmpty()) {
+                QQuickItem* current = stack.takeLast();
+                if (current->objectName() == name) {
+                    return current;
+                }
+                const auto children = current->childItems();
+                for (QQuickItem* child : children) {
+                    stack.append(child);
+                }
+            }
+            return nullptr;
+        };
+
+        auto* backdrop = findVisualChild(hero, QStringLiteral("spotlightBackdropImage"));
+        QVERIFY(backdrop != nullptr);
+        QCOMPARE(backdrop->property("verticalAlignment").toInt(), int(Qt::AlignTop));
+
+        auto* seeAllBtn = findVisualChild(page, QStringLiteral("catalogSeeAllButton"));
+        QVERIFY(seeAllBtn != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(seeAllBtn->width() > 40.0, 5000);
+
+        // Windowed 1280x800 uses compact 60% ratio (~480px); fullscreen / maximized / 1080p uses
+        // the expanded 72% hero height (~778px at 1080p) while keeping See All inside the right margin.
+        QTRY_VERIFY_WITH_TIMEOUT(hero->height() >= 460.0 && hero->height() <= 510.0, 5000);
+        window.resize(1920, 1080);
+        page->setWidth(1920);
+        page->setHeight(1080);
+        QTRY_VERIFY_WITH_TIMEOUT(hero->height() >= 750.0 && hero->height() <= 800.0, 5000);
+        const qreal seeAllRight = seeAllBtn->mapToItem(page, QPointF(seeAllBtn->width(), 0)).x();
+        QVERIFY2(
+            seeAllRight <= page->width() - 20.0,
+            qPrintable(QStringLiteral("See All overflowed right edge: %1 > %2").arg(seeAllRight).arg(page->width())));
+    }
+
+    void spotlightCatalogsDialogRendersCatalogsAndResets() {
+        QQmlEngine engine;
+        stremio::qt::registerStremioImageProviders(engine);
+        auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(QStringLiteral("Stremio"),
+                                                                            QStringLiteral("BridgeClient"));
+        auto* settings = engine.singletonInstance<stremio::qt::SettingsController*>(
+            QStringLiteral("Stremio"), QStringLiteral("SettingsController"));
+        QVERIFY(bridge != nullptr);
+        QVERIFY(settings != nullptr);
+        bridge->setForcedDispatchResultForTest(true);
+
+        stremio::qt::BoardCatalogEntry entry;
+        entry.catalogId = QStringLiteral("top");
+        entry.name = QStringLiteral("Top");
+        entry.catalogType = QStringLiteral("movie");
+        entry.addonName = QStringLiteral("Cinemeta");
+        entry.addonBase = QStringLiteral("https://v3-cinemeta.strem.io/manifest.json");
+        entry.title = QStringLiteral("Popular");
+        entry.selected = true;
+        entry.selectedIndex = 0;
+        entry.isDefault = true;
+        entry.previewCount = 6;
+
+        stremio::qt::BoardCatalogsSyncState syncState;
+        syncState.loaded = true;
+        syncState.loadedAll = true;
+        syncState.maxCatalogs = 3;
+        syncState.hasCustomCatalogs = true;
+        syncState.previewName = QStringLiteral("Featured");
+        syncState.previewCount = 6;
+        syncState.catalogs = {entry};
+        emit bridge->boardCatalogsSynced(syncState);
+
+        QQuickWindow window;
+        window.resize(1000, 720);
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/SpotlightCatalogsDialog.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QObject* dialog = component.create();
+        QVERIFY(dialog != nullptr);
+        dialog->setProperty("parent", QVariant::fromValue<QQuickItem*>(window.contentItem()));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), 5000);
+
+        auto* resetBtn = dialog->findChild<QQuickItem*>(QStringLiteral("spotlightResetCatalogsButton"));
+        QVERIFY(resetBtn != nullptr);
+        QVERIFY(resetBtn->isEnabled());
     }
 };
 

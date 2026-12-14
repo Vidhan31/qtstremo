@@ -12,6 +12,7 @@ crate-type = ["staticlib", "lib"]
 client-core = { path = "../client-core" }
 cxx.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
+tracing.workspace = true
 
 [lints]
 workspace = true

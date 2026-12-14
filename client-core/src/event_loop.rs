@@ -175,6 +175,7 @@ pub fn start_event_loop(
         let mut first_render = true;
         let mut last_discord_enabled: Option<bool> = None;
         let mut last_profile_catalogs_fingerprint = None;
+        let mut last_trakt_state: Option<(String, bool)> = None;
         let mut last_profile_addons_fingerprint = None;
         let mut last_auth_projection: Option<(String, Option<String>)> = None;
         let mut last_profiles_snapshot: Option<CloudProfilesSnapshot> = None;
@@ -364,6 +365,7 @@ pub fn start_event_loop(
                         || fields.contains(&AppModelField::ContinueWatching)
                         || fields.contains(&AppModelField::ContinueWatchingPreview)
                         || fields.contains(&AppModelField::Board)
+                        || fields.contains(&AppModelField::Ctx)
                         || profile_catalogs_changed
                         || content_settings_changed)
                         && active_tab == 0;
@@ -459,6 +461,13 @@ pub fn start_event_loop(
                         || ((fields.contains(&AppModelField::Ctx)
                             || fields.contains(&AppModelField::StreamingServer))
                             && active_tab == 4);
+                    // Trakt installation follows profile (Ctx) updates on
+                    // any tab, not only while Settings is being projected.
+                    let trakt_state_needed = first_render || fields.contains(&AppModelField::Ctx);
+                    let board_catalogs_sync_needed = (first_render
+                        || fields.contains(&AppModelField::BoardCatalogs)
+                        || fields.contains(&AppModelField::Ctx))
+                        && active_tab == 4;
                     let data_export_sync_needed = fields.contains(&AppModelField::DataExport);
                     let calendar_fingerprint_changed = if active_tab == 5
                         && (first_render
@@ -523,10 +532,45 @@ pub fn start_event_loop(
                                 .unwrap_or_default(),
                             model.ctx.profile.has_trakt::<DesktopEnv>(),
                             model.ctx.streaming_server_urls.clone(),
+                            models::settings::streaming_server_status_label(
+                                &model.streaming_server.settings,
+                            ),
                             match &model.streaming_server.settings {
                                 Loadable::Ready(settings) => Some(settings.clone()),
                                 _ => None,
                             },
+                            match &model.streaming_server.network_info {
+                                Loadable::Ready(info) => Some(info.clone()),
+                                _ => None,
+                            },
+                            match &model.streaming_server.device_info {
+                                Loadable::Ready(info) => Some(info.clone()),
+                                _ => None,
+                            },
+                            model
+                                .streaming_server
+                                .remote_url
+                                .as_ref()
+                                .map(ToString::to_string),
+                        )
+                    });
+                    let trakt_state_cloned = trakt_state_needed.then(|| {
+                        (
+                            model
+                                .ctx
+                                .profile
+                                .auth
+                                .as_ref()
+                                .map(|auth| auth.user.id.0.clone())
+                                .unwrap_or_default(),
+                            model.ctx.profile.has_trakt::<DesktopEnv>(),
+                        )
+                    });
+                    let board_catalogs_cloned = board_catalogs_sync_needed.then(|| {
+                        (
+                            model.board_catalogs.clone(),
+                            model.ctx.profile.clone(),
+                            model.ctx.content_settings.clone(),
                         )
                     });
                     let data_export_cloned =
@@ -625,6 +669,22 @@ pub fn start_event_loop(
 
                     drop(clone_span);
                     drop(model);
+
+                    if let Some((user_id, trakt_authenticated)) = &trakt_state_cloned
+                        && should_install_trakt_addon(
+                            last_trakt_state.as_ref(),
+                            user_id,
+                            *trakt_authenticated,
+                        )
+                    {
+                        runtime.dispatch(RuntimeAction {
+                            field: Some(AppModelField::Ctx),
+                            action: Action::Ctx(ActionCtx::InstallTraktAddon),
+                        });
+                    }
+                    if let Some((user_id, trakt_authenticated)) = &trakt_state_cloned {
+                        last_trakt_state = Some((user_id.clone(), *trakt_authenticated));
+                    }
 
                     let calendar_refresh_started = calendar_context_refresh_needed
                         && models::calendar::ensure_loaded(&runtime);
@@ -928,7 +988,11 @@ pub fn start_event_loop(
                             user_id,
                             trakt_authenticated,
                             server_urls,
+                            streaming_server_status,
                             streaming_settings,
+                            network_info,
+                            device_info,
+                            streaming_remote_url,
                         )) = &settings_cloned
                     {
                         models::settings::sync(
@@ -937,7 +1001,22 @@ pub fn start_event_loop(
                             user_id,
                             *trakt_authenticated,
                             server_urls,
+                            streaming_server_status,
                             streaming_settings.as_ref(),
+                            network_info.as_ref(),
+                            device_info.as_ref(),
+                            streaming_remote_url.as_deref(),
+                        );
+                    }
+                    if board_catalogs_sync_needed
+                        && let Some((board_catalogs, profile, content_settings)) =
+                            &board_catalogs_cloned
+                    {
+                        models::settings::sync_board_catalogs(
+                            &ui,
+                            board_catalogs,
+                            profile,
+                            content_settings,
                         );
                     }
                     if data_export_sync_needed && let Some(data_export) = &data_export_cloned {
@@ -963,6 +1042,26 @@ pub fn start_event_loop(
                 }
             }
         }
+    })
+}
+
+/// Whether a settings sync just observed the Trakt auth transition that
+/// requires dispatching `InstallTraktAddon`: the same user was previously
+/// synced as not-authenticated and is now authenticated. A first sighting
+/// (`prev` is `None`) never installs - on startup stremio-core loads the
+/// persisted profile (Trakt addon included) itself - and a different
+/// user's transition must not install into this profile either.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "mirrors the upstream Trakt auth flag carried by the settings sync state"
+)]
+fn should_install_trakt_addon(
+    prev: Option<&(String, bool)>,
+    user_id: &str,
+    trakt_authenticated: bool,
+) -> bool {
+    prev.is_some_and(|(prev_user_id, prev_trakt)| {
+        prev_user_id == user_id && !*prev_trakt && trakt_authenticated
     })
 }
 
@@ -1159,6 +1258,7 @@ fn handle_core_event(
             community_addons.reset_for_profile_switch();
             models::calendar::clear_sync_state();
             models::board::clear_sync_state();
+            models::settings::clear_board_catalogs_sync_state();
             reset_content_settings_sync(ui, ui_state);
             models::details::clear_user_rating_sync_state();
             ui_state.set_guest_mode(false);
@@ -1266,6 +1366,7 @@ fn handle_core_event(
             // by core without a completion; release its claim.
             ui_state.invalidate_inflight_refresh_user_pull();
             community_addons.reset_for_logout();
+            models::settings::clear_board_catalogs_sync_state();
             reset_content_settings_sync(ui, ui_state);
             models::details::clear_user_rating_sync_state();
             // Desktop credential settings follow the now-signed-out
@@ -1333,6 +1434,7 @@ fn handle_core_event(
             ui_state.set_profile_picker_open(false);
             models::profiles_manager::clear_profile_lock_activity(runtime, ui_state);
             community_addons.reset_for_logout();
+            models::settings::clear_board_catalogs_sync_state();
             reset_content_settings_sync(ui, ui_state);
             spawn_secure_settings_rebind(ui, live_profile_scope(runtime));
             ui.emit(UiEvent::Loading(false));
@@ -1589,6 +1691,7 @@ mod tests {
             continue_watching_preview:
                 stremio_core::models::continue_watching_preview::ContinueWatchingPreview::default(),
             board,
+            board_catalogs: stremio_core::models::board_catalogs::BoardCatalogs::default(),
             discover:
                 stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
             library:
@@ -1628,6 +1731,50 @@ mod tests {
         assert_eq!(format_ctx_error(&api_error), "Invalid password");
         assert_eq!(format_ctx_error(&env_error), "Storage is not available");
         assert_eq!(format_ctx_error(&other_error), "User is not logged in");
+    }
+
+    #[test]
+    fn trakt_addon_installs_only_on_same_user_sign_in_transition() {
+        use super::should_install_trakt_addon;
+
+        let signed_out = Some(("user-1".to_owned(), false));
+        let signed_in = Some(("user-1".to_owned(), true));
+
+        // The false -> true transition for the user we just synced is the
+        // only trigger; installing on first sight (startup), on every
+        // sync while signed in, or across an account switch would either
+        // reinstall redundantly or install into the wrong profile.
+        assert!(should_install_trakt_addon(
+            signed_out.as_ref(),
+            "user-1",
+            true
+        ));
+        assert!(!should_install_trakt_addon(None, "user-1", true));
+        assert!(!should_install_trakt_addon(
+            signed_in.as_ref(),
+            "user-1",
+            true
+        ));
+        assert!(!should_install_trakt_addon(
+            signed_out.as_ref(),
+            "user-1",
+            false
+        ));
+        assert!(!should_install_trakt_addon(
+            signed_in.as_ref(),
+            "user-1",
+            false
+        ));
+        assert!(!should_install_trakt_addon(
+            signed_out.as_ref(),
+            "user-2",
+            true
+        ));
+        assert!(!should_install_trakt_addon(
+            signed_in.as_ref(),
+            "user-2",
+            true
+        ));
     }
 
     #[test]

@@ -17,6 +17,7 @@ ColumnLayout {
     required property MediaCardListModel cardsModel
 
     property bool showSeeAll: true
+    property int horizontalInset: 0
     property bool shelfCompleted: false
     // Row index injected by an enclosing ListView when this shelf is a
     // delegate; -1 for header/standalone shelves (set explicitly there).
@@ -61,6 +62,8 @@ ColumnLayout {
 
     RowLayout {
         Layout.fillWidth: true
+        Layout.leftMargin: catalogShelfRoot.horizontalInset
+        Layout.rightMargin: catalogShelfRoot.horizontalInset
         spacing: Theme.spaceMd
 
         Text {
@@ -76,10 +79,14 @@ ColumnLayout {
 
         T.Button {
             id: seeAllButton
+            objectName: "catalogSeeAllButton"
 
             visible: catalogShelfRoot.showSeeAll && catalogShelfRoot.cardsModel !== null
                      && catalogShelfRoot.cardsModel.count > 0
             text: qsTr("See All")
+            implicitWidth: implicitContentWidth + leftPadding + rightPadding
+            implicitHeight: implicitContentHeight + topPadding + bottomPadding
+            Layout.minimumWidth: seeAllButton.implicitWidth
             focusPolicy: Qt.StrongFocus
             padding: 4
             Accessible.role: Accessible.Button
@@ -115,6 +122,9 @@ ColumnLayout {
 
     Text {
         visible: catalogShelfRoot.errorMessage.length > 0 && !catalogShelfRoot.loading
+        Layout.fillWidth: true
+        Layout.leftMargin: catalogShelfRoot.horizontalInset
+        Layout.rightMargin: catalogShelfRoot.horizontalInset
         text: catalogShelfRoot.errorMessage
         color: Theme.danger
         font.family: Theme.fontFamily
@@ -125,6 +135,8 @@ ColumnLayout {
     RowLayout {
         visible: catalogShelfRoot.loading && (catalogShelfRoot.cardsModel === null || catalogShelfRoot.cardsModel.count
                                               === 0)
+        Layout.leftMargin: catalogShelfRoot.horizontalInset
+        Layout.rightMargin: catalogShelfRoot.horizontalInset
         spacing: Theme.spaceMd
 
         Repeater {
@@ -148,6 +160,8 @@ ColumnLayout {
 
         visible: catalogShelfRoot.cardsModel !== null && catalogShelfRoot.cardsModel.count > 0
         Layout.fillWidth: true
+        Layout.leftMargin: catalogShelfRoot.horizontalInset
+        Layout.rightMargin: catalogShelfRoot.horizontalInset
         Layout.preferredHeight: catalogShelfRoot.rowHeight
         orientation: ListView.Horizontal
         spacing: Theme.spaceMd

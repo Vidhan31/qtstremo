@@ -1,6 +1,5 @@
 //! Client connector for communicating with the Stremio streaming server.
 
-#[cfg(not(feature = "in-process"))]
 use anyhow::Context;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -16,9 +15,9 @@ pub struct SettingsPayload {
     /// Root directory for torrent and archive cache storage.
     #[serde(rename = "cacheRoot", default)]
     pub cache_root: String,
-    /// Maximum cache size in bytes.
+    /// Maximum cache size in bytes (`None` means unlimited / Infinite).
     #[serde(rename = "cacheSize", default)]
-    pub cache_size: f64,
+    pub cache_size: Option<f64>,
     /// Whether HTTP stream proxying is enabled.
     #[serde(rename = "proxyStreamsEnabled", default)]
     pub proxy_streams_enabled: bool,
@@ -178,6 +177,15 @@ pub struct ChangelogSectionPayload {
 /// Abstraction for querying and configuring the streaming server.
 #[async_trait::async_trait]
 pub trait ServerConnector: Send + Sync + 'static {
+    /// Fetches settings together with the server-reported version.
+    /// The default drops the version; the HTTP/in-process transports
+    /// override it with the payload's own `serverVersion`.
+    async fn get_settings_snapshot(&self) -> Result<SettingsSnapshot> {
+        Ok(SettingsSnapshot {
+            settings: self.get_settings().await?,
+            server_version: String::new(),
+        })
+    }
     /// Fetches the current server settings.
     async fn get_settings(&self) -> Result<SettingsPayload>;
     /// Applies updated server settings.
@@ -186,6 +194,12 @@ pub trait ServerConnector: Send + Sync + 'static {
     async fn get_logs(&self) -> Result<LogsSnapshot>;
     /// Fetches the tail of the current server log.
     async fn get_current_log(&self) -> Result<CurrentLogTail>;
+    /// Endpoint URL this connector targets, when it knows one.
+    /// `None` for connectors that cannot report it (callers that need
+    /// the destination must keep their current connector unchanged).
+    fn server_url(&self) -> Option<String> {
+        None
+    }
     /// Fetches release changelog details, optionally bypassing cache when `force` is true.
     #[expect(
         clippy::fn_params_excessive_bools,
@@ -224,9 +238,7 @@ fn in_process_router() -> Result<axum::Router> {
 /// Default [`ServerConnector`] implementation supporting both in-process Axum dispatch and HTTP.
 #[derive(Debug)]
 pub struct AppServerConnector {
-    #[cfg(not(feature = "in-process"))]
     server_url: String,
-    #[cfg(not(feature = "in-process"))]
     http_client: reqwest::Client,
 }
 
@@ -314,39 +326,54 @@ fn ensure_success_status(status: u16, body: &[u8]) -> Result<()> {
     );
 }
 
+/// Whether `server_url` names the embedded server bound at `embedded`:
+/// plain HTTP on a loopback host at the embedded server's port. A remote
+/// selection (other host, other port, or HTTPS) returns `false`.
+#[cfg_attr(not(feature = "in-process"), allow(dead_code))]
+fn is_embedded_url(server_url: &str, embedded: Option<std::net::SocketAddr>) -> bool {
+    let Some(embedded) = embedded else {
+        return false;
+    };
+    let Ok(url) = reqwest::Url::parse(server_url) else {
+        return false;
+    };
+    url.scheme() == "http"
+        && matches!(
+            url.host_str(),
+            Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+        )
+        && url.port() == Some(embedded.port())
+        // Only the root endpoint is the embedded server; a path-prefixed
+        // selection (e.g. /remote/) is a different deployment.
+        && matches!(url.path(), "" | "/")
+}
+
 impl AppServerConnector {
     /// Creates a new connector targeting `server_url`.
     pub fn new(server_url: impl AsRef<str>) -> Self {
-        #[cfg(not(feature = "in-process"))]
-        {
-            Self {
-                server_url: server_url.as_ref().trim_end_matches('/').to_string(),
-                http_client: reqwest::Client::new(),
-            }
-        }
-        #[cfg(feature = "in-process")]
-        {
-            let _ = server_url;
-            Self {}
+        Self {
+            server_url: server_url.as_ref().trim_end_matches('/').to_string(),
+            // A finite total timeout bounds the whole request including
+            // response-body completion; a connect timeout alone would
+            // let a stalled remote body hang the caller indefinitely.
+            http_client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .build()
+                .unwrap_or_default(),
         }
     }
 
-    /// Fetches both server settings and the reported server version.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the request or response deserialization fails.
-    pub async fn get_settings_snapshot(&self) -> Result<SettingsSnapshot> {
-        #[cfg(feature = "in-process")]
-        {
-            self.dispatch_in_process(http::Method::GET, "/settings", None::<()>)
-                .await
-        }
-        #[cfg(not(feature = "in-process"))]
-        {
-            self.dispatch_http(reqwest::Method::GET, "/settings", None::<()>)
-                .await
-        }
+    /// Whether this connector's endpoint is the embedded server itself.
+    /// Only then may dispatch stay in-process; a selected remote server
+    /// must be reached over HTTP even in in-process builds.
+    #[cfg(feature = "in-process")]
+    fn is_embedded_endpoint(&self) -> bool {
+        let embedded = stream_server::GLOBAL_STATE
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|state| state.http_addr));
+        is_embedded_url(&self.server_url, embedded)
     }
 
     #[cfg(feature = "in-process")]
@@ -392,7 +419,6 @@ impl AppServerConnector {
         Ok(result)
     }
 
-    #[cfg(not(feature = "in-process"))]
     async fn dispatch_http<IN, OUT>(
         &self,
         method: reqwest::Method,
@@ -426,6 +452,21 @@ impl AppServerConnector {
 
 #[async_trait::async_trait]
 impl ServerConnector for AppServerConnector {
+    fn server_url(&self) -> Option<String> {
+        Some(self.server_url.clone())
+    }
+
+    async fn get_settings_snapshot(&self) -> Result<SettingsSnapshot> {
+        #[cfg(feature = "in-process")]
+        if self.is_embedded_endpoint() {
+            return self
+                .dispatch_in_process(http::Method::GET, "/settings", None::<()>)
+                .await;
+        }
+        self.dispatch_http(reqwest::Method::GET, "/settings", None::<()>)
+            .await
+    }
+
     async fn get_settings(&self) -> Result<SettingsPayload> {
         self.get_settings_snapshot()
             .await
@@ -434,72 +475,63 @@ impl ServerConnector for AppServerConnector {
 
     async fn apply_settings(&self, settings: SettingsPayload) -> Result<()> {
         #[cfg(feature = "in-process")]
-        {
+        if self.is_embedded_endpoint() {
             let _: serde_json::Value = self
                 .dispatch_in_process(http::Method::POST, "/settings", Some(settings))
                 .await?;
-            Ok(())
+            return Ok(());
         }
-        #[cfg(not(feature = "in-process"))]
-        {
-            let _: serde_json::Value = self
-                .dispatch_http(reqwest::Method::POST, "/settings", Some(settings))
-                .await?;
-            Ok(())
-        }
+        let _: serde_json::Value = self
+            .dispatch_http(reqwest::Method::POST, "/settings", Some(settings))
+            .await?;
+        Ok(())
     }
 
     async fn get_logs(&self) -> Result<LogsSnapshot> {
         #[cfg(feature = "in-process")]
-        {
-            self.dispatch_in_process(http::Method::GET, "/diagnostics/logs", None::<()>)
-                .await
+        if self.is_embedded_endpoint() {
+            return self
+                .dispatch_in_process(http::Method::GET, "/diagnostics/logs", None::<()>)
+                .await;
         }
-        #[cfg(not(feature = "in-process"))]
-        {
-            self.dispatch_http(reqwest::Method::GET, "/diagnostics/logs", None::<()>)
-                .await
-        }
+        self.dispatch_http(reqwest::Method::GET, "/diagnostics/logs", None::<()>)
+            .await
     }
 
     async fn get_current_log(&self) -> Result<CurrentLogTail> {
         #[cfg(feature = "in-process")]
-        {
-            self.dispatch_in_process(
-                http::Method::GET,
-                "/diagnostics/logs/current?format=json&lines=500",
-                None::<()>,
-            )
-            .await
+        if self.is_embedded_endpoint() {
+            return self
+                .dispatch_in_process(
+                    http::Method::GET,
+                    "/diagnostics/logs/current?format=json&lines=500",
+                    None::<()>,
+                )
+                .await;
         }
-        #[cfg(not(feature = "in-process"))]
-        {
-            self.dispatch_http(
-                reqwest::Method::GET,
-                "/diagnostics/logs/current?format=json&lines=500",
-                None::<()>,
-            )
-            .await
-        }
+        self.dispatch_http(
+            reqwest::Method::GET,
+            "/diagnostics/logs/current?format=json&lines=500",
+            None::<()>,
+        )
+        .await
     }
 
     async fn get_changelog(&self, force: bool) -> Result<ChangelogPayload> {
         let path = format!("/update/changelog?force={force}");
         #[cfg(feature = "in-process")]
-        {
-            self.dispatch_in_process(http::Method::GET, &path, None::<()>)
-                .await
+        if self.is_embedded_endpoint() {
+            return self
+                .dispatch_in_process(http::Method::GET, &path, None::<()>)
+                .await;
         }
-        #[cfg(not(feature = "in-process"))]
-        {
-            self.dispatch_http(reqwest::Method::GET, &path, None::<()>)
-                .await
-        }
+        self.dispatch_http(reqwest::Method::GET, &path, None::<()>)
+            .await
     }
 
     async fn export_diagnostics(&self) -> Result<Vec<u8>> {
         #[cfg(feature = "in-process")]
-        {
+        if self.is_embedded_endpoint() {
             use http::Request;
             use tower::ServiceExt;
 
@@ -521,23 +553,34 @@ impl ServerConnector for AppServerConnector {
                 .map_err(|e| anyhow::anyhow!("Failed to read response body: {e}"))?;
 
             ensure_success_status(status, &body_data)?;
-            Ok(body_data.to_vec())
+            return Ok(body_data.to_vec());
         }
-        #[cfg(not(feature = "in-process"))]
-        {
-            let url = format!("{}/diagnostics/export", self.server_url);
-            let resp = self.http_client.get(&url).send().await?;
-            let status = resp.status().as_u16();
-            let bytes = resp.bytes().await?;
-            ensure_success_status(status, &bytes)?;
-            Ok(bytes.to_vec())
-        }
+        let url = format!("{}/diagnostics/export", self.server_url);
+        let resp = self.http_client.get(&url).send().await?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await?;
+        ensure_success_status(status, &bytes)?;
+        Ok(bytes.to_vec())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_url_matches_only_the_bound_loopback_port() {
+        let embedded = Some(std::net::SocketAddr::from(([127, 0, 0, 1], 11470)));
+        assert!(is_embedded_url("http://127.0.0.1:11470", embedded));
+        assert!(is_embedded_url("http://localhost:11470/", embedded));
+        assert!(is_embedded_url("http://[::1]:11470", embedded));
+        assert!(!is_embedded_url("https://127.0.0.1:11470", embedded));
+        assert!(!is_embedded_url("http://127.0.0.1:11470/remote/", embedded));
+        assert!(!is_embedded_url("http://127.0.0.1:11471", embedded));
+        assert!(!is_embedded_url("http://server.example:11470", embedded));
+        assert!(!is_embedded_url("http://127.0.0.1:11470", None));
+        assert!(!is_embedded_url("not a url", embedded));
+    }
 
     #[test]
     fn success_statuses_pass_and_error_statuses_keep_a_bounded_body_snippet() {
@@ -566,7 +609,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "in-process"))]
     fn serve_once(status_line: &str, body: &str) -> u16 {
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -588,7 +630,6 @@ mod tests {
         port
     }
 
-    #[cfg(not(feature = "in-process"))]
     #[tokio::test]
     async fn apply_settings_surfaces_http_500_instead_of_reporting_success() {
         let port = serve_once("500 Internal Server Error", "{\"error\":\"disk on fire\"}");
@@ -606,7 +647,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "in-process"))]
     #[tokio::test]
     async fn apply_settings_succeeds_on_http_200() {
         let port = serve_once("200 OK", "{\"success\":true}");
@@ -626,7 +666,7 @@ mod tests {
         .expect("flat settings parse");
         assert_eq!(snapshot.server_version, "1.0.0");
         assert_eq!(snapshot.settings.cache_root, "/data/cache");
-        assert_eq!(snapshot.settings.cache_size, 1_073_741_824.0);
+        assert_eq!(snapshot.settings.cache_size, Some(1_073_741_824.0));
         assert_eq!(snapshot.settings.bt_max_connections, 42);
     }
 
@@ -639,8 +679,85 @@ mod tests {
         .expect("nested settings parse");
         assert_eq!(snapshot.server_version, "1.2.3");
         assert_eq!(snapshot.settings.cache_root, "/library/cache");
-        assert_eq!(snapshot.settings.cache_size, 2_147_483_648.0);
+        assert_eq!(snapshot.settings.cache_size, Some(2_147_483_648.0));
         assert_eq!(snapshot.settings.bt_max_connections, 800);
+    }
+
+    #[test]
+    fn settings_payload_round_trips_the_full_upstream_wire_shape() {
+        // Every field carries a distinctive value: a renamed serde key
+        // or a skipped field changes the serialized JSON and fails
+        // here, instead of silently resetting that setting upstream
+        // on the next apply_settings.
+        let wire = r#"{
+            "cacheRoot": "/data/cache",
+            "cacheSize": 5368709120.0,
+            "proxyStreamsEnabled": true,
+            "btMaxConnections": 123,
+            "btHandshakeTimeout": 21000,
+            "btRequestTimeout": 4100,
+            "btDownloadSpeedSoftLimit": 111.5,
+            "btDownloadSpeedHardLimit": 222.5,
+            "btMinPeersForStable": 9,
+            "btEnableDht": false,
+            "btEnablePex": true,
+            "btEnableLsd": false,
+            "btEncryptionMode": "require",
+            "btAnonymousMode": true,
+            "btAllowMultipleConnectionsPerIp": true,
+            "btListenInterfaces": "192.168.1.10",
+            "btOutgoingInterfaces": "10.0.0.2",
+            "btOutgoingPort": 6881,
+            "btNumOutgoingPorts": 7,
+            "btProxyType": "socks5Password",
+            "btProxyHost": "proxy.example",
+            "btProxyPort": 1080,
+            "btProxyUsername": "alice",
+            "btProxyPassword": "s3cret",
+            "btProxyHostnames": false,
+            "btProxyPeerConnections": true,
+            "btProxyTrackerConnections": false,
+            "btProxySendHostInConnect": true,
+            "btValidateHttpsTrackers": false,
+            "btSsrfMitigation": true,
+            "autoUpdateEnabled": true,
+            "updateChannel": "prerelease",
+            "updateCheckIntervalHours": 24,
+            "seedingEnabled": false
+        }"#;
+        let settings: SettingsPayload =
+            serde_json::from_str(wire).expect("full upstream payload parses");
+        assert_eq!(settings.cache_root, "/data/cache");
+        assert_eq!(settings.cache_size, Some(5_368_709_120.0));
+        assert!(settings.proxy_streams_enabled);
+        assert_eq!(settings.bt_max_connections, 123);
+        assert_eq!(settings.bt_proxy_type, "socks5Password");
+        assert_eq!(settings.bt_proxy_password, "s3cret");
+        assert_eq!(settings.bt_listen_interfaces, "192.168.1.10");
+        assert_eq!(settings.update_channel, "prerelease");
+        assert!(!settings.seeding_enabled);
+
+        let serialized = serde_json::to_value(&settings).expect("payload serializes");
+        assert_eq!(
+            serialized,
+            serde_json::from_str::<serde_json::Value>(wire).expect("wire literal parses"),
+            "round-trip must reproduce the upstream keys and values exactly"
+        );
+
+        // The read-modify-write pattern every settings mutator uses:
+        // flipping one field must change exactly that key on the wire,
+        // never zero or drop the untouched fields.
+        let mut mutated = settings;
+        mutated.seeding_enabled = true;
+        let mutated_wire = serde_json::to_value(&mutated).expect("mutated payload serializes");
+        let changed_keys: Vec<&String> = serialized
+            .as_object()
+            .expect("serialized payload is an object")
+            .keys()
+            .filter(|key| serialized[*key] != mutated_wire[*key])
+            .collect();
+        assert_eq!(changed_keys, vec!["seedingEnabled"]);
+        assert_eq!(mutated_wire["seedingEnabled"], true);
     }
 
     #[test]

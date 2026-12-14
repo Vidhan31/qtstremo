@@ -62,22 +62,23 @@ QtObject {
     readonly property color playerBackdrop: "#000000"
 
     // Typography (modular scale)
+    readonly property real uiScale: Math.max(0.75, Math.min(1.75, SettingsController.interfaceScale / 100.0))
     readonly property string fontFamily: "Plus Jakarta Sans"
-    readonly property int fontDisplay: 30
-    readonly property int fontH1: 24
-    readonly property int fontH2: 18
-    readonly property int fontBody: 14
-    readonly property int fontCaption: 12
-    readonly property int fontMicro: 11
+    readonly property int fontDisplay: Math.round(30 * uiScale)
+    readonly property int fontH1: Math.round(24 * uiScale)
+    readonly property int fontH2: Math.round(18 * uiScale)
+    readonly property int fontBody: Math.round(14 * uiScale)
+    readonly property int fontCaption: Math.round(12 * uiScale)
+    readonly property int fontMicro: Math.round(11 * uiScale)
 
     // Spacing
-    readonly property int spaceXxs: 4
-    readonly property int spaceXs: 6
-    readonly property int spaceSm: 8
-    readonly property int spaceMd: 12
-    readonly property int spaceLg: 16
-    readonly property int spaceXl: 24
-    readonly property int space2xl: 32
+    readonly property int spaceXxs: Math.round(4 * uiScale)
+    readonly property int spaceXs: Math.round(6 * uiScale)
+    readonly property int spaceSm: Math.round(8 * uiScale)
+    readonly property int spaceMd: Math.round(12 * uiScale)
+    readonly property int spaceLg: Math.round(16 * uiScale)
+    readonly property int spaceXl: Math.round(24 * uiScale)
+    readonly property int space2xl: Math.round(32 * uiScale)
 
     // Radii
     readonly property int radiusSm: 6
@@ -86,10 +87,10 @@ QtObject {
     readonly property int radiusPill: 999
 
     // Layout metrics
-    readonly property int railWidth: 68
-    readonly property int topBarHeight: 64
-    readonly property int controlHeight: 40
-    readonly property int controlHeightLg: 46
+    readonly property int railWidth: Math.round(68 * uiScale)
+    readonly property int topBarHeight: Math.round(64 * uiScale)
+    readonly property int controlHeight: Math.round(40 * uiScale)
+    readonly property int controlHeightLg: Math.round(46 * uiScale)
     readonly property int cardWidth: 160
     readonly property int cardPosterHeight: 236
     readonly property int cardLandscapeWidth: 256

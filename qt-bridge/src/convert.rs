@@ -3,11 +3,12 @@ use std::sync::{Arc, Mutex, Weak};
 use client_core::{
     navigation::{DetailsPresentation, NavigationSnapshot, Route},
     ui::{
-        AddonDetailsSyncView, AddonItemView, BoardSectionView, BoardSyncView, CalendarCellView,
-        CalendarMediaItemView, CalendarRowView, CalendarSyncView, ContentSettingsItemView,
-        ContentSettingsSyncView, DetailsSyncView, DetailsUserRatingView, DiscoverSyncView,
-        EpisodeItemView, LibrarySyncView, MediaCardView, PlayerOpeningView, SearchResultsSyncView,
-        SearchSuggestionView, SettingsSyncView, StreamLinkView, UiEvent,
+        AddonDetailsSyncView, AddonItemView, BoardCatalogEntryView, BoardCatalogsSyncView,
+        BoardSectionView, BoardSyncView, CalendarCellView, CalendarMediaItemView, CalendarRowView,
+        CalendarSyncView, ContentSettingsItemView, ContentSettingsSyncView, DetailsSyncView,
+        DetailsUserRatingView, DiscoverSyncView, EpisodeItemView, LibrarySyncView, MediaCardView,
+        PlayerOpeningView, SearchResultsSyncView, SearchSuggestionView, SettingsSyncView,
+        SpotlightItemView, StreamLinkView, UiEvent,
     },
     ui_state::AppUiState,
 };
@@ -86,12 +87,70 @@ pub(crate) fn to_board_section(section: &BoardSectionView) -> ffi::BoardSectionD
     }
 }
 
+pub(crate) fn to_spotlight_item(item: &SpotlightItemView) -> ffi::SpotlightItemData {
+    ffi::SpotlightItemData {
+        id: item.id.clone(),
+        media_type: item.media_type.clone(),
+        video_id: item.video_id.clone(),
+        title: item.title.clone(),
+        logo_url: item.logo_url.clone(),
+        background_url: item.background_url.clone(),
+        poster_url: item.poster_url.clone(),
+        description: item.description.clone(),
+        release_info: item.release_info.clone(),
+        runtime: item.runtime.clone(),
+        imdb_rating: item.imdb_rating.clone(),
+        genres: item.genres.clone(),
+        in_library: item.in_library,
+        watched: item.watched,
+        has_trailer: item.has_trailer,
+    }
+}
+
 pub(crate) fn to_board_sync(view: &BoardSyncView) -> ffi::BoardSyncData {
     ffi::BoardSyncData {
         first_sync_complete: view.first_sync_complete,
         show_server_warning: view.show_server_warning,
+        spotlight_enabled: view.spotlight_enabled,
+        spotlight_loading: view.spotlight_loading,
+        spotlight: view.spotlight.iter().map(to_spotlight_item).collect(),
         continue_watching: view.continue_watching.iter().map(to_media_card).collect(),
         sections: view.sections.iter().map(to_board_section).collect(),
+    }
+}
+
+pub(crate) fn to_board_catalog_entry(entry: &BoardCatalogEntryView) -> ffi::BoardCatalogEntryData {
+    ffi::BoardCatalogEntryData {
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        catalog_type: entry.catalog_type.clone(),
+        addon_name: entry.addon_name.clone(),
+        addon_base: entry.addon_base.clone(),
+        title: entry.title.clone(),
+        selected: entry.selected,
+        selected_index: entry.selected_index,
+        is_default: entry.is_default,
+        loading: entry.loading,
+        error_message: entry.error_message.clone(),
+        preview_background_url: entry.preview_background_url.clone(),
+        preview_logo_url: entry.preview_logo_url.clone(),
+        preview_name: entry.preview_name.clone(),
+        preview_count: entry.preview_count,
+    }
+}
+
+pub(crate) fn to_board_catalogs_sync(view: &BoardCatalogsSyncView) -> ffi::BoardCatalogsSyncData {
+    ffi::BoardCatalogsSyncData {
+        loaded: view.loaded,
+        loaded_all: view.loaded_all,
+        max_catalogs: view.max_catalogs,
+        show_catalog_rows: view.show_catalog_rows,
+        has_custom_catalogs: view.has_custom_catalogs,
+        preview_background_url: view.preview_background_url.clone(),
+        preview_logo_url: view.preview_logo_url.clone(),
+        preview_name: view.preview_name.clone(),
+        preview_count: view.preview_count,
+        catalogs: view.catalogs.iter().map(to_board_catalog_entry).collect(),
     }
 }
 
@@ -324,10 +383,103 @@ pub(crate) fn to_settings_sync(view: &SettingsSyncView) -> ffi::SettingsSyncData
         discord_rpc_enabled: view.discord_rpc_enabled,
         hide_spoilers: view.hide_spoilers,
         gamepad_support: view.gamepad_support,
+        play_in_background: view.play_in_background,
+        pause_on_minimize: view.pause_on_minimize,
+        quit_on_close: view.quit_on_close,
+        esc_exit_fullscreen: view.esc_exit_fullscreen,
+        board_spotlight_enabled: view.board_spotlight_enabled,
+        board_spotlight_show_catalog_rows: view.board_spotlight_show_catalog_rows,
+        interface_scale: view.interface_scale,
+        user_id: view.user_id.clone(),
         trakt_authenticated: view.trakt_authenticated,
+        streaming_server_url: view.streaming_server_url.clone(),
         streaming_server_urls: view.streaming_server_urls.clone(),
+        streaming_server_status: view.streaming_server_status.clone(),
         streaming_https_endpoint: view.streaming_https_endpoint.clone().unwrap_or_default(),
+        streaming_https_endpoint_options: view.streaming_https_endpoint_options.clone(),
         streaming_transcode_profile: view.streaming_transcode_profile.clone().unwrap_or_default(),
+        streaming_transcode_profile_options: view.streaming_transcode_profile_options.clone(),
+        streaming_remote_url: view.streaming_remote_url.clone(),
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the streaming-server config event carries the full upstream bt settings set"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "each flag is an independent upstream bt toggle projected 1:1"
+)]
+pub(crate) fn to_streaming_server_config(
+    cache_size: &str,
+    cache_root: &str,
+    seeding: bool,
+    dht: bool,
+    pex: bool,
+    lsd: bool,
+    server_version: &str,
+    torrent_profile: &str,
+    proxy_streams_enabled: bool,
+    bt_encryption_mode: &str,
+    bt_anonymous_mode: bool,
+    bt_allow_multiple_connections_per_ip: bool,
+    bt_validate_https_trackers: bool,
+    bt_ssrf_mitigation: bool,
+    bt_proxy_type: &str,
+    bt_proxy_host: &str,
+    bt_proxy_port: u16,
+    bt_proxy_username: &str,
+    bt_proxy_password: &str,
+    bt_proxy_hostnames: bool,
+    bt_proxy_peer_connections: bool,
+    bt_proxy_tracker_connections: bool,
+    bt_proxy_send_host_in_connect: bool,
+) -> ffi::StreamingServerConfigData {
+    ffi::StreamingServerConfigData {
+        cache_size: cache_size.to_owned(),
+        cache_root: cache_root.to_owned(),
+        seeding,
+        dht,
+        pex,
+        lsd,
+        server_version: server_version.to_owned(),
+        torrent_profile: torrent_profile.to_owned(),
+        proxy_streams_enabled,
+        bt_encryption_mode: bt_encryption_mode.to_owned(),
+        bt_anonymous_mode,
+        bt_allow_multiple_connections_per_ip,
+        bt_validate_https_trackers,
+        bt_ssrf_mitigation,
+        bt_proxy_type: bt_proxy_type.to_owned(),
+        bt_proxy_host: bt_proxy_host.to_owned(),
+        bt_proxy_port,
+        bt_proxy_username: bt_proxy_username.to_owned(),
+        bt_proxy_password: bt_proxy_password.to_owned(),
+        bt_proxy_hostnames,
+        bt_proxy_peer_connections,
+        bt_proxy_tracker_connections,
+        bt_proxy_send_host_in_connect,
+    }
+}
+
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "each flag is an independent TIDB visibility toggle projected 1:1"
+)]
+pub(crate) fn to_tidb_settings(
+    has_api_key: bool,
+    show_intro: bool,
+    show_recap: bool,
+    show_credits: bool,
+    show_preview: bool,
+) -> ffi::TidbSettingsData {
+    ffi::TidbSettingsData {
+        has_api_key,
+        show_intro,
+        show_recap,
+        show_credits,
+        show_preview,
     }
 }
 
@@ -336,6 +488,12 @@ pub(crate) fn to_settings_bootstrap(
 ) -> ffi::SettingsBootstrapData {
     ffi::SettingsBootstrapData {
         interface_language_options: view.interface_language_options.clone(),
+        tidb_show_intro: view.tidb_show_intro,
+        tidb_show_recap: view.tidb_show_recap,
+        tidb_show_credits: view.tidb_show_credits,
+        tidb_show_preview: view.tidb_show_preview,
+        app_version: view.app_version.clone(),
+        build_version: view.build_version.clone(),
     }
 }
 
@@ -642,32 +800,87 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: &UiEvent) -> bool {
             let data = to_settings_sync(view);
             ffi::on_settings_synced(receiver, &data);
         }
+        UiEvent::BoardCatalogsSynced(view) => {
+            let data = to_board_catalogs_sync(view);
+            ffi::on_board_catalogs_synced(receiver, &data);
+        }
         UiEvent::SettingsBootstrapped(view) => {
             let data = to_settings_bootstrap(view);
             ffi::on_settings_bootstrapped(receiver, &data);
         }
         UiEvent::StreamingServerConfigUpdated {
             cache_size,
+            cache_root,
             seeding,
             dht,
             pex,
             lsd,
             server_version,
             torrent_profile,
+            proxy_streams_enabled,
+            bt_encryption_mode,
+            bt_anonymous_mode,
+            bt_allow_multiple_connections_per_ip,
+            bt_validate_https_trackers,
+            bt_ssrf_mitigation,
+            bt_proxy_type,
+            bt_proxy_host,
+            bt_proxy_port,
+            bt_proxy_username,
+            bt_proxy_password,
+            bt_proxy_hostnames,
+            bt_proxy_peer_connections,
+            bt_proxy_tracker_connections,
+            bt_proxy_send_host_in_connect,
         } => {
-            let data = ffi::StreamingServerConfigData {
-                cache_size: cache_size.clone(),
-                seeding: *seeding,
-                dht: *dht,
-                pex: *pex,
-                lsd: *lsd,
-                server_version: server_version.clone(),
-                torrent_profile: torrent_profile.clone(),
-            };
+            let data = to_streaming_server_config(
+                cache_size,
+                cache_root,
+                *seeding,
+                *dht,
+                *pex,
+                *lsd,
+                server_version,
+                torrent_profile,
+                *proxy_streams_enabled,
+                bt_encryption_mode,
+                *bt_anonymous_mode,
+                *bt_allow_multiple_connections_per_ip,
+                *bt_validate_https_trackers,
+                *bt_ssrf_mitigation,
+                bt_proxy_type,
+                bt_proxy_host,
+                *bt_proxy_port,
+                bt_proxy_username,
+                bt_proxy_password,
+                *bt_proxy_hostnames,
+                *bt_proxy_peer_connections,
+                *bt_proxy_tracker_connections,
+                *bt_proxy_send_host_in_connect,
+            );
             ffi::on_streaming_server_config_updated(receiver, &data);
+        }
+        UiEvent::TidbSettingsUpdated {
+            has_api_key,
+            show_intro,
+            show_recap,
+            show_credits,
+            show_preview,
+        } => {
+            let data = to_tidb_settings(
+                *has_api_key,
+                *show_intro,
+                *show_recap,
+                *show_credits,
+                *show_preview,
+            );
+            ffi::on_tidb_settings_updated(receiver, &data);
         }
         UiEvent::TorrentCacheSize(cache_size) => {
             ffi::on_torrent_cache_size(receiver, cache_size);
+        }
+        UiEvent::StreamingLogsText(logs_text) => {
+            ffi::on_streaming_logs_text(receiver, logs_text);
         }
         UiEvent::AddonsSynced {
             has_next_page,
@@ -825,21 +1038,22 @@ mod tests {
     use client_core::{
         navigation::{DetailsPresentation, NavigationSnapshot, Route, Tab},
         ui::{
-            AddonDetailsSyncView, AddonItemView, BoardSectionView, BoardSyncView, CalendarCellView,
-            CalendarMediaItemView, CalendarRowView, CalendarSyncView, ContentSettingsItemView,
-            ContentSettingsSyncView, DetailsSyncView, DetailsUserRatingView,
-            DiscoverFilterOptionView, DiscoverSyncView, EpisodeItemView, LibrarySyncView,
-            MediaCardView, PlayerOpeningView, SearchResultsSyncView, SearchSuggestionView,
-            SettingsSyncView, StreamLinkView, UiEvent, UiHandle,
+            AddonDetailsSyncView, AddonItemView, BoardCatalogEntryView, BoardCatalogsSyncView,
+            BoardSectionView, BoardSyncView, CalendarCellView, CalendarMediaItemView,
+            CalendarRowView, CalendarSyncView, ContentSettingsItemView, ContentSettingsSyncView,
+            DetailsSyncView, DetailsUserRatingView, DiscoverFilterOptionView, DiscoverSyncView,
+            EpisodeItemView, LibrarySyncView, MediaCardView, PlayerOpeningView,
+            SearchResultsSyncView, SearchSuggestionView, SettingsSyncView, SpotlightItemView,
+            StreamLinkView, UiEvent, UiHandle,
         },
     };
 
     use super::{
-        AuthPresence, to_addon_details_sync, to_addons_sync, to_auth_state, to_board_sync,
-        to_calendar_sync, to_content_settings_sync, to_details_sync, to_details_user_rating,
-        to_discover_sync, to_library_sync, to_navigation_state, to_player_opening,
-        to_search_results, to_search_suggestion, to_settings_bootstrap, to_settings_sync,
-        to_stream_link,
+        AuthPresence, to_addon_details_sync, to_addons_sync, to_auth_state, to_board_catalogs_sync,
+        to_board_sync, to_calendar_sync, to_content_settings_sync, to_details_sync,
+        to_details_user_rating, to_discover_sync, to_library_sync, to_navigation_state,
+        to_player_opening, to_search_results, to_search_suggestion, to_settings_bootstrap,
+        to_settings_sync, to_stream_link, to_streaming_server_config, to_tidb_settings,
     };
     use crate::bridge_impl::{QtUiSink, ping};
 
@@ -977,11 +1191,23 @@ mod tests {
             subtitles_outline_color: None,
             user_id: "user-1".to_owned(),
             trakt_authenticated: true,
+            streaming_server_url: "https://server.example".to_owned(),
             streaming_server_urls: vec!["https://server.example".to_owned()],
+            streaming_server_status: "Online".to_owned(),
             streaming_https_endpoint: Some("https://remote.example".to_owned()),
+            streaming_https_endpoint_options: vec![
+                "Disabled".to_owned(),
+                "https://remote.example".to_owned(),
+            ],
             streaming_transcode_profile: None,
+            streaming_transcode_profile_options: vec!["Disabled".to_owned()],
+            streaming_remote_url: String::new(),
             pause_on_minimize: false,
+            board_spotlight_enabled: false,
+            board_spotlight_show_catalog_rows: true,
             quit_on_close: true,
+            esc_exit_fullscreen: true,
+            interface_scale: 125,
             player_seek_step_seconds: 10.0,
             player_subtitle_size_percent: 100.0,
             player_subtitle_offset_percent: 100.0,
@@ -992,18 +1218,114 @@ mod tests {
         assert_eq!(data.subtitles_language, "Spanish");
         assert!(data.hardware_acceleration);
         assert!(!data.binge_watching);
+        assert!(!data.pause_on_minimize);
+        assert!(data.quit_on_close);
         assert!(data.trakt_authenticated);
         assert_eq!(data.streaming_server_urls, vec!["https://server.example"]);
         assert_eq!(data.streaming_https_endpoint, "https://remote.example");
         assert_eq!(data.streaming_transcode_profile, "");
+        // Every remaining field, with the asymmetric values set above,
+        // so a swapped or dropped projection fails here.
+        assert_eq!(data.audio_language, "English");
+        assert!(data.discord_rpc_enabled);
+        assert!(!data.hide_spoilers);
+        assert!(data.gamepad_support);
+        assert!(!data.play_in_background);
+        assert!(data.esc_exit_fullscreen);
+        assert!(!data.board_spotlight_enabled);
+        assert!(data.board_spotlight_show_catalog_rows);
+        assert_eq!(data.interface_scale, 125);
+        assert_eq!(data.user_id, "user-1");
+        assert_eq!(data.streaming_server_url, "https://server.example");
+        assert_eq!(data.streaming_server_status, "Online");
+        assert_eq!(
+            data.streaming_https_endpoint_options,
+            vec!["Disabled", "https://remote.example"]
+        );
+        assert_eq!(data.streaming_transcode_profile_options, vec!["Disabled"]);
+        assert_eq!(data.streaming_remote_url, "");
 
         let bootstrap =
             to_settings_bootstrap(&client_core::models::settings::SettingsBootstrapView {
                 interface_language_options: vec!["English".to_owned(), "Spanish".to_owned()],
                 spatial_audio_mode_label: String::new(),
                 spatial_audio_status: String::new(),
+                tidb_show_intro: true,
+                tidb_show_recap: false,
+                tidb_show_credits: true,
+                tidb_show_preview: false,
+                app_version: "0.1.0".to_owned(),
+                build_version: "abc123def456".to_owned(),
             });
         assert_eq!(bootstrap.interface_language_options.len(), 2);
+        assert!(bootstrap.tidb_show_intro);
+        assert!(!bootstrap.tidb_show_recap);
+        assert!(bootstrap.tidb_show_credits);
+        assert!(!bootstrap.tidb_show_preview);
+        assert_eq!(bootstrap.app_version, "0.1.0");
+        assert_eq!(bootstrap.build_version, "abc123def456");
+    }
+
+    #[test]
+    fn maps_streaming_server_config_and_tidb_projections() {
+        // Alternating booleans: any adjacent-field swap in the
+        // projection (dht<->pex, proxy hostnames<->peer, ...) flips
+        // at least one assertion.
+        let data = to_streaming_server_config(
+            "10.0 GB",
+            "/data/cache",
+            true,
+            false,
+            true,
+            false,
+            "9.9.9",
+            "Fast",
+            false,
+            "Require",
+            true,
+            false,
+            true,
+            false,
+            "SOCKS5 (Password)",
+            "proxy.example",
+            1080,
+            "alice",
+            "s3cret",
+            true,
+            false,
+            true,
+            false,
+        );
+        assert_eq!(data.cache_size, "10.0 GB");
+        assert_eq!(data.cache_root, "/data/cache");
+        assert!(data.seeding);
+        assert!(!data.dht);
+        assert!(data.pex);
+        assert!(!data.lsd);
+        assert_eq!(data.server_version, "9.9.9");
+        assert_eq!(data.torrent_profile, "Fast");
+        assert!(!data.proxy_streams_enabled);
+        assert_eq!(data.bt_encryption_mode, "Require");
+        assert!(data.bt_anonymous_mode);
+        assert!(!data.bt_allow_multiple_connections_per_ip);
+        assert!(data.bt_validate_https_trackers);
+        assert!(!data.bt_ssrf_mitigation);
+        assert_eq!(data.bt_proxy_type, "SOCKS5 (Password)");
+        assert_eq!(data.bt_proxy_host, "proxy.example");
+        assert_eq!(data.bt_proxy_port, 1080);
+        assert_eq!(data.bt_proxy_username, "alice");
+        assert_eq!(data.bt_proxy_password, "s3cret");
+        assert!(data.bt_proxy_hostnames);
+        assert!(!data.bt_proxy_peer_connections);
+        assert!(data.bt_proxy_tracker_connections);
+        assert!(!data.bt_proxy_send_host_in_connect);
+
+        let tidb = to_tidb_settings(true, false, true, false, true);
+        assert!(tidb.has_api_key);
+        assert!(!tidb.show_intro);
+        assert!(tidb.show_recap);
+        assert!(!tidb.show_credits);
+        assert!(tidb.show_preview);
     }
 
     #[test]
@@ -1062,6 +1384,25 @@ mod tests {
         let board = to_board_sync(&BoardSyncView {
             first_sync_complete: true,
             show_server_warning: false,
+            spotlight_enabled: true,
+            spotlight_loading: false,
+            spotlight: vec![SpotlightItemView {
+                id: "tt1".to_owned(),
+                media_type: "movie".to_owned(),
+                video_id: "tt1:1".to_owned(),
+                title: "Spotlight Title".to_owned(),
+                logo_url: "https://img.example/logo.png".to_owned(),
+                background_url: "https://img.example/bg.jpg".to_owned(),
+                poster_url: "https://img.example/poster.jpg".to_owned(),
+                description: "Desc".to_owned(),
+                release_info: "2025".to_owned(),
+                runtime: "110 min".to_owned(),
+                imdb_rating: "7.8".to_owned(),
+                genres: vec!["Drama".to_owned(), "Thriller".to_owned()],
+                in_library: true,
+                watched: false,
+                has_trailer: true,
+            }],
             continue_watching: vec![card.clone()],
             sections: vec![BoardSectionView {
                 title: "Popular".to_owned(),
@@ -1076,6 +1417,12 @@ mod tests {
                 poster_shape: "poster".to_owned(),
             }],
         });
+        assert!(board.spotlight_enabled);
+        assert_eq!(board.spotlight.len(), 1);
+        assert_eq!(board.spotlight[0].title, "Spotlight Title");
+        assert_eq!(board.spotlight[0].genres, vec!["Drama", "Thriller"]);
+        assert!(board.spotlight[0].in_library);
+        assert!(board.spotlight[0].has_trailer);
         assert_eq!(board.continue_watching.len(), 1);
         assert_eq!(board.sections[0].items[0].title, "Odyssey");
 
@@ -1318,5 +1665,47 @@ mod tests {
         assert!(!details_sync.loading);
         assert!(details_sync.has_addon);
         assert_eq!(details_sync.addon.name, "Cinemeta");
+    }
+
+    #[test]
+    fn maps_board_catalogs_projection() {
+        let board_catalogs = to_board_catalogs_sync(&BoardCatalogsSyncView {
+            loaded: true,
+            loaded_all: true,
+            max_catalogs: 3,
+            show_catalog_rows: false,
+            has_custom_catalogs: true,
+            preview_background_url: "https://img.example/bg.jpg".to_owned(),
+            preview_logo_url: "https://img.example/logo.png".to_owned(),
+            preview_name: "Preview".to_owned(),
+            preview_count: 6,
+            catalogs: vec![BoardCatalogEntryView {
+                id: "top".to_owned(),
+                name: "Top".to_owned(),
+                catalog_type: "movie".to_owned(),
+                addon_name: "Cinemeta".to_owned(),
+                addon_base: "https://cinemeta.example".to_owned(),
+                title: "Top Movies".to_owned(),
+                selected: true,
+                selected_index: 0,
+                is_default: true,
+                loading: false,
+                error_message: String::new(),
+                preview_background_url: "https://img.example/bg.jpg".to_owned(),
+                preview_logo_url: "https://img.example/logo.png".to_owned(),
+                preview_name: "Preview".to_owned(),
+                preview_count: 6,
+            }],
+        });
+        assert!(board_catalogs.loaded && board_catalogs.loaded_all);
+        assert!(!board_catalogs.show_catalog_rows);
+        assert!(board_catalogs.has_custom_catalogs);
+        assert_eq!(board_catalogs.max_catalogs, 3);
+        assert_eq!(board_catalogs.preview_name, "Preview");
+        assert_eq!(board_catalogs.preview_count, 6);
+        assert_eq!(board_catalogs.catalogs.len(), 1);
+        assert_eq!(board_catalogs.catalogs[0].title, "Top Movies");
+        assert!(board_catalogs.catalogs[0].selected);
+        assert!(board_catalogs.catalogs[0].is_default);
     }
 }
