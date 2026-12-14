@@ -5462,6 +5462,7 @@ name = "stream-ranking"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "tracing",
 ]
 
 [[package]]

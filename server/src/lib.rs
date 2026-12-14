@@ -457,6 +457,7 @@ async fn run_inner(
         && let Err(e) = ffmpeg_setup::setup_ffmpeg().await
     {
         tracing::error!("FFmpeg setup failed: {}", e);
+        diagnostics::logging::flush_log_guards();
         return Err(e).context("FFmpeg setup failed");
     }
 
@@ -746,6 +747,7 @@ async fn run_inner(
         }
     };
 
+    diagnostics::logging::begin_shutdown();
     for task in background_tasks {
         task.abort();
     }
@@ -753,6 +755,9 @@ async fn run_inner(
     if let Ok(mut guard) = GLOBAL_STATE.write() {
         *guard = None;
     }
+
+    tracing::info!(?shutdown_source, "server shutdown complete");
+    diagnostics::logging::flush_log_guards();
 
     Ok(shutdown_source)
 }

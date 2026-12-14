@@ -7,6 +7,7 @@ license = "GPL-3.0-only"
 
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
+tracing.workspace = true
 
 [lints]
 workspace = true

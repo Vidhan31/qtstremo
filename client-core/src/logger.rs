@@ -62,6 +62,11 @@ fn rotate_previous_log(log_path: &Path) {
     let _ = std::fs::remove_file(&previous);
     if log_path.exists() {
         let _ = std::fs::rename(log_path, &previous);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&previous, std::fs::Permissions::from_mode(0o600));
+        }
     }
 }
 
@@ -119,7 +124,15 @@ fn install_sync_panic_hook(log_path: &Path) {
 pub fn init_logger(profile: &ProfileConfig, paths: &AppPaths) -> anyhow::Result<LoggerGuards> {
     let log_path = paths.logs().join("stremio.log");
     rotate_previous_log(&log_path);
-    let log_file = std::fs::File::create(&log_path)?;
+    let mut log_options = std::fs::OpenOptions::new();
+    log_options.write(true).create(true).truncate(true);
+    // Logs can contain viewing history; keep the file owner-only on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        log_options.mode(0o600);
+    }
+    let log_file = log_options.open(&log_path)?;
     let (file_writer, file_guard) = tracing_appender::non_blocking(log_file);
 
     let spec = resolve_log_spec(

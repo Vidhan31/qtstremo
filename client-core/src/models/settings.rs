@@ -2224,7 +2224,6 @@ fn update_connector_settings(
         // edits must not both read the old payload and then race their
         // full-payload writes.
         let guard = write_lock.lock().await;
-        let _ = crate::db::insert_log("INFO", &log_msg).await;
         let outcome = match conn.get_settings().await {
             Ok(mut settings) => {
                 mutate(&mut settings);
@@ -2232,13 +2231,19 @@ fn update_connector_settings(
             }
             Err(error) => Err(error),
         };
-        if let Err(error) = outcome {
-            tracing::warn!(%error, %log_msg, "streaming server settings write failed");
-            ui.emit(UiEvent::CoreError(
-                "Streaming server settings could not be saved; \
-                 showing the last saved values."
-                    .to_owned(),
-            ));
+        match outcome {
+            Ok(()) => {
+                // Audit-log only once the write actually landed.
+                let _ = crate::db::insert_log("INFO", &log_msg).await;
+            }
+            Err(error) => {
+                tracing::warn!(%error, %log_msg, "streaming server settings write failed");
+                ui.emit(UiEvent::CoreError(
+                    "Streaming server settings could not be saved; \
+                     showing the last saved values."
+                        .to_owned(),
+                ));
+            }
         }
         // Re-project the authoritative server settings so the UI keeps
         // the requested values on success and drops any optimistic

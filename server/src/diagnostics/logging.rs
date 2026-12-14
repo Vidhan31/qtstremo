@@ -11,7 +11,8 @@ use chrono::Local;
 use tokio::task::JoinHandle;
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 
-static LOG_GUARDS: OnceLock<Vec<WorkerGuard>> = OnceLock::new();
+static LOG_GUARDS: OnceLock<std::sync::Mutex<Option<Vec<WorkerGuard>>>> = OnceLock::new();
+static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 static ACTIVE_DIRECT_STREAMS: AtomicU64 = AtomicU64::new(0);
 
@@ -211,6 +212,19 @@ fn prune_old_log_files(log_dir: &Path) {
     }
 }
 
+fn open_log_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    // Logs can contain viewing history and local topology details;
+    // keep them owner-only where the platform supports modes.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
 pub(crate) fn open_log_writers(log_dir: &Path) -> std::io::Result<LogWriters> {
     std::fs::create_dir_all(log_dir)?;
     prune_old_log_files(log_dir);
@@ -225,18 +239,9 @@ pub(crate) fn open_log_writers(log_dir: &Path) -> std::io::Result<LogWriters> {
         Local::now().format("%Y-%m-%d_%H")
     ));
 
-    let human_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&human_path)?;
-    let archive_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&archive_path)?;
-    let json_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&json_path)?;
+    let human_file = open_log_file(&human_path)?;
+    let archive_file = open_log_file(&archive_path)?;
+    let json_file = open_log_file(&json_path)?;
 
     let (human_writer, human_guard) = tracing_appender::non_blocking(human_file);
     let (archive_writer, archive_guard) = tracing_appender::non_blocking(archive_file);
@@ -254,7 +259,30 @@ pub(crate) fn open_log_writers(log_dir: &Path) -> std::io::Result<LogWriters> {
 }
 
 pub(crate) fn store_log_guards(guards: Vec<WorkerGuard>) {
-    let _ = LOG_GUARDS.set(guards);
+    let cell = LOG_GUARDS.get_or_init(|| std::sync::Mutex::new(None));
+    // Replacing drops (flushes) any previous guards.
+    *cell
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(guards);
+}
+
+/// Mark shutdown in progress so `spawn_logged` cancellations from the
+/// abort sweep do not read as failures.
+pub(crate) fn begin_shutdown() {
+    SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Drop the stored guards, flushing the non-blocking writers' queues.
+/// Without this the tail of the log is lost when the process exits.
+pub(crate) fn flush_log_guards() {
+    let Some(cell) = LOG_GUARDS.get() else {
+        return;
+    };
+    let guards = cell
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    drop(guards);
 }
 
 pub(crate) fn install_panic_hook(log_dir: &Path) {
@@ -327,6 +355,9 @@ where
             Ok(()) => tracing::warn!(task = name, "long-running task returned"),
             Err(err) if err.is_panic() => {
                 tracing::error!(task = name, error = %err, "long-running task panicked");
+            }
+            Err(err) if SHUTTING_DOWN.load(std::sync::atomic::Ordering::Relaxed) => {
+                tracing::debug!(task = name, error = %err, "long-running task cancelled during shutdown");
             }
             Err(err) => tracing::warn!(task = name, error = %err, "long-running task cancelled"),
         }
