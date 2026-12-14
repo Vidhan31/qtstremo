@@ -155,12 +155,22 @@ Item {
                         width: parent.width
                         height: boardPageRoot.spotlightHeroHeight
                         visible: boardPageRoot.spotlightActive
-                        // The hero sits at the top of the list content;
-                        // it intersects the viewport while the scroll
-                        // offset is above its bottom edge and the
-                        // viewport bottom is below the content top.
-                        inViewport: boardPageRoot.visible && boardPageRoot.spotlightActive && boardList.contentY
-                                    < boardPageRoot.spotlightHeroHeight && boardList.contentY + boardList.height > 0
+                        // Intersect the hero's actual bounds, mapped
+                        // into the list's content coordinates, with
+                        // the list viewport rect. Reading contentX/Y
+                        // and the hero size also re-runs this binding
+                        // on scroll/resize (mapToItem reads transforms
+                        // the binding engine cannot track by itself).
+                        inViewport: {
+                            const heroTopLeft = spotlightHero.mapToItem(boardList.contentItem, Qt.point(0, 0));
+                            const heroRight = heroTopLeft.x + spotlightHero.width;
+                            const heroBottom = heroTopLeft.y + spotlightHero.height;
+                            const viewportRight = boardList.contentX + boardList.width;
+                            const viewportBottom = boardList.contentY + boardList.height;
+                            return boardPageRoot.visible && boardPageRoot.spotlightActive && heroTopLeft.x
+                                    < viewportRight && heroRight > boardList.contentX && heroTopLeft.y < viewportBottom
+                                    && heroBottom > boardList.contentY;
+                        }
                     }
 
                     Item {

@@ -506,7 +506,6 @@ pub fn format_cache_size(bytes: Option<f64>) -> String {
     match bytes {
         None => "Infinite".to_owned(),
         Some(bytes) if bytes <= 0.0 => "No Caching".to_owned(),
-        Some(bytes) if bytes >= 1024.0 * 1024.0 * 1024.0 * 1024.0 => "Infinite".to_owned(),
         Some(bytes) => {
             let gb = bytes / 1024.0 / 1024.0 / 1024.0;
             format!("{gb:.1} GB")
@@ -2605,7 +2604,9 @@ mod tests {
     fn cache_size_formats_bounds_and_gigabytes() {
         assert_eq!(format_cache_size(None), "Infinite");
         assert_eq!(format_cache_size(Some(0.0)), "No Caching");
-        assert_eq!(format_cache_size(Some(1024.0_f64.powi(4))), "Infinite");
+        // Finite values stay finite at any size, however large; only
+        // `None` (the explicit Infinite selection) formats as such.
+        assert_eq!(format_cache_size(Some(1024.0_f64.powi(4))), "1024.0 GB");
         assert_eq!(format_cache_size(Some(2.0 * 1024.0_f64.powi(3))), "2.0 GB");
     }
 
