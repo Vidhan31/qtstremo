@@ -20,6 +20,9 @@ ColumnLayout {
     property string errorText: ""
     property string helperText: ""
     property string accessibleDescription: ""
+    // Name override without the visible caption that `label` renders
+    // (for rows whose visible title already labels the field).
+    property string accessibleName: ""
     property int inputMethodHints: Qt.ImhNoPredictiveText
     property string leadingIcon: ""
     property alias inputEnabled: input.enabled
@@ -112,8 +115,10 @@ ColumnLayout {
                 font.pixelSize: Theme.fontBody
                 inputMethodHints: appTextFieldRoot.inputMethodHints
                 focus: true
-                Accessible.name: appTextFieldRoot.label.length > 0 ? appTextFieldRoot.label :
-                                                                     appTextFieldRoot.placeholderText
+                Accessible.name: appTextFieldRoot.accessibleName.length > 0 ? appTextFieldRoot.accessibleName : (
+                                                                                  appTextFieldRoot.label.length > 0
+                                                                                  ? appTextFieldRoot.label :
+                                                                                    appTextFieldRoot.placeholderText)
                 Accessible.description: (appTextFieldRoot.hasError && appTextFieldRoot.errorText.length > 0)
                                         ? appTextFieldRoot.errorText : appTextFieldRoot.accessibleDescription
                 Accessible.searchEdit: appTextFieldRoot.searchEdit

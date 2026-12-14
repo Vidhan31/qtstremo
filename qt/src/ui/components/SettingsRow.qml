@@ -29,7 +29,12 @@ ColumnLayout {
     }
 
     function applyToControl(control: Item): void {
-        control.Accessible.labelledBy = titleText;
+        // Skip labelledBy when the control already carries a meaningful
+        // name (e.g. a combo box's "Label: current value"): a labelled-by
+        // relation can replace that name in assistive technology.
+        if (control.Accessible.name.length === 0) {
+            control.Accessible.labelledBy = titleText;
+        }
         if (description.length > 0) {
             control.Accessible.description = description;
         }
