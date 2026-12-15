@@ -16,7 +16,7 @@ DialogShell {
     firstTrapItem: emailInput.textInputItem
     lastTrapItem: continueResetButton
     anchors.centerIn: T.Overlay.overlay
-    width: Theme.dialogWidthSm
+    width: Math.min(Theme.dialogWidthSm, parent ? parent.width - Theme.spaceXl * 2 : Theme.dialogWidthSm)
     implicitHeight: implicitContentHeight + topPadding + bottomPadding
     padding: Theme.spaceXl
 

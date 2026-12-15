@@ -56,6 +56,13 @@ RowLayout {
     Item {
         id: valueItem
 
+        // Numeric state is read by assistive technology for the SpinBox
+        // role (Accessible docs: Slider/SpinBox require these properties).
+        property int value: appStepperRoot.value
+        property int minimumValue: appStepperRoot.minimumValue
+        property int maximumValue: appStepperRoot.maximumValue
+        property int stepSize: appStepperRoot.stepSize
+
         Layout.minimumWidth: Theme.spaceXl
         implicitWidth: Math.max(Theme.spaceXl, valueLabel.implicitWidth)
         implicitHeight: valueLabel.implicitHeight

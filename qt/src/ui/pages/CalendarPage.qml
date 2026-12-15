@@ -361,6 +361,7 @@ Item {
                                         Accessible.ignored: true
 
                                         Image {
+                                            anchors.fill: parent
                                             source: posterButton.posterSource
                                             fillMode: Image.PreserveAspectCrop
                                             asynchronous: true

@@ -9,10 +9,29 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 UI_DIR="$ROOT/qt/src/ui"
 fail=0
 
+if ! command -v rg >/dev/null 2>&1; then
+    echo "style: rg is required but not found in PATH" >&2
+    exit 1
+fi
+
+# Run one scan. rg exit 1 means "no matches" (empty result, success);
+# any other failure (missing dir, bad pattern, ...) aborts the gate.
+scan() {
+    local pattern="$1"
+    local output
+    local status=0
+    output=$(rg -n "$pattern" "$UI_DIR" -g '*.qml' 2>/dev/null) || status=$?
+    if [ "$status" -gt 1 ]; then
+        echo "style: rg scan failed (exit $status) for pattern: $pattern" >&2
+        exit 1
+    fi
+    printf '%s' "$output"
+}
+
 check() {
-    local label="$1"; local pattern="$2"; local extra="${3:-}"
+    local label="$1"; local pattern="$2"
     local hits
-    hits=$(rg -n "$pattern" "$UI_DIR" -g '*.qml' $extra 2>/dev/null || true)
+    hits=$(scan "$pattern")
     if [ -n "$hits" ]; then
         echo "style: $label -- use a Theme token (see docs/styling.md):"
         echo "$hits"
@@ -21,7 +40,7 @@ check() {
 }
 
 # Raw hex colors are only allowed as token definitions in Theme.qml.
-hits=$(rg -n '"#[0-9a-fA-F]{3,8}"' "$UI_DIR" -g '*.qml' 2>/dev/null | grep -v '/theme/Theme\.qml:' || true)
+hits=$(scan '"#[0-9a-fA-F]{3,8}"' | grep -v '/theme/Theme\.qml:' || true)
 if [ -n "$hits" ]; then
     echo "style: raw hex color outside Theme.qml -- add a token there:"
     echo "$hits"

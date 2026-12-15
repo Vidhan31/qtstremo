@@ -96,5 +96,5 @@ accent ring, selected = white ring + weight).
    (with a measured-contrast comment if it carries text or borders).
 3. New repeated recipe? Extract a component next to the existing
    `App*` ones and register it in `qt/CMakeLists.txt` (`STREMIO_QML_FILES`).
-4. Run `bash qt/scripts/check-style.sh`, `just qt-format`, `just qt-lint`,
+4. Run `bash qt/scripts/check-style.sh`, `just qt-fmt`, `just qt-lint`,
    `just qt-ci` before committing.

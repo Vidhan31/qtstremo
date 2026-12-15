@@ -331,7 +331,6 @@ Item {
                             horizontalPadding: Theme.spaceXxs
                             verticalPadding: Theme.spaceXxs
                             labelWeight: Font.Black
-                            Accessible.ignored: true
                         }
                     }
 

@@ -57,7 +57,9 @@ Item {
     onVisibleChanged: {
         if (visible) {
             A11y.say(detailsPageRoot, qsTr("%1").arg(DetailsController.title), false);
-            if (heroTitle.visible) {
+            if (heroLogo.visible) {
+                heroLogo.forceActiveFocus();
+            } else if (heroTitle.visible) {
                 heroTitle.forceActiveFocus();
             }
         }
@@ -299,8 +301,25 @@ Item {
                             sourceSize.width: ThemeHelper.cappedLogicalSize(400, Screen.devicePixelRatio, 800)
                             sourceSize.height: ThemeHelper.cappedLogicalSize(120, Screen.devicePixelRatio, 240)
                             visible: DetailsController.logoSource.length > 0 && status === Image.Ready
+                            focus: true
                             Accessible.role: Accessible.Graphic
                             Accessible.name: DetailsController.title
+                            onStatusChanged: {
+                                if (status === Image.Ready && heroTitle.activeFocus) {
+                                    heroLogo.forceActiveFocus();
+                                }
+                            }
+                        }
+
+                        // Visible focus ring for the logo (an Image has no
+                        // border of its own; the title underlines instead).
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Theme.radiusSm
+                            color: "transparent"
+                            border.color: heroLogo.activeFocus ? Theme.focusRingColor : "transparent"
+                            border.width: heroLogo.activeFocus ? Theme.focusRingWidth : Theme.borderWidth
+                            Accessible.ignored: true
                         }
 
                         Text {

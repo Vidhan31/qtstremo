@@ -45,6 +45,9 @@ Item {
         id: stateColumn
 
         anchors.centerIn: parent
+        // Respect a width constrained by the caller (e.g. the Calendar
+        // drawer); unconstrained, this is just the implicit width.
+        width: pageStateRoot.width > 0 ? Math.min(implicitWidth, pageStateRoot.width) : implicitWidth
         spacing: Theme.spaceMd
 
         AppIcon {
@@ -66,6 +69,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
             Layout.alignment: Qt.AlignHCenter
+            Layout.fillWidth: true
             Layout.maximumWidth: Math.round(560 * Theme.uiScale)
             Accessible.ignored: true
         }
@@ -80,6 +84,7 @@ Item {
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
             Layout.alignment: Qt.AlignHCenter
+            Layout.fillWidth: true
             Layout.maximumWidth: Math.round(560 * Theme.uiScale)
             Accessible.ignored: true
         }

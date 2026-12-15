@@ -1147,7 +1147,6 @@ Item {
                                                         }
                                                         return Theme.textMuted;
                                                     }
-                                                    Accessible.ignored: true
                                                 }
 
                                                 AppIconButton {

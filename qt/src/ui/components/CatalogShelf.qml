@@ -228,9 +228,9 @@ ColumnLayout {
             focusPolicy: shelfList.ListView.isCurrentItem ? Qt.StrongFocus : Qt.NoFocus
             selected: shelfList.ListView.isCurrentItem
             onActiveFocusChanged: {
-                if (activeFocus && shelfList.ListView.view !== null) {
-                    shelfList.ListView.view.currentIndex = index;
-                    shelfList.ListView.view.positionViewAtIndex(index, shelfList.ListView.Contain);
+                if (activeFocus) {
+                    shelfList.currentIndex = index;
+                    shelfList.positionViewAtIndex(index, ListView.Contain);
                     catalogShelfRoot.itemFocused(index);
                 }
             }

@@ -15,7 +15,7 @@ DialogShell {
     firstTrapItem: passwordInput.textInputItem
     lastTrapItem: deleteButton
     anchors.centerIn: T.Overlay.overlay
-    width: Theme.dialogWidthMd
+    width: Math.min(Theme.dialogWidthMd, parent ? parent.width - Theme.spaceXl * 2 : Theme.dialogWidthMd)
     implicitHeight: implicitContentHeight + topPadding + bottomPadding
     padding: Theme.spaceXl
 
