@@ -1,8 +1,46 @@
 #include "CalendarItemListModel.h"
 
+#include "ModelUtils.h"
 #include "ThemeHelper.h"
 
+#include <utility>
+
 namespace stremio::qt {
+namespace {
+
+bool calendarItemFieldsEqual(const CalendarMediaItemEntry& a, const CalendarMediaItemEntry& b) {
+    return a.metaId == b.metaId && a.mediaType == b.mediaType && a.videoId == b.videoId && a.title == b.title &&
+           a.posterUrl == b.posterUrl;
+}
+
+QVector<int> calendarItemChangedRoles(const CalendarMediaItemEntry& a, const CalendarMediaItemEntry& b) {
+    QVector<int> roles;
+    if (a.metaId != b.metaId) {
+        roles.append(CalendarItemListModel::MetaIdRole);
+    }
+    if (a.mediaType != b.mediaType) {
+        roles.append(CalendarItemListModel::MediaTypeRole);
+    }
+    if (a.videoId != b.videoId) {
+        roles.append(CalendarItemListModel::VideoIdRole);
+    }
+    if (a.title != b.title) {
+        roles.append(CalendarItemListModel::TitleRole);
+    }
+    if (a.posterUrl != b.posterUrl) {
+        roles.append(CalendarItemListModel::PosterUrlRole);
+        roles.append(CalendarItemListModel::PosterSourceRole);
+    }
+    return roles;
+}
+
+void precomputeDerivedFields(QVector<CalendarMediaItemEntry>& items) {
+    for (auto& item : items) {
+        item.posterSource = encodeMediaImageUrl(item.posterUrl);
+    }
+}
+
+} // namespace
 
 CalendarItemListModel::CalendarItemListModel(QObject* parent)
     : QAbstractListModel(parent) { }
@@ -27,34 +65,43 @@ QVariant CalendarItemListModel::data(const QModelIndex& index, int role) const {
             return item.title;
         case PosterUrlRole:
             return item.posterUrl;
-        case PosterSourceRole: {
-            if (item.posterSourceFor != item.posterUrl) {
-                item.posterSourceFor = item.posterUrl;
-                item.posterSource = encodeMediaImageUrl(item.posterUrl);
-            }
+        case PosterSourceRole:
             return item.posterSource;
-        }
         default:
             return {};
     }
 }
 
 QHash<int, QByteArray> CalendarItemListModel::roleNames() const {
-    return {
+    static const QHash<int, QByteArray> kRoleNames = {
         {MetaIdRole, "metaId"}, {MediaTypeRole, "mediaType"}, {VideoIdRole, "videoId"},
         {TitleRole, "title"},   {PosterUrlRole, "posterUrl"}, {PosterSourceRole, "posterSource"},
     };
+    return kRoleNames;
 }
 
 int CalendarItemListModel::count() const {
     return static_cast<int>(m_items.size());
 }
 
-void CalendarItemListModel::setItems(const QVector<CalendarMediaItemEntry>& items) {
+void CalendarItemListModel::setItems(QVector<CalendarMediaItemEntry> items) {
+    precomputeDerivedFields(items);
     const int previousCount = count();
-    beginResetModel();
-    m_items = items;
-    endResetModel();
+    const DiffOperations ops {
+        [this](int row) { beginRemoveRows(QModelIndex(), row, row); },
+        [this]() { endRemoveRows(); },
+        [this](int row) { beginInsertRows(QModelIndex(), row, row); },
+        [this]() { endInsertRows(); },
+        [this](int source, int destination) {
+            beginMoveRows(QModelIndex(), source, source, QModelIndex(), destination);
+        },
+        [this]() { endMoveRows(); },
+        [this](int row, const QVector<int>& roles) { emit dataChanged(index(row), index(row), roles); },
+    };
+    applyKeyedDiff(
+        ops, m_items, std::move(items),
+        [](const CalendarMediaItemEntry& item) { return item.videoId.isEmpty() ? item.metaId : item.videoId; },
+        calendarItemFieldsEqual, calendarItemChangedRoles);
     if (previousCount != count()) {
         emit countChanged();
     }
@@ -64,9 +111,9 @@ void CalendarItemListModel::clear() {
     if (m_items.isEmpty()) {
         return;
     }
-    beginResetModel();
+    beginRemoveRows(QModelIndex(), 0, static_cast<int>(m_items.size() - 1));
     m_items.clear();
-    endResetModel();
+    endRemoveRows();
     emit countChanged();
 }
 

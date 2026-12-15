@@ -32,7 +32,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     int count() const;
-    void setOptions(const QVector<DiscoverExtraOptionEntry>& options);
+    void setOptions(QVector<DiscoverExtraOptionEntry> options);
     void clear();
 
 signals:

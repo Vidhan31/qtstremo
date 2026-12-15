@@ -38,7 +38,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     int count() const;
-    void setEpisodes(const QVector<EpisodeEntry>& episodes);
+    void setEpisodes(QVector<EpisodeEntry> episodes);
     void clear();
 
 signals:

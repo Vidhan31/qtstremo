@@ -108,7 +108,7 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
-                        text: CalendarController.selectedYear > 0 ? ("" + CalendarController.selectedYear) : ""
+                        text: CalendarController.selectedYear > 0 ? qsTr("%1").arg(CalendarController.selectedYear) : ""
                         color: Theme.textMuted
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontCaption
@@ -345,7 +345,7 @@ Item {
 
                                     Text {
                                         anchors.centerIn: parent
-                                        text: dayCellRoot.day > 0 ? ("" + dayCellRoot.day) : ""
+                                        text: dayCellRoot.day > 0 ? qsTr("%1").arg(dayCellRoot.day) : ""
                                         color: dayCellRoot.today ? Theme.textOnAccent : Theme.textPrimary
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.fontCaption
@@ -367,7 +367,7 @@ Item {
                                     Text {
                                         id: countText
                                         anchors.centerIn: parent
-                                        text: "" + dayCellRoot.itemCount
+                                        text: qsTr("%1").arg(dayCellRoot.itemCount)
                                         color: Theme.accentHover
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.fontMicro

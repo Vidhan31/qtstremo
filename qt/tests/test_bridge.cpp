@@ -2973,12 +2973,7 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(item->width() > 0 && item->height() > 0, 5000);
             const bool before = (settings->*switchCase.getter)();
             clickItem(item);
-            bool flipped = (settings->*switchCase.getter)() == !before;
-            for (int attempt = 0; attempt < 500 && !flipped; ++attempt) {
-                QTest::qWait(10);
-                flipped = (settings->*switchCase.getter)() == !before;
-            }
-            QVERIFY2(flipped, switchCase.objectName);
+            QTRY_VERIFY_WITH_TIMEOUT((settings->*switchCase.getter)() == !before, 5000);
             QCOMPARE(item->property("checked").toBool(), !before);
         }
     }
@@ -3164,14 +3159,9 @@ private slots:
         const QPointF radioCenter =
             exampleRadio->mapToItem(window.contentItem(), exampleRadio->boundingRect().center());
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, radioCenter.toPoint());
-        bool selected = settings->streamingServerUrl() == QStringLiteral("https://server.example:11470/") &&
-                        settings->streamingServerStatus() == QStringLiteral("Loading");
-        for (int attempt = 0; attempt < 500 && !selected; ++attempt) {
-            QTest::qWait(10);
-            selected = settings->streamingServerUrl() == QStringLiteral("https://server.example:11470/") &&
-                       settings->streamingServerStatus() == QStringLiteral("Loading");
-        }
-        QVERIFY2(selected, "clicking the example server radio selects its URL");
+        QTRY_VERIFY_WITH_TIMEOUT(settings->streamingServerUrl() == QStringLiteral("https://server.example:11470/") &&
+                                     settings->streamingServerStatus() == QStringLiteral("Loading"),
+                                 5000);
         QVERIFY(exampleRadio->property("checked").toBool());
     }
 

@@ -3,9 +3,8 @@
 //! Caches duration and keyframe positions extracted from MKV Cues
 //! to enable instant playback on subsequent requests.
 
-use parking_lot::RwLock;
+use moka::sync::Cache;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Cached metadata for a video file
@@ -36,60 +35,66 @@ impl CachedFileMetadata {
 /// Key for the metadata cache: (`info_hash`, `file_index`)
 pub type MetadataCacheKey = (String, usize);
 
-/// Thread-safe metadata cache using std `RwLock` + `HashMap`
-/// Simple implementation without external dependencies
+/// Bounded entry count for the metadata cache. Entries are small
+/// (offset/length lists per file); eviction only drops cached Cues
+/// data, which is recomputed on the next probe.
+const MAX_METADATA_ENTRIES: u64 = 1024;
+
+/// Thread-safe bounded metadata cache (same `moka` stack as the
+/// piece cache).
 #[derive(Debug)]
 pub struct MetadataCache {
-    cache: RwLock<HashMap<MetadataCacheKey, Arc<CachedFileMetadata>>>,
+    cache: Cache<MetadataCacheKey, Arc<CachedFileMetadata>>,
 }
 
 impl MetadataCache {
     /// Create a new metadata cache
     pub fn new() -> Self {
         Self {
-            cache: RwLock::new(HashMap::new()),
+            cache: Cache::builder().max_capacity(MAX_METADATA_ENTRIES).build(),
         }
     }
 
     /// Get cached metadata for a file
     pub fn get(&self, info_hash: &str, file_index: usize) -> Option<Arc<CachedFileMetadata>> {
         let key = (info_hash.to_string(), file_index);
-        let cache = self.cache.read();
-        cache.get(&key).cloned()
+        self.cache.get(&key)
     }
 
     /// Store metadata for a file
     pub fn insert(&self, info_hash: &str, file_index: usize, metadata: CachedFileMetadata) {
         let key = (info_hash.to_string(), file_index);
-        self.cache.write().insert(key, Arc::new(metadata));
+        self.cache.insert(key, Arc::new(metadata));
     }
 
     /// Check if metadata exists for a file
     pub fn contains(&self, info_hash: &str, file_index: usize) -> bool {
         let key = (info_hash.to_string(), file_index);
-        self.cache.read().contains_key(&key)
+        self.cache.contains_key(&key)
     }
 
     /// Update just the keyframe offsets for a file
     pub fn update_keyframes(&self, info_hash: &str, file_index: usize, keyframes: Vec<u64>) {
         let key = (info_hash.to_string(), file_index);
-        let mut cache = self.cache.write();
-        if let Some(existing) = cache.get_mut(&key) {
-            Arc::make_mut(existing).keyframe_offsets = keyframes;
+        if let Some(existing) = self.cache.get(&key) {
+            let mut updated = (*existing).clone();
+            updated.keyframe_offsets = keyframes;
+            self.cache.insert(key, Arc::new(updated));
         }
     }
 
     /// Update Cues offset for a file
     pub fn update_cues_offset(&self, info_hash: &str, file_index: usize, offset: u64) {
         let key = (info_hash.to_string(), file_index);
-        let mut cache = self.cache.write();
-        if let Some(existing) = cache.get_mut(&key) {
-            Arc::make_mut(existing).cues_offset = Some(offset);
+        if let Some(existing) = self.cache.get(&key) {
+            let mut updated = (*existing).clone();
+            updated.cues_offset = Some(offset);
+            self.cache.insert(key, Arc::new(updated));
         } else {
             // Create new entry with just cues offset
             let mut metadata = CachedFileMetadata::new(0);
             metadata.cues_offset = Some(offset);
-            cache.insert(key, Arc::new(metadata));
+            self.cache.insert(key, Arc::new(metadata));
         }
     }
 }

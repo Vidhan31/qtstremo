@@ -1,4 +1,4 @@
-use futures::StreamExt;
+use futures_util::StreamExt;
 use moka::sync::Cache;
 use std::{
     collections::{HashMap, HashSet, VecDeque},

@@ -274,8 +274,7 @@ ColumnLayout {
             color: itemRow.dimmed ? Theme.controlBackground : Theme.surface
             border.color: itemRow.activeFocus ? Theme.focusRingColor : Theme.borderSubtle
             border.width: itemRow.activeFocus ? Theme.focusRingWidth : Theme.borderWidth
-            focus: true
-            activeFocusOnTab: true
+            focusPolicy: ListView.isCurrentItem ? Qt.StrongFocus : Qt.NoFocus
             Accessible.role: Accessible.ListItem
             Accessible.name: itemRow.effectiveTitle
             Accessible.description: itemRow.addonName + (itemRow.catalogType.length > 0 ? ", " + itemRow.catalogType :

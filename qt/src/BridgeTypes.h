@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QImage>
 #include <QMetaType>
 #include <QString>
 #include <QStringList>
@@ -20,6 +19,9 @@ struct ProfileEntry {
     QString gravatar;
     bool isMaster = false;
     bool selected = false;
+    // Encoded avatar source, precomputed by ProfileListModel from
+    // `gravatar`/`avatar` at ingestion (see there).
+    QString avatarSource;
 };
 
 struct CloudProfilesState {
@@ -69,13 +71,13 @@ struct MediaCardEntry {
     float progressValue = 0.0F;
     int newVideos = 0;
     bool canPlay = false;
-    // Cached encoded poster source, recomputed only when `posterUrl`
-    // changes: `data()` otherwise re-encodes (trim + UTF-8 + Base64)
-    // on every delegate fetch and dataChanged round. Cache fields sit
-    // at the struct end and are excluded from the models' explicit
-    // field-equality helpers.
-    mutable QString posterSourceFor {};
-    mutable QString posterSource {};
+    // Encoded poster source, precomputed at model ingestion from
+    // `posterUrl` (trim + UTF-8 + Base64 in the model setters, so
+    // `data()` never re-encodes on delegate fetches). Derived fields
+    // sit at the struct end and are excluded from the models'
+    // explicit field-equality helpers: they are a deterministic
+    // function of the compared source fields.
+    QString posterSource {};
 };
 
 struct BoardSectionEntry {
@@ -109,15 +111,12 @@ struct SpotlightItemEntry {
     bool inLibrary = false;
     bool watched = false;
     bool hasTrailer = false;
-    // Cached encoded sources + joined genres (see MediaCardEntry).
-    mutable QString logoSourceFor {};
-    mutable QString logoSource {};
-    mutable QString backgroundSourceFor {};
-    mutable QString backgroundSource {};
-    mutable QString posterSourceFor {};
-    mutable QString posterSource {};
-    mutable QStringList genresTextFor {};
-    mutable QString genresText {};
+    // Encoded sources + joined genres, precomputed at ingestion
+    // (see MediaCardEntry).
+    QString logoSource {};
+    QString backgroundSource {};
+    QString posterSource {};
+    QString genresText {};
 };
 
 struct BoardSyncState {
@@ -174,8 +173,7 @@ struct CalendarMediaItemEntry {
     QString videoId;
     QString title;
     QString posterUrl;
-    mutable QString posterSourceFor {};
-    mutable QString posterSource {};
+    QString posterSource {};
 };
 
 struct CalendarCellEntry {
@@ -206,8 +204,7 @@ struct EpisodeEntry {
     bool isScheduled = false;
     float progress = 0.0F;
     bool canPlay = false;
-    mutable QString thumbnailSourceFor {};
-    mutable QString thumbnailSource {};
+    QString thumbnailSource {};
 };
 
 struct DetailsUserRatingState {
@@ -261,12 +258,11 @@ struct StreamEntry {
     QStringList scoreReasons;
     QString scoreSummary;
     bool filtered = false;
-    // Cached thumbnail source + formatted description (the latter
-    // re-runs a dozen QString::replace scans of `description`).
-    mutable QString thumbnailSourceFor {};
-    mutable QString thumbnailSource {};
-    mutable QString formattedDescriptionFor {};
-    mutable QString formattedDescription {};
+    // Thumbnail source + formatted description, precomputed at
+    // ingestion (the latter re-runs a dozen QString::replace scans
+    // of `description`).
+    QString thumbnailSource {};
+    QString formattedDescription {};
 };
 
 struct SettingsSyncState {
@@ -356,8 +352,7 @@ struct SearchSuggestionEntry {
     QString posterUrl;
     QString query;
     std::uint64_t generation = 0;
-    mutable QString posterSourceFor {};
-    mutable QString posterSource {};
+    QString posterSource {};
 };
 
 struct SearchResultsSyncState {
@@ -386,8 +381,7 @@ struct AddonItemEntry {
     bool p2p = false;
     bool official = false;
     bool protectedAddon = false;
-    mutable QString logoSourceFor {};
-    mutable QString logoSource {};
+    QString logoSource {};
 };
 
 struct AddonsSyncState {
@@ -449,10 +443,8 @@ struct BoardCatalogEntry {
     QString previewLogoUrl;
     QString previewName;
     int previewCount = 0;
-    mutable QString previewBackgroundSourceFor {};
-    mutable QString previewBackgroundSource {};
-    mutable QString previewLogoSourceFor {};
-    mutable QString previewLogoSource {};
+    QString previewBackgroundSource {};
+    QString previewLogoSource {};
 };
 
 struct BoardCatalogsSyncState {
@@ -469,3 +461,44 @@ struct BoardCatalogsSyncState {
 };
 
 } // namespace stremio::qt
+
+// Every struct above travels through BridgeClient signals (directly,
+// nested inside a *SyncState, or as a QVector element), so register
+// them all with QMetaType: queued signal delivery and QVariant use
+// require a known metatype. Declaring the nested entry structs too
+// keeps QVector<T> registration consistent. No operator== is
+// declared: the models' field-equality helpers intentionally exclude
+// the derived source fields, which a defaulted == would wrongly
+// include.
+Q_DECLARE_METATYPE(stremio::qt::ProfileEntry)
+Q_DECLARE_METATYPE(stremio::qt::CloudProfilesState)
+Q_DECLARE_METATYPE(stremio::qt::AuthState)
+Q_DECLARE_METATYPE(stremio::qt::NavigationSnapshotState)
+Q_DECLARE_METATYPE(stremio::qt::MediaCardEntry)
+Q_DECLARE_METATYPE(stremio::qt::BoardSectionEntry)
+Q_DECLARE_METATYPE(stremio::qt::SpotlightItemEntry)
+Q_DECLARE_METATYPE(stremio::qt::BoardSyncState)
+Q_DECLARE_METATYPE(stremio::qt::DiscoverExtraOptionEntry)
+Q_DECLARE_METATYPE(stremio::qt::DiscoverSyncState)
+Q_DECLARE_METATYPE(stremio::qt::LibrarySyncState)
+Q_DECLARE_METATYPE(stremio::qt::CalendarMediaItemEntry)
+Q_DECLARE_METATYPE(stremio::qt::CalendarCellEntry)
+Q_DECLARE_METATYPE(stremio::qt::CalendarSyncState)
+Q_DECLARE_METATYPE(stremio::qt::EpisodeEntry)
+Q_DECLARE_METATYPE(stremio::qt::DetailsUserRatingState)
+Q_DECLARE_METATYPE(stremio::qt::DetailsSyncState)
+Q_DECLARE_METATYPE(stremio::qt::StreamEntry)
+Q_DECLARE_METATYPE(stremio::qt::SettingsSyncState)
+Q_DECLARE_METATYPE(stremio::qt::StreamingServerConfigState)
+Q_DECLARE_METATYPE(stremio::qt::TidbSettingsState)
+Q_DECLARE_METATYPE(stremio::qt::SettingsBootstrapState)
+Q_DECLARE_METATYPE(stremio::qt::PlayerOpeningEntry)
+Q_DECLARE_METATYPE(stremio::qt::SearchSuggestionEntry)
+Q_DECLARE_METATYPE(stremio::qt::SearchResultsSyncState)
+Q_DECLARE_METATYPE(stremio::qt::AddonItemEntry)
+Q_DECLARE_METATYPE(stremio::qt::AddonsSyncState)
+Q_DECLARE_METATYPE(stremio::qt::AddonDetailsSyncState)
+Q_DECLARE_METATYPE(stremio::qt::ContentSettingsItemEntry)
+Q_DECLARE_METATYPE(stremio::qt::ContentSettingsSyncState)
+Q_DECLARE_METATYPE(stremio::qt::BoardCatalogEntry)
+Q_DECLARE_METATYPE(stremio::qt::BoardCatalogsSyncState)

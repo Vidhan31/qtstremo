@@ -15,23 +15,6 @@
 #include <cmath>
 
 namespace stremio::qt {
-namespace {
-
-bool dispatchString(BridgeClient* bridge, const QString& value, const auto& call) {
-    if (bridge == nullptr) {
-        return false;
-    }
-    const QByteArray utf8 = value.toUtf8();
-    return bridge->withActiveSession([&utf8, &call](const auto& session) { call(session, toRustStr(utf8)); });
-}
-
-bool dispatchBool(BridgeClient* bridge, bool enabled, const auto& call) {
-    return bridge != nullptr &&
-           bridge->withActiveSession([enabled, &call](const auto& session) { call(session, enabled); });
-}
-
-} // namespace
-
 SettingsController::SettingsController(BridgeClient* bridge, QObject* parent)
     : QObject(parent)
     , m_bridge(bridge)
@@ -148,18 +131,10 @@ QString SettingsController::boardSpotlightCatalogsSummary() const {
 }
 
 QString SettingsController::boardSpotlightPreviewBackgroundSource() const {
-    if (m_boardSpotlightPreviewBackgroundSourceFor != m_boardSpotlightPreviewBackgroundUrl) {
-        m_boardSpotlightPreviewBackgroundSourceFor = m_boardSpotlightPreviewBackgroundUrl;
-        m_boardSpotlightPreviewBackgroundSource = encodeMediaImageUrl(m_boardSpotlightPreviewBackgroundUrl);
-    }
     return m_boardSpotlightPreviewBackgroundSource;
 }
 
 QString SettingsController::boardSpotlightPreviewLogoSource() const {
-    if (m_boardSpotlightPreviewLogoSourceFor != m_boardSpotlightPreviewLogoUrl) {
-        m_boardSpotlightPreviewLogoSourceFor = m_boardSpotlightPreviewLogoUrl;
-        m_boardSpotlightPreviewLogoSource = encodeMediaImageUrl(m_boardSpotlightPreviewLogoUrl);
-    }
     return m_boardSpotlightPreviewLogoSource;
 }
 
@@ -1090,7 +1065,9 @@ void SettingsController::handleBoardCatalogsSynced(const BoardCatalogsSyncState&
     m_boardSpotlightMaxCatalogs = state.maxCatalogs > 0 ? state.maxCatalogs : 3;
     m_boardSpotlightHasCustomCatalogs = state.hasCustomCatalogs;
     m_boardSpotlightPreviewBackgroundUrl = state.previewBackgroundUrl;
+    m_boardSpotlightPreviewBackgroundSource = encodeMediaImageUrl(state.previewBackgroundUrl);
     m_boardSpotlightPreviewLogoUrl = state.previewLogoUrl;
+    m_boardSpotlightPreviewLogoSource = encodeMediaImageUrl(state.previewLogoUrl);
     m_boardSpotlightPreviewName = state.previewName;
     m_boardSpotlightPreviewCount = state.previewCount;
 
@@ -1205,7 +1182,9 @@ void SettingsController::handleProfileReset() {
     m_boardSpotlightHasCustomCatalogs = false;
     m_boardSpotlightCatalogsSummary.clear();
     m_boardSpotlightPreviewBackgroundUrl.clear();
+    m_boardSpotlightPreviewBackgroundSource.clear();
     m_boardSpotlightPreviewLogoUrl.clear();
+    m_boardSpotlightPreviewLogoSource.clear();
     m_boardSpotlightPreviewName.clear();
     m_boardSpotlightPreviewCount = 0;
     m_boardCatalogsModel->clear();

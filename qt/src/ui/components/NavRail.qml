@@ -30,7 +30,6 @@ Rectangle {
             focusPolicy: Qt.NoFocus
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Home")
-            KeyNavigation.down: boardButton
             onClicked: NavigationState.selectTab(NavigationState.BoardTab)
 
             background: Rectangle {
@@ -62,7 +61,6 @@ Rectangle {
             activeIcon: "home"
             inactiveIcon: "home-outline"
             label: qsTr("Board")
-            KeyNavigation.up: logoButton
             KeyNavigation.down: discoverButton
         }
 

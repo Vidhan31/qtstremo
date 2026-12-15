@@ -105,16 +105,6 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "C
         endif()
     endif()
 
-    target_compile_definitions(stremio_compiler_flags INTERFACE
-        QT_DISABLE_DEPRECATED_UP_TO=0x060C00
-        QT_NO_CAST_FROM_ASCII
-        QT_NO_CAST_TO_ASCII
-        QT_NO_NARROWING_CONVERSIONS_IN_CONNECT
-        $<$<CONFIG:Release>:QT_NO_DEBUG_OUTPUT>
-        $<$<CONFIG:Release>:QT_NO_INFO_OUTPUT>
-        $<$<CONFIG:Release,RelWithDebInfo>:QT_USE_QSTRINGBUILDER>
-    )
-
     option(ENABLE_FAST_LINKER "Use mold or lld linker when available" ON)
     if(ENABLE_FAST_LINKER AND UNIX AND NOT APPLE)
         find_program(STREMIO_MOLD_BIN mold)
@@ -136,6 +126,18 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "C
         endif()
     endif()
 endif()
+
+# Qt API-strictness defines are compiler-agnostic: apply them to every
+# compiler (MSVC included), not just GNU/Clang. Release stays output-free.
+target_compile_definitions(stremio_compiler_flags INTERFACE
+    QT_DISABLE_DEPRECATED_UP_TO=0x060C00
+    QT_NO_CAST_FROM_ASCII
+    QT_NO_CAST_TO_ASCII
+    QT_NO_NARROWING_CONVERSIONS_IN_CONNECT
+    $<$<CONFIG:Release>:QT_NO_DEBUG_OUTPUT>
+    $<$<CONFIG:Release>:QT_NO_INFO_OUTPUT>
+    $<$<CONFIG:Release,RelWithDebInfo>:QT_USE_QSTRINGBUILDER>
+)
 
 find_program(CCACHE_PROGRAM ccache)
 if(CCACHE_PROGRAM)

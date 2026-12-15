@@ -28,6 +28,47 @@ bool sectionFieldsEqual(const BoardSectionEntry& a, const BoardSectionEntry& b) 
            a.hasNextPage == b.hasNextPage && a.loadingNextPage == b.loadingNextPage && cardsEqual(a.items, b.items);
 }
 
+QVector<int> sectionChangedRoles(const BoardSectionEntry& a, const BoardSectionEntry& b) {
+    QVector<int> roles;
+    if (a.title != b.title) {
+        roles.append(BoardSectionModel::TitleRole);
+    }
+    if (a.rType != b.rType) {
+        roles.append(BoardSectionModel::MediaTypeRole);
+    }
+    if (a.catalogId != b.catalogId) {
+        roles.append(BoardSectionModel::CatalogIdRole);
+    }
+    if (a.addonBase != b.addonBase) {
+        roles.append(BoardSectionModel::AddonBaseRole);
+    }
+    if (a.catalogIndex != b.catalogIndex) {
+        roles.append(BoardSectionModel::CatalogIndexRole);
+    }
+    if (a.loading != b.loading) {
+        roles.append(BoardSectionModel::LoadingRole);
+    }
+    if (a.errorMessage != b.errorMessage) {
+        roles.append(BoardSectionModel::ErrorMessageRole);
+    }
+    if (a.isContinueWatching != b.isContinueWatching) {
+        roles.append(BoardSectionModel::IsContinueWatchingRole);
+    }
+    if (a.posterShape != b.posterShape) {
+        roles.append(BoardSectionModel::PosterShapeRole);
+    }
+    if (a.items.size() != b.items.size()) {
+        roles.append(BoardSectionModel::HasItemsRole);
+    }
+    if (a.hasNextPage != b.hasNextPage) {
+        roles.append(BoardSectionModel::HasNextPageRole);
+    }
+    if (a.loadingNextPage != b.loadingNextPage) {
+        roles.append(BoardSectionModel::LoadingNextPageRole);
+    }
+    return roles;
+}
+
 } // namespace
 
 BoardSectionModel::BoardSectionModel(QObject* parent)
@@ -75,7 +116,7 @@ QVariant BoardSectionModel::data(const QModelIndex& index, int role) const {
 }
 
 QHash<int, QByteArray> BoardSectionModel::roleNames() const {
-    return {
+    static const QHash<int, QByteArray> kRoleNames = {
         {TitleRole, "sectionTitle"},
         {MediaTypeRole, "rType"},
         {CatalogIdRole, "catalogId"},
@@ -90,6 +131,7 @@ QHash<int, QByteArray> BoardSectionModel::roleNames() const {
         {HasNextPageRole, "hasNextPage"},
         {LoadingNextPageRole, "loadingNextPage"},
     };
+    return kRoleNames;
 }
 
 int BoardSectionModel::count() const {
@@ -107,9 +149,12 @@ void BoardSectionModel::setSections(const QVector<BoardSectionEntry>& sections) 
     const qsizetype commonCount = qMin(m_sections.size(), newCount);
     for (qsizetype i = 0; i < commonCount; ++i) {
         if (!sectionFieldsEqual(m_sections.at(static_cast<int>(i)).entry, sections.at(i))) {
+            const QVector<int> roles = sectionChangedRoles(m_sections.at(static_cast<int>(i)).entry, sections.at(i));
             m_sections[static_cast<int>(i)].entry = sections.at(i);
             m_sections[static_cast<int>(i)].cardsModel->setCards(sections.at(i).items);
-            emit dataChanged(index(static_cast<int>(i)), index(static_cast<int>(i)));
+            if (!roles.isEmpty()) {
+                emit dataChanged(index(static_cast<int>(i)), index(static_cast<int>(i)), roles);
+            }
         }
     }
 
@@ -150,12 +195,12 @@ void BoardSectionModel::clear() {
     }
     QVector<MediaCardListModel*> retired;
     retired.reserve(m_sections.size());
-    beginResetModel();
     for (auto& sec : m_sections) {
         retired.append(sec.cardsModel);
     }
+    beginRemoveRows(QModelIndex(), 0, static_cast<int>(m_sections.size() - 1));
     m_sections.clear();
-    endResetModel();
+    endRemoveRows();
     for (auto* model : retired) {
         if (model != nullptr) {
             model->deleteLater();

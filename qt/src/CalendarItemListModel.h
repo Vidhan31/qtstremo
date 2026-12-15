@@ -33,7 +33,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     int count() const;
-    void setItems(const QVector<CalendarMediaItemEntry>& items);
+    void setItems(QVector<CalendarMediaItemEntry> items);
     void clear();
 
 signals:

@@ -1089,7 +1089,7 @@ mod bridge_impl {
         runtime: Option<Runtime>,
         startup_task: Option<JoinHandle<Result<AppSession, String>>>,
         ui_state: Option<Arc<AppUiState>>,
-        controllers: Arc<Mutex<Option<ActiveControllers>>>,
+        controllers: Arc<Mutex<Option<Arc<ActiveControllers>>>>,
         /// In-flight image fetches by request id, so Qt can cancel them.
         image_tasks: Arc<Mutex<HashMap<u64, AbortHandle>>>,
     }
@@ -2691,10 +2691,11 @@ mod bridge_impl {
             .await
             {
                 Ok(session) => {
-                    let active = ActiveControllers::from_session(&session, runtime_handle);
+                    let active = Arc::new(ActiveControllers::from_session(&session, runtime_handle));
                     *controllers_for_startup
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(active.clone());
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(Arc::clone(&active));
                     dispatch_initial_state(receiver, &active);
                     dispatch_session_started(receiver, Ok(()));
                     Ok(session)

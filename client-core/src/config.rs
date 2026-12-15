@@ -248,24 +248,28 @@ pub struct RgbaColor {
 #[must_use]
 pub fn parse_rgba_hex(hex: &str) -> Option<RgbaColor> {
     let hex = hex.trim_start_matches('#');
-    // Slicing by byte offsets below panics on multibyte characters whose
-    // bytes straddle a channel boundary; hex digits are ASCII-only anyway.
-    if !hex.is_ascii() {
+    // Length gate first so a decode is allocated only for plausible
+    // `#RRGGBB` / `#RRGGBBAA` inputs. `hex::decode` rejects non-ASCII
+    // and non-hex-digit bytes, so multibyte input returns `None`
+    // instead of panicking on slicing boundaries.
+    if hex.len() != 6 && hex.len() != 8 {
         return None;
     }
-    if hex.len() == 6 {
-        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-        Some(RgbaColor { r, g, b, a: 255 })
-    } else if hex.len() == 8 {
-        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-        let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
-        Some(RgbaColor { r, g, b, a })
-    } else {
-        None
+    let bytes = hex::decode(hex).ok()?;
+    match bytes.len() {
+        3 => Some(RgbaColor {
+            r: bytes[0],
+            g: bytes[1],
+            b: bytes[2],
+            a: 255,
+        }),
+        4 => Some(RgbaColor {
+            r: bytes[0],
+            g: bytes[1],
+            b: bytes[2],
+            a: bytes[3],
+        }),
+        _ => None,
     }
 }
 

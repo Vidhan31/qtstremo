@@ -172,12 +172,9 @@ private:
     // background URLs above, recomputed only when the URL changes:
     // QML re-reads these getters on every `detailsChanged`, and the
     // encode (trim + UTF-8 + Base64) was paid per read.
-    mutable QString m_posterSourceFor;
-    mutable QString m_posterSource;
-    mutable QString m_logoSourceFor;
-    mutable QString m_logoSource;
-    mutable QString m_backgroundSourceFor;
-    mutable QString m_backgroundSource;
+    QString m_posterSource;
+    QString m_logoSource;
+    QString m_backgroundSource;
     QString m_trailerSelectionId;
     int m_streamLoadingCount = 0;
     QVector<StreamEntry> m_allStreams;

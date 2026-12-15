@@ -36,7 +36,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     int count() const;
-    void setStreams(const QVector<StreamEntry>& streams);
+    void setStreams(QVector<StreamEntry> streams);
     void clear();
 
 signals:

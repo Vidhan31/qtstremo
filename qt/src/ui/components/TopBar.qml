@@ -132,6 +132,7 @@ Rectangle {
                     verticalAlignment: TextInput.AlignVCenter
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontBody
+                    selectByMouse: true
                     activeFocusOnTab: true
                     Accessible.role: Accessible.EditableText
                     Accessible.focusable: true

@@ -32,7 +32,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     int count() const;
-    void setSuggestions(const QVector<SearchSuggestionEntry>& suggestions);
+    void setSuggestions(QVector<SearchSuggestionEntry> suggestions);
     void clear();
 
 signals:
