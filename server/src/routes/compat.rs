@@ -9,10 +9,12 @@ pub(crate) const DLNA_TRANSFER_MODE: &str = "Streaming";
 pub(crate) const DLNA_CONTENT_FEATURES: &str =
     "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
 
-#[derive(Debug, Clone)]
-pub(crate) struct FileCandidate {
+/// A file offered for playback resolution. Borrows the entry name so
+/// resolution does not clone every filename in the torrent/archive.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FileCandidate<'a> {
     pub index: usize,
-    pub name: String,
+    pub name: &'a str,
     pub length: u64,
 }
 
@@ -118,7 +120,7 @@ pub(crate) fn add_dlna_headers(headers: &mut HeaderMap) {
 
 pub(crate) fn resolve_file_idx(
     requested_idx: &str,
-    files: &[FileCandidate],
+    files: &[FileCandidate<'_>],
     filters: &[String],
 ) -> Result<usize, String> {
     if requested_idx != "-1" {
@@ -140,7 +142,7 @@ pub(crate) fn resolve_file_idx(
         && let Some(file) = files.iter().find(|file| {
             filters
                 .iter()
-                .any(|filter| file_matches_filter(&file.name, filter))
+                .any(|filter| file_matches_filter(file.name, filter))
         })
     {
         return Ok(file.index);
@@ -148,7 +150,7 @@ pub(crate) fn resolve_file_idx(
 
     files
         .iter()
-        .filter(|file| is_video_name(&file.name))
+        .filter(|file| is_video_name(file.name))
         .max_by_key(|file| file.length)
         .or_else(|| files.iter().max_by_key(|file| file.length))
         .map(|file| file.index)
@@ -156,11 +158,23 @@ pub(crate) fn resolve_file_idx(
 }
 
 pub(crate) fn is_video_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    matches!(
-        lower.rsplit('.').next(),
-        Some("mkv" | "mp4" | "avi" | "webm" | "mov" | "wmv" | "m4v" | "ts")
-    )
+    let ext = name.rsplit('.').next().unwrap_or_default();
+    ["mkv", "mp4", "avi", "webm", "mov", "wmv", "m4v", "ts"]
+        .iter()
+        .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+}
+
+/// Case-insensitive (ASCII) substring search without allocating
+/// lowercase copies of either side.
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack.char_indices().any(|(start, _)| {
+        haystack
+            .get(start..start + needle.len())
+            .is_some_and(|window| window.eq_ignore_ascii_case(needle))
+    })
 }
 
 pub(crate) fn file_matches_filter(name: &str, filter: &str) -> bool {
@@ -171,8 +185,7 @@ pub(crate) fn file_matches_filter(name: &str, filter: &str) -> bool {
             .is_ok_and(|regex| regex.is_match(name));
     }
 
-    name.to_ascii_lowercase()
-        .contains(&filter.to_ascii_lowercase())
+    contains_ignore_ascii_case(name, filter)
 }
 
 fn parse_regex_filter(filter: &str) -> Option<(&str, &str)> {
@@ -252,17 +265,17 @@ mod tests {
         let files = vec![
             FileCandidate {
                 index: 0,
-                name: "sample.txt".to_string(),
+                name: "sample.txt",
                 length: 10_000,
             },
             FileCandidate {
                 index: 1,
-                name: "movie.mkv".to_string(),
+                name: "movie.mkv",
                 length: 1_000,
             },
             FileCandidate {
                 index: 2,
-                name: "feature.mp4".to_string(),
+                name: "feature.mp4",
                 length: 2_000,
             },
         ];
@@ -275,12 +288,12 @@ mod tests {
         let files = vec![
             FileCandidate {
                 index: 0,
-                name: "episode.one.mkv".to_string(),
+                name: "episode.one.mkv",
                 length: 1,
             },
             FileCandidate {
                 index: 1,
-                name: "episode.two.mkv".to_string(),
+                name: "episode.two.mkv",
                 length: 1,
             },
         ];
@@ -291,10 +304,10 @@ mod tests {
         );
     }
 
-    fn candidate(index: usize, name: &str, length: u64) -> FileCandidate {
+    fn candidate(index: usize, name: &str, length: u64) -> FileCandidate<'_> {
         FileCandidate {
             index,
-            name: name.to_string(),
+            name,
             length,
         }
     }

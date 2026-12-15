@@ -1,7 +1,6 @@
 //! Desktop `stremio-core` environment implementation (`Env`), storage, and HTTP cache.
 
 use chrono::{DateTime, Utc};
-use futures::{FutureExt, future};
 use http::Request;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -1002,10 +1001,10 @@ fn profile_master_key(value: &mut serde_json::Value) -> Option<&mut serde_json::
     }
 }
 
-static PROFILE_CREDENTIAL_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static PROFILE_CREDENTIAL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn profile_credential_lock() -> &'static tokio::sync::Mutex<()> {
-    PROFILE_CREDENTIAL_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    &PROFILE_CREDENTIAL_LOCK
 }
 
 async fn delete_profile_secrets(
@@ -1491,18 +1490,18 @@ impl Env for DesktopEnv {
         {
             let uri = request.uri().clone();
             if is_embedded_server_uri(&uri) {
-                return Self::fetch_in_process(request).boxed();
+                return Box::pin(Self::fetch_in_process(request));
             }
         }
 
-        Self::fetch_http(request).boxed()
+        Box::pin(Self::fetch_http(request))
     }
 
     fn get_storage<T: for<'de> Deserialize<'de> + Send + 'static>(
         key: &str,
     ) -> TryEnvFuture<Option<T>> {
         let key = key.to_owned();
-        async move { get_profile_storage(&key).await }.boxed()
+        Box::pin(async move { get_profile_storage(&key).await })
     }
 
     fn set_storage<T: Serialize>(key: &str, value: Option<&T>) -> TryEnvFuture<()> {
@@ -1512,22 +1511,24 @@ impl Env for DesktopEnv {
             let value_json = match value {
                 Some(v) => match serde_json::to_value(v) {
                     Ok(value) => Some(value),
-                    Err(e) => return future::ready(Err(EnvError::Serde(e.to_string()))).boxed(),
+                    Err(e) => {
+                        return Box::pin(std::future::ready(Err(EnvError::Serde(e.to_string()))));
+                    }
                 },
                 None => None,
             };
-            return async move { set_profile_storage_json(&key, value_json).await }.boxed();
+            return Box::pin(async move { set_profile_storage_json(&key, value_json).await });
         }
         // All other buckets serialize directly to the stored string,
         // skipping the `Value` tree (see `set_profile_storage`).
         let raw = match value {
             Some(v) => match serde_json::to_string(v) {
                 Ok(raw) => Some(raw),
-                Err(e) => return future::ready(Err(EnvError::Serde(e.to_string()))).boxed(),
+                Err(e) => return Box::pin(std::future::ready(Err(EnvError::Serde(e.to_string())))),
             },
             None => None,
         };
-        async move { set_storage_string(&key, raw).await }.boxed()
+        Box::pin(async move { set_storage_string(&key, raw).await })
     }
 
     fn exec_concurrent<F: Future<Output = ()> + Send + 'static>(future: F) {
@@ -1558,7 +1559,7 @@ impl Env for DesktopEnv {
     }
 
     fn flush_analytics() -> EnvFuture<'static, ()> {
-        future::ready(()).boxed()
+        Box::pin(std::future::ready(()))
     }
 
     fn client_info() -> ClientInfo {

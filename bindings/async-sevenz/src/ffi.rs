@@ -52,6 +52,12 @@ pub struct RustReaderContext {
     pub tx: mpsc::UnboundedSender<(ReaderRequest, std_mpsc::Sender<ReaderResponse>)>,
 }
 
+/// Reads up to `size` bytes from the async reader behind `ctx`.
+///
+/// # Safety
+///
+/// `ctx` must point to a live [`RustReaderContext`], `buf` must be
+/// writable for `size` bytes, and a non-null `processed` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_read_cb(
     ctx: *mut c_void,
@@ -59,6 +65,10 @@ pub unsafe extern "C" fn rust_read_cb(
     size: u32,
     processed: *mut u32,
 ) -> i32 {
+    if ctx.is_null() || buf.is_null() {
+        return -1; // E_FAIL
+    }
+    // SAFETY: caller contract requires a live RustReaderContext.
     let ctx = unsafe { &*ctx.cast::<RustReaderContext>() };
     let (resp_tx, resp_rx) = std_mpsc::channel();
 
@@ -70,11 +80,18 @@ pub unsafe extern "C" fn rust_read_cb(
         Ok(ReaderResponse::Read(data)) => {
             let bytes_to_copy =
                 std::cmp::min(usize::try_from(size).unwrap_or(usize::MAX), data.len());
+            // SAFETY: caller contract requires buf writable for `size`
+            // bytes and bytes_to_copy <= size; data is `bytes_to_copy`
+            // bytes long by construction.
             unsafe {
                 std::ptr::copy_nonoverlapping(data.as_ptr(), buf.cast::<u8>(), bytes_to_copy);
             }
-            unsafe {
-                *processed = u32::try_from(bytes_to_copy).unwrap_or(u32::MAX);
+            if !processed.is_null() {
+                // SAFETY: caller contract requires non-null `processed`
+                // to be writable.
+                unsafe {
+                    *processed = u32::try_from(bytes_to_copy).unwrap_or(u32::MAX);
+                }
             }
             0 // S_OK
         }
@@ -86,6 +103,12 @@ pub unsafe extern "C" fn rust_read_cb(
     }
 }
 
+/// Seeks the async reader behind `ctx` and reports the new position.
+///
+/// # Safety
+///
+/// `ctx` must point to a live [`RustReaderContext`] and a non-null
+/// `new_pos` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_seek_cb(
     ctx: *mut c_void,
@@ -93,6 +116,10 @@ pub unsafe extern "C" fn rust_seek_cb(
     origin: u32,
     new_pos: *mut u64,
 ) -> i32 {
+    if ctx.is_null() || new_pos.is_null() {
+        return -1; // E_FAIL
+    }
+    // SAFETY: caller contract requires a live RustReaderContext.
     let ctx = unsafe { &*ctx.cast::<RustReaderContext>() };
     let (resp_tx, resp_rx) = std_mpsc::channel();
 
@@ -106,6 +133,8 @@ pub unsafe extern "C" fn rust_seek_cb(
 
     match resp_rx.recv() {
         Ok(ReaderResponse::Seek(pos)) => {
+            // SAFETY: non-null checked above; caller contract requires
+            // `new_pos` to be writable.
             unsafe {
                 *new_pos = pos;
             }

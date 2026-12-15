@@ -11,7 +11,7 @@ use chrono::Local;
 use tokio::task::JoinHandle;
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 
-static LOG_GUARDS: OnceLock<std::sync::Mutex<Option<Vec<WorkerGuard>>>> = OnceLock::new();
+static LOG_GUARDS: std::sync::Mutex<Option<Vec<WorkerGuard>>> = std::sync::Mutex::new(None);
 static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 static ACTIVE_DIRECT_STREAMS: AtomicU64 = AtomicU64::new(0);
@@ -266,7 +266,7 @@ pub(crate) fn open_log_writers(log_dir: &Path) -> std::io::Result<LogWriters> {
 }
 
 pub(crate) fn store_log_guards(guards: Vec<WorkerGuard>) {
-    let cell = LOG_GUARDS.get_or_init(|| std::sync::Mutex::new(None));
+    let cell = &LOG_GUARDS;
     // Replacing drops (flushes) any previous guards.
     *cell
         .lock()
@@ -287,10 +287,7 @@ pub(crate) fn begin_shutdown() {
 /// when the owning process finishes; the writers keep draining their
 /// queues into the files meanwhile.
 pub(crate) fn flush_log_guards() {
-    let Some(cell) = LOG_GUARDS.get() else {
-        return;
-    };
-    let _guard = cell
+    let _guard = LOG_GUARDS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Deliberately retain the guards: see the doc comment above.
@@ -314,7 +311,9 @@ pub(crate) fn install_panic_hook(log_dir: &Path) {
             |loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()),
         );
         let message = panic_message(panic_info);
-        let memory = crate::diagnostics::process_memory_snapshot();
+        // The blocking variant is used here on purpose: a panic hook
+        // cannot await (and may run while the runtime is aborting).
+        let memory = crate::diagnostics::process_memory_snapshot_blocking();
         let backtrace = Backtrace::force_capture();
 
         tracing::error!(
@@ -415,6 +414,8 @@ pub(crate) fn install_native_crash_handler(log_dir: &Path) {
     log_existing_crash_dumps(&crash_dir);
 
     #[cfg(windows)]
+    // SAFETY: crash_dir is owned here and moved into the static set by
+    // the installer before the filter is registered.
     unsafe {
         install_windows_exception_filter(crash_dir);
     }
@@ -436,16 +437,31 @@ fn log_existing_crash_dumps(crash_dir: &Path) {
 #[cfg(windows)]
 static WINDOWS_CRASH_DIR: OnceLock<PathBuf> = OnceLock::new();
 
+/// Installs the minidump exception filter.
+///
+/// # Safety
+///
+/// Must be called once, before any other thread can fault, so the
+/// crash directory static is populated before the filter can run.
 #[cfg(windows)]
 unsafe fn install_windows_exception_filter(crash_dir: PathBuf) {
     use windows::Win32::System::Diagnostics::Debug::SetUnhandledExceptionFilter;
 
     let _ = WINDOWS_CRASH_DIR.set(crash_dir);
+    // SAFETY: `windows_exception_filter` has the required
+    // `EXCEPTION_POINTERS` callback signature, and the crash-dir static
+    // above is populated before registration.
     unsafe {
         SetUnhandledExceptionFilter(Some(windows_exception_filter));
     }
 }
 
+/// Writes a minidump for the current process, then executes the handler.
+///
+/// # Safety
+///
+/// Invoked by the OS with a valid `EXCEPTION_POINTERS` for the crashing
+/// thread; the crash-dir static must have been populated first.
 #[cfg(windows)]
 unsafe extern "system" fn windows_exception_filter(
     exception_info: *const windows::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
@@ -472,6 +488,7 @@ unsafe extern "system" fn windows_exception_filter(
 
         if let Ok(file) = std::fs::File::create(&path) {
             let exception = MINIDUMP_EXCEPTION_INFORMATION {
+                // SAFETY: GetCurrentThreadId has no preconditions.
                 ThreadId: unsafe { GetCurrentThreadId() },
                 ExceptionPointers: exception_info as *mut _,
                 ClientPointers: false.into(),
@@ -481,6 +498,9 @@ unsafe extern "system" fn windows_exception_filter(
                 | MiniDumpWithFullMemoryInfo
                 | MiniDumpWithHandleData;
 
+            // SAFETY: `exception` borrows the OS-supplied
+            // EXCEPTION_POINTERS for this call only, and `file` is a
+            // valid dump target owned by this frame.
             let result = unsafe {
                 MiniDumpWriteDump(
                     GetCurrentProcess(),

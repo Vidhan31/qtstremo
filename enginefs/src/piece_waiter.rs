@@ -27,7 +27,7 @@ impl PieceWaiterRegistry {
     /// Register a waker to be notified when a piece finishes downloading
     /// Synchronous - safe to call from `poll_read`
     pub fn register(&self, info_hash: &str, piece: i32, stream_id: usize, waker: Waker) {
-        let key = (info_hash.to_lowercase(), piece);
+        let key = (crate::lowercased_info_hash(info_hash).into_owned(), piece);
         self.waiters
             .write()
             .entry(key)
@@ -37,8 +37,11 @@ impl PieceWaiterRegistry {
 
     /// Called once piece data is readable from cache - wake all waiters for this piece
     pub fn notify_piece_finished(&self, info_hash: &str, piece: i32) {
-        let key = (info_hash.to_lowercase(), piece);
-        if let Some(waker_list) = self.waiters.write().remove(&key) {
+        let key = (crate::lowercased_info_hash(info_hash).into_owned(), piece);
+        // Drain under the lock, but wake after the guard is dropped:
+        // a re-entrant waker must not deadlock on this registry.
+        let waker_list = { self.waiters.write().remove(&key) };
+        if let Some(waker_list) = waker_list {
             let count = waker_list.len();
             for (_, waker) in waker_list {
                 waker.wake();
@@ -59,7 +62,7 @@ impl PieceWaiterRegistry {
     /// (and observe the torrent is gone) instead of sleeping until their
     /// next retry tick.
     pub fn clear_torrent(&self, info_hash: &str) {
-        let info_hash_lower = info_hash.to_lowercase();
+        let info_hash_lower = crate::lowercased_info_hash(info_hash).into_owned();
         let drained: Vec<Waker> = {
             let mut waiters = self.waiters.write();
             let mut drained = Vec::new();

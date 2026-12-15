@@ -383,8 +383,7 @@ impl PlaybackPriorityPolicy {
                 }
                 .max(ctx.piece_length)
                 .min(MAX_STARTUP_WINDOW_BYTES.max(ctx.piece_length));
-                let pieces = target_bytes.saturating_add(ctx.piece_length.saturating_sub(1))
-                    / ctx.piece_length;
+                let pieces = target_bytes.div_ceil(ctx.piece_length);
                 let max_startup_pieces =
                     if ctx.bitrate_bytes_per_sec.is_none() && ctx.file_size <= SMALL_FILE_BYTES {
                         pieces_for_bytes(
@@ -508,7 +507,7 @@ fn pieces_for_bytes(bytes: u64, piece_length: u64) -> i32 {
         return 0;
     }
 
-    let pieces = bytes.saturating_add(piece_length.saturating_sub(1)) / piece_length;
+    let pieces = bytes.div_ceil(piece_length);
     i32::try_from(pieces.max(1)).unwrap_or(i32::MAX)
 }
 

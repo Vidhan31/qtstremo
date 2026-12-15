@@ -55,7 +55,7 @@ impl<H: TorrentHandle> AsyncRead for FileHandle<H> {
 
 impl<H: TorrentHandle> Drop for FileHandle<H> {
     fn drop(&mut self) {
-        self.engine.active_streams.fetch_sub(1, Ordering::SeqCst);
+        self.engine.active_streams.fetch_sub(1, Ordering::Relaxed);
     }
 }
 

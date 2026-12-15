@@ -2,7 +2,7 @@
 //!
 //! This module provides safe wrappers around the raw FFI bindings.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::path::Path;
 use std::ptr;
 
@@ -17,14 +17,25 @@ use crate::ffi;
 )]
 extern "C" fn rar_callback(msg: u32, user_data: isize, p1: isize, p2: isize) -> i32 {
     if msg == ffi::UCM_PROCESSDATA {
+        // UnRAR passes no data pointer for a zero-length chunk; a null
+        // user_data means no callback is registered for this handle.
+        if user_data == 0 || p1 == 0 {
+            return 1; // Continue; nothing to deliver
+        }
         // SAFETY: user_data was passed via RARSetCallback and points to a valid `&mut dyn FnMut(&[u8]) -> bool`.
         let callback = unsafe { &mut *(user_data as *mut &mut dyn FnMut(&[u8]) -> bool) };
         let size = usize::try_from(p2).unwrap_or(0);
         if size > 0 {
             // SAFETY: UnRAR provides a pointer to a readable buffer of `size` bytes when msg == UCM_PROCESSDATA.
             let data = unsafe { std::slice::from_raw_parts(p1 as *const u8, size) };
-            if !callback(data) {
-                return -1; // Abort operation
+            // Stop a panicking consumer at the FFI boundary instead of
+            // unwinding into C++: abort the operation with the same -1
+            // sentinel a `false` return uses.
+            let accepted =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(data)));
+            match accepted {
+                Ok(true) => {}
+                Ok(false) | Err(_) => return -1,
             }
         }
     }
@@ -83,22 +94,52 @@ pub const MAX_EXTRACT_TOTAL_BYTES: u64 = 1 << 30;
 /// wholesale in C/POSIX locales, leaving `FileName` empty while
 /// `FileNameW` holds the correct name.
 fn header_file_name(header: &ffi::RARHeaderDataEx_Wrapper) -> String {
-    // SAFETY: header.FileName is null-terminated by RARReadHeaderEx.
-    let narrow = unsafe { CStr::from_ptr(header.FileName.as_ptr()) }.to_string_lossy();
+    // Bounded narrow read: scan only within the fixed-size FileName
+    // array for the terminator instead of trusting a null byte exists.
+    // SAFETY: FileName is a fixed-size array inside the header struct
+    // that RARReadHeaderEx filled; size_of_val is its real length.
+    let narrow_bytes = unsafe {
+        std::slice::from_raw_parts(
+            header.FileName.as_ptr().cast::<u8>(),
+            std::mem::size_of_val(&header.FileName),
+        )
+    };
+    let narrow_len = narrow_bytes
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(narrow_bytes.len());
+    let narrow = String::from_utf8_lossy(&narrow_bytes[..narrow_len]);
     if !narrow.is_empty() {
         return narrow.into_owned();
     }
-    header
-        .FileNameW
-        .iter()
-        .take_while(|&&w| autocxx::wchar_t::from(w) != 0)
-        .map(|&w| {
-            u32::try_from(i64::from(autocxx::wchar_t::from(w)))
-                .ok()
-                .and_then(char::from_u32)
-                .unwrap_or('\u{FFFD}')
-        })
-        .collect()
+    #[cfg(windows)]
+    {
+        // wchar_t is 16-bit on Windows: halves of a surrogate pair are
+        // not scalar values, so decode the unit stream properly.
+        let units: Vec<u16> = header
+            .FileNameW
+            .iter()
+            .take_while(|&&w| autocxx::wchar_t::from(w) != 0)
+            .map(|&w| autocxx::wchar_t::from(w))
+            .collect();
+        return char::decode_utf16(units.into_iter())
+            .map(|result| result.unwrap_or('\u{FFFD}'))
+            .collect();
+    }
+    #[cfg(not(windows))]
+    {
+        header
+            .FileNameW
+            .iter()
+            .take_while(|&&w| autocxx::wchar_t::from(w) != 0)
+            .map(|&w| {
+                u32::try_from(i64::from(autocxx::wchar_t::from(w)))
+                    .ok()
+                    .and_then(char::from_u32)
+                    .unwrap_or('\u{FFFD}')
+            })
+            .collect()
+    }
 }
 
 fn validate_entry_name(name: &str) -> Result<()> {
@@ -116,7 +157,7 @@ fn validate_entry_name(name: &str) -> Result<()> {
 #[derive(Debug)]
 pub struct RarArchive {
     handle: *mut std::ffi::c_void,
-    path: String,
+    path: std::path::PathBuf,
     mode: OpenMode,
     password: Option<String>,
 }
@@ -125,6 +166,27 @@ pub struct RarArchive {
 // SAFETY: RarArchive owns the unique native handle and has no shared mutable state across threads.
 unsafe impl Send for RarArchive {}
 
+/// Clears the `UnRAR` callback registered by
+/// [`RarArchive::stream_entry`] when the stack frame holding the
+/// callback trait object goes away, including on early returns.
+struct CallbackGuard(*mut std::ffi::c_void);
+
+impl Drop for CallbackGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: handle outlives this guard (declared after
+            // `self`, dropped before it while still valid).
+            unsafe {
+                ffi::RARSetCallback_Wrapper(
+                    self.0.cast::<autocxx::c_void>(),
+                    ptr::null_mut(),
+                    autocxx::c_longlong(0),
+                );
+            }
+        }
+    }
+}
+
 impl RarArchive {
     /// Open a RAR archive.
     ///
@@ -132,8 +194,10 @@ impl RarArchive {
     ///
     /// Returns [`RarError`] if the path is invalid or `UnRAR` fails to open the archive.
     pub fn open(path: impl AsRef<Path>, mode: OpenMode) -> Result<Self> {
-        let path_str = path.as_ref().to_str().ok_or(RarError::InvalidPath)?;
-        let c_path = CString::new(path_str).map_err(|_| RarError::InvalidPath)?;
+        // Accept non-UTF-8 paths: pass the OS-encoded bytes to UnRAR.
+        let path_buf = path.as_ref().to_path_buf();
+        let c_path = CString::new(path_buf.as_os_str().as_encoded_bytes())
+            .map_err(|_| RarError::InvalidPath)?;
 
         // Create open archive data structure
         // SAFETY: RAROpenArchiveDataEx_Wrapper is a plain C struct that is valid when zero-initialized.
@@ -159,7 +223,7 @@ impl RarArchive {
 
         Ok(Self {
             handle: handle.cast(),
-            path: path_str.to_string(),
+            path: path_buf,
             mode,
             password: None,
         })
@@ -267,8 +331,8 @@ impl RarArchive {
     /// oversized, or extraction fails.
     pub fn extract_all(&mut self, dest: impl AsRef<Path>) -> Result<()> {
         std::fs::create_dir_all(dest.as_ref())?;
-        let dest_str = dest.as_ref().to_str().ok_or(RarError::InvalidPath)?;
-        let c_dest = CString::new(dest_str).map_err(|_| RarError::InvalidPath)?;
+        let c_dest = CString::new(dest.as_ref().as_os_str().as_encoded_bytes())
+            .map_err(|_| RarError::InvalidPath)?;
 
         // Reopen before listing for the safety checks: a prior
         // `list_entries()` consumed this handle to EOF, so listing it
@@ -337,7 +401,7 @@ impl RarArchive {
     }
 
     /// Get the path to the archive
-    pub fn path(&self) -> &str {
+    pub fn path(&self) -> &Path {
         &self.path
     }
 
@@ -378,6 +442,7 @@ impl RarArchive {
                 autocxx::c_longlong(user_data as i64),
             );
         }
+        let _callback_guard = CallbackGuard(self.handle.cast());
 
         loop {
             // SAFETY: RARHeaderDataEx_Wrapper is valid when zeroed.

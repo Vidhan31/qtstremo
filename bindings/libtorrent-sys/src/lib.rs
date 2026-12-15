@@ -591,6 +591,34 @@ pub use ffi::*;
 /// a piece cleared/rewritten between the two calls can never leak
 /// zero-filled bytes as if they were piece data.
 #[must_use]
+/// Error returned by the hand-written libtorrent wrappers.
+///
+/// Wraps the `cxx` exception message so the public API does not leak
+/// `cxx::Exception`; `Display` forwards the native message verbatim.
+#[derive(Debug, Clone)]
+pub struct LibtorrentError {
+    message: String,
+}
+
+impl std::fmt::Display for LibtorrentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for LibtorrentError {}
+
+impl From<cxx::Exception> for LibtorrentError {
+    fn from(error: cxx::Exception) -> Self {
+        Self {
+            message: error.to_string(),
+        }
+    }
+}
+
+/// Result type for the libtorrent wrappers.
+pub type Result<T> = std::result::Result<T, LibtorrentError>;
+
 pub fn memory_read_piece_direct(token: u64, info_hash: &str, piece: i32) -> Vec<u8> {
     let Ok(size) = usize::try_from(ffi::memory_piece_size_direct(token, info_hash, piece)) else {
         return Vec::new();
@@ -643,12 +671,17 @@ impl std::fmt::Debug for LibtorrentSession {
     }
 }
 
+// SAFETY: LibtorrentSession uniquely owns the C++ session via its
+// UniquePtr; libtorrent's session serializes its internal state, and
+// the &self methods exposed here only read or forward to that
+// synchronized C++ object, so sharing across threads is sound.
 unsafe impl Send for LibtorrentSession {}
+// SAFETY: same justification as the Send impl above.
 unsafe impl Sync for LibtorrentSession {}
 
 impl LibtorrentSession {
     /// Create a new libtorrent session with the given settings
-    pub fn new(settings: SessionSettings) -> Result<Self, cxx::Exception> {
+    pub fn new(settings: SessionSettings) -> Result<Self> {
         let inner = ffi::create_session(&settings)?;
         let memory_token = ffi::session_memory_token(&inner);
         Ok(Self {
@@ -659,7 +692,7 @@ impl LibtorrentSession {
 
     /// Create a new session with memory-only storage (no disk writes)
     /// Use this when `cache_size` = 0 to avoid any disk I/O
-    pub fn new_memory_only(settings: SessionSettings) -> Result<Self, cxx::Exception> {
+    pub fn new_memory_only(settings: SessionSettings) -> Result<Self> {
         let inner = ffi::create_session_memory_only(&settings)?;
         let memory_token = ffi::session_memory_token(&inner);
         Ok(Self {
@@ -669,7 +702,7 @@ impl LibtorrentSession {
     }
 
     /// Create a new session with normal filesystem-backed storage.
-    pub fn new_disk_backed(settings: SessionSettings) -> Result<Self, cxx::Exception> {
+    pub fn new_disk_backed(settings: SessionSettings) -> Result<Self> {
         let inner = ffi::create_session_disk_backed(&settings)?;
         let memory_token = ffi::session_memory_token(&inner);
         Ok(Self {
@@ -686,31 +719,21 @@ impl LibtorrentSession {
     }
 
     /// Add a torrent using full params
-    pub fn add_torrent(
-        &mut self,
-        params: &AddTorrentParams,
-    ) -> Result<LibtorrentHandle, cxx::Exception> {
+    pub fn add_torrent(&mut self, params: &AddTorrentParams) -> Result<LibtorrentHandle> {
         let handle = ffi::session_add_torrent(self.inner.pin_mut(), params)?;
         Ok(LibtorrentHandle { inner: handle })
     }
 
     /// Add a torrent from a magnet URI
-    pub fn add_magnet(
-        &mut self,
-        magnet_uri: &str,
-        save_path: &str,
-    ) -> Result<LibtorrentHandle, cxx::Exception> {
+    pub fn add_magnet(&mut self, magnet_uri: &str, save_path: &str) -> Result<LibtorrentHandle> {
         let handle = ffi::session_add_magnet(self.inner.pin_mut(), magnet_uri, save_path)?;
         Ok(LibtorrentHandle { inner: handle })
     }
 
     /// Remove a torrent
-    pub fn remove_torrent(
-        &mut self,
-        handle: &LibtorrentHandle,
-        delete_files: bool,
-    ) -> Result<(), cxx::Exception> {
+    pub fn remove_torrent(&mut self, handle: &LibtorrentHandle, delete_files: bool) -> Result<()> {
         ffi::session_remove_torrent(self.inner.pin_mut(), &handle.inner, delete_files)
+            .map_err(LibtorrentError::from)
     }
 
     /// Get all torrents
@@ -719,7 +742,7 @@ impl LibtorrentSession {
     }
 
     /// Find a torrent by info hash
-    pub fn find_torrent(&self, info_hash: &str) -> Result<LibtorrentHandle, cxx::Exception> {
+    pub fn find_torrent(&self, info_hash: &str) -> Result<LibtorrentHandle> {
         let handle = ffi::session_find_torrent(&self.inner, info_hash)?;
         Ok(LibtorrentHandle { inner: handle })
     }
@@ -750,8 +773,8 @@ impl LibtorrentSession {
     }
 
     /// Load session state
-    pub fn load_state(&mut self, state: &[u8]) -> Result<(), cxx::Exception> {
-        ffi::session_load_state(self.inner.pin_mut(), state)
+    pub fn load_state(&mut self, state: &[u8]) -> Result<()> {
+        ffi::session_load_state(self.inner.pin_mut(), state).map_err(LibtorrentError::from)
     }
 
     /// Pause session
@@ -770,8 +793,8 @@ impl LibtorrentSession {
     }
 
     /// Apply new settings
-    pub fn apply_settings(&mut self, settings: &SessionSettings) -> Result<(), cxx::Exception> {
-        ffi::session_apply_settings(self.inner.pin_mut(), settings)
+    pub fn apply_settings(&mut self, settings: &SessionSettings) -> Result<()> {
+        ffi::session_apply_settings(self.inner.pin_mut(), settings).map_err(LibtorrentError::from)
     }
 
     /// Set download rate limit (0 = unlimited)
@@ -813,7 +836,11 @@ impl std::fmt::Debug for LibtorrentHandle {
     }
 }
 
+// SAFETY: LibtorrentHandle uniquely owns the C++ torrent handle via
+// its UniquePtr and holds no Rust-side mutable state; libtorrent
+// torrent handles synchronize their internal state in C++.
 unsafe impl Send for LibtorrentHandle {}
+// SAFETY: same justification as the Send impl above.
 unsafe impl Sync for LibtorrentHandle {}
 
 impl Clone for LibtorrentHandle {
@@ -1027,8 +1054,8 @@ impl LibtorrentHandle {
     }
 
     /// Move storage to new path
-    pub fn move_storage(&mut self, new_path: &str) -> Result<(), cxx::Exception> {
-        ffi::handle_move_storage(self.inner.pin_mut(), new_path)
+    pub fn move_storage(&mut self, new_path: &str) -> Result<()> {
+        ffi::handle_move_storage(self.inner.pin_mut(), new_path).map_err(LibtorrentError::from)
     }
 
     /// Set upload limit
@@ -1054,14 +1081,14 @@ impl LibtorrentHandle {
     /// Request piece data asynchronously (result comes via `read_piece_alert`)
     /// This is used for memory-first streaming - libtorrent reads the piece
     /// and sends the data via alert before/without disk I/O
-    pub fn read_piece(&mut self, piece: i32) -> Result<(), cxx::Exception> {
-        ffi::handle_read_piece(self.inner.pin_mut(), piece)
+    pub fn read_piece(&mut self, piece: i32) -> Result<()> {
+        ffi::handle_read_piece(self.inner.pin_mut(), piece).map_err(LibtorrentError::from)
     }
 
     /// Connect this torrent to a peer at `ip`:`port` (e.g. a local seeder
     /// session, bypassing trackers/DHT).
-    pub fn connect_peer(&mut self, ip: &str, port: u16) -> Result<(), cxx::Exception> {
-        ffi::handle_connect_peer(self.inner.pin_mut(), ip, port)
+    pub fn connect_peer(&mut self, ip: &str, port: u16) -> Result<()> {
+        ffi::handle_connect_peer(self.inner.pin_mut(), ip, port).map_err(LibtorrentError::from)
     }
 }
 
@@ -1071,8 +1098,8 @@ pub fn version() -> String {
 }
 
 /// Parse a magnet URI into `AddTorrentParams`
-pub fn parse_magnet(uri: &str) -> Result<AddTorrentParams, cxx::Exception> {
-    ffi::parse_magnet_uri(uri)
+pub fn parse_magnet(uri: &str) -> Result<AddTorrentParams> {
+    ffi::parse_magnet_uri(uri).map_err(LibtorrentError::from)
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! Torrent handle implementation for libtorrent backend
 
-use anyhow::{Result, anyhow};
+use crate::error::Result;
+use anyhow::anyhow;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -79,32 +80,16 @@ impl LibtorrentTorrentHandle {
             return 1.min(remaining);
         }
 
-        let pieces_for_buffer = DISK_READINESS_BUFFER_BYTES
-            .saturating_add(piece_length.saturating_sub(1))
-            / piece_length;
+        let pieces_for_buffer = DISK_READINESS_BUFFER_BYTES.div_ceil(piece_length);
         (pieces_for_buffer as u32)
             .clamp(1, DISK_READINESS_MAX_PIECES)
             .min(remaining)
     }
 }
 
-#[async_trait::async_trait]
-impl TorrentHandleTrait for LibtorrentTorrentHandle {
+impl LibtorrentTorrentHandle {
     fn info_hash(&self) -> String {
         self.info_hash.clone()
-    }
-
-    fn name(&self) -> Option<String> {
-        // We need to query the session to get the name
-        // This is a sync operation wrapped in a blocking task
-        let session = self.session.blocking_read();
-        match session.find_torrent(&self.info_hash) {
-            Ok(handle) => {
-                let name = handle.name();
-                if name.is_empty() { None } else { Some(name) }
-            }
-            Err(_) => None,
-        }
     }
 
     async fn stats(&self) -> EngineStats {
@@ -204,7 +189,8 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
     async fn end_hls_activity(&self, file_idx: usize, reason: &'static str) -> Result<()> {
         self.playback
             .end_hls(&self.info_hash, file_idx, reason)
-            .await
+            .await?;
+        Ok(())
     }
 
     async fn is_file_complete(&self, file_idx: usize) -> bool {
@@ -369,6 +355,9 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
             "libtorrent reader opened after coordinated activation"
         );
 
+        // The owned handle clone stays valid after the session guard
+        // is dropped; do not hold it across the file-open await below.
+        drop(session);
         if matches!(self.storage_mode, LibtorrentStorageMode::DiskBacked) {
             let file_path = self.save_path.join(&file_info.path);
             let file = match tokio::fs::OpenOptions::new()
@@ -493,7 +482,7 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
         None
     }
 
-    async fn prepare_file_for_streaming(&self, file_idx: usize) -> anyhow::Result<()> {
+    async fn prepare_file_for_streaming(&self, file_idx: usize) -> Result<()> {
         let layout = self.playback.metadata_layout(&self.info_hash).await?;
         let file = layout
             .files
@@ -509,7 +498,7 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
         Ok(())
     }
 
-    async fn keep_file_downloading(&self, file_idx: usize) -> anyhow::Result<()> {
+    async fn keep_file_downloading(&self, file_idx: usize) -> Result<()> {
         tracing::debug!(
             "keep_file_downloading: coordinator already owns file {} in {}",
             file_idx,
@@ -519,7 +508,7 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
         Ok(())
     }
 
-    async fn clear_file_streaming(&self, file_idx: usize) -> anyhow::Result<()> {
+    async fn clear_file_streaming(&self, file_idx: usize) -> Result<()> {
         tracing::info!(
             "clear_file_streaming: deferred file {} cleanup to coordinator for {}",
             file_idx,
@@ -535,7 +524,7 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
         offset: u64,
         timeout: std::time::Duration,
         intent: PlaybackIntent,
-    ) -> anyhow::Result<PieceReadiness> {
+    ) -> Result<PieceReadiness> {
         let start = std::time::Instant::now();
         let mut last_peers = 0u64;
         let mut last_rate = 0u64;
@@ -850,5 +839,125 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
                 "timeout".to_string()
             },
         })
+    }
+}
+
+impl TorrentHandleTrait for LibtorrentTorrentHandle {
+    fn info_hash(&self) -> String {
+        LibtorrentTorrentHandle::info_hash(self)
+    }
+
+    fn stats(&self) -> impl std::future::Future<Output = EngineStats> + Send {
+        self.stats()
+    }
+
+    fn add_trackers(
+        &self,
+        trackers: Vec<String>,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        self.add_trackers(trackers)
+    }
+
+    fn is_finished(&self) -> impl std::future::Future<Output = bool> + Send {
+        self.is_finished()
+    }
+
+    fn refresh_hls_activity(
+        &self,
+        file_idx: usize,
+        source: &'static str,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        self.refresh_hls_activity(file_idx, source)
+    }
+
+    fn end_hls_activity(
+        &self,
+        file_idx: usize,
+        reason: &'static str,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        self.end_hls_activity(file_idx, reason)
+    }
+
+    fn is_file_complete(&self, file_idx: usize) -> impl std::future::Future<Output = bool> + Send {
+        self.is_file_complete(file_idx)
+    }
+
+    fn manages_playback_lifecycle(&self) -> bool {
+        LibtorrentTorrentHandle::manages_playback_lifecycle(self)
+    }
+
+    fn resume_torrent(&self) -> impl std::future::Future<Output = Result<()>> + Send {
+        self.resume_torrent()
+    }
+
+    fn pause_torrent(&self) -> impl std::future::Future<Output = Result<()>> + Send {
+        self.pause_torrent()
+    }
+
+    fn set_upload_throttled(
+        &self,
+        throttle: crate::backend::UploadThrottle,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        self.set_upload_throttled(throttle)
+    }
+
+    fn keep_file_downloading(
+        &self,
+        file_idx: usize,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        self.keep_file_downloading(file_idx)
+    }
+
+    fn reconcile_file_priorities(
+        &self,
+        plan: TorrentFilePriorityPlan,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        self.reconcile_file_priorities(plan)
+    }
+
+    fn get_file_reader(
+        &self,
+        file_idx: usize,
+        start_offset: u64,
+        priority: u8,
+        bitrate: Option<u64>,
+        intent: PlaybackIntent,
+    ) -> impl std::future::Future<Output = Result<Box<dyn FileStreamTrait>>> + Send {
+        self.get_file_reader(file_idx, start_offset, priority, bitrate, intent)
+    }
+
+    fn get_files(&self) -> impl std::future::Future<Output = Vec<BackendFileInfo>> + Send {
+        self.get_files()
+    }
+
+    fn get_file_path(
+        &self,
+        file_idx: usize,
+    ) -> impl std::future::Future<Output = Option<String>> + Send {
+        self.get_file_path(file_idx)
+    }
+
+    fn prepare_file_for_streaming(
+        &self,
+        file_idx: usize,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        self.prepare_file_for_streaming(file_idx)
+    }
+
+    fn clear_file_streaming(
+        &self,
+        file_idx: usize,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        self.clear_file_streaming(file_idx)
+    }
+
+    fn wait_for_piece_ready(
+        &self,
+        file_idx: usize,
+        offset: u64,
+        timeout: std::time::Duration,
+        intent: PlaybackIntent,
+    ) -> impl std::future::Future<Output = Result<PieceReadiness>> + Send {
+        self.wait_for_piece_ready(file_idx, offset, timeout, intent)
     }
 }

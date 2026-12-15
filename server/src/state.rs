@@ -8,6 +8,35 @@ use tokio::sync::RwLock;
 
 use crate::local_addon::LocalIndex;
 
+/// Peer socket address of the current request, when the transport
+/// provided one (`into_make_service_with_connect_info`).
+///
+/// Unlike axum's `ConnectInfo` extractor this never rejects: routers
+/// served without connect-info (in-process dispatch, plain
+/// `axum::serve` in tests) yield `None`, and local-only handlers fail
+/// closed on `None` instead of returning a 500.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PeerAddr(pub Option<SocketAddr>);
+
+impl<S> axum::extract::FromRequestParts<S> for PeerAddr
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+        std::future::ready(Ok(Self(
+            parts
+                .extensions
+                .get::<axum::extract::ConnectInfo<SocketAddr>>()
+                .map(|connect_info| connect_info.0),
+        )))
+    }
+}
+
 /// Shared server state passed to Axum route handlers.
 #[derive(Clone)]
 pub struct AppState {
@@ -249,11 +278,7 @@ impl AppState {
     /// Removes expired archive extraction sessions and deletes temporary files.
     pub fn prune_expired_archive_sessions(&self) {
         let now = std::time::Instant::now();
-        #[expect(
-            clippy::duration_suboptimal_units,
-            reason = "Duration::from_hours requires Rust 1.98+ (MSRV is 1.95)"
-        )]
-        let ttl = std::time::Duration::from_secs(2 * 3600); // 2 hours
+        let ttl = std::time::Duration::from_hours(2);
         self.archive_cache.retain(|_key, session| {
             if now.duration_since(session.last_accessed) > ttl {
                 if session.is_temp {
@@ -272,11 +297,7 @@ impl AppState {
     /// Returns `true` if any archive session was accessed within the last 15 minutes.
     pub fn has_active_archive_sessions(&self) -> bool {
         let now = std::time::Instant::now();
-        #[expect(
-            clippy::duration_suboptimal_units,
-            reason = "Duration::from_mins requires Rust 1.98+ (MSRV is 1.95)"
-        )]
-        let active_window = std::time::Duration::from_secs(15 * 60); // 15 mins
+        let active_window = std::time::Duration::from_mins(15);
         self.archive_cache
             .iter()
             .any(|entry| now.duration_since(entry.value().last_accessed) < active_window)

@@ -3,9 +3,10 @@
 //! Caches duration and keyframe positions extracted from MKV Cues
 //! to enable instant playback on subsequent requests.
 
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 /// Cached metadata for a video file
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,85 +52,44 @@ impl MetadataCache {
     }
 
     /// Get cached metadata for a file
-    ///
-    /// # Panics
-    ///
-    /// Panics if the cache lock is poisoned.
     pub fn get(&self, info_hash: &str, file_index: usize) -> Option<Arc<CachedFileMetadata>> {
         let key = (info_hash.to_string(), file_index);
-        let cache = self
-            .cache
-            .read()
-            .expect("metadata cache read lock poisoned");
+        let cache = self.cache.read();
         cache.get(&key).cloned()
     }
 
     /// Store metadata for a file
-    ///
-    /// # Panics
-    ///
-    /// Panics if the cache lock is poisoned.
     pub fn insert(&self, info_hash: &str, file_index: usize, metadata: CachedFileMetadata) {
         let key = (info_hash.to_string(), file_index);
-        self.cache
-            .write()
-            .expect("metadata cache write lock poisoned")
-            .insert(key, Arc::new(metadata));
+        self.cache.write().insert(key, Arc::new(metadata));
     }
 
     /// Check if metadata exists for a file
-    ///
-    /// # Panics
-    ///
-    /// Panics if the cache lock is poisoned.
     pub fn contains(&self, info_hash: &str, file_index: usize) -> bool {
         let key = (info_hash.to_string(), file_index);
-        self.cache
-            .read()
-            .expect("metadata cache read lock poisoned")
-            .contains_key(&key)
+        self.cache.read().contains_key(&key)
     }
 
     /// Update just the keyframe offsets for a file
-    ///
-    /// # Panics
-    ///
-    /// Panics if the cache lock is poisoned.
     pub fn update_keyframes(&self, info_hash: &str, file_index: usize, keyframes: Vec<u64>) {
         let key = (info_hash.to_string(), file_index);
-        let mut cache = self
-            .cache
-            .write()
-            .expect("metadata cache write lock poisoned");
-        if let Some(existing) = cache.get(&key) {
-            let mut updated = (**existing).clone();
-            updated.keyframe_offsets = keyframes;
-            cache.insert(key, Arc::new(updated));
+        let mut cache = self.cache.write();
+        if let Some(existing) = cache.get_mut(&key) {
+            Arc::make_mut(existing).keyframe_offsets = keyframes;
         }
     }
 
     /// Update Cues offset for a file
-    ///
-    /// # Panics
-    ///
-    /// Panics if the cache lock is poisoned.
     pub fn update_cues_offset(&self, info_hash: &str, file_index: usize, offset: u64) {
         let key = (info_hash.to_string(), file_index);
-        let mut cache = self
-            .cache
-            .write()
-            .expect("metadata cache write lock poisoned");
-        {
-            if let Some(existing) = cache.get(&key) {
-                let mut updated = (**existing).clone();
-                updated.cues_offset = Some(offset);
-                cache.insert(key, Arc::new(updated));
-            } else {
-                // Create new entry with just cues offset
-                let mut metadata = CachedFileMetadata::new(0);
-                metadata.cues_offset = Some(offset);
-                cache.insert(key, Arc::new(metadata));
-            }
+        let mut cache = self.cache.write();
+        if let Some(existing) = cache.get_mut(&key) {
+            Arc::make_mut(existing).cues_offset = Some(offset);
+        } else {
+            // Create new entry with just cues offset
+            let mut metadata = CachedFileMetadata::new(0);
+            metadata.cues_offset = Some(offset);
+            cache.insert(key, Arc::new(metadata));
         }
     }
 }
@@ -140,10 +100,11 @@ impl Default for MetadataCache {
     }
 }
 
-// Global singleton for the metadata cache using OnceLock
-static METADATA_CACHE: std::sync::OnceLock<MetadataCache> = std::sync::OnceLock::new();
+// Global singleton for the metadata cache.
+static METADATA_CACHE: std::sync::LazyLock<MetadataCache> =
+    std::sync::LazyLock::new(MetadataCache::new);
 
 /// Get the global metadata cache instance
 pub fn get_metadata_cache() -> &'static MetadataCache {
-    METADATA_CACHE.get_or_init(MetadataCache::new)
+    &METADATA_CACHE
 }

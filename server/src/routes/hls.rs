@@ -916,7 +916,7 @@ async fn resolve_hls_file_idx<H: TorrentHandle>(
         .enumerate()
         .map(|(index, file)| compat::FileCandidate {
             index,
-            name: file.name.clone(),
+            name: &file.name,
             length: file.length,
         })
         .collect::<Vec<_>>();
@@ -1065,7 +1065,7 @@ pub(crate) async fn legacy_hls_resource(
     State(state): State<AppState>,
     method: axum::http::Method,
     uri: axum::http::Uri,
-    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    crate::state::PeerAddr(peer): crate::state::PeerAddr,
     Path((first, second, resource)): Path<(String, String, String)>,
     headers: axum::http::HeaderMap,
     raw_query: axum::extract::RawQuery,
@@ -1074,7 +1074,7 @@ pub(crate) async fn legacy_hls_resource(
         crate::diagnostics::logging::log_unhandled(
             "matched legacy HLS resource wildcard but not a valid info-hash/idx pair (404)",
             StatusCode::NOT_FOUND.as_u16(),
-            Some(peer),
+            peer,
             &method,
             &uri,
             None,
@@ -1143,7 +1143,7 @@ pub(crate) async fn legacy_hls_resource(
             crate::diagnostics::logging::log_unhandled(
                 "legacy HLS resource resolved torrent but resource is unknown (404)",
                 StatusCode::NOT_FOUND.as_u16(),
-                Some(peer),
+                peer,
                 &method,
                 &uri,
                 None,
@@ -1158,7 +1158,7 @@ pub(crate) async fn legacy_hls_segment(
     State(state): State<AppState>,
     method: axum::http::Method,
     uri: axum::http::Uri,
-    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    crate::state::PeerAddr(peer): crate::state::PeerAddr,
     headers: axum::http::HeaderMap,
     Path((first, second, variant, seg)): Path<(String, String, String, String)>,
     raw_query: axum::extract::RawQuery,
@@ -1167,7 +1167,7 @@ pub(crate) async fn legacy_hls_segment(
         crate::diagnostics::logging::log_unhandled(
             "matched legacy HLS segment wildcard but not a valid info-hash/idx pair (404)",
             StatusCode::NOT_FOUND.as_u16(),
-            Some(peer),
+            peer,
             &method,
             &uri,
             None,

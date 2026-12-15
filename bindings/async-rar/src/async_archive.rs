@@ -131,7 +131,7 @@ impl AsyncRarArchive {
     }
 
     /// Get the path to the archive
-    pub fn path(&self) -> Option<&str> {
+    pub fn path(&self) -> Option<&Path> {
         self.inner.as_ref().map(super::archive::RarArchive::path)
     }
 

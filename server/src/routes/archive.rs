@@ -297,18 +297,11 @@ fn parse_create_request(
     Ok(request)
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::as_conversions,
-    reason = "Cache size is a non-negative byte limit stored as f64 in settings"
-)]
 fn archive_cache_config(
     settings: &crate::routes::system::ServerSettings,
 ) -> crate::archives::CacheConfig {
     crate::archives::CacheConfig {
         cache_dir: Some(std::path::PathBuf::from(&settings.cache_root)),
-        _cache_size: settings.cache_size.map_or(u64::MAX, |s| s.max(0.0) as u64),
     }
 }
 
@@ -337,7 +330,7 @@ async fn select_archive_file(
         .enumerate()
         .map(|(index, entry)| compat::FileCandidate {
             index,
-            name: entry.path.clone(),
+            name: &entry.path,
             length: entry.size,
         })
         .collect::<Vec<_>>();
@@ -357,7 +350,7 @@ async fn select_archive_file(
     Ok(files
         .into_iter()
         .find(|file| file.index == selected_idx)
-        .map(|file| file.name))
+        .map(|file| file.name.to_owned()))
 }
 
 async fn create_session_auto(

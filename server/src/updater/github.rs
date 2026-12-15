@@ -118,7 +118,10 @@ pub(crate) fn make_client() -> Result<reqwest::Client, UpdateError> {
         .map_err(UpdateError::from)
 }
 
-fn _assert_required_assets_are_send_sync(_: RequiredAssets) {}
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<RequiredAssets>();
+};
 
 #[cfg(test)]
 mod tests {

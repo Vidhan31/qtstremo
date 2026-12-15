@@ -300,21 +300,29 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
             "btMinPeersForStable",
         ];
 
-        let value = serde_json::Value::deserialize(deserializer)?;
-        let object = value
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        let outer_version = value
             .as_object()
-            .ok_or_else(|| D::Error::custom("settings response is not an object"))?;
+            .ok_or_else(|| D::Error::custom("settings response is not an object"))?
+            .get("serverVersion")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         // A `values` key selects the nested envelope; a non-object
         // `values` is a malformed envelope, not a flat payload that
-        // happens to share keys with the outer object.
-        let settings_value = match object.get("values") {
-            Some(values @ serde_json::Value::Object(_)) => values.clone(),
+        // happens to share keys with the outer object. Consume the
+        // envelope (or the whole object) instead of cloning it twice.
+        let settings_value = match value
+            .as_object_mut()
+            .ok_or_else(|| D::Error::custom("settings response is not an object"))?
+            .remove("values")
+        {
+            Some(values @ serde_json::Value::Object(_)) => values,
             Some(_) => {
                 return Err(D::Error::custom(
                     "settings response `values` is not an object",
                 ));
             }
-            None => value.clone(),
+            None => value,
         };
         let fields = settings_value
             .as_object()
@@ -335,8 +343,12 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
                 )));
             }
         }
+        let inner_version = settings_value
+            .get("serverVersion")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         let settings: SettingsPayload =
-            serde_json::from_value(settings_value.clone()).map_err(D::Error::custom)?;
+            serde_json::from_value(settings_value).map_err(D::Error::custom)?;
         // Negative or non-finite sizes/speeds are never produced by a
         // real server (JSON `1e999` parses to infinity); accepting
         // them would poison every later write and the cache-size
@@ -360,12 +372,7 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
                 "settings field `{field}` has an invalid value"
             )));
         }
-        let server_version = object
-            .get("serverVersion")
-            .or_else(|| settings_value.get("serverVersion"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
+        let server_version = outer_version.or(inner_version).unwrap_or_default();
         Ok(Self {
             settings,
             server_version,
@@ -416,6 +423,12 @@ fn is_embedded_url(server_url: &str, embedded: Option<std::net::SocketAddr>) -> 
 
 impl AppServerConnector {
     /// Creates a new connector targeting `server_url`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the HTTP client with request timeouts cannot be
+    /// built; silently falling back to a timeout-less client would
+    /// let a stalled remote body hang callers indefinitely.
     pub fn new(server_url: impl AsRef<str>) -> Self {
         Self {
             server_url: server_url.as_ref().trim_end_matches('/').to_string(),
@@ -426,13 +439,7 @@ impl AppServerConnector {
                 .timeout(std::time::Duration::from_secs(30))
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .build()
-                .unwrap_or_else(|error| {
-                    tracing::warn!(
-                        error = %error,
-                        "server connector HTTP client with timeouts failed to build; falling back to defaults without timeouts"
-                    );
-                    reqwest::Client::default()
-                }),
+                .expect("server connector HTTP client with timeouts must build"),
         }
     }
 

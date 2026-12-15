@@ -13,10 +13,8 @@ server-connector = { path = "../server-connector" }
 credential-store = { path = "../credential-store" }
 stream-ranking = { path = "../stream-ranking" }
 
-async-trait.workspace = true
 tokio = { workspace = true, features = ["full"] }
-tokio-util = { workspace = true, features = ["rt"] }
-serde = { workspace = true, features = ["derive"] }
+serde.workspace = true
 serde_json.workspace = true
 futures.workspace = true
 anyhow.workspace = true
@@ -40,7 +38,7 @@ hex = "0.4.3"
 sha2 = "0.11.0"
 open = "5.4.5"
 percent-encoding.workspace = true
-uuid = { version = "1.29.3", features = ["v4"] }
+uuid.workspace = true
 discord-rich-presence = { workspace = true }
 dirs.workspace = true
 souvlaki = { workspace = true }
@@ -63,6 +61,9 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
 ] }
+
+[dev-dependencies]
+async-trait.workspace = true
 
 [features]
 default = [

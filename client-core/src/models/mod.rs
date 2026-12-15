@@ -203,38 +203,16 @@ pub fn profile_catalogs_fingerprint(addons: &[Descriptor]) -> SyncFingerprint {
     fingerprint.finish()
 }
 
-#[must_use]
-pub fn catalog_name_index(addons: &[Descriptor]) -> HashMap<(&str, &str, &str), &str> {
-    let entry_count = addons
-        .iter()
-        .map(|addon| addon.manifest.catalogs.len())
-        .sum();
-    let mut names = HashMap::with_capacity(entry_count);
-    for addon in addons {
-        for catalog in &addon.manifest.catalogs {
-            names.insert(
-                (
-                    addon.transport_url.as_str(),
-                    catalog.id.as_str(),
-                    catalog.r#type.as_str(),
-                ),
-                catalog.name.as_deref().unwrap_or(catalog.id.as_str()),
-            );
-        }
-    }
-    names
-}
-
 /// Effective catalog titles keyed by `(transport_url, catalog_id, type)`:
 /// the user's non-empty custom title for `group` when set, otherwise the
-/// manifest catalog name, otherwise the catalog id. Mirrors the fallback of
-/// [`catalog_name_index`] so projections only change where a custom title
-/// actually applies.
-pub fn catalog_effective_titles(
-    addons: &[Descriptor],
+/// manifest catalog name, otherwise the catalog id. Keys and fallback
+/// titles borrow from `addons`; only custom titles (already owned by the
+/// upstream bucket lookup) are allocated.
+pub fn catalog_effective_titles<'a>(
+    addons: &'a [Descriptor],
     content_settings: &ContentSettingsBucket,
     group: &ContentSettingsGroup,
-) -> HashMap<(String, String, String), String> {
+) -> HashMap<(&'a str, &'a str, &'a str), std::borrow::Cow<'a, str>> {
     let entry_count = addons
         .iter()
         .map(|addon| addon.manifest.catalogs.len())
@@ -242,16 +220,20 @@ pub fn catalog_effective_titles(
     let mut titles = HashMap::with_capacity(entry_count);
     for addon in addons {
         for catalog in &addon.manifest.catalogs {
-            let custom = content_settings
+            let effective = match content_settings
                 .catalog_title(group, addon, catalog)
-                .filter(|title| !title.is_empty());
-            let effective = custom
-                .unwrap_or_else(|| catalog.name.clone().unwrap_or_else(|| catalog.id.clone()));
+                .filter(|title| !title.is_empty())
+            {
+                Some(custom) => std::borrow::Cow::Owned(custom),
+                None => std::borrow::Cow::Borrowed(
+                    catalog.name.as_deref().unwrap_or(catalog.id.as_str()),
+                ),
+            };
             titles.insert(
                 (
-                    addon.transport_url.to_string(),
-                    catalog.id.clone(),
-                    catalog.r#type.clone(),
+                    addon.transport_url.as_str(),
+                    catalog.id.as_str(),
+                    catalog.r#type.as_str(),
                 ),
                 effective,
             );

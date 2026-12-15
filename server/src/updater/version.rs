@@ -49,7 +49,7 @@ pub(crate) fn parse_release_tag(tag: &str) -> Option<Version> {
             let major: u64 = parts[0].parse().ok()?;
             let minor: u64 = parts[1].parse().ok()?;
             let patch: u64 = parts[2].parse().ok()?;
-            let mut v = Version::new(major, minor, patch * 10000);
+            let mut v = Version::new(major, minor, patch.checked_mul(10_000)?);
             apply_suffix(&mut v, suffix);
             Some(v)
         }
@@ -59,7 +59,10 @@ pub(crate) fn parse_release_tag(tag: &str) -> Option<Version> {
             let minor: u64 = parts[1].parse().ok()?;
             let patch_hi: u64 = parts[2].parse().ok()?;
             let patch_lo: u64 = parts[3].parse().ok()?;
-            let mut v = Version::new(major, minor, patch_hi * 10000 + patch_lo);
+            let encoded = patch_hi
+                .checked_mul(10_000)
+                .and_then(|hi| hi.checked_add(patch_lo))?;
+            let mut v = Version::new(major, minor, encoded);
             apply_suffix(&mut v, suffix);
             Some(v)
         }
@@ -75,7 +78,11 @@ pub(crate) fn parse_release_tag(tag: &str) -> Option<Version> {
 /// `0.1.7.2` (→ `0.1.70002`) is correctly detected as newer.
 pub(crate) fn normalize_current_version() -> Version {
     let v = current_version();
-    Version::new(v.major, v.minor, v.patch * 10000)
+    let encoded = v
+        .patch
+        .checked_mul(10_000)
+        .expect("CARGO_PKG_VERSION patch fits the encoded comparison scale");
+    Version::new(v.major, v.minor, encoded)
 }
 
 pub(crate) fn is_newer(candidate: &Version, current: &Version) -> bool {

@@ -54,6 +54,9 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/wrapper.h");
     println!("cargo:rerun-if-changed=cpp/memory_storage.hpp");
     println!("cargo:rerun-if-changed=cpp/memory_storage.cpp");
+    println!("cargo:rerun-if-env-changed=VCPKG_ROOT");
+    println!("cargo:rerun-if-env-changed=VCPKGRS_TRIPLET");
+    println!("cargo:rerun-if-env-changed=VCPKG_INSTALLED_DIR");
 }
 
 struct LibtorrentConfig {

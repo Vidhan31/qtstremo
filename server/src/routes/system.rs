@@ -59,28 +59,33 @@ pub(crate) async fn get_stats(
         root.insert(hash, serde_json::to_value(stats).unwrap_or(Value::Null));
     }
 
+    // sysinfo scans every process/CPU and can take tens of
+    // milliseconds; keep it off the async worker threads.
     if params.sys.as_deref() == Some("1")
-        && let Ok(mut system) = sysinfo::System::new_all()
+        && let Ok(Some(val)) = tokio::task::spawn_blocking(collect_sys_stats).await
     {
-        system.refresh_all();
-        let loadavg = sysinfo::System::load_average().unwrap_or_default();
-        let sys = SysStats {
-            loadavg: [loadavg.one, loadavg.five, loadavg.fifteen],
-            cpus: system
-                .cpus()
-                .iter()
-                .map(|cpu| CpuStats {
-                    model: cpu.brand().to_string(),
-                    speed: cpu.frequency(),
-                })
-                .collect(),
-        };
-        if let Ok(val) = serde_json::to_value(sys) {
-            root.insert("sys".to_string(), val);
-        }
+        root.insert("sys".to_string(), val);
     }
 
     Json(Value::Object(root))
+}
+
+fn collect_sys_stats() -> Option<Value> {
+    let mut system = sysinfo::System::new_all().ok()?;
+    system.refresh_all();
+    let loadavg = sysinfo::System::load_average().unwrap_or_default();
+    let sys = SysStats {
+        loadavg: [loadavg.one, loadavg.five, loadavg.fifteen],
+        cpus: system
+            .cpus()
+            .iter()
+            .map(|cpu| CpuStats {
+                model: cpu.brand().to_string(),
+                speed: cpu.frequency(),
+            })
+            .collect(),
+    };
+    serde_json::to_value(sys).ok()
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -1221,7 +1226,7 @@ pub(crate) async fn get_file_stats(
         .enumerate()
         .map(|(index, file)| compat::FileCandidate {
             index,
-            name: file.name.clone(),
+            name: &file.name,
             length: file.length,
         })
         .collect::<Vec<_>>();

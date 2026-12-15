@@ -53,15 +53,15 @@ pub enum EngineError {
 
     /// Standard I/O error.
     #[error("I/O error: {0}")]
-    Io(Arc<std::io::Error>),
+    Io(#[source] Arc<std::io::Error>),
 
     /// HTTP or network client error.
     #[error("Network error: {0}")]
-    Network(Arc<reqwest::Error>),
+    Network(#[source] Arc<reqwest::Error>),
 
     /// JSON serialization or deserialization error.
     #[error("JSON error: {0}")]
-    Json(Arc<serde_json::Error>),
+    Json(#[source] Arc<serde_json::Error>),
 
     /// Catch-all internal engine error.
     #[error("Internal engine error: {0}")]

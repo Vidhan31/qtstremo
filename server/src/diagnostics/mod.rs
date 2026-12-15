@@ -11,14 +11,14 @@ use std::{
 use axum::{
     Json,
     body::Body,
-    extract::{ConnectInfo, Query, State},
+    extract::{Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
 use sysinfo::{Pid, System};
 
-use crate::state::AppState;
+use crate::state::{AppState, PeerAddr};
 
 #[derive(Debug, Clone, Copy)]
 struct LocalOnly;
@@ -88,7 +88,23 @@ pub(crate) struct CurrentLogTail {
     pub content: String,
 }
 
-pub(crate) fn process_memory_snapshot() -> ProcessMemorySnapshot {
+pub(crate) async fn process_memory_snapshot() -> ProcessMemorySnapshot {
+    // sysinfo's refresh_all scans all processes; run it blocking.
+    match tokio::task::spawn_blocking(process_memory_snapshot_blocking).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::warn!(error = %error, "process memory snapshot task failed; reporting zeros");
+            ProcessMemorySnapshot {
+                pid: std::process::id(),
+                rss_bytes: 0,
+                virtual_memory_bytes: 0,
+                thread_count: current_thread_count(),
+            }
+        }
+    }
+}
+
+pub(crate) fn process_memory_snapshot_blocking() -> ProcessMemorySnapshot {
     let pid_u32 = std::process::id();
     let process_memory = System::new_all().ok().and_then(|mut system| {
         system.refresh_all();
@@ -117,6 +133,8 @@ fn current_thread_count_impl() -> u64 {
         },
     };
 
+    // SAFETY: the snapshot handle is closed once before returning, and
+    // `entry` outlives every Thread32First/Next call that fills it.
     unsafe {
         let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) else {
             return 0;
@@ -155,8 +173,15 @@ async fn memory_snapshot_for_state(state: &AppState) -> MemorySnapshot {
     let stream_engine = state.stream_engine();
     let stream_engine_snapshot = stream_engine.diagnostics_snapshot().await;
     let download_engine = state.download_engine.diagnostics_snapshot().await;
+    let download_dir = state.download_engine.download_dir.clone();
     let (download_disk_cache_bytes, download_disk_cache_files) =
-        disk_tree_stats(&state.download_engine.download_dir);
+        match tokio::task::spawn_blocking(move || disk_tree_stats(&download_dir)).await {
+            Ok(disk_stats) => disk_stats,
+            Err(error) => {
+                tracing::warn!(error = %error, "disk tree stats task failed; reporting zeros");
+                (0, 0)
+            }
+        };
     let mut active_disk_files = HashSet::new();
     for stream in &download_engine.streams.active_file_streams {
         if stream.count > 0 {
@@ -172,7 +197,7 @@ async fn memory_snapshot_for_state(state: &AppState) -> MemorySnapshot {
     let active_disk_downloads = u64::try_from(active_disk_files.len()).unwrap_or(u64::MAX);
 
     MemorySnapshot {
-        process: process_memory_snapshot(),
+        process: process_memory_snapshot().await,
         engine: stream_engine_snapshot,
         download_engine,
         download_disk_cache_bytes,
@@ -272,10 +297,7 @@ pub(crate) fn start_memory_sampler(state: AppState) -> tokio::task::JoinHandle<(
     })
 }
 
-pub(crate) async fn memory(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-) -> Response {
+pub(crate) async fn memory(State(state): State<AppState>, PeerAddr(addr): PeerAddr) -> Response {
     if let Err(response) = ensure_local(addr) {
         return response.into_response();
     }
@@ -283,10 +305,7 @@ pub(crate) async fn memory(
     Json(memory_snapshot_for_state(&state).await).into_response()
 }
 
-pub(crate) async fn streams(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-) -> Response {
+pub(crate) async fn streams(State(state): State<AppState>, PeerAddr(addr): PeerAddr) -> Response {
     if let Err(response) = ensure_local(addr) {
         return response.into_response();
     }
@@ -294,10 +313,7 @@ pub(crate) async fn streams(
     Json(state.stream_engine().stream_activity_snapshot().await).into_response()
 }
 
-pub(crate) async fn crashes(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-) -> Response {
+pub(crate) async fn crashes(State(state): State<AppState>, PeerAddr(addr): PeerAddr) -> Response {
     if let Err(response) = ensure_local(addr) {
         return response.into_response();
     }
@@ -305,10 +321,7 @@ pub(crate) async fn crashes(
     Json(list_crashes(&state)).into_response()
 }
 
-pub(crate) async fn logs(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-) -> Response {
+pub(crate) async fn logs(State(state): State<AppState>, PeerAddr(addr): PeerAddr) -> Response {
     if let Err(response) = ensure_local(addr) {
         return response.into_response();
     }
@@ -318,7 +331,7 @@ pub(crate) async fn logs(
 
 pub(crate) async fn current_log(
     State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    PeerAddr(addr): PeerAddr,
     Query(query): Query<CurrentLogQuery>,
 ) -> Response {
     if let Err(response) = ensure_local(addr) {
@@ -367,10 +380,7 @@ pub(crate) async fn current_log(
     }
 }
 
-pub(crate) async fn export(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-) -> Response {
+pub(crate) async fn export(State(state): State<AppState>, PeerAddr(addr): PeerAddr) -> Response {
     if let Err(response) = ensure_local(addr) {
         return response.into_response();
     }
@@ -398,8 +408,9 @@ pub(crate) async fn export(
     }
 }
 
-fn ensure_local(addr: SocketAddr) -> Result<(), LocalOnly> {
-    if addr.ip().is_loopback() {
+fn ensure_local(addr: Option<SocketAddr>) -> Result<(), LocalOnly> {
+    // Fail closed when the transport provided no peer address.
+    if addr.is_some_and(|addr| addr.ip().is_loopback()) {
         Ok(())
     } else {
         Err(LocalOnly)

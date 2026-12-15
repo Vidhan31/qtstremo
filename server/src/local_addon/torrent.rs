@@ -4,7 +4,6 @@ use sha1::{Digest, Sha1};
 pub(crate) struct Torrent {
     pub info_hash: String,
     pub files: Vec<TorrentFile>,
-    pub _name: Option<String>,
 }
 
 pub(crate) struct TorrentFile {
@@ -95,11 +94,7 @@ fn parse_info_dict(mut info_dict: DictDecoder<'_, '_>) -> Result<Torrent, String
         return Err("Torrent info has no files".to_string());
     }
 
-    Ok(Torrent {
-        info_hash,
-        files,
-        _name: name,
-    })
+    Ok(Torrent { info_hash, files })
 }
 
 fn decode_length(value: bendy::decoding::Object<'_, '_>) -> Result<u64, String> {

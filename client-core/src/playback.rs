@@ -342,15 +342,23 @@ impl PlaybackSelections {
                 )
             })
             .collect::<HashMap<_, _>>();
-        views.retain(|view| ranking.contains_key(&view.id));
-        for view in &mut views {
-            if let Some((_, score, reasons, filtered)) = ranking.get(&view.id) {
-                view.score = *score;
-                view.score_reasons.clone_from(reasons);
-                view.filtered = *filtered;
-            }
-        }
-        views.sort_by_key(|view| ranking.get(&view.id).map_or(usize::MAX, |rank| rank.0));
+        // One ranking lookup per view: retain, assign, and sort in a
+        // single pass instead of three map lookups per view.
+        let mut positioned_views: Vec<(usize, _)> = views
+            .into_iter()
+            .filter_map(|mut view| {
+                ranking
+                    .get(&view.id)
+                    .map(|(position, score, reasons, filtered)| {
+                        view.score = *score;
+                        view.score_reasons.clone_from(reasons);
+                        view.filtered = *filtered;
+                        (*position, view)
+                    })
+            })
+            .collect();
+        positioned_views.sort_by_key(|(position, _)| *position);
+        let views: Vec<_> = positioned_views.into_iter().map(|(_, view)| view).collect();
 
         // Only ranked streams (plus the trailer) may resolve. Filtered-out
         // streams stay out of `views`, and must stay out of the resolve map

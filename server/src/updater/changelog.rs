@@ -9,7 +9,6 @@ use semver::Version;
 use serde::Serialize;
 use std::{
     collections::HashMap,
-    sync::OnceLock,
     time::{Duration, Instant},
 };
 use tokio::sync::RwLock;
@@ -53,7 +52,8 @@ struct CachedChangelog {
     response: ChangelogResponse,
 }
 
-static CHANGELOG_CACHE: OnceLock<RwLock<HashMap<&'static str, CachedChangelog>>> = OnceLock::new();
+static CHANGELOG_CACHE: std::sync::LazyLock<RwLock<HashMap<&'static str, CachedChangelog>>> =
+    std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 static MARKDOWN_LINK_RE: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\([^)]+\)").expect("valid regex"));
 
@@ -77,7 +77,7 @@ pub(crate) async fn latest_changelog(channel: UpdateChannel, force: bool) -> Cha
 }
 
 async fn cached_response(channel: UpdateChannel) -> Option<ChangelogResponse> {
-    let cache = CHANGELOG_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let cache = &CHANGELOG_CACHE;
     let cache = cache.read().await;
     let cached = cache.get(cache_key(channel))?;
     if cached.fetched_at.elapsed() <= CHANGELOG_CACHE_TTL {
@@ -88,7 +88,7 @@ async fn cached_response(channel: UpdateChannel) -> Option<ChangelogResponse> {
 }
 
 async fn cache_response(channel: UpdateChannel, response: ChangelogResponse) {
-    let cache = CHANGELOG_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let cache = &CHANGELOG_CACHE;
     cache.write().await.insert(
         cache_key(channel),
         CachedChangelog {

@@ -69,7 +69,17 @@ pub unsafe extern "C" fn Java_com_stremio_mobile_server_JniStreamingServerContro
         let mut cfg = ServerConfig::embedded();
         cfg.config_dir = Some(PathBuf::from(config_dir_str));
         cfg.cache_dir = Some(PathBuf::from(cache_dir_str));
-        cfg.http_addr = SocketAddr::from(([127, 0, 0, 1], port as u16));
+        let port = match u16::try_from(port) {
+            Ok(port) => port,
+            Err(_) => {
+                let _ = env.throw_new(
+                    jni::jni_str!("java/lang/IllegalArgumentException"),
+                    jni::jni_str!("Invalid port"),
+                );
+                return Ok(std::ptr::null_mut());
+            }
+        };
+        cfg.http_addr = SocketAddr::from(([127, 0, 0, 1], port));
         cfg.init_logging = true;
 
         match crate::start(cfg) {

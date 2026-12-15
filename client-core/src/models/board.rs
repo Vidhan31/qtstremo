@@ -533,11 +533,11 @@ pub fn build_sync(
             fingerprint.str(&catalog.r#type);
             fingerprint.optional_str(catalog.name.as_deref());
             let key = (
-                addon.transport_url.to_string(),
-                catalog.id.clone(),
-                catalog.r#type.clone(),
+                addon.transport_url.as_str(),
+                catalog.id.as_str(),
+                catalog.r#type.as_str(),
             );
-            fingerprint.optional_str(effective_titles.get(&key).map(String::as_str));
+            fingerprint.optional_str(effective_titles.get(&key).map(std::borrow::Cow::as_ref));
             let hidden =
                 content_settings.catalog_hidden(&ContentSettingsGroup::Board, addon, catalog);
             fingerprint.bool(hidden);
@@ -612,11 +612,11 @@ pub fn build_sync(
         };
         let catalog_name = effective_titles
             .get(&(
-                page.request.base.to_string(),
-                page.request.path.id.clone(),
-                page.request.path.r#type.clone(),
+                page.request.base.as_str(),
+                page.request.path.id.as_str(),
+                page.request.path.r#type.as_str(),
             ))
-            .map_or(page.request.path.id.as_str(), String::as_str);
+            .map_or(page.request.path.id.as_str(), std::borrow::Cow::as_ref);
         if let Some(section) = project_catalog_section(
             catalog_index,
             catalog,
