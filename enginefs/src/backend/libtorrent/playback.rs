@@ -460,7 +460,7 @@ enum PlaybackCommand {
 pub(crate) struct LibtorrentPlaybackCoordinator {
     session: Arc<RwLock<libtorrent_sys::LibtorrentSession>>,
     alerts: Arc<LibtorrentAlertHub>,
-    entries: Mutex<HashMap<String, Arc<TorrentPlaybackEntry>>>,
+    entries: SyncRwLock<HashMap<String, Arc<TorrentPlaybackEntry>>>,
     command_tx: mpsc::UnboundedSender<PlaybackCommand>,
     seeding_enabled: AtomicBool,
     storage_mode: LibtorrentStorageMode,
@@ -478,7 +478,7 @@ impl LibtorrentPlaybackCoordinator {
         let coordinator = Arc::new(Self {
             session,
             alerts,
-            entries: Mutex::new(HashMap::new()),
+            entries: SyncRwLock::new(HashMap::new()),
             command_tx,
             seeding_enabled: AtomicBool::new(true),
             storage_mode,
@@ -522,8 +522,8 @@ impl LibtorrentPlaybackCoordinator {
     }
 
     async fn entry(&self, info_hash: &str) -> Arc<TorrentPlaybackEntry> {
-        let info_hash = info_hash.to_lowercase();
-        let mut entries = self.entries.lock().await;
+        let info_hash = crate::lowercased_info_hash(info_hash).into_owned();
+        let mut entries = self.entries.write();
         entries
             .entry(info_hash)
             .or_insert_with(|| Arc::new(TorrentPlaybackEntry::new()))
@@ -550,7 +550,8 @@ impl LibtorrentPlaybackCoordinator {
 
     pub(crate) async fn remove_torrent(&self, info_hash: &str) {
         let info_hash = info_hash.to_lowercase();
-        if let Some(entry) = self.entries.lock().await.remove(&info_hash) {
+        let entry = { self.entries.write().remove(&info_hash) };
+        if let Some(entry) = entry {
             entry.state.lock().await.cancellation.cancel();
         }
         self.alerts.remove_torrent(&info_hash);
@@ -647,6 +648,9 @@ impl LibtorrentPlaybackCoordinator {
             .find_torrent(info_hash)
             .map_err(|error| anyhow!("Torrent not found: {error}"))?;
         let status = handle.status();
+        // Drop the session read guard before awaiting entry state
+        // locks; the owned handle clone remains usable afterwards.
+        drop(session);
         let generation = {
             let mut state = entry.state.lock().await;
             state.metadata_permits = state.metadata_permits.saturating_add(1);
@@ -687,7 +691,6 @@ impl LibtorrentPlaybackCoordinator {
             handle.force_reannounce_with_flags(true, false);
             handle.force_dht_announce();
         }
-        drop(session);
         Ok(permit)
     }
 
@@ -1530,13 +1533,7 @@ impl LibtorrentPlaybackCoordinator {
                 if enabled {
                     self.resume_idle_torrents_for_seeding().await;
                 } else {
-                    let entries = self
-                        .entries
-                        .lock()
-                        .await
-                        .values()
-                        .cloned()
-                        .collect::<Vec<_>>();
+                    let entries = self.entries.read().values().cloned().collect::<Vec<_>>();
                     for entry in entries {
                         entry
                             .state
@@ -1547,7 +1544,7 @@ impl LibtorrentPlaybackCoordinator {
                 }
             }
             PlaybackCommand::PieceVerified { info_hash, piece } => {
-                let entry = self.entries.lock().await.get(&info_hash).cloned();
+                let entry = self.entries.read().get(&info_hash).cloned();
                 let Some(entry) = entry else {
                     return;
                 };
@@ -1617,7 +1614,7 @@ impl LibtorrentPlaybackCoordinator {
                 }
             }
             PlaybackCommand::PieceInvalidated { info_hash, piece } => {
-                let entry = self.entries.lock().await.get(&info_hash).cloned();
+                let entry = self.entries.read().get(&info_hash).cloned();
                 let Some(entry) = entry else {
                     return;
                 };
@@ -1639,8 +1636,7 @@ impl LibtorrentPlaybackCoordinator {
         }
         let entries = self
             .entries
-            .lock()
-            .await
+            .read()
             .iter()
             .map(|(hash, entry)| (hash.clone(), entry.clone()))
             .collect::<Vec<_>>();
@@ -1871,8 +1867,7 @@ impl LibtorrentPlaybackCoordinator {
     async fn resume_idle_torrents_for_seeding(self: &Arc<Self>) {
         let entries = self
             .entries
-            .lock()
-            .await
+            .read()
             .iter()
             .map(|(hash, entry)| (hash.clone(), entry.clone()))
             .collect::<Vec<_>>();

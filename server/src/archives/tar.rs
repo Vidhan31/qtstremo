@@ -143,7 +143,9 @@ impl AsyncSeek for AsyncRawFileSlice {
 
         // AsyncSeek works with `start_seek` then `poll_complete`.
         // We calculate target absolute position.
-        let target = self.offset + new_pos;
+        let target = self.offset.checked_add(new_pos).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek target overflow")
+        })?;
         match Pin::new(&mut self.file).start_seek(std::io::SeekFrom::Start(target)) {
             Ok(()) => {
                 // If successful, we update local pos?

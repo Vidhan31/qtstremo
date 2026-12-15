@@ -3,7 +3,6 @@ use async_trait::async_trait;
 use std::path::Path;
 use tokio::io::{AsyncRead, AsyncSeek};
 
-pub(crate) mod bridge;
 pub(crate) mod cache;
 pub(crate) mod rar;
 pub(crate) mod sevenz;
@@ -29,27 +28,16 @@ pub struct ArchiveSession {
 }
 
 /// Configuration for archive caching behavior
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct CacheConfig {
     /// Directory where cache files should be written
     pub cache_dir: Option<std::path::PathBuf>,
-    /// Maximum cache size in bytes (0 = disabled)
-    pub _cache_size: u64,
 }
 
 impl CacheConfig {
     /// Get the cache directory, falling back to system temp if not configured
     pub(crate) fn get_dir_or_temp(&self) -> std::path::PathBuf {
         self.cache_dir.clone().unwrap_or_else(std::env::temp_dir)
-    }
-}
-
-impl Default for CacheConfig {
-    fn default() -> Self {
-        Self {
-            cache_dir: None,
-            _cache_size: 10 * 1024 * 1024 * 1024, // 10GB default
-        }
     }
 }
 
@@ -67,18 +55,6 @@ pub(crate) fn is_archive(path: &Path) -> bool {
         return matches!(ext.as_str(), "zip" | "rar" | "7z" | "tar" | "tgz");
     }
     false
-}
-
-/// Helper to identify if a path is a split archive part (e.g. .part01.rar)
-/// Returns (`base_name`, `part_number`) if it is.
-#[expect(dead_code, reason = "Stub for upcoming split-archive detection")]
-pub(crate) fn is_split_archive_part(path: &Path) -> Option<(String, u32)> {
-    if let Some(_file_name) = path.file_stem().and_then(|s| s.to_str()) {
-        // Regex-like check for .partXXX or .rXX
-        // Simple heuristic: ends with .part\d+
-        // TODO: Implement robust split detection
-    }
-    None
 }
 
 /// Trait combining `AsyncRead`, `AsyncSeek`, Send, Sync, and Unpin for trait objects

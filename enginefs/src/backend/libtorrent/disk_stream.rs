@@ -212,7 +212,7 @@ impl LibtorrentDiskFileStream {
         }
         let mut verified = Vec::new();
         let mut missing = Vec::new();
-        for p in pinned {
+        for p in pinned.iter().copied() {
             if self.handle.have_piece(p) {
                 verified.push(p);
             } else {

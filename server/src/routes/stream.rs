@@ -234,25 +234,26 @@ fn playback_intent_for_request(
 fn content_type_for_name(name: &str) -> &'static str {
     let ext = std::path::Path::new(name)
         .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-    match ext.as_deref() {
-        Some("mp4") => "video/mp4",
-        Some("mkv") => "video/x-matroska",
-        Some("ts") => "video/mp2t",
-        Some("avi") => "video/x-msvideo",
-        Some("mov") => "video/quicktime",
-        Some("wmv") => "video/x-ms-wmv",
-        Some("webm") => "video/webm",
-        Some("mp3") => "audio/mpeg",
-        Some("m4a") => "audio/mp4",
-        Some("aac") => "audio/aac",
-        Some("flac") => "audio/flac",
-        Some("wav") => "audio/wav",
-        Some("ogg") => "audio/ogg",
-        Some("opus") => "audio/opus",
-        Some("ac3") => "audio/ac3",
-        Some("eac3" | "ec3") => "audio/eac3",
+        .and_then(|e| e.to_str());
+    match ext {
+        Some(ext) if ext.eq_ignore_ascii_case("mp4") => "video/mp4",
+        Some(ext) if ext.eq_ignore_ascii_case("mkv") => "video/x-matroska",
+        Some(ext) if ext.eq_ignore_ascii_case("ts") => "video/mp2t",
+        Some(ext) if ext.eq_ignore_ascii_case("avi") => "video/x-msvideo",
+        Some(ext) if ext.eq_ignore_ascii_case("mov") => "video/quicktime",
+        Some(ext) if ext.eq_ignore_ascii_case("wmv") => "video/x-ms-wmv",
+        Some(ext) if ext.eq_ignore_ascii_case("webm") => "video/webm",
+        Some(ext) if ext.eq_ignore_ascii_case("mp3") => "audio/mpeg",
+        Some(ext) if ext.eq_ignore_ascii_case("m4a") => "audio/mp4",
+        Some(ext) if ext.eq_ignore_ascii_case("aac") => "audio/aac",
+        Some(ext) if ext.eq_ignore_ascii_case("flac") => "audio/flac",
+        Some(ext) if ext.eq_ignore_ascii_case("wav") => "audio/wav",
+        Some(ext) if ext.eq_ignore_ascii_case("ogg") => "audio/ogg",
+        Some(ext) if ext.eq_ignore_ascii_case("opus") => "audio/opus",
+        Some(ext) if ext.eq_ignore_ascii_case("ac3") => "audio/ac3",
+        Some(ext) if ext.eq_ignore_ascii_case("eac3") || ext.eq_ignore_ascii_case("ec3") => {
+            "audio/eac3"
+        }
         _ => "application/octet-stream",
     }
 }
@@ -264,13 +265,12 @@ fn content_type_for_name(name: &str) -> &'static str {
 // per root with a short TTL.
 type DiskSpaceCache =
     std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, (Instant, Option<u64>)>>;
-static DISK_SPACE_CACHE: std::sync::OnceLock<DiskSpaceCache> = std::sync::OnceLock::new();
+static DISK_SPACE_CACHE: std::sync::LazyLock<DiskSpaceCache> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 const DISK_SPACE_CACHE_TTL: Duration = Duration::from_secs(3);
 
 fn available_space_for_path(path: &FsPath) -> Option<u64> {
-    let cache =
-        DISK_SPACE_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    if let Ok(map) = cache.lock()
+    if let Ok(map) = DISK_SPACE_CACHE.lock()
         && let Some((at, value)) = map.get(path)
         && at.elapsed() < DISK_SPACE_CACHE_TTL
     {
@@ -278,7 +278,7 @@ fn available_space_for_path(path: &FsPath) -> Option<u64> {
     }
 
     let value = available_space_for_path_uncached(path);
-    if let Ok(mut map) = cache.lock() {
+    if let Ok(mut map) = DISK_SPACE_CACHE.lock() {
         map.insert(path.to_path_buf(), (Instant::now(), value));
     }
     value
@@ -442,7 +442,7 @@ async fn prepare_stream_target(
         .enumerate()
         .map(|(index, file)| compat::FileCandidate {
             index,
-            name: file.name.clone(),
+            name: &file.name,
             length: file.length,
         })
         .collect::<Vec<_>>();
@@ -531,7 +531,8 @@ pub(crate) async fn head_stream_video(
     RawQuery(query_str): RawQuery,
 ) -> Response {
     let request_start = Instant::now();
-    let info_hash = info_hash.to_lowercase();
+    let mut info_hash = info_hash;
+    info_hash.make_ascii_lowercase();
     let query = PlaybackQuery::parse(query_str.as_deref());
     let engine_fs = if state.download_engine_disk_backed {
         Arc::clone(&state.download_engine)
@@ -593,7 +594,8 @@ pub(crate) async fn stream_video(
     RawQuery(query_str): RawQuery,
 ) -> Response {
     let request_start = Instant::now();
-    let info_hash = info_hash.to_lowercase();
+    let mut info_hash = info_hash;
+    info_hash.make_ascii_lowercase();
     let stream_id = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed);
     let query = PlaybackQuery::parse(query_str.as_deref());
     let prefer_disk_stream = state.download_engine_disk_backed;
@@ -970,17 +972,17 @@ mod tests {
         let files = vec![
             compat::FileCandidate {
                 index: 0,
-                name: "small.mkv".to_owned(),
+                name: "small.mkv",
                 length: 10,
             },
             compat::FileCandidate {
                 index: 1,
-                name: "big.mkv".to_owned(),
+                name: "big.mkv",
                 length: 20,
             },
             compat::FileCandidate {
                 index: 2,
-                name: "notes.txt".to_owned(),
+                name: "notes.txt",
                 length: 99,
             },
         ];

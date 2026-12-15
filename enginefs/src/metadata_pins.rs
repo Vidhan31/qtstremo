@@ -13,12 +13,13 @@
 
 use parking_lot::RwLock;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Registry of metadata-critical (Cues/moov) piece indices per torrent.
 #[derive(Debug)]
 pub struct MetadataPinRegistry {
     /// `info_hash` (lowercase) -> pinned piece indices still needing the swarm.
-    pins: RwLock<HashMap<String, Vec<i32>>>,
+    pins: RwLock<HashMap<String, Arc<[i32]>>>,
 }
 
 impl MetadataPinRegistry {
@@ -36,19 +37,25 @@ impl MetadataPinRegistry {
         if pieces.is_empty() {
             return;
         }
-        let key = info_hash.to_lowercase();
+        let key = crate::lowercased_info_hash(info_hash).into_owned();
         let mut map = self.pins.write();
-        let entry = map.entry(key).or_default();
+        let mut merged: Vec<i32> = map
+            .get(&key)
+            .map_or_else(Vec::new, |existing| existing.to_vec());
         for p in pieces {
-            if !entry.contains(&p) {
-                entry.push(p);
+            if !merged.contains(&p) {
+                merged.push(p);
             }
         }
+        map.insert(key, Arc::from(merged));
     }
 
     /// Currently pinned pieces for a torrent (empty if none).
-    pub fn pinned(&self, info_hash: &str) -> Vec<i32> {
-        let key = info_hash.to_lowercase();
+    ///
+    /// Returns a shared snapshot: callers iterate it without cloning
+    /// the piece list on every stream poll.
+    pub fn pinned(&self, info_hash: &str) -> Arc<[i32]> {
+        let key = crate::lowercased_info_hash(info_hash).into_owned();
         self.pins.read().get(&key).cloned().unwrap_or_default()
     }
 
@@ -58,19 +65,25 @@ impl MetadataPinRegistry {
         if pieces.is_empty() {
             return;
         }
-        let key = info_hash.to_lowercase();
+        let key = crate::lowercased_info_hash(info_hash).into_owned();
         let mut map = self.pins.write();
-        if let Some(entry) = map.get_mut(&key) {
-            entry.retain(|p| !pieces.contains(p));
-            if entry.is_empty() {
+        if let Some(entry) = map.get(&key) {
+            let retained: Vec<i32> = entry
+                .iter()
+                .copied()
+                .filter(|p| !pieces.contains(p))
+                .collect();
+            if retained.is_empty() {
                 map.remove(&key);
+            } else {
+                map.insert(key, Arc::from(retained));
             }
         }
     }
 
     /// Drop all pins for a torrent (e.g. on removal).
     pub fn clear_torrent(&self, info_hash: &str) {
-        let key = info_hash.to_lowercase();
+        let key = crate::lowercased_info_hash(info_hash).into_owned();
         self.pins.write().remove(&key);
     }
 }
@@ -89,15 +102,14 @@ mod tests {
     fn pin_and_unpin_round_trip() {
         let reg = MetadataPinRegistry::new();
         reg.pin_pieces("ABC", [5994, 5995, 5994]); // duplicate ignored
-        let mut pinned = reg.pinned("abc"); // case-insensitive
-        pinned.sort_unstable();
-        assert_eq!(pinned, vec![5994, 5995]);
+        let pinned = reg.pinned("abc"); // case-insensitive
+        assert_eq!(pinned.as_ref(), [5994, 5995]);
 
         reg.unpin_pieces("abc", &[5994]);
-        assert_eq!(reg.pinned("abc"), vec![5995]);
+        assert_eq!(reg.pinned("abc").as_ref(), [5995]);
 
         // Unpinning the last piece drops the entry entirely.
         reg.unpin_pieces("abc", &[5995]);
-        assert_eq!(reg.pinned("abc"), Vec::<i32>::new());
+        assert!(reg.pinned("abc").is_empty());
     }
 }

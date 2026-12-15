@@ -203,7 +203,7 @@ where
         .enumerate()
         .map(|(index, file)| compat::FileCandidate {
             index,
-            name: file.name.clone(),
+            name: &file.name,
             length: file.length,
         })
         .collect::<Vec<_>>();

@@ -5,7 +5,7 @@ use std::{
     io::{Cursor, Read},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -42,18 +42,78 @@ enum DownloadState {
     Failed { attempts: u32, retry_at: Instant },
 }
 
-static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-static IMAGE_CACHE: OnceLock<Cache<String, ImageEntry>> = OnceLock::new();
-static REQUIRED_IMAGE_CACHE: OnceLock<Cache<String, ImageEntry>> = OnceLock::new();
-static COMPRESSED_IMAGE_CACHE: OnceLock<Cache<String, Arc<[u8]>>> = OnceLock::new();
-static PENDING_BYTES_WAITERS: OnceLock<PendingBytesWaiters> = OnceLock::new();
-static DOWNLOAD_STATE: OnceLock<Cache<String, DownloadState>> = OnceLock::new();
-static FETCH_QUEUE: OnceLock<Mutex<FetchQueue>> = OnceLock::new();
-static NETWORK_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
-static DISK_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
-static DECODE_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
-static PENDING_IMAGE_WAITERS: OnceLock<PendingImageWaiters> = OnceLock::new();
-static READY_CACHE_DIRS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "Origin",
+        "https://app.strem.io".parse().expect("valid Origin"),
+    );
+    headers.insert(
+        "Referer",
+        "https://app.strem.io/".parse().expect("valid Referer"),
+    );
+    headers.insert(
+        reqwest::header::ACCEPT,
+        "image/webp,image/apng,image/*,*/*;q=0.8"
+            .parse()
+            .expect("valid Accept"),
+    );
+    reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+        .default_headers(headers)
+        .timeout(Duration::from_secs(20))
+        .connect_timeout(Duration::from_secs(8))
+        .pool_max_idle_per_host(4)
+        .build()
+        .unwrap_or_default()
+});
+static IMAGE_CACHE: LazyLock<Cache<String, ImageEntry>> = LazyLock::new(|| {
+    Cache::builder()
+        .max_capacity(MEMORY_CAPACITY_BYTES)
+        .weigher(|_key: &String, value: &ImageEntry| {
+            value.width.saturating_mul(value.height).saturating_mul(4)
+        })
+        .time_to_idle(Duration::from_mins(10))
+        .build()
+});
+static REQUIRED_IMAGE_CACHE: LazyLock<Cache<String, ImageEntry>> = LazyLock::new(|| {
+    Cache::builder()
+        .max_capacity(REQUIRED_IMAGE_CAPACITY_BYTES)
+        .weigher(|_key: &String, value: &ImageEntry| {
+            value.width.saturating_mul(value.height).saturating_mul(4)
+        })
+        .time_to_idle(REQUIRED_IMAGE_IDLE_TTL)
+        .build()
+});
+static COMPRESSED_IMAGE_CACHE: LazyLock<Cache<String, Arc<[u8]>>> = LazyLock::new(|| {
+    Cache::builder()
+        .max_capacity(COMPRESSED_CAPACITY_BYTES)
+        .weigher(|_key: &String, value: &Arc<[u8]>| u32::try_from(value.len()).unwrap_or(u32::MAX))
+        .time_to_idle(Duration::from_mins(10))
+        .build()
+});
+static PENDING_BYTES_WAITERS: LazyLock<PendingBytesWaiters> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static DOWNLOAD_STATE: LazyLock<Cache<String, DownloadState>> = LazyLock::new(|| {
+    Cache::builder()
+        .max_capacity(10_000)
+        .time_to_idle(Duration::from_mins(30))
+        .build()
+});
+static FETCH_QUEUE: Mutex<FetchQueue> = Mutex::new(FetchQueue {
+    jobs: VecDeque::new(),
+    active_workers: 0,
+});
+static NETWORK_SEMAPHORE: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)));
+static DISK_SEMAPHORE: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DISK_READS)));
+static DECODE_SEMAPHORE: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DECODES)));
+static PENDING_IMAGE_WAITERS: LazyLock<PendingImageWaiters> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static READY_CACHE_DIRS: LazyLock<Mutex<HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 static MAINTENANCE_STARTED: AtomicBool = AtomicBool::new(false);
 
 const MEMORY_CAPACITY_BYTES: u64 = 32 * 1024 * 1024;
@@ -96,7 +156,6 @@ pub async fn request_image_async(url: String) -> Result<DecodedImage, String> {
     let (tx, rx) = oneshot::channel();
     {
         let mut waiters = PENDING_IMAGE_WAITERS
-            .get_or_init(|| Mutex::new(HashMap::new()))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(buffer) = get_image(&url, CacheMissBehavior::CachedOnly) {
@@ -119,21 +178,11 @@ pub async fn request_image_async(url: String) -> Result<DecodedImage, String> {
 }
 
 fn compressed_image_cache() -> &'static Cache<String, Arc<[u8]>> {
-    COMPRESSED_IMAGE_CACHE.get_or_init(|| {
-        Cache::builder()
-            .max_capacity(COMPRESSED_CAPACITY_BYTES)
-            .weigher(|_key: &String, value: &Arc<[u8]>| {
-                u32::try_from(value.len()).unwrap_or(u32::MAX)
-            })
-            .time_to_idle(Duration::from_mins(10))
-            .build()
-    })
+    &COMPRESSED_IMAGE_CACHE
 }
-
 fn pending_bytes_waiters() -> &'static PendingBytesWaiters {
-    PENDING_BYTES_WAITERS.get_or_init(|| Mutex::new(HashMap::new()))
+    &PENDING_BYTES_WAITERS
 }
-
 /// Returns `true` when `bytes` uses the RIFF....WEBP container magic.
 #[must_use]
 pub fn is_webp_bytes(bytes: &[u8]) -> bool {
@@ -532,77 +581,31 @@ fn get_image(url: &str, on_miss: CacheMissBehavior) -> Option<DecodedImage> {
 /// Holds the currently requested decoded working set. It starts empty and
 /// grows beyond the 32 MiB base cache only while images continue to be used.
 fn required_image_cache() -> &'static Cache<String, ImageEntry> {
-    REQUIRED_IMAGE_CACHE.get_or_init(|| {
-        Cache::builder()
-            .max_capacity(REQUIRED_IMAGE_CAPACITY_BYTES)
-            .weigher(|_key: &String, value: &ImageEntry| {
-                value.width.saturating_mul(value.height).saturating_mul(4)
-            })
-            .time_to_idle(REQUIRED_IMAGE_IDLE_TTL)
-            .build()
-    })
+    &REQUIRED_IMAGE_CACHE
 }
 
 fn image_cache() -> &'static Cache<String, ImageEntry> {
-    IMAGE_CACHE.get_or_init(|| {
-        Cache::builder()
-            .max_capacity(MEMORY_CAPACITY_BYTES)
-            .weigher(|_key: &String, value: &ImageEntry| {
-                value.width.saturating_mul(value.height).saturating_mul(4)
-            })
-            .time_to_idle(Duration::from_mins(10))
-            .build()
-    })
+    &IMAGE_CACHE
 }
 
 fn download_state() -> &'static Cache<String, DownloadState> {
-    DOWNLOAD_STATE.get_or_init(|| {
-        Cache::builder()
-            .max_capacity(10_000)
-            .time_to_idle(Duration::from_mins(30))
-            .build()
-    })
+    &DOWNLOAD_STATE
 }
 
 fn client() -> &'static reqwest::Client {
-    CLIENT.get_or_init(|| {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            "Origin",
-            "https://app.strem.io".parse().expect("valid Origin"),
-        );
-        headers.insert(
-            "Referer",
-            "https://app.strem.io/".parse().expect("valid Referer"),
-        );
-        headers.insert(
-            reqwest::header::ACCEPT,
-            "image/webp,image/apng,image/*,*/*;q=0.8"
-                .parse()
-                .expect("valid Accept"),
-        );
-
-        reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-            .default_headers(headers)
-            .timeout(Duration::from_secs(20))
-            .connect_timeout(Duration::from_secs(8))
-            .pool_max_idle_per_host(4)
-            .build()
-            .unwrap_or_default()
-    })
+    &CLIENT
 }
 
 fn network_semaphore() -> &'static Arc<Semaphore> {
-    NETWORK_SEMAPHORE.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)))
+    &NETWORK_SEMAPHORE
 }
 
 fn disk_semaphore() -> &'static Arc<Semaphore> {
-    DISK_SEMAPHORE.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DISK_READS)))
+    &DISK_SEMAPHORE
 }
 
 fn decode_semaphore() -> &'static Arc<Semaphore> {
-    DECODE_SEMAPHORE.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DECODES)))
+    &DECODE_SEMAPHORE
 }
 
 fn schedule_fetch(url: String) {
@@ -654,7 +657,7 @@ fn schedule_fetch(url: String) {
 }
 
 fn fetch_queue() -> &'static Mutex<FetchQueue> {
-    FETCH_QUEUE.get_or_init(|| Mutex::new(FetchQueue::default()))
+    &FETCH_QUEUE
 }
 
 async fn fetch_worker(accounted: Arc<AtomicBool>) {
@@ -1113,7 +1116,7 @@ fn write_cache_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn ensure_cache_dir(path: &Path) -> std::io::Result<()> {
-    let ready_dirs = READY_CACHE_DIRS.get_or_init(|| Mutex::new(HashSet::new()));
+    let ready_dirs = &*READY_CACHE_DIRS;
     if ready_dirs
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1187,7 +1190,6 @@ fn maintain_disk_cache() -> std::io::Result<()> {
 
 fn resolve_pending_waiters(url: &str, result: &Result<ImageEntry, String>) {
     let waiters = PENDING_IMAGE_WAITERS
-        .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(url);
@@ -1246,10 +1248,8 @@ mod tests {
     #[test]
     fn dropped_fetch_worker_fails_url_and_resolves_waiters() {
         use super::{
-            DownloadState, FETCH_QUEUE, FetchAbandonGuard, PENDING_IMAGE_WAITERS, download_state,
-            fetch_queue,
+            DownloadState, FetchAbandonGuard, PENDING_IMAGE_WAITERS, download_state, fetch_queue,
         };
-        use std::sync::Mutex as StdMutex;
         use tokio::sync::oneshot;
 
         let _lock = FETCH_GUARD_TEST_LOCK
@@ -1260,7 +1260,6 @@ mod tests {
         download_state().invalidate(url);
         let (tx, rx) = oneshot::channel();
         PENDING_IMAGE_WAITERS
-            .get_or_init(|| StdMutex::new(std::collections::HashMap::new()))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(url.to_owned())
@@ -1301,7 +1300,6 @@ mod tests {
             workers_before.saturating_sub(1),
             "dropped worker must free its slot"
         );
-        let _ = FETCH_QUEUE.get();
     }
 
     #[test]
@@ -1310,7 +1308,7 @@ mod tests {
             DownloadState, FetchJob, FetchWorkerAbandonGuard, PENDING_IMAGE_WAITERS,
             download_state, fetch_queue,
         };
-        use std::sync::{Arc, Mutex as StdMutex, atomic::AtomicBool};
+        use std::sync::{Arc, atomic::AtomicBool};
         use tokio::sync::oneshot;
 
         let _lock = FETCH_GUARD_TEST_LOCK
@@ -1322,7 +1320,6 @@ mod tests {
         download_state().insert(url.to_owned(), DownloadState::InProgress);
         let (tx, rx) = oneshot::channel();
         PENDING_IMAGE_WAITERS
-            .get_or_init(|| StdMutex::new(std::collections::HashMap::new()))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(url.to_owned())

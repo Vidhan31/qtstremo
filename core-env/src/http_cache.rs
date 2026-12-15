@@ -2,7 +2,7 @@ use std::{
     collections::HashSet,
     net::IpAddr,
     sync::{
-        Mutex, OnceLock,
+        Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -22,7 +22,8 @@ const MAINTENANCE_WRITE_INTERVAL: usize = 64;
 const CATALOG_MAX_RETRIES: usize = 3;
 const CATALOG_RETRY_BASE_DELAY_MS: u64 = 250;
 
-static REVALIDATING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static REVALIDATING: std::sync::LazyLock<Mutex<HashSet<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
 static WRITES_SINCE_MAINTENANCE: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -722,7 +723,7 @@ struct RevalidationGuard {
 
 impl RevalidationGuard {
     fn acquire(cache_key: String) -> Option<Self> {
-        let revalidating = REVALIDATING.get_or_init(|| Mutex::new(HashSet::new()));
+        let revalidating = &*REVALIDATING;
         let inserted = {
             let mut revalidating = revalidating
                 .lock()
@@ -735,9 +736,7 @@ impl RevalidationGuard {
 
 impl Drop for RevalidationGuard {
     fn drop(&mut self) {
-        let Some(revalidating) = REVALIDATING.get() else {
-            return;
-        };
+        let revalidating = &*REVALIDATING;
         revalidating
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

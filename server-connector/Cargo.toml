@@ -9,7 +9,7 @@ stream-server = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["json", "rustls", "charset", "http2"] }
 http.workspace = true
 axum = { workspace = true, optional = true }
-serde = { workspace = true, features = ["derive"] }
+serde.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true
 anyhow.workspace = true

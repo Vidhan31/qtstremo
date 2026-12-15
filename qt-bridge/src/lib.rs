@@ -39,7 +39,7 @@ mod convert;
 mod bridge_impl {
     use std::{
         collections::HashMap,
-        sync::{Arc, Mutex, OnceLock},
+        sync::{Arc, Mutex},
         time::Duration,
     };
 
@@ -2289,7 +2289,7 @@ mod bridge_impl {
         Finalized,
     }
 
-    static LOGGER_GUARDS: OnceLock<Mutex<LoggerState>> = OnceLock::new();
+    static LOGGER_GUARDS: Mutex<LoggerState> = Mutex::new(LoggerState::Uninitialized);
 
     /// Outcome of the pre-logging single-instance arbitration. A primary
     /// result owns the Tokio runtime running its command listener, so
@@ -2299,10 +2299,10 @@ mod bridge_impl {
         Forwarded,
     }
 
-    static EARLY_INSTANCE: OnceLock<Mutex<Option<EarlyInstance>>> = OnceLock::new();
+    static EARLY_INSTANCE: Mutex<Option<EarlyInstance>> = Mutex::new(None);
 
     pub(super) fn acquire_instance_early() -> Result<bool, String> {
-        let cell = EARLY_INSTANCE.get_or_init(|| Mutex::new(None));
+        let cell = &EARLY_INSTANCE;
         let mut stored = cell
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2331,14 +2331,14 @@ mod bridge_impl {
     /// ran. `None` means no early call happened and the caller should
     /// acquire now (the historical `start_session`-only path).
     fn take_early_instance() -> Option<EarlyInstance> {
-        let cell = EARLY_INSTANCE.get()?;
-        cell.lock()
+        EARLY_INSTANCE
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
     }
 
     fn retain_logger_guards(paths: &client_core::paths::AppPaths) -> Result<(), String> {
-        let guards = LOGGER_GUARDS.get_or_init(|| Mutex::new(LoggerState::Uninitialized));
+        let guards = &LOGGER_GUARDS;
         let mut guards = guards
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2368,21 +2368,16 @@ mod bridge_impl {
     }
 
     fn logger_is_active() -> bool {
-        LOGGER_GUARDS.get().is_some_and(|cell| {
-            matches!(
-                *cell
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-                LoggerState::Active { .. }
-            )
-        })
+        matches!(
+            *LOGGER_GUARDS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            LoggerState::Active { .. }
+        )
     }
 
     fn write_fatal_qt_message_sync(category: &str, message: &str) {
-        let Some(cell) = LOGGER_GUARDS.get() else {
-            return;
-        };
-        let guards = cell
+        let guards = LOGGER_GUARDS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let LoggerState::Active { _guards: active } = &*guards {
@@ -2391,7 +2386,7 @@ mod bridge_impl {
     }
 
     pub(super) fn finalize_logger_guards() {
-        let guards = LOGGER_GUARDS.get_or_init(|| Mutex::new(LoggerState::Uninitialized));
+        let guards = &LOGGER_GUARDS;
         let mut guards = guards
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2405,7 +2400,7 @@ mod bridge_impl {
     }
 
     pub(super) fn log_level() -> String {
-        let guards = LOGGER_GUARDS.get_or_init(|| Mutex::new(LoggerState::Uninitialized));
+        let guards = &LOGGER_GUARDS;
         let guards = guards
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2416,7 +2411,7 @@ mod bridge_impl {
     }
 
     pub(super) fn set_log_level(spec: &str) -> Result<(), String> {
-        let guards = LOGGER_GUARDS.get_or_init(|| Mutex::new(LoggerState::Uninitialized));
+        let guards = &LOGGER_GUARDS;
         let guards = guards
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

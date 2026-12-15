@@ -1,6 +1,6 @@
 //! Torrent backend trait definitions, configuration, and statistics models.
 
-use anyhow::Result;
+use crate::error::Result;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncSeek};
 
@@ -20,8 +20,6 @@ use priorities::PlaybackIntent;
 )]
 pub mod libtorrent;
 
-/// Container metadata inspection (`MKV` Cues, `MP4` moov) for seek prioritization.
-pub mod metadata;
 /// Piece prioritization policies and cache configuration.
 pub mod priorities;
 
@@ -93,75 +91,97 @@ impl From<bool> for UploadThrottle {
 }
 
 /// Session-level torrent backend abstraction.
-#[async_trait::async_trait]
+///
+/// Used only generically (never as a trait object), so this trait
+/// uses return-position `impl Future + Send` (RPITIT) instead of
+/// `#[async_trait]`: concrete futures, no per-call boxing, and the
+/// `Send` bound travels with the trait for spawn/handler sites.
 pub trait TorrentBackend: Send + Sync {
     /// Concrete torrent handle type managed by this backend.
     type Handle: TorrentHandle;
 
     /// Adds a torrent from `source` with initial `trackers`.
-    async fn add_torrent(
+    fn add_torrent(
         &self,
         source: TorrentSource,
         trackers: Vec<String>,
-    ) -> Result<Self::Handle>;
-
+    ) -> impl std::future::Future<Output = Result<Self::Handle>> + Send;
     /// Looks up an active torrent handle by `info_hash`.
-    async fn get_torrent(&self, info_hash: &str) -> Option<Self::Handle>;
+    fn get_torrent(
+        &self,
+        info_hash: &str,
+    ) -> impl std::future::Future<Output = Option<Self::Handle>> + Send;
     /// Removes a torrent from the session.
-    async fn remove_torrent(&self, info_hash: &str) -> Result<()>;
+    fn remove_torrent(
+        &self,
+        info_hash: &str,
+    ) -> impl std::future::Future<Output = Result<()>> + Send;
     /// Lists info hashes of all active torrents.
-    async fn list_torrents(&self) -> Vec<String>;
+    fn list_torrents(&self) -> impl std::future::Future<Output = Vec<String>> + Send;
     /// Returns current memory and piece-cache diagnostics.
-    async fn memory_diagnostics(&self) -> BackendMemoryDiagnostics;
+    fn memory_diagnostics(
+        &self,
+    ) -> impl std::future::Future<Output = BackendMemoryDiagnostics> + Send;
     /// Updates the global seeding policy.
     fn set_seeding_enabled(&self, _policy: SeedingPolicy) {}
 }
 
 /// Per-torrent handle abstraction used by [`crate::engine::Engine`].
-#[async_trait::async_trait]
+///
+/// Used only generically (never as a trait object); see
+/// [`TorrentBackend`] for why this uses RPITIT over `#[async_trait]`.
 pub trait TorrentHandle: Send + Sync + Clone {
     /// Returns the lowercase hex info hash of this torrent.
     fn info_hash(&self) -> String;
-    /// Returns the torrent display name, if metadata has resolved.
-    fn name(&self) -> Option<String>;
 
     /// Builds a snapshot of torrent and file statistics.
-    async fn stats(&self) -> EngineStats;
+    fn stats(&self) -> impl std::future::Future<Output = EngineStats> + Send;
     /// Appends `trackers` to the torrent.
-    async fn add_trackers(&self, trackers: Vec<String>) -> Result<()>;
+    fn add_trackers(
+        &self,
+        trackers: Vec<String>,
+    ) -> impl std::future::Future<Output = Result<()>> + Send;
     /// Cheap check for whether the torrent has finished downloading its wanted
     /// data. Unlike `stats()`, this must not rebuild the full statistics or walk
     /// every piece -- it is called on the hot stream-start path. Defaults to
     /// `false` (treat as still needing the swarm) for backends that cannot tell.
-    async fn is_finished(&self) -> bool {
-        false
+    fn is_finished(&self) -> impl std::future::Future<Output = bool> + Send {
+        async move { false }
+    }
+    /// Record HLS activity without forcing shared backends to implement a
+    /// libtorrent-specific lease controller.
+    fn refresh_hls_activity(
+        &self,
+        _file_idx: usize,
+        _source: &'static str,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        async move { Ok(()) }
+    }
+    /// End HLS activity immediately. Libtorrent overrides this to cancel the
+    /// selected generation and confirm a normal torrent pause.
+    fn end_hls_activity(
+        &self,
+        _file_idx: usize,
+        _reason: &'static str,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        async move { Ok(()) }
+    }
+    /// Cheap per-file completion check used to avoid probing sparse local files.
+    fn is_file_complete(&self, _file_idx: usize) -> impl std::future::Future<Output = bool> + Send {
+        async move { false }
     }
     /// Whether this handle owns file selection, resume, and idle-pause
     /// lifecycle internally.
     fn manages_playback_lifecycle(&self) -> bool {
         false
     }
-    /// Record HLS activity without forcing shared backends to implement a
-    /// libtorrent-specific lease controller.
-    async fn refresh_hls_activity(&self, _file_idx: usize, _source: &'static str) -> Result<()> {
-        Ok(())
-    }
-    /// End HLS activity immediately. Libtorrent overrides this to cancel the
-    /// selected generation and confirm a normal torrent pause.
-    async fn end_hls_activity(&self, _file_idx: usize, _reason: &'static str) -> Result<()> {
-        Ok(())
-    }
-    /// Cheap per-file completion check used to avoid probing sparse local files.
-    async fn is_file_complete(&self, _file_idx: usize) -> bool {
-        false
-    }
     /// Resume torrent activity after an idle pause.
-    async fn resume_torrent(&self) -> Result<()> {
-        Ok(())
+    fn resume_torrent(&self) -> impl std::future::Future<Output = Result<()>> + Send {
+        async move { Ok(()) }
     }
     /// Pause torrent activity when no stream is currently using it.
-    async fn pause_torrent(&self) -> Result<()> {
-        Ok(())
+    fn pause_torrent(&self) -> impl std::future::Future<Output = Result<()>> + Send {
+        async move { Ok(()) }
     }
     /// Throttle (or restore) the torrent's upload rate to control seeding
     /// WITHOUT disconnecting peers. Pausing a torrent disconnects every peer,
@@ -171,51 +191,69 @@ pub trait TorrentHandle: Send + Sync + Clone {
     /// upload instead stops seeding while keeping the torrent connected, so a
     /// newly-requested file downloads immediately from the existing peers.
     /// `true` = clamp upload to a trickle; `false` = restore unlimited upload.
-    async fn set_upload_throttled(&self, _throttle: UploadThrottle) -> Result<()> {
-        Ok(())
+    fn set_upload_throttled(
+        &self,
+        _throttle: UploadThrottle,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        async move { Ok(()) }
     }
     /// Keep a file minimally wanted so it continues downloading in the
     /// background while higher-priority playback windows serve the current read.
-    async fn keep_file_downloading(&self, _file_idx: usize) -> Result<()> {
-        Ok(())
+    fn keep_file_downloading(
+        &self,
+        _file_idx: usize,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        async move { Ok(()) }
     }
     /// Reconcile wanted files for multi-file torrents. Backends that cannot
     /// apply per-file priorities may leave this as a no-op.
-    async fn reconcile_file_priorities(&self, _plan: TorrentFilePriorityPlan) -> Result<()> {
-        Ok(())
+    fn reconcile_file_priorities(
+        &self,
+        _plan: TorrentFilePriorityPlan,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        async move { Ok(()) }
     }
     /// Opens an async stream reader for `file_idx` starting at `start_offset`.
-    async fn get_file_reader(
+    fn get_file_reader(
         &self,
         file_idx: usize,
         start_offset: u64,
         priority: u8,
         bitrate: Option<u64>,
         intent: priorities::PlaybackIntent,
-    ) -> Result<Box<dyn FileStreamTrait>>;
+    ) -> impl std::future::Future<Output = Result<Box<dyn FileStreamTrait>>> + Send;
     /// Returns metadata for all files in the torrent.
-    async fn get_files(&self) -> Vec<BackendFileInfo>;
+    fn get_files(&self) -> impl std::future::Future<Output = Vec<BackendFileInfo>> + Send;
     /// Returns the number of files in the torrent.
-    async fn file_count(&self) -> usize {
-        self.get_files().await.len()
+    fn file_count(&self) -> impl std::future::Future<Output = usize> + Send {
+        async move { self.get_files().await.len() }
     }
     /// Get the local filesystem path for a file (for probing without HTTP loopback)
-    async fn get_file_path(&self, file_idx: usize) -> Option<String>;
+    fn get_file_path(
+        &self,
+        file_idx: usize,
+    ) -> impl std::future::Future<Output = Option<String>> + Send;
     /// Prepare a file for streaming by setting its priority and waiting for initial pieces.
     /// This should be called BEFORE probing the file with `ffprobe`.
     /// Returns `Ok(())` when initial pieces are available, or `Err` on timeout.
-    async fn prepare_file_for_streaming(&self, file_idx: usize) -> Result<()>;
+    fn prepare_file_for_streaming(
+        &self,
+        file_idx: usize,
+    ) -> impl std::future::Future<Output = Result<()>> + Send;
     /// Clear streaming state for a file (set priority to 0, clear piece deadlines).
     /// Called when switching to a different file to ensure exclusive downloading.
-    async fn clear_file_streaming(&self, file_idx: usize) -> Result<()>;
+    fn clear_file_streaming(
+        &self,
+        file_idx: usize,
+    ) -> impl std::future::Future<Output = Result<()>> + Send;
     /// Wait until the first piece needed for the requested offset is readable.
-    async fn wait_for_piece_ready(
+    fn wait_for_piece_ready(
         &self,
         file_idx: usize,
         offset: u64,
         timeout: Duration,
         intent: priorities::PlaybackIntent,
-    ) -> Result<PieceReadiness>;
+    ) -> impl std::future::Future<Output = Result<PieceReadiness>> + Send;
 }
 
 /// Desired file-priority state across a multi-file torrent.

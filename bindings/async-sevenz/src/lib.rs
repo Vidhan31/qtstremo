@@ -33,6 +33,39 @@ pub struct ArchiveEntry {
     pub index: u32,
 }
 
+/// Errors returned by the 7-Zip bindings.
+///
+/// Display strings match the messages the former
+/// `Box<dyn Error + Send + Sync>` API produced, so callers logging or
+/// forwarding them observe unchanged text.
+#[derive(Debug, thiserror::Error)]
+pub enum SevenZError {
+    /// The native archive failed to open (HRESULT from the C++ layer).
+    #[error("Failed to open archive (HRESULT 0x{0:08x})")]
+    OpenFailed(i32),
+    /// The archive mutex was poisoned by a panicked blocking task.
+    #[error("Archive mutex poisoned: {0}")]
+    MutexPoisoned(String),
+    /// Native extraction returned a failure code.
+    #[error("Extraction failed with code {0}")]
+    ExtractionFailed(String),
+    /// An entry name contained an interior NUL byte.
+    #[error(transparent)]
+    Nul(#[from] std::ffi::NulError),
+    /// The blocking task running the native call failed to complete.
+    #[error(transparent)]
+    Join(#[from] tokio::task::JoinError),
+}
+
+impl SevenZError {
+    fn mutex_poisoned(error: &std::sync::PoisonError<impl Sized>) -> Self {
+        Self::MutexPoisoned(error.to_string())
+    }
+}
+
+/// Result type for the 7-Zip bindings.
+pub type Result<T> = std::result::Result<T, SevenZError>;
+
 /// Path-free summary of a reader io error safe to log and to return:
 /// the underlying reader's Display text may embed local file paths.
 fn io_error_summary(error: &std::io::Error) -> String {
@@ -46,7 +79,7 @@ fn io_error_summary(error: &std::io::Error) -> String {
 struct NativeArchive {
     archive: *mut ffi::SevenZArchive,
     // Context must be kept alive as long as archive uses it
-    _context: Box<RustReaderContext>,
+    _context: Arc<RustReaderContext>,
 }
 
 // SAFETY: NativeArchive uniquely owns the archive handle and context and can be safely transferred between threads.
@@ -74,10 +107,6 @@ impl std::fmt::Debug for SevenZ {
     }
 }
 
-// SAFETY: SevenZ wraps an Arc<Mutex<NativeArchive>> and can be moved across threads.
-// SevenZ does NOT implement Sync because concurrent calls to C++ 7-Zip FFI would cause data races.
-unsafe impl Send for SevenZ {}
-
 impl SevenZ {
     /// Opens a 7-Zip archive from an async seekable reader.
     ///
@@ -88,7 +117,7 @@ impl SevenZ {
         clippy::as_conversions,
         reason = "Transfers pointer addresses as usize across spawn_blocking boundary"
     )]
-    pub async fn open<R>(mut reader: R) -> Result<Self, Box<dyn std::error::Error + Send + Sync>>
+    pub async fn open<R>(mut reader: R) -> Result<Self>
     where
         R: AsyncRead + AsyncSeek + Unpin + Send + 'static,
     {
@@ -157,21 +186,24 @@ impl SevenZ {
             }
         });
 
-        // Create context
-        let mut context = Box::new(RustReaderContext { tx });
-        let ctx_ptr = (&raw mut *context).cast::<c_void>();
-        // Cast to autocxx::c_void pointer type (which wraps system c_void)
-        // Since we can't easily construct autocxx::c_void, we assume the FFI function takes *mut autocxx::c_void
-        // and we can cast our *mut c_void to it if the layout is compatible.
-        // autocxx::c_void is transparently a c_void.
-        let ffi_ctx_addr = ctx_ptr as usize;
+        // Create context. The Arc is cloned into the blocking task so
+        // the raw pointer handed to C++ is backed by a live allocation
+        // owned by the task for the duration of the call; NativeArchive
+        // keeps the original Arc alive afterwards.
+        let context = Arc::new(RustReaderContext { tx });
+        let task_context = Arc::clone(&context);
 
         // Call OpenArchive in blocking task
         // We cast the result to usize to make it Send-safe to pass back from spawn_blocking
         let (archive_addr, hr) = task::spawn_blocking(move || {
-            // SAFETY: ffi_ctx_addr points to the live Box<RustReaderContext> allocated above.
+            let ctx_ptr = Arc::as_ptr(&task_context)
+                .cast_mut()
+                .cast::<autocxx::c_void>();
+            // SAFETY: task_context keeps the RustReaderContext alive
+            // across this call, and OpenArchive only stores the pointer
+            // into the archive the context is moved into afterwards.
             unsafe {
-                let ptr = ffi::OpenArchive(ffi_ctx_addr as *mut autocxx::c_void);
+                let ptr = ffi::OpenArchive(ctx_ptr);
                 // The error is thread-local: read it on this blocking
                 // thread immediately after the open, not later on the
                 // async executor thread that happens to await the task.
@@ -185,7 +217,7 @@ impl SevenZ {
 
         if archive.is_null() {
             tracing::warn!(hresult = format!("0x{hr:08x}"), "7z archive open failed");
-            return Err(format!("Failed to open archive (HRESULT 0x{hr:08x})").into());
+            return Err(SevenZError::OpenFailed(hr));
         }
 
         let native = NativeArchive {
@@ -203,15 +235,11 @@ impl SevenZ {
     /// # Errors
     ///
     /// Returns an error if the archive mutex is poisoned or the blocking task fails.
-    pub async fn entries(
-        &mut self,
-    ) -> Result<Vec<ArchiveEntry>, Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn entries(&mut self) -> Result<Vec<ArchiveEntry>> {
         let inner = Arc::clone(&self.inner);
 
         task::spawn_blocking(move || {
-            let guard = inner
-                .lock()
-                .map_err(|e| format!("Archive mutex poisoned: {e}"))?;
+            let guard = inner.lock().map_err(|e| SevenZError::mutex_poisoned(&e))?;
             let archive = guard.archive;
 
             // SAFETY: guard holds mutual exclusion on the valid SevenZArchive pointer.
@@ -265,17 +293,12 @@ impl SevenZ {
     /// # Errors
     ///
     /// Returns an error if `name` contains NUL bytes, the mutex is poisoned, or the task fails.
-    pub async fn get_entry_index(
-        &mut self,
-        name: &str,
-    ) -> Result<Option<u32>, Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn get_entry_index(&mut self, name: &str) -> Result<Option<u32>> {
         let inner = Arc::clone(&self.inner);
         let name_c = std::ffi::CString::new(name)?;
 
         task::spawn_blocking(move || {
-            let guard = inner
-                .lock()
-                .map_err(|e| format!("Archive mutex poisoned: {e}"))?;
+            let guard = inner.lock().map_err(|e| SevenZError::mutex_poisoned(&e))?;
             let archive = guard.archive;
 
             // SAFETY: archive is valid and name_c is a valid null-terminated C string.
@@ -290,16 +313,11 @@ impl SevenZ {
     /// # Errors
     ///
     /// Returns an error if the archive mutex is poisoned or the blocking task fails.
-    pub async fn get_entry_size(
-        &mut self,
-        index: u32,
-    ) -> Result<u64, Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn get_entry_size(&mut self, index: u32) -> Result<u64> {
         let inner = Arc::clone(&self.inner);
 
         task::spawn_blocking(move || {
-            let guard = inner
-                .lock()
-                .map_err(|e| format!("Archive mutex poisoned: {e}"))?;
+            let guard = inner.lock().map_err(|e| SevenZError::mutex_poisoned(&e))?;
             let archive = guard.archive;
 
             // SAFETY: archive is valid under mutex guard.
@@ -330,6 +348,9 @@ pub unsafe extern "C" fn rust_write_cb(
     size: autocxx::c_uint,
     processed: *mut autocxx::c_uint,
 ) -> autocxx::c_int {
+    if ctx.is_null() || buf.is_null() {
+        return autocxx::c_int(1);
+    }
     // SAFETY: Caller contract requires ctx points to a live RustWriterContext.
     let ctx = unsafe { &mut *ctx.cast::<RustWriterContext>() };
     // SAFETY: Caller contract requires buf is readable for `size` bytes.
@@ -339,7 +360,16 @@ pub unsafe extern "C" fn rust_write_cb(
             usize::try_from(size.0).unwrap_or(usize::MAX),
         )
     };
-    match ctx.writer.write_all(buf_slice) {
+    // A panicking writer must not unwind into C++; report failure as
+    // the error code instead.
+    let write_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ctx.writer.write_all(buf_slice)
+    }));
+    let Ok(write_result) = write_result else {
+        tracing::warn!("7z writer callback panicked");
+        return autocxx::c_int(1);
+    };
+    match write_result {
         Ok(()) => {
             if !processed.is_null() {
                 // SAFETY: Caller contract requires non-null `processed` to be writable.
@@ -362,20 +392,14 @@ impl SevenZ {
     /// # Errors
     ///
     /// Returns an error if extraction fails, the mutex is poisoned, or the task fails.
-    pub async fn extract<W>(
-        &mut self,
-        index: u32,
-        writer: W,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+    pub async fn extract<W>(&mut self, index: u32, writer: W) -> Result<()>
     where
         W: std::io::Write + Send + 'static,
     {
         let inner = Arc::clone(&self.inner);
 
         task::spawn_blocking(move || {
-            let guard = inner
-                .lock()
-                .map_err(|e| format!("Archive mutex poisoned: {e}"))?;
+            let guard = inner.lock().map_err(|e| SevenZError::mutex_poisoned(&e))?;
             let archive = guard.archive;
 
             let mut context = RustWriterContext {
@@ -389,7 +413,7 @@ impl SevenZ {
             if res == autocxx::c_int(0) {
                 Ok(())
             } else {
-                Err(format!("Extraction failed with code {res:?}").into())
+                Err(SevenZError::ExtractionFailed(format!("{res:?}")))
             }
         })
         .await?

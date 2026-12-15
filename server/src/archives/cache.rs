@@ -106,7 +106,6 @@ impl ProgressiveCache {
         let writer = CacheWriter {
             state_tx: tx.clone(),
             file: writer_file,
-            _video_file_size: total_size,
             reader_wakers: Arc::clone(&reader_wakers),
             path: temp_path.clone(),
             // Writers keep the temp file alive: sync writers are opened
@@ -153,7 +152,6 @@ impl ProgressiveCache {
 pub(crate) struct CacheWriter {
     state_tx: watch::Sender<StateSnapshot>,
     file: File,
-    _video_file_size: Option<u64>,
     reader_wakers: ReaderWakers,
     path: PathBuf, // kept for sync writer creation
     _temp_file_handle: Arc<NamedTempFile>,

@@ -1,6 +1,17 @@
 //! `EngineFS`: torrent-backed virtual filesystem, piece cache, and HLS transcoder.
 
 use crate::engine::Engine;
+
+/// Lowercases an info hash for map lookups, borrowing the input when
+/// it is already lowercase ASCII (the common case) instead of
+/// allocating a fresh `String` per lookup.
+pub(crate) fn lowercased_info_hash(info_hash: &str) -> std::borrow::Cow<'_, str> {
+    if info_hash.is_ascii() && info_hash.bytes().all(|byte| !byte.is_ascii_uppercase()) {
+        std::borrow::Cow::Borrowed(info_hash)
+    } else {
+        std::borrow::Cow::Owned(info_hash.to_lowercase())
+    }
+}
 use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -412,14 +423,21 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
                 }
 
                 {
-                    let read = engines_clone.read().await;
-                    for (hash, engine) in read.iter() {
+                    // Snapshot the registry and drop the read guard
+                    // before awaiting stream state below.
+                    let engines_snapshot: Vec<(String, Arc<Engine<B::Handle>>)> = {
+                        let read = engines_clone.read().await;
+                        read.iter()
+                            .map(|(hash, engine)| (hash.clone(), Arc::clone(engine)))
+                            .collect()
+                    };
+                    for (hash, engine) in &engines_snapshot {
                         let engine_active_streams = engine
                             .active_streams
-                            .load(std::sync::atomic::Ordering::SeqCst);
+                            .load(std::sync::atomic::Ordering::Relaxed);
                         let last = engine
                             .last_accessed
-                            .load(std::sync::atomic::Ordering::SeqCst);
+                            .load(std::sync::atomic::Ordering::Relaxed);
                         let age_secs = now.saturating_sub(last);
                         if age_secs <= INACTIVE_TORRENT_REMOVE_TIMEOUT.as_secs() {
                             continue;
@@ -532,8 +550,15 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
                 // playback is active. A later playback request resumes the
                 // torrent before making its requested file wanted.
                 if !seeding_flag.load(Ordering::Relaxed) {
-                    let read = engines_clone.read().await;
-                    for (hash, engine) in read.iter() {
+                    // Snapshot and drop the guard before awaiting
+                    // handle stats/pause below.
+                    let engines_snapshot: Vec<(String, Arc<Engine<B::Handle>>)> = {
+                        let read = engines_clone.read().await;
+                        read.iter()
+                            .map(|(hash, engine)| (hash.clone(), Arc::clone(engine)))
+                            .collect()
+                    };
+                    for (hash, engine) in &engines_snapshot {
                         if engine.handle.manages_playback_lifecycle() {
                             continue;
                         }
@@ -552,7 +577,7 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
                             let m_active = state.active_multifile_files.contains_key(hash);
                             (h_active, f_active, p_active, m_active)
                         };
-                        let reader_active = engine.active_streams.load(Ordering::SeqCst) > 0;
+                        let reader_active = engine.active_streams.load(Ordering::Relaxed) > 0;
                         if hash_active
                             || file_active
                             || playback_active
@@ -639,7 +664,9 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
     /// Returns the engine for `info_hash`, if loaded, and updates its access timestamp.
     pub async fn get_engine(&self, info_hash: &str) -> Option<Arc<Engine<B::Handle>>> {
         let engines = self.engines.read().await;
-        let engine = engines.get(&info_hash.to_lowercase()).cloned();
+        let engine = engines
+            .get(lowercased_info_hash(info_hash).as_ref())
+            .cloned();
         if let Some(engine) = &engine {
             engine.touch();
         }
@@ -662,15 +689,21 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
     /// Removes the torrent engine for `info_hash` from the in-memory registry.
     pub async fn remove_engine(&self, info_hash: &str) {
         let mut engines = self.engines.write().await;
-        engines.remove(&info_hash.to_lowercase());
+        engines.remove(lowercased_info_hash(info_hash).as_ref());
     }
 
     /// Returns statistics snapshots for all active torrent engines.
     pub async fn get_all_statistics(&self) -> HashMap<String, crate::backend::EngineStats> {
-        let engines = self.engines.read().await;
+        let engines_snapshot: Vec<(String, Arc<Engine<B::Handle>>)> = {
+            let engines = self.engines.read().await;
+            engines
+                .iter()
+                .map(|(hash, engine)| (hash.clone(), Arc::clone(engine)))
+                .collect()
+        };
         let mut stats = HashMap::new();
-        for (hash, engine) in engines.iter() {
-            stats.insert(hash.clone(), engine.get_statistics().await);
+        for (hash, engine) in engines_snapshot {
+            stats.insert(hash, engine.get_statistics().await);
         }
         stats
     }
@@ -690,7 +723,7 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
             .map(|engine| {
                 engine
                     .active_streams
-                    .load(std::sync::atomic::Ordering::SeqCst)
+                    .load(std::sync::atomic::Ordering::Relaxed)
             })
             .sum();
         let idle_paused_torrents = engines
@@ -1278,7 +1311,7 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
                 engines.get(&info_hash).cloned()
             };
             if let Some(engine) = engine {
-                let reader_active = engine.active_streams.load(Ordering::SeqCst) > 0;
+                let reader_active = engine.active_streams.load(Ordering::Relaxed) > 0;
                 if reader_active {
                     tracing::debug!(
                         info_hash = %info_hash,
@@ -1614,7 +1647,7 @@ impl BackendEngineFS<LibtorrentBackend> {
         // do that when the torrent still needs the swarm (not finished) or when
         // seeding is enabled. A finished torrent with seeding disabled is served
         // from disk and must stay paused so it is not re-seeded.
-        let needs_swarm = match self.get_engine(&target_info_hash.to_lowercase()).await {
+        let needs_swarm = match self.get_engine(target_info_hash).await {
             Some(engine) => !engine.handle.is_finished().await,
             None => false,
         };
@@ -1678,23 +1711,25 @@ mod tests {
         handle: FakeHandle,
     }
 
-    #[async_trait::async_trait]
-    impl TorrentBackend for FakeBackend {
-        type Handle = FakeHandle;
-
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "Fake mirrors the async trait signatures for tests"
+    )]
+    impl FakeBackend {
         async fn add_torrent(
             &self,
             _source: TorrentSource,
             _trackers: Vec<String>,
-        ) -> Result<Self::Handle> {
+        ) -> EngineResult<FakeHandle> {
             Ok(self.handle.clone())
         }
 
-        async fn get_torrent(&self, info_hash: &str) -> Option<Self::Handle> {
+        async fn get_torrent(&self, info_hash: &str) -> Option<FakeHandle> {
             (info_hash == self.handle.info_hash).then(|| self.handle.clone())
         }
 
-        async fn remove_torrent(&self, _info_hash: &str) -> Result<()> {
+        async fn remove_torrent(&self, _info_hash: &str) -> EngineResult<()> {
             Ok(())
         }
 
@@ -1707,14 +1742,14 @@ mod tests {
         }
     }
 
-    #[async_trait::async_trait]
-    impl TorrentHandle for FakeHandle {
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "Fake mirrors the async trait signatures for tests"
+    )]
+    impl FakeHandle {
         fn info_hash(&self) -> String {
             self.info_hash.clone()
-        }
-
-        fn name(&self) -> Option<String> {
-            Some("fake".to_string())
         }
 
         async fn stats(&self) -> EngineStats {
@@ -1766,28 +1801,31 @@ mod tests {
             }
         }
 
-        async fn add_trackers(&self, _trackers: Vec<String>) -> Result<()> {
+        async fn add_trackers(&self, _trackers: Vec<String>) -> EngineResult<()> {
             Ok(())
         }
 
-        async fn resume_torrent(&self) -> Result<()> {
+        async fn resume_torrent(&self) -> EngineResult<()> {
             self.counters.resume_torrent.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
 
-        async fn pause_torrent(&self) -> Result<()> {
+        async fn pause_torrent(&self) -> EngineResult<()> {
             self.counters.pause_torrent.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
 
-        async fn keep_file_downloading(&self, _file_idx: usize) -> Result<()> {
+        async fn keep_file_downloading(&self, _file_idx: usize) -> EngineResult<()> {
             self.counters
                 .keep_file_downloading
                 .fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
 
-        async fn reconcile_file_priorities(&self, plan: TorrentFilePriorityPlan) -> Result<()> {
+        async fn reconcile_file_priorities(
+            &self,
+            plan: TorrentFilePriorityPlan,
+        ) -> EngineResult<()> {
             self.counters
                 .reconcile_file_priorities
                 .fetch_add(1, Ordering::SeqCst);
@@ -1805,8 +1843,8 @@ mod tests {
             _priority: u8,
             _bitrate: Option<u64>,
             _intent: crate::backend::priorities::PlaybackIntent,
-        ) -> Result<Box<dyn FileStreamTrait>> {
-            anyhow::bail!("not implemented")
+        ) -> EngineResult<Box<dyn FileStreamTrait>> {
+            Err(EngineError::Other("not implemented".to_string()))
         }
 
         async fn get_files(&self) -> Vec<BackendFileInfo> {
@@ -1822,11 +1860,11 @@ mod tests {
             None
         }
 
-        async fn prepare_file_for_streaming(&self, _file_idx: usize) -> Result<()> {
+        async fn prepare_file_for_streaming(&self, _file_idx: usize) -> EngineResult<()> {
             Ok(())
         }
 
-        async fn clear_file_streaming(&self, _file_idx: usize) -> Result<()> {
+        async fn clear_file_streaming(&self, _file_idx: usize) -> EngineResult<()> {
             self.counters
                 .clear_file_streaming
                 .fetch_add(1, Ordering::SeqCst);
@@ -1839,7 +1877,7 @@ mod tests {
             _offset: u64,
             _timeout: Duration,
             _intent: crate::backend::priorities::PlaybackIntent,
-        ) -> Result<PieceReadiness> {
+        ) -> EngineResult<PieceReadiness> {
             Ok(PieceReadiness {
                 ready: true,
                 piece: 0,
@@ -1850,6 +1888,128 @@ mod tests {
                 download_rate: 0,
                 reason: "fake".to_string(),
             })
+        }
+    }
+
+    impl TorrentBackend for FakeBackend {
+        type Handle = FakeHandle;
+
+        fn add_torrent(
+            &self,
+            source: TorrentSource,
+            trackers: Vec<String>,
+        ) -> impl std::future::Future<Output = EngineResult<Self::Handle>> + Send {
+            self.add_torrent(source, trackers)
+        }
+
+        fn get_torrent(
+            &self,
+            info_hash: &str,
+        ) -> impl std::future::Future<Output = Option<Self::Handle>> + Send {
+            self.get_torrent(info_hash)
+        }
+
+        fn remove_torrent(
+            &self,
+            info_hash: &str,
+        ) -> impl std::future::Future<Output = EngineResult<()>> + Send {
+            self.remove_torrent(info_hash)
+        }
+
+        fn list_torrents(&self) -> impl std::future::Future<Output = Vec<String>> + Send {
+            self.list_torrents()
+        }
+
+        fn memory_diagnostics(
+            &self,
+        ) -> impl std::future::Future<Output = BackendMemoryDiagnostics> + Send {
+            self.memory_diagnostics()
+        }
+    }
+
+    impl TorrentHandle for FakeHandle {
+        fn info_hash(&self) -> String {
+            FakeHandle::info_hash(self)
+        }
+
+        fn stats(&self) -> impl std::future::Future<Output = EngineStats> + Send {
+            self.stats()
+        }
+
+        fn add_trackers(
+            &self,
+            trackers: Vec<String>,
+        ) -> impl std::future::Future<Output = EngineResult<()>> + Send {
+            self.add_trackers(trackers)
+        }
+
+        fn resume_torrent(&self) -> impl std::future::Future<Output = EngineResult<()>> + Send {
+            self.resume_torrent()
+        }
+
+        fn pause_torrent(&self) -> impl std::future::Future<Output = EngineResult<()>> + Send {
+            self.pause_torrent()
+        }
+
+        fn keep_file_downloading(
+            &self,
+            file_idx: usize,
+        ) -> impl std::future::Future<Output = EngineResult<()>> + Send {
+            self.keep_file_downloading(file_idx)
+        }
+
+        fn reconcile_file_priorities(
+            &self,
+            plan: TorrentFilePriorityPlan,
+        ) -> impl std::future::Future<Output = EngineResult<()>> + Send {
+            self.reconcile_file_priorities(plan)
+        }
+
+        fn get_file_reader(
+            &self,
+            file_idx: usize,
+            start_offset: u64,
+            priority: u8,
+            bitrate: Option<u64>,
+            intent: crate::backend::priorities::PlaybackIntent,
+        ) -> impl std::future::Future<Output = EngineResult<Box<dyn FileStreamTrait>>> + Send
+        {
+            self.get_file_reader(file_idx, start_offset, priority, bitrate, intent)
+        }
+
+        fn get_files(&self) -> impl std::future::Future<Output = Vec<BackendFileInfo>> + Send {
+            self.get_files()
+        }
+
+        fn get_file_path(
+            &self,
+            file_idx: usize,
+        ) -> impl std::future::Future<Output = Option<String>> + Send {
+            self.get_file_path(file_idx)
+        }
+
+        fn prepare_file_for_streaming(
+            &self,
+            file_idx: usize,
+        ) -> impl std::future::Future<Output = EngineResult<()>> + Send {
+            self.prepare_file_for_streaming(file_idx)
+        }
+
+        fn clear_file_streaming(
+            &self,
+            file_idx: usize,
+        ) -> impl std::future::Future<Output = EngineResult<()>> + Send {
+            self.clear_file_streaming(file_idx)
+        }
+
+        fn wait_for_piece_ready(
+            &self,
+            file_idx: usize,
+            offset: u64,
+            timeout: Duration,
+            intent: crate::backend::priorities::PlaybackIntent,
+        ) -> impl std::future::Future<Output = EngineResult<PieceReadiness>> + Send {
+            self.wait_for_piece_ready(file_idx, offset, timeout, intent)
         }
     }
 

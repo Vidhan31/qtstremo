@@ -1,13 +1,10 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use chrono::{DateTime, Utc};
-use tokio_util::sync::CancellationToken;
-
-const RECOVERY_STABLE_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SleepMode {
@@ -35,86 +32,6 @@ impl SleepMode {
             Self::After(duration) => format!("{} min", duration.as_secs() / 60),
             Self::EndOfCurrent => "End of episode".to_owned(),
             Self::EndOfNext => "End of next episode".to_owned(),
-        }
-    }
-
-    fn remaining_ends(self) -> u8 {
-        match self {
-            Self::After(_) => 0,
-            Self::EndOfCurrent => 1,
-            Self::EndOfNext => 2,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct SleepTimerState {
-    pub mode: SleepMode,
-    remaining_ends: u8,
-    pub cancellation: CancellationToken,
-}
-
-impl SleepTimerState {
-    #[must_use]
-    pub fn new(mode: SleepMode) -> Self {
-        Self {
-            mode,
-            remaining_ends: mode.remaining_ends(),
-            cancellation: CancellationToken::new(),
-        }
-    }
-
-    /// Returns `true` when an episode boundary should stop playback instead of
-    /// advancing to the next episode.
-    pub fn consume_episode_end(&mut self) -> bool {
-        if self.remaining_ends == 0 {
-            return false;
-        }
-
-        self.remaining_ends -= 1;
-        self.remaining_ends == 0
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct RecoveryState {
-    automatic_retry_used: bool,
-    stable_since: Option<Instant>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct PlaybackObservation {
-    pub loaded: bool,
-    pub paused: bool,
-    pub buffering: bool,
-}
-
-impl RecoveryState {
-    pub fn reset_for_source(&mut self) {
-        self.automatic_retry_used = false;
-        self.stable_since = None;
-    }
-
-    pub fn claim_automatic_retry(&mut self) -> bool {
-        if self.automatic_retry_used {
-            return false;
-        }
-
-        self.automatic_retry_used = true;
-        self.stable_since = None;
-        true
-    }
-
-    pub fn observe_playback(&mut self, observation: PlaybackObservation, now: Instant) {
-        if !observation.loaded || observation.paused || observation.buffering {
-            self.stable_since = None;
-            return;
-        }
-
-        let stable_since = self.stable_since.get_or_insert(now);
-        if now.duration_since(*stable_since) >= RECOVERY_STABLE_WINDOW {
-            self.automatic_retry_used = false;
-            self.stable_since = Some(now);
         }
     }
 }
@@ -179,41 +96,6 @@ fn sanitize_filename_component(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn end_of_next_timer_stops_on_second_boundary() {
-        let mut timer = SleepTimerState::new(SleepMode::EndOfNext);
-
-        assert!(!timer.consume_episode_end());
-        assert!(timer.consume_episode_end());
-    }
-
-    #[test]
-    fn recovery_claims_only_one_retry() {
-        let mut state = RecoveryState::default();
-
-        assert!(state.claim_automatic_retry());
-        assert!(!state.claim_automatic_retry());
-        state.reset_for_source();
-        assert!(state.claim_automatic_retry());
-    }
-
-    #[test]
-    fn stable_playback_restores_retry_budget() {
-        let mut state = RecoveryState::default();
-        assert!(state.claim_automatic_retry());
-        let start = Instant::now();
-
-        let playing = PlaybackObservation {
-            loaded: true,
-            paused: false,
-            buffering: false,
-        };
-        state.observe_playback(playing, start);
-        state.observe_playback(playing, start + RECOVERY_STABLE_WINDOW);
-
-        assert!(state.claim_automatic_retry());
-    }
 
     #[test]
     fn capture_filename_is_sanitized_and_unique() {

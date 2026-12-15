@@ -152,12 +152,180 @@ fn find_include_paths() -> Vec<PathBuf> {
     includes
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetOs {
+    Windows,
+    MacOs,
+    Linux,
+    Android,
+    Other,
+}
+
+impl TargetOs {
+    fn from_target_os(target_os: &str) -> Self {
+        match target_os {
+            "windows" => Self::Windows,
+            "macos" => Self::MacOs,
+            "linux" => Self::Linux,
+            "android" => Self::Android,
+            _ => Self::Other,
+        }
+    }
+
+    fn is_windows(self) -> bool {
+        self == Self::Windows
+    }
+
+    fn is_macos(self) -> bool {
+        self == Self::MacOs
+    }
+
+    fn is_linux(self) -> bool {
+        self == Self::Linux
+    }
+
+    fn is_android(self) -> bool {
+        self == Self::Android
+    }
+}
+
+fn collect_unrar_cpp_files(os: TargetOs) -> Vec<PathBuf> {
+    let is_windows = os.is_windows();
+    // Collect all C++ source files
+    let mut cpp_files: Vec<PathBuf> = std::fs::read_dir("vendor/unrar")
+        .expect("Failed to read vendor/unrar directory")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "cpp"))
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_str().unwrap();
+
+            // Common exclusions
+            if matches!(
+                name,
+                // GUI/Console related - not needed for library
+                "arccmt.cpp" |
+            "consio.cpp" |
+            "uiconsole.cpp" |
+            "rar.cpp" |
+            // Files that are #included by other .cpp files
+            "blake2s_sse.cpp" |     // included by blake2s.cpp
+            "blake2sp.cpp" |        // included by blake2s.cpp
+            "unpack15.cpp" |        // included by unpack.cpp
+            "unpack20.cpp" |        // included by unpack.cpp
+            "unpack30.cpp" |        // included by unpack.cpp
+            "unpack50.cpp" |        // included by unpack.cpp
+            "unpack50mt.cpp" |      // included by unpack.cpp
+            "unpack50frag.cpp" |    // included by unpack.cpp
+            "unpackinline.cpp" |    // included by unpack.cpp
+            "coder.cpp" |           // included by unpack.cpp
+            "model.cpp" |           // included by unpack.cpp
+            "suballoc.cpp" |        // included by unpack.cpp
+            "uicommon.cpp" |        // included by ui.cpp/uisilent.cpp
+            "uisilent.cpp" |        // included by other ui
+            // Dependencies of crypt.cpp/recvol.cpp
+            "crypt1.cpp" |          // included by crypt.cpp
+            "crypt2.cpp" |          // included by crypt.cpp
+            "crypt3.cpp" |          // included by crypt.cpp
+            "crypt5.cpp" |          // included by crypt.cpp
+            "recvol3.cpp" |         // included by recvol.cpp
+            "recvol5.cpp" |         // included by recvol.cpp
+            "rs16.cpp" |            // included by recvol5.cpp
+            "win32acl.cpp" |        // Windows-specific, included conditionally
+            "win32stm.cpp" |        // Windows-specific, included conditionally
+            "win32lnk.cpp" |        // Windows-specific, included conditionally
+            "hardlinks.cpp" |       // included by extinfo.cpp
+            "ulinks.cpp" |          // included by extinfo.cpp on Unix, unused on Windows
+            "uowners.cpp" // included by extinfo.cpp on Unix, unused on Windows
+            ) {
+                return false;
+            }
+
+            // Unix: exclude threading files (CRITSECT_HANDLE not defined without RAR_SMP)
+            if !is_windows
+                && matches!(
+                    name,
+                    "threadmisc.cpp" | "threadpool.cpp" | "motw.cpp" | "isnt.cpp"
+                )
+            {
+                return false;
+            }
+
+            true
+        })
+        .collect();
+    // read_dir order is unspecified; glob was sorted by the OS listing
+    // convention callers relied on, so sort for deterministic inputs.
+    cpp_files.sort();
+    cpp_files
+}
+
+fn base_clang_args(os: TargetOs) -> Vec<String> {
+    let (is_windows, is_macos, is_linux, is_android) = (
+        os.is_windows(),
+        os.is_macos(),
+        os.is_linux(),
+        os.is_android(),
+    );
+    // Generate autocxx bindings
+    let mut clang_args = vec!["-DRARDLL".to_string(), "-DSILENT".to_string()];
+
+    if is_windows {
+        clang_args.extend(vec!["-D_WIN_ALL".to_string(), "-std=c++17".to_string()]);
+    }
+    if is_macos {
+        clang_args.extend(vec!["-D_APPLE".to_string(), "-std=c++17".to_string()]);
+    }
+    if is_linux {
+        clang_args.extend(vec!["-D_UNIX".to_string(), "-std=c++17".to_string()]);
+    }
+    if is_android {
+        // Don't define _UNIX for Android - raros.hpp already defines it when __ANDROID__ is set
+        clang_args.push("-std=c++17".to_string());
+
+        if let Ok(target) = env::var("TARGET") {
+            clang_args.push(format!("--target={target}"));
+        }
+        if let Ok(ndk) = env::var("ANDROID_NDK_HOME").or_else(|_| env::var("ANDROID_NDK_ROOT")) {
+            let host_tag = if cfg!(target_os = "windows") {
+                "windows-x86_64"
+            } else if cfg!(target_os = "macos") {
+                "darwin-x86_64"
+            } else {
+                "linux-x86_64"
+            };
+            let sysroot = format!("{ndk}/toolchains/llvm/prebuilt/{host_tag}/sysroot");
+            clang_args.push(format!("--sysroot={sysroot}"));
+
+            // Find clang's builtin header dir in NDK
+            let clang_dir = PathBuf::from(&ndk)
+                .join("toolchains")
+                .join("llvm")
+                .join("prebuilt")
+                .join(host_tag)
+                .join("lib")
+                .join("clang");
+            if let Ok(entries) = std::fs::read_dir(&clang_dir) {
+                for entry in entries.filter_map(Result::ok) {
+                    let include_path = entry.path().join("include");
+                    if include_path.join("stddef.h").exists() {
+                        clang_args.push(format!("-isystem{}", include_path.display()));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    clang_args
+}
+
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let is_windows = target_os == "windows";
     let is_macos = target_os == "macos";
     let is_linux = target_os == "linux";
-    let is_android = target_os == "android";
+    let os = TargetOs::from_target_os(&target_os);
 
     let mut extra_includes = Vec::new();
 
@@ -197,67 +365,7 @@ fn main() {
         unrar_src.display()
     );
 
-    // Collect all C++ source files
-    let mut cpp_files: Vec<PathBuf> = glob::glob("vendor/unrar/*.cpp")
-        .expect("Failed to read glob pattern")
-        .filter_map(Result::ok)
-        .filter(|p| {
-            let name = p.file_name().unwrap().to_str().unwrap();
-
-            // Common exclusions
-            if matches!(
-                name,
-                // GUI/Console related - not needed for library
-                "arccmt.cpp" |
-                "consio.cpp" |
-                "uiconsole.cpp" |
-                "rar.cpp" |
-                // Files that are #included by other .cpp files
-                "blake2s_sse.cpp" |     // included by blake2s.cpp
-                "blake2sp.cpp" |        // included by blake2s.cpp
-                "unpack15.cpp" |        // included by unpack.cpp
-                "unpack20.cpp" |        // included by unpack.cpp
-                "unpack30.cpp" |        // included by unpack.cpp
-                "unpack50.cpp" |        // included by unpack.cpp
-                "unpack50mt.cpp" |      // included by unpack.cpp
-                "unpack50frag.cpp" |    // included by unpack.cpp
-                "unpackinline.cpp" |    // included by unpack.cpp
-                "coder.cpp" |           // included by unpack.cpp
-                "model.cpp" |           // included by unpack.cpp
-                "suballoc.cpp" |        // included by unpack.cpp
-                "uicommon.cpp" |        // included by ui.cpp/uisilent.cpp
-                "uisilent.cpp" |        // included by other ui
-                // Dependencies of crypt.cpp/recvol.cpp
-                "crypt1.cpp" |          // included by crypt.cpp
-                "crypt2.cpp" |          // included by crypt.cpp
-                "crypt3.cpp" |          // included by crypt.cpp
-                "crypt5.cpp" |          // included by crypt.cpp
-                "recvol3.cpp" |         // included by recvol.cpp
-                "recvol5.cpp" |         // included by recvol.cpp
-                "rs16.cpp" |            // included by recvol5.cpp
-                "win32acl.cpp" |        // Windows-specific, included conditionally
-                "win32stm.cpp" |        // Windows-specific, included conditionally
-                "win32lnk.cpp" |        // Windows-specific, included conditionally
-                "hardlinks.cpp" |       // included by extinfo.cpp
-                "ulinks.cpp" |          // included by extinfo.cpp on Unix, unused on Windows
-                "uowners.cpp" // included by extinfo.cpp on Unix, unused on Windows
-            ) {
-                return false;
-            }
-
-            // Unix: exclude threading files (CRITSECT_HANDLE not defined without RAR_SMP)
-            if !is_windows
-                && matches!(
-                    name,
-                    "threadmisc.cpp" | "threadpool.cpp" | "motw.cpp" | "isnt.cpp"
-                )
-            {
-                return false;
-            }
-
-            true
-        })
-        .collect();
+    let mut cpp_files = collect_unrar_cpp_files(os);
 
     // Add stubs for missing symbols
     cpp_files.push(PathBuf::from("src/cpp/stubs.cpp"));
@@ -313,55 +421,7 @@ fn main() {
 
     cc_build.compile("unrar");
 
-    // Generate autocxx bindings
-    let mut clang_args = vec!["-DRARDLL".to_string(), "-DSILENT".to_string()];
-
-    if is_windows {
-        clang_args.extend(vec!["-D_WIN_ALL".to_string(), "-std=c++17".to_string()]);
-    }
-    if is_macos {
-        clang_args.extend(vec!["-D_APPLE".to_string(), "-std=c++17".to_string()]);
-    }
-    if is_linux {
-        clang_args.extend(vec!["-D_UNIX".to_string(), "-std=c++17".to_string()]);
-    }
-    if is_android {
-        // Don't define _UNIX for Android - raros.hpp already defines it when __ANDROID__ is set
-        clang_args.push("-std=c++17".to_string());
-
-        if let Ok(target) = env::var("TARGET") {
-            clang_args.push(format!("--target={target}"));
-        }
-        if let Ok(ndk) = env::var("ANDROID_NDK_HOME").or_else(|_| env::var("ANDROID_NDK_ROOT")) {
-            let host_tag = if cfg!(target_os = "windows") {
-                "windows-x86_64"
-            } else if cfg!(target_os = "macos") {
-                "darwin-x86_64"
-            } else {
-                "linux-x86_64"
-            };
-            let sysroot = format!("{ndk}/toolchains/llvm/prebuilt/{host_tag}/sysroot");
-            clang_args.push(format!("--sysroot={sysroot}"));
-
-            // Find clang's builtin header dir in NDK
-            let clang_dir = PathBuf::from(&ndk)
-                .join("toolchains")
-                .join("llvm")
-                .join("prebuilt")
-                .join(host_tag)
-                .join("lib")
-                .join("clang");
-            if let Ok(entries) = std::fs::read_dir(&clang_dir) {
-                for entry in entries.filter_map(Result::ok) {
-                    let include_path = entry.path().join("include");
-                    if include_path.join("stddef.h").exists() {
-                        clang_args.push(format!("-isystem{}", include_path.display()));
-                        break;
-                    }
-                }
-            }
-        }
-    }
+    let mut clang_args = base_clang_args(os);
 
     // Add explicitly found includes
     for inc in extra_includes {
@@ -386,7 +446,12 @@ fn main() {
 
     b.compile("async-rar-autocxx");
 
-    // Rerun triggers
+    emit_rerun_triggers();
+}
+
+fn emit_rerun_triggers() {
     println!("cargo:rerun-if-changed=src/ffi.rs");
     println!("cargo:rerun-if-changed=vendor/unrar");
+    println!("cargo:rerun-if-env-changed=LIBCLANG_PATH");
+    println!("cargo:rerun-if-env-changed=BINDGEN_EXTRA_CLANG_ARGS");
 }

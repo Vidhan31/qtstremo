@@ -317,11 +317,7 @@ fn normalized_rank(
             settings.group == *group && key.id.is_some() == key.r#type.is_some()
         })
         .collect();
-    entries.sort_by(|(a_key, a), (b_key, b)| {
-        a.position
-            .cmp(&b.position)
-            .then_with(|| a_key.to_string().cmp(&b_key.to_string()))
-    });
+    entries.sort_by_cached_key(|(key, settings)| (settings.position, key.to_string()));
     let rank = entries
         .iter()
         .position(|(candidate, _)| *candidate == key)
@@ -351,12 +347,7 @@ fn full_insertion_index(
         .filter(|(candidate, settings)| settings.group == *group && *candidate != key)
         .map(|(candidate, _)| candidate)
         .collect();
-    full.sort_by(|a, b| {
-        items[a]
-            .position
-            .cmp(&items[b].position)
-            .then_with(|| a.to_string().cmp(&b.to_string()))
-    });
+    full.sort_by_cached_key(|candidate| (items[candidate].position, candidate.to_string()));
     let visible_positions: Vec<usize> = full
         .iter()
         .enumerate()
@@ -413,11 +404,12 @@ pub fn state_fingerprint(
     }
     let mut items: Vec<(&ContentSettingsKey, &ContentSettings)> =
         content_settings.items.iter().collect();
-    items.sort_by(|(a_key, a), (b_key, b)| {
-        group_order(&a.group)
-            .cmp(&group_order(&b.group))
-            .then_with(|| a.position.cmp(&b.position))
-            .then_with(|| a_key.to_string().cmp(&b_key.to_string()))
+    items.sort_by_cached_key(|(key, settings)| {
+        (
+            group_order(&settings.group),
+            settings.position,
+            key.to_string(),
+        )
     });
     for (key, settings) in items {
         fingerprint.str(&key.to_string());
@@ -753,11 +745,12 @@ fn resolve_issued_key<'a>(
 /// that write (and the cloud push). Returns `None` for an empty bucket.
 fn device_retry_touch(bucket: &ContentSettingsBucket) -> Option<(ContentSettingsKey, usize)> {
     let mut entries: Vec<(&ContentSettingsKey, &ContentSettings)> = bucket.items.iter().collect();
-    entries.sort_by(|(a_key, a), (b_key, b)| {
-        group_order(&a.group)
-            .cmp(&group_order(&b.group))
-            .then_with(|| a.position.cmp(&b.position))
-            .then_with(|| a_key.to_string().cmp(&b_key.to_string()))
+    entries.sort_by_cached_key(|(key, settings)| {
+        (
+            group_order(&settings.group),
+            settings.position,
+            key.to_string(),
+        )
     });
     let &(key, settings) = entries.first()?;
     let position = entries

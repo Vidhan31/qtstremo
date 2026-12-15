@@ -71,7 +71,7 @@ impl<H: TorrentHandle> Engine<H> {
     /// Updates the last-accessed timestamp to the current time.
     pub fn touch(&self) {
         self.last_accessed
-            .store(crate::now_secs(), Ordering::SeqCst);
+            .store(crate::now_secs(), Ordering::Relaxed);
     }
 
     /// Probes the media file at `file_idx` (using cached results when available).
@@ -452,7 +452,7 @@ impl<H: TorrentHandle> Engine<H> {
             startup.elapsed()
         );
 
-        self.active_streams.fetch_add(1, Ordering::SeqCst);
+        self.active_streams.fetch_add(1, Ordering::Relaxed);
 
         // Use raw reader directly for better performance
         // The libtorrent backend reads from local files, caching adds overhead

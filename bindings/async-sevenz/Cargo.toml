@@ -5,14 +5,15 @@ edition = "2024"
 rust-version.workspace = true
 
 [dependencies]
-autocxx = "0.31"
-cxx = "1.0"
+autocxx.workspace = true
+cxx.workspace = true
 tracing.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "io-util"] }
 
 [build-dependencies]
-autocxx-build = "0.31"
-cc = "1.2"
+autocxx-build.workspace = true
+cc.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "fs"] }

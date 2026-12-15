@@ -2654,7 +2654,7 @@ fn project_board_catalog_entry(
     board_catalogs: &BoardCatalogs,
     spotlight_requests: &[stremio_core::types::addon::ResourceRequest],
     default_requests: &[stremio_core::types::addon::ResourceRequest],
-    effective_titles: &std::collections::HashMap<(String, String, String), String>,
+    effective_titles: &std::collections::HashMap<(&str, &str, &str), std::borrow::Cow<'_, str>>,
 ) -> BoardCatalogEntryView {
     let page = board_catalogs
         .catalogs
@@ -2679,12 +2679,14 @@ fn project_board_catalog_entry(
     );
     let title = effective_titles
         .get(&(
-            addon.transport_url.to_string(),
-            catalog.id.clone(),
-            catalog.r#type.clone(),
+            addon.transport_url.as_str(),
+            catalog.id.as_str(),
+            catalog.r#type.as_str(),
         ))
-        .cloned()
-        .unwrap_or_else(|| catalog.name.clone().unwrap_or_else(|| catalog.id.clone()));
+        .map_or_else(
+            || catalog.name.clone().unwrap_or_else(|| catalog.id.clone()),
+            |title| title.as_ref().to_owned(),
+        );
 
     BoardCatalogEntryView {
         id: catalog.id.clone(),

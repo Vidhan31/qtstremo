@@ -38,10 +38,21 @@ impl TrackerProber {
     pub async fn rank_trackers(trackers: Vec<String>) -> Vec<String> {
         let mut results = Vec::new();
 
+        // One shared client for every HTTP probe (connection pooling,
+        // one TLS config) instead of building one per tracker.
+        let http_client = reqwest::Client::builder()
+            .timeout(HTTP_CONNECT_TIMEOUT)
+            .build()
+            .ok();
+        if http_client.is_none() {
+            tracing::debug!("failed to build tracker probe client; HTTP probes skipped");
+        }
+
         let mut handles = Vec::new();
         for tracker in trackers {
+            let http_client = http_client.clone();
             handles.push(tokio::spawn(async move {
-                let rtt = Self::probe(&tracker).await;
+                let rtt = Self::probe(&tracker, http_client.as_ref()).await;
                 (tracker, rtt)
             }));
         }
@@ -79,7 +90,7 @@ impl TrackerProber {
         results.into_iter().map(|(url, _)| url).collect()
     }
 
-    async fn probe(url_str: &str) -> Option<Duration> {
+    async fn probe(url_str: &str, http_client: Option<&reqwest::Client>) -> Option<Duration> {
         let url = match Url::parse(url_str) {
             Ok(url) => url,
             Err(error) => {
@@ -89,7 +100,7 @@ impl TrackerProber {
         };
 
         match url.scheme() {
-            "http" | "https" => Self::probe_http(&url).await,
+            "http" | "https" => Self::probe_http(&url, http_client).await,
             "udp" => Self::probe_udp(&url).await,
             scheme => {
                 tracing::debug!(host = %tracker_host_for_log(&url), scheme, "skipping tracker with unsupported scheme");
@@ -98,17 +109,8 @@ impl TrackerProber {
         }
     }
 
-    async fn probe_http(url: &Url) -> Option<Duration> {
-        let client = match reqwest::Client::builder()
-            .timeout(HTTP_CONNECT_TIMEOUT)
-            .build()
-        {
-            Ok(client) => client,
-            Err(error) => {
-                tracing::debug!(host = %tracker_host_for_log(url), error = %error.without_url(), "failed to build tracker probe client");
-                return None;
-            }
-        };
+    async fn probe_http(url: &Url, client: Option<&reqwest::Client>) -> Option<Duration> {
+        let client = client?;
 
         let start = Instant::now();
         // Just try to fetch the root or scrape - HEAD might be enough to verify connectivity
