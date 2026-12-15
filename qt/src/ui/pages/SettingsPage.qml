@@ -476,25 +476,10 @@ Item {
                     }
                 }
 
-                property Item lastWindowFocusItem: null
-
-                // Neither Connections nor a signal connect can target
-                // Window.window under strict AOT, so poll the focused
-                // item while this page is shown (250ms, settings only).
-                // Read the window through the flickable: attached
-                // Window.window on the Timer itself warns, since a
-                // Timer is not an Item.
-                Timer {
-                    interval: 250
-                    repeat: true
-                    running: settingsPageRoot.visible && settingsFlickable.visible
-                    onTriggered: {
-                        const win = settingsFlickable.Window.window;
-                        const current = win !== null ? win.activeFocusItem : null;
-                        if (current !== settingsFlickable.lastWindowFocusItem) {
-                            settingsFlickable.lastWindowFocusItem = current;
-                            settingsFlickable.onWindowActiveFocusChanged();
-                        }
+                Connections {
+                    target: settingsFlickable.Window.window
+                    function onActiveFocusItemChanged(): void {
+                        settingsFlickable.onWindowActiveFocusChanged();
                     }
                 }
 

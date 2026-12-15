@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use core_env::DesktopEnv;
-use futures::StreamExt;
+use futures_util::StreamExt;
 use stremio_core::{
     models::{
         common::{Loadable, ResourceLoadable},
@@ -270,7 +270,7 @@ fn spawn_secure_settings_rebind(ui: &UiHandle, scope_id: String) {
     reason = "each controller is an independent event-loop dependency"
 )]
 pub fn start_event_loop(
-    mut rx: futures::channel::mpsc::Receiver<RuntimeEvent<DesktopEnv, AppModel>>,
+    mut rx: futures_channel::mpsc::Receiver<RuntimeEvent<DesktopEnv, AppModel>>,
     runtime: Arc<Runtime<DesktopEnv, AppModel>>,
     ui: UiHandle,
     ui_state: Arc<AppUiState>,

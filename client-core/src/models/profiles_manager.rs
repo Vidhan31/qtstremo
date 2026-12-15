@@ -1691,7 +1691,7 @@ mod tests {
         controller: ProfilesManagerController,
         events: Arc<Mutex<Vec<UiEvent>>>,
         ui_state: Arc<AppUiState>,
-        _receiver: futures::channel::mpsc::Receiver<
+        _receiver: futures_channel::mpsc::Receiver<
             stremio_core::runtime::RuntimeEvent<DesktopEnv, AppModel>,
         >,
     }

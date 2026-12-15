@@ -1,5 +1,7 @@
 #include "ContentSettingsModel.h"
 
+#include <algorithm>
+
 namespace stremio::qt {
 namespace {
 
@@ -8,6 +10,42 @@ bool entriesEqual(const ContentSettingsItemEntry& a, const ContentSettingsItemEn
            a.customTitle == b.customTitle && a.defaultTitle == b.defaultTitle && a.effectiveTitle == b.effectiveTitle &&
            a.addonName == b.addonName && a.catalogType == b.catalogType && a.catalogId == b.catalogId &&
            a.transportUrl == b.transportUrl;
+}
+
+QVector<int> entriesChangedRoles(const ContentSettingsItemEntry& a, const ContentSettingsItemEntry& b) {
+    QVector<int> roles;
+    if (a.group != b.group) {
+        roles.append(ContentSettingsModel::GroupRole);
+    }
+    if (a.position != b.position) {
+        roles.append(ContentSettingsModel::PositionRole);
+    }
+    if (a.visible != b.visible) {
+        roles.append(ContentSettingsModel::VisibleRole);
+    }
+    if (a.customTitle != b.customTitle) {
+        roles.append(ContentSettingsModel::CustomTitleRole);
+        roles.append(ContentSettingsModel::HasCustomTitleRole);
+    }
+    if (a.defaultTitle != b.defaultTitle) {
+        roles.append(ContentSettingsModel::DefaultTitleRole);
+    }
+    if (a.effectiveTitle != b.effectiveTitle) {
+        roles.append(ContentSettingsModel::EffectiveTitleRole);
+    }
+    if (a.addonName != b.addonName) {
+        roles.append(ContentSettingsModel::AddonNameRole);
+    }
+    if (a.catalogType != b.catalogType) {
+        roles.append(ContentSettingsModel::CatalogTypeRole);
+    }
+    if (a.catalogId != b.catalogId) {
+        roles.append(ContentSettingsModel::CatalogIdRole);
+    }
+    if (a.transportUrl != b.transportUrl) {
+        roles.append(ContentSettingsModel::TransportUrlRole);
+    }
+    return roles;
 }
 
 int indexOfKey(const QVector<ContentSettingsItemEntry>& items, const QString& key) {
@@ -167,7 +205,15 @@ void ContentSettingsModel::applyVisibleItems(const QVector<ContentSettingsItemEn
     }
 
     const int previousCount = count();
-    QSet<int> dirtyRows;
+    QHash<int, QVector<int>> dirtyRoles;
+    const auto markDirty = [&dirtyRoles](int row, const QVector<int>& roles) {
+        QVector<int>& existing = dirtyRoles[row];
+        for (const int role : roles) {
+            if (!existing.contains(role)) {
+                existing.append(role);
+            }
+        }
+    };
     bool structuralChange = false;
 
     for (int i = m_visibleItems.size() - 1; i >= 0; --i) {
@@ -198,7 +244,7 @@ void ContentSettingsModel::applyVisibleItems(const QVector<ContentSettingsItemEn
             const ContentSettingsItemEntry moved = m_visibleItems.takeAt(current);
             m_visibleItems.insert(i, moved);
             endMoveRows();
-            dirtyRows.insert(i);
+            markDirty(i, {ContentSettingsModel::CanMoveUpRole, ContentSettingsModel::CanMoveDownRole});
             structuralChange = true;
         }
     }
@@ -215,8 +261,8 @@ void ContentSettingsModel::applyVisibleItems(const QVector<ContentSettingsItemEn
 
     for (int i = 0; i < next.size(); ++i) {
         if (!entriesEqual(m_visibleItems.at(i), next.at(i))) {
+            markDirty(i, entriesChangedRoles(m_visibleItems.at(i), next.at(i)));
             m_visibleItems[i] = next.at(i);
-            dirtyRows.insert(i);
         }
     }
 
@@ -224,18 +270,24 @@ void ContentSettingsModel::applyVisibleItems(const QVector<ContentSettingsItemEn
         // canMoveUp/canMoveDown depend on a row's final index and the
         // list size, so any structural change can flip them for rows
         // far from the edges too (e.g. two insertions at the front move
-        // the previous first row to index 2). Dirty every row so all
-        // delegates re-read those roles; non-structural updates above
+        // the previous first row to index 2). Dirty every row's move
+        // roles so delegates re-read them; non-structural updates above
         // keep the field-level dirty tracking.
         for (int i = 0; i < m_visibleItems.size(); ++i) {
-            dirtyRows.insert(i);
+            markDirty(i, {ContentSettingsModel::CanMoveUpRole, ContentSettingsModel::CanMoveDownRole});
         }
     }
 
-    const QList<int> sortedDirty = dirtyRows.values();
+    QList<int> sortedDirty = dirtyRoles.keys();
+    std::sort(sortedDirty.begin(), sortedDirty.end());
     for (const int row : sortedDirty) {
         if (row >= 0 && row < m_visibleItems.size()) {
-            emit dataChanged(index(row), index(row));
+            const QVector<int> roles = dirtyRoles.value(row);
+            if (roles.isEmpty()) {
+                emit dataChanged(index(row), index(row));
+            } else {
+                emit dataChanged(index(row), index(row), roles);
+            }
         }
     }
 
