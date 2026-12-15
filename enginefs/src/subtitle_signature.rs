@@ -158,6 +158,11 @@ type SignatureResult<T> = Result<T, SubtitleSignatureError>;
 /// Successful results are memoized (64 entries, FIFO eviction); errors
 /// are not cached, mirroring upstream's rejected-promise eviction.
 ///
+/// `file:` URLs are accepted for upstream parity: local-addon playback
+/// hands out `file:` media URLs, and this endpoint returns only timing
+/// signatures, never file contents. The server keeps the upstream local
+/// companion trust model (no per-request authentication).
+///
 /// # Errors
 ///
 /// Returns [`SubtitleSignatureError`] for unreadable media, unsupported
@@ -313,6 +318,14 @@ impl RangeSource {
         if length == 0 {
             return Err(SubtitleSignatureError::InvalidByteRange);
         }
+        let remaining = EMERGENCY_INDEX_BYTES
+            - self
+                .bytes_used
+                .load(Ordering::Relaxed)
+                .min(EMERGENCY_INDEX_BYTES);
+        if length as u64 > remaining {
+            return Err(SubtitleSignatureError::ByteCeiling);
+        }
         file.seek(std::io::SeekFrom::Start(start)).await?;
         let mut buffer = vec![0u8; length];
         let mut filled = 0usize;
@@ -334,7 +347,7 @@ impl RangeSource {
         start: u64,
         end: u64,
     ) -> SignatureResult<(Vec<u8>, Option<u64>)> {
-        let response = http_client_for(url)
+        let mut response = http_client_for(url)
             .get(url.clone())
             .header("Range", format!("bytes={start}-{end}"))
             .header("enginefs-prio", "10")
@@ -349,12 +362,19 @@ impl RangeSource {
             .get(reqwest::header::CONTENT_RANGE)
             .and_then(|value| value.to_str().ok())
             .and_then(parse_content_range);
-        let Some(range) = content_range.filter(|range| range.start == start) else {
+        let Some(range) = content_range else {
             return Err(SubtitleSignatureError::NoByteRanges);
         };
-        let body = response.bytes().await.map_err(http_index_error)?;
-        self.account(body.len() as u64)?;
-        Ok((body.to_vec(), range.total))
+        validate_response_range(&range, start, end)?;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(http_index_error)? {
+            self.account(chunk.len() as u64)?;
+            body.extend_from_slice(&chunk);
+        }
+        if body.len() as u64 != range.end - range.start + 1 {
+            return Err(SubtitleSignatureError::NoByteRanges);
+        }
+        Ok((body, range.total))
     }
 }
 
@@ -363,10 +383,9 @@ fn parse_content_range(value: &str) -> Option<ContentRange> {
     let rest = value.trim().strip_prefix("bytes ")?.trim();
     let (span, total) = rest.split_once('/')?;
     let (start, end) = span.split_once('-')?;
-    // The end offset is validated as numeric but, like upstream, unused.
-    end.trim().parse::<u64>().ok()?;
     Some(ContentRange {
         start: start.trim().parse().ok()?,
+        end: end.trim().parse().ok()?,
         total: if total.trim() == "*" {
             None
         } else {
@@ -377,7 +396,27 @@ fn parse_content_range(value: &str) -> Option<ContentRange> {
 
 struct ContentRange {
     start: u64,
+    end: u64,
     total: Option<u64>,
+}
+
+/// Validate a `Content-Range` header against the requested span. Ranges
+/// clipped at EOF (`end` below the requested end, at `total - 1`) pass;
+/// ends beyond the request or beyond the known total are rejected.
+fn validate_response_range(
+    range: &ContentRange,
+    requested_start: u64,
+    requested_end: u64,
+) -> SignatureResult<()> {
+    if range.start != requested_start || range.end < range.start || range.end > requested_end {
+        return Err(SubtitleSignatureError::NoByteRanges);
+    }
+    if let Some(total) = range.total
+        && range.end >= total
+    {
+        return Err(SubtitleSignatureError::NoByteRanges);
+    }
+    Ok(())
 }
 
 fn transport_message(error: reqwest::Error) -> SubtitleSignatureError {
@@ -727,7 +766,7 @@ fn signature_candidates(candidates: &[UsableCandidate], limit: usize) -> Vec<usi
         .collect()
 }
 
-fn encode_signature(selected: &[UsableCandidate]) -> SignatureResult<String> {
+fn encode_signature(selected: &[UsableCandidate]) -> SignatureResult<(String, usize)> {
     let mut remaining: Vec<&UsableCandidate> = selected.iter().collect();
     while !remaining.is_empty() {
         let mut body: Vec<u8> = Vec::new();
@@ -746,7 +785,7 @@ fn encode_signature(selected: &[UsableCandidate]) -> SignatureResult<String> {
             .expect("finishing an in-memory signature cannot fail");
         let signature = format!("v1.{}", URL_SAFE_NO_PAD.encode(&compressed));
         if signature.len() <= MAX_SIGNATURE_LENGTH {
-            return Ok(signature);
+            return Ok((signature, remaining.len()));
         }
         remaining.pop();
     }
@@ -815,7 +854,8 @@ fn best_signature(
             selected.push(event_usable[index].clone());
         }
     }
-    let signature = encode_signature(&selected)?;
+    let (signature, included) = encode_signature(&selected)?;
+    let selected = &selected[..included];
     Ok(Some(SubtitleSignatureResult {
         signature: Some(signature),
         resolution_ms: Some(RESOLUTION_MS),
@@ -867,7 +907,7 @@ mod matroska {
     const EBML_ID: u64 = 0x1A45_DFA3;
     const SEGMENT_ID: u64 = 0x1853_8067;
     const SEEKHEAD_ID: u64 = 0x114D_9B74;
-    const SEEK_ID: u64 = 0x4D80;
+    const SEEK_ID: u64 = 0x4DBB;
     const SEEK_POSITION_ID: u64 = 0x53AC;
     const INFO_ID: u64 = 0x1549_A966;
     const TIMECODE_SCALE_ID: u64 = 0x2A_D7_B1;
@@ -971,7 +1011,7 @@ mod matroska {
         let mut size: u64 = 0;
         for (index, &byte) in bytes[id_len..id_len + size_len].iter().enumerate() {
             let value = if index == 0 {
-                byte & (0xFF >> size_len)
+                byte & (((1u16 << (8 - size_len)) - 1) as u8)
             } else {
                 byte
             };
@@ -1046,8 +1086,10 @@ mod matroska {
         let mut have_cues = false;
 
         while offset < segment_end {
-            let Ok(head) = read_head(source, offset, segment_end).await else {
-                break;
+            let head = match read_head(source, offset, segment_end).await {
+                Ok(head) => head,
+                Err(SubtitleSignatureError::IndexIncomplete) => break,
+                Err(error) => return Err(error),
             };
             offset = head.end;
             match head.id {
@@ -1079,14 +1121,17 @@ mod matroska {
                     let payload = read_payload(source, &head).await?;
                     parse_cues(&payload, cues);
                     have_cues = true;
-                    break;
+                    if have_info && have_tracks {
+                        break;
+                    }
                 }
                 _ => {}
             }
             // With a SeekHead Cues pointer, jump straight to Cues once the
             // metadata before the clusters has been collected.
             if !have_cues
-                && (have_info && have_tracks || segment_data_start.is_some())
+                && have_info
+                && have_tracks
                 && let (Some(pos), Some(data_start), Some(element_start)) =
                     (cues_seek, segment_data_start, segment_element_start)
                 && let Some(cue_offset) =
@@ -1097,6 +1142,9 @@ mod matroska {
                 let payload = read_payload(source, &head).await?;
                 parse_cues(&payload, cues);
                 have_cues = true;
+                break;
+            }
+            if have_cues && have_info && have_tracks {
                 break;
             }
         }
@@ -1508,7 +1556,7 @@ mod mp4 {
                     f64::from(u32be(buffer, offset))
                 },
                 media_time: if long {
-                    u64be(buffer, offset + 8) as f64
+                    u64be(buffer, offset + 8).cast_signed() as f64
                 } else {
                     f64::from(i32be(buffer, offset + 4))
                 },
@@ -2113,7 +2161,9 @@ mod tests {
             active_bins: 100,
         };
         let selected = vec![make(1), make(2), make(3)];
-        let signature = encode_signature(&selected).expect("fits after popping");
+        let (signature, included) = encode_signature(&selected).expect("fits after popping");
+        assert!(included < 3, "included count {included} must show popping");
+        assert_eq!(included, 1);
         assert!(signature.len() <= MAX_SIGNATURE_LENGTH);
         // Decode and check the embedded candidate count byte by byte:
         // it must be < 3 because three random 3 KB bitmaps cannot all fit.
@@ -2130,11 +2180,31 @@ mod tests {
     fn content_range_parsing() {
         let parsed = parse_content_range("bytes 100-199/1234").expect("parsed");
         assert_eq!(parsed.start, 100);
+        assert_eq!(parsed.end, 199);
         assert_eq!(parsed.total, Some(1234));
         let parsed = parse_content_range("bytes 0-0/*").expect("parsed");
         assert_eq!(parsed.total, None);
         assert!(parse_content_range("items 0-1/2").is_none());
         assert!(parse_content_range("").is_none());
+    }
+
+    #[test]
+    fn response_range_validation() {
+        let range = |start: u64, end: u64, total: Option<u64>| ContentRange { start, end, total };
+        // Exact span.
+        assert!(validate_response_range(&range(100, 199, Some(1234)), 100, 199).is_ok());
+        // Clipped at EOF: end below the request but at total - 1.
+        assert!(validate_response_range(&range(100, 1233, Some(1234)), 100, 9999).is_ok());
+        // Unknown total.
+        assert!(validate_response_range(&range(0, 0, None), 0, 0).is_ok());
+        // Start mismatch.
+        assert!(validate_response_range(&range(99, 199, Some(1234)), 100, 199).is_err());
+        // End beyond the requested span.
+        assert!(validate_response_range(&range(100, 200, Some(1234)), 100, 199).is_err());
+        // End at or beyond the known total.
+        assert!(validate_response_range(&range(100, 1234, Some(1234)), 100, 9999).is_err());
+        // Inverted span.
+        assert!(validate_response_range(&range(200, 100, Some(1234)), 200, 300).is_err());
     }
 
     // -- minimal EBML file builders -------------------------------------------
@@ -2174,8 +2244,7 @@ mod tests {
         out
     }
 
-    #[tokio::test]
-    async fn matroska_signature_from_cues() {
+    fn matroska_payloads() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let info = ebml_uint(0x2A_D7_B1, 1_000_000);
         let mut tracks_payload = Vec::new();
         for (number, track_type, default_duration) in
@@ -2196,6 +2265,12 @@ mod tests {
             point.extend(ebml_element(0xB7, &positions));
             cues_payload.extend(ebml_element(0xBB, &point));
         }
+        (info, tracks_payload, cues_payload)
+    }
+
+    #[tokio::test]
+    async fn matroska_signature_from_cues() {
+        let (info, tracks_payload, cues_payload) = matroska_payloads();
         let mut segment_children = ebml_element(0x1549_A966, &info);
         segment_children.extend(ebml_element(0x1654_AE6B, &tracks_payload));
         segment_children.extend(ebml_element(0x1C53_BB6B, &cues_payload));
@@ -2207,7 +2282,94 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("sample.mkv");
         std::fs::write(&path, &file).expect("write fixture");
-        let url = format!("file://{}", path.display());
+        let url = Url::from_file_path(&path)
+            .expect("tempfile path")
+            .to_string();
+        let result = subtitle_signature(&url, "").await.expect("signature");
+        assert_eq!(result.container, "matroska");
+        assert_eq!(result.video_fps_milli, Some(24_000));
+        assert_eq!(result.track_ids.as_deref(), Some([2].as_slice()));
+        assert_eq!(result.track_modes.as_deref(), Some(["range"].as_slice()));
+        assert!(
+            result
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with("v1."))
+        );
+    }
+
+    fn size8(value: u64) -> Vec<u8> {
+        let mut out = vec![0x01];
+        out.extend_from_slice(&value.to_be_bytes()[1..]);
+        out
+    }
+
+    #[tokio::test]
+    async fn matroska_eight_byte_sizes() {
+        let (info, tracks_payload, cues_payload) = matroska_payloads();
+        let mut children = ebml_element(0x1549_A966, &info);
+        children.extend(ebml_element(0x1654_AE6B, &tracks_payload));
+        // Cues with a known 8-byte size.
+        children.extend_from_slice(&0x1C53_BB6Bu32.to_be_bytes());
+        children.extend(size8(cues_payload.len() as u64));
+        children.extend(&cues_payload);
+
+        let mut file = ebml_element(0x1A45_DFA3, &[]);
+        file.extend_from_slice(&0x1853_8067u32.to_be_bytes());
+        // Segment with an unknown 8-byte size (all value bits set).
+        file.extend([0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        file.extend(&children);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("eight.mkv");
+        std::fs::write(&path, &file).expect("write fixture");
+        let url = Url::from_file_path(&path)
+            .expect("tempfile path")
+            .to_string();
+        let result = subtitle_signature(&url, "").await.expect("signature");
+        assert_eq!(result.container, "matroska");
+        assert_eq!(result.video_fps_milli, Some(24_000));
+        assert_eq!(result.track_ids.as_deref(), Some([2].as_slice()));
+        assert_eq!(result.track_modes.as_deref(), Some(["range"].as_slice()));
+    }
+
+    #[tokio::test]
+    async fn matroska_seekhead_jumps_over_clusters_to_cues() {
+        let (info, tracks_payload, cues_payload) = matroska_payloads();
+        let info_elem = ebml_element(0x1549_A966, &info);
+        let tracks_elem = ebml_element(0x1654_AE6B, &tracks_payload);
+        let cues_elem = ebml_element(0x1C53_BB6B, &cues_payload);
+        // Cluster header claiming a 4000-byte payload with only 16 bytes
+        // present: a sequential scan derails here, the seek jump must not.
+        let mut junk = vec![0x1F, 0x43, 0xB6, 0x75, 0x4F, 0xA0];
+        junk.extend([0xAB; 16]);
+        let build_seekhead = |pos: u64| {
+            let mut seek = ebml_element(0x53AB, &0x1C53_BB6Bu32.to_be_bytes());
+            seek.extend(ebml_element(0x53AC, &pos.to_be_bytes()));
+            ebml_element(0x114D_9B74, &ebml_element(0x4DBB, &seek))
+        };
+        let seekhead_len = build_seekhead(0).len();
+        // Segment header from segment() is 5 bytes (ID + 1-byte size), and
+        // SeekPosition is relative to the Segment element start.
+        let cues_pos = 5 + seekhead_len + info_elem.len() + tracks_elem.len() + junk.len();
+        let seekhead = build_seekhead(cues_pos as u64);
+        assert_eq!(seekhead.len(), seekhead_len);
+
+        let mut children = seekhead;
+        children.extend(&info_elem);
+        children.extend(&tracks_elem);
+        children.extend(&junk);
+        children.extend(&cues_elem);
+
+        let mut file = ebml_element(0x1A45_DFA3, &[]);
+        file.extend(segment(&children));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("seek.mkv");
+        std::fs::write(&path, &file).expect("write fixture");
+        let url = Url::from_file_path(&path)
+            .expect("tempfile path")
+            .to_string();
         let result = subtitle_signature(&url, "").await.expect("signature");
         assert_eq!(result.container, "matroska");
         assert_eq!(result.video_fps_milli, Some(24_000));
@@ -2323,12 +2485,74 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("sample.mp4");
         std::fs::write(&path, &file).expect("write fixture");
-        let url = format!("file://{}", path.display());
+        let url = Url::from_file_path(&path)
+            .expect("tempfile path")
+            .to_string();
         let result = subtitle_signature(&url, "").await.expect("signature");
         assert_eq!(result.container, "mp4");
         assert_eq!(result.video_fps_milli, Some(23_976));
         assert_eq!(result.track_ids.as_deref(), Some([3].as_slice()));
         assert_eq!(result.track_modes.as_deref(), Some(["event"].as_slice()));
+    }
+
+    #[tokio::test]
+    async fn mp4_tx3g_with_v1_edit_list() {
+        let mut file = mp4_box(*b"ftyp", b"isom\0\0\0\0isomiso2");
+        let mut moov = mp4_box(*b"mvhd", &header_box(1000, 120_000));
+        moov.extend(trak_box(
+            1,
+            24_000,
+            48_048,
+            *b"avc1",
+            &[(48, 1001)],
+            &[100u32; 48],
+        ));
+        // Version-1 edit list: an empty edit (media_time = -1) shifting the
+        // media edit by (2000 - 1000) ms at timescale 1000.
+        let mut elst = vec![1u8, 0, 0, 0];
+        elst.extend(2u32.to_be_bytes());
+        elst.extend(2000u64.to_be_bytes());
+        elst.extend(u64::MAX.to_be_bytes());
+        elst.extend(1i16.to_be_bytes());
+        elst.extend(0i16.to_be_bytes());
+        elst.extend(5000u64.to_be_bytes());
+        elst.extend(1000u64.to_be_bytes());
+        elst.extend(1i16.to_be_bytes());
+        elst.extend(0i16.to_be_bytes());
+        let edts = mp4_box(*b"edts", &mp4_box(*b"elst", &elst));
+
+        let mut stbl = stsd_box(*b"tx3g");
+        stbl.extend(stts_box(&[(40, 3000)]));
+        stbl.extend(stsz_box(&[10u32; 40]));
+        let minf = mp4_box(*b"minf", &mp4_box(*b"stbl", &stbl));
+        let mut mdhd_payload = vec![0u8; 20];
+        mdhd_payload[12..16].copy_from_slice(&1000u32.to_be_bytes());
+        mdhd_payload[16..20].copy_from_slice(&120_000u32.to_be_bytes());
+        let mut mdia_inner = mp4_box(*b"mdhd", &mdhd_payload);
+        mdia_inner.extend(minf);
+        let mut trak = tkhd_box(3);
+        trak.extend(edts);
+        trak.extend(mp4_box(*b"mdia", &mdia_inner));
+        moov.extend(mp4_box(*b"trak", &trak));
+        file.extend(mp4_box(*b"moov", &moov));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("edits.mp4");
+        std::fs::write(&path, &file).expect("write fixture");
+        let url = Url::from_file_path(&path)
+            .expect("tempfile path")
+            .to_string();
+        let result = subtitle_signature(&url, "").await.expect("signature");
+        assert_eq!(result.container, "mp4");
+        assert_eq!(result.video_fps_milli, Some(23_976));
+        assert_eq!(result.track_ids.as_deref(), Some([3].as_slice()));
+        assert!(
+            result
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with("v1.")),
+            "v1 empty edit must not drop the text track"
+        );
     }
 
     #[tokio::test]

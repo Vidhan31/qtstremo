@@ -584,7 +584,33 @@ async fn proxy_subtitles_response(
 /// Extract a `charset` parameter from a `Content-Type` header value,
 /// mirroring upstream's `(?:^|;)\s*charset\s*=\s*["']?([^;"'\s]+)` match.
 fn declared_charset_from_content_type(content_type: &str) -> Option<String> {
-    for part in content_type.split(';') {
+    // Split on `;` outside quoted strings so a quoted parameter value
+    // containing `charset=` cannot masquerade as the real parameter.
+    let mut parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for ch in content_type.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => {
+                current.push(ch);
+                escaped = true;
+            }
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(ch);
+            }
+            ';' if !in_quotes => parts.push(std::mem::take(&mut current)),
+            _ => current.push(ch),
+        }
+    }
+    parts.push(current);
+    for part in &parts {
         let Some((name, value)) = part.split_once('=') else {
             continue;
         };
@@ -666,6 +692,14 @@ mod tests {
         assert_eq!(
             declared_charset_from_content_type("text/plain; boundary=charset=windows-1251"),
             None
+        );
+        // A `charset=` inside a quoted value is not a parameter boundary.
+        assert_eq!(
+            declared_charset_from_content_type(
+                "text/plain; foo=\"x; charset=windows-1251\"; charset=utf-8"
+            )
+            .as_deref(),
+            Some("utf-8")
         );
     }
 
