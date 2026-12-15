@@ -433,6 +433,18 @@ fn apply_vtt_styling(text: &str, style: Option<&CueStyle>) -> String {
 /// and `chardetng` + `encoding_rs` charset detection for legacy encodings.
 #[must_use]
 pub fn decode_subtitle_bytes(bytes: &[u8]) -> Cow<'_, str> {
+    decode_subtitle_bytes_with_declared_charset(bytes, None)
+}
+
+/// Decode raw subtitle bytes, honoring a charset declared by the sender
+/// (for example an HTTP `Content-Type` parameter) between the UTF-8 fast
+/// path and charset detection, mirroring upstream `subRetriever`:
+/// BOM, then valid UTF-8, then the declared charset, then detection.
+#[must_use]
+pub fn decode_subtitle_bytes_with_declared_charset<'a>(
+    bytes: &'a [u8],
+    declared_charset: Option<&str>,
+) -> Cow<'a, str> {
     if let Some((encoding, _bom_len)) = Encoding::for_bom(bytes) {
         let (decoded, _, _) = encoding.decode(bytes);
         return decoded;
@@ -442,11 +454,36 @@ pub fn decode_subtitle_bytes(bytes: &[u8]) -> Cow<'_, str> {
         return Cow::Borrowed(utf8);
     }
 
+    if let Some(encoding) = declared_charset.and_then(declared_charset_encoding) {
+        let (decoded, _, _) = encoding.decode(bytes);
+        return decoded;
+    }
+
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
     detector.feed(bytes, true);
     let encoding = detector.guess(None, Utf8Detection::Deny);
     let (decoded, _, _) = encoding.decode(bytes);
     decoded
+}
+
+/// Resolve a declared charset label to an `encoding_rs` encoding, mirroring
+/// upstream's normalization: trivial labels that the UTF-8 fast path or the
+/// detector already cover are ignored, and unknown labels fall through to
+/// detection. Lowercase ASCII labels are all `encoding_rs` accepts, so the
+/// label is lowercased first (`iso-8859-8-i` resolves to ISO-8859-8).
+fn declared_charset_encoding(declared: &str) -> Option<&'static Encoding> {
+    let charset = declared.trim().to_ascii_lowercase();
+    let normalized: String = charset
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    if matches!(
+        normalized.as_str(),
+        "utf8" | "unicode11utf8" | "iso88591" | "latin1" | "usascii" | "ascii" | "binary"
+    ) {
+        return None;
+    }
+    Encoding::for_label(charset.as_bytes())
 }
 
 /// Convert raw subtitle content to VTT format (convenience function)
@@ -598,6 +635,59 @@ mod tests {
         assert!(!had_errors);
         let decoded = decode_subtitle_bytes(&encoded);
         assert_eq!(decoded.as_ref(), cyrillic);
+    }
+
+    #[test]
+    fn test_decode_declared_charset() {
+        // Windows-1251 bytes are invalid UTF-8, so the declared charset
+        // (not the detector) must produce the text upstream would.
+        let cyrillic = "Привет мир";
+        let (encoded, _, had_errors) = encoding_rs::WINDOWS_1251.encode(cyrillic);
+        assert!(!had_errors);
+        let decoded = decode_subtitle_bytes_with_declared_charset(&encoded, Some("windows-1251"));
+        assert_eq!(decoded.as_ref(), cyrillic);
+
+        // Case-insensitive label with surrounding whitespace.
+        let decoded = decode_subtitle_bytes_with_declared_charset(&encoded, Some(" Windows-1251 "));
+        assert_eq!(decoded.as_ref(), cyrillic);
+
+        // ISO-8859-8-i is the logical-order alias upstream normalizes.
+        let hebrew = "\u{5D0}\u{5D1}\u{5D2}";
+        let (encoded, _, had_errors) = encoding_rs::ISO_8859_8.encode(hebrew);
+        assert!(!had_errors);
+        let decoded = decode_subtitle_bytes_with_declared_charset(&encoded, Some("iso-8859-8-i"));
+        assert_eq!(decoded.as_ref(), hebrew);
+    }
+
+    #[test]
+    fn test_decode_declared_charset_precedence() {
+        // BOM wins over a declared charset (UTF-16LE bytes decoded as
+        // windows-1251 would be garbage).
+        let text = "Hello";
+        let mut utf16_le = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            utf16_le.extend_from_slice(&unit.to_le_bytes());
+        }
+        let decoded = decode_subtitle_bytes_with_declared_charset(&utf16_le, Some("windows-1251"));
+        assert_eq!(decoded.as_ref(), text);
+
+        // Trivial and unknown declared labels are ignored (detector path),
+        // matching upstream's allow-list normalization.
+        for trivial in [
+            "utf-8",
+            "UTF8",
+            "latin1",
+            "iso-8859-1",
+            "us-ascii",
+            "binary",
+        ] {
+            assert!(
+                declared_charset_encoding(trivial).is_none(),
+                "label {trivial} must be ignored"
+            );
+        }
+        assert!(declared_charset_encoding("x-not-a-real-charset").is_none());
+        assert!(declared_charset_encoding("").is_none());
     }
 
     #[test]

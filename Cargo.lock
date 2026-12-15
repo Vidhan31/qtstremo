@@ -1778,8 +1778,10 @@ name = "enginefs"
 version = "0.1.8"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "chardetng",
  "encoding_rs",
+ "flate2",
  "libtorrent-sys",
  "m3u8-rs",
  "moka",
