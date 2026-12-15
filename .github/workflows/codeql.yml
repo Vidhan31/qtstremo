@@ -89,24 +89,25 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Install Linux Qt & mpv dependencies
+        uses: ./.github/actions/setup-linux-deps
         with:
-          python-version: '3.12'
+          with-qt-mpv: 'true'
       - name: Install Qt ${{ env.QT_VERSION }}
         uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        env:
+          # System Python (from setup-linux-deps) is externally managed;
+          # aqtinstall's pip install needs this override in the container.
+          PIP_BREAK_SYSTEM_PACKAGES: '1'
         with:
           version: ${{ env.QT_VERSION }}
           arch: linux_gcc_64
           modules: qtshadertools qtimageformats qttasktree
           cache: true
           setup-python: false
+          # Dependencies come from setup-linux-deps (dnf), not apt-get.
           install-deps: false
           aqtversion: '==3.3.0'
-      - name: Install Linux Qt & mpv dependencies
-        uses: ./.github/actions/setup-linux-deps
-        with:
-          with-qt-mpv: 'true'
       - name: Setup pinned libmpv
         uses: ./.github/actions/setup-mpv-linux
       - name: Setup vcpkg dependencies
