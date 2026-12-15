@@ -372,6 +372,7 @@ void AddonsController::previewManifestUrl(const QString& manifestUrl) {
         .configurable = false,
         .configurationRequired = false,
     };
+    m_detailsLogoSource.clear();
     emit detailsChanged();
 
     const QByteArray urlUtf8 = manifestUrl.trimmed().toUtf8();

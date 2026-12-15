@@ -1182,7 +1182,9 @@ void SettingsController::handleProfileReset() {
     m_boardSpotlightHasCustomCatalogs = false;
     m_boardSpotlightCatalogsSummary.clear();
     m_boardSpotlightPreviewBackgroundUrl.clear();
+    m_boardSpotlightPreviewBackgroundSource.clear();
     m_boardSpotlightPreviewLogoUrl.clear();
+    m_boardSpotlightPreviewLogoSource.clear();
     m_boardSpotlightPreviewName.clear();
     m_boardSpotlightPreviewCount = 0;
     m_boardCatalogsModel->clear();

@@ -396,7 +396,10 @@ qt_add_qml_module(stremio_qt_ui
 # there is no separate generated-code target to retarget). Keep -Werror
 # for first-party sources, but demote diagnostics on the generated ones
 # so Release (-O3) false positives such as -Wnull-dereference cannot fail
-# the build. Mirrors the qt_bridge_cxx exemption above.
+# the build. Mirrors the qt_bridge_cxx exemption above. The source
+# COMPILE_WARNING_AS_ERROR property does not remove the flag here
+# (compile_commands still shows -Werror on generated files), so demote
+# via COMPILE_OPTIONS instead: -Wno-error for GCC/Clang, /WX- for MSVC.
 get_target_property(_stremio_ui_sources stremio_qt_ui SOURCES)
 set(_stremio_qmlcache_sources "")
 foreach(_stremio_source IN LISTS _stremio_ui_sources)
@@ -405,12 +408,13 @@ foreach(_stremio_source IN LISTS _stremio_ui_sources)
     endif()
 endforeach()
 if(_stremio_qmlcache_sources)
-    set_source_files_properties(${_stremio_qmlcache_sources} PROPERTIES
-        COMPILE_WARNING_AS_ERROR OFF
-    )
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    if(MSVC)
         set_source_files_properties(${_stremio_qmlcache_sources} PROPERTIES
-            COMPILE_OPTIONS "-Wno-error=null-dereference"
+            COMPILE_OPTIONS "/WX-"
+        )
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set_source_files_properties(${_stremio_qmlcache_sources} PROPERTIES
+            COMPILE_OPTIONS "-Wno-error"
         )
     endif()
 endif()
