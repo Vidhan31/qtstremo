@@ -303,6 +303,11 @@ file(GLOB STREMIO_ICON_ASSETS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_D
 file(GLOB STREMIO_IMAGE_ASSETS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS "assets/images/*")
 file(GLOB STREMIO_FONT_ASSETS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS "assets/fonts/*")
 
+# Run qmlcontextpropertydump before qmllint so context-property usage
+# warns distinctly from unqualified access (new in Qt 6.11; must be set
+# before the first qt_add_qml_module call).
+set(QT_QMLLINT_CONTEXT_PROPERTY_DUMP ON)
+
 qt_add_library(stremio_qt_ui STATIC)
 set(_stremio_qmltc_arg "")
 if(STREMIO_ENABLE_QMLTC)
@@ -481,13 +486,6 @@ find_program(QMLFORMAT_BIN
         ${_qt6_install_prefix}/bin
 )
 
-find_program(QMLLINT_BIN
-    NAMES qmllint qmllint-qt6
-    HINTS
-        ${QT6_INSTALL_BINS}
-        ${_qt6_install_prefix}/bin
-)
-
 if(CLANG_FORMAT_BIN)
     file(GLOB_RECURSE ALL_CXX_SOURCE_FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
@@ -531,29 +529,16 @@ add_custom_target(check-aot
     COMMENT "Validating QML AOT compilation statistics"
 )
 
-# qt_add_qml_module already creates all_qmllint (per-module lint with the
-# generated import paths); expose it as check-qml next to check-aot. Fall
-# back to a bare qmllint run over the QML files when that target is absent.
-# Not part of the default build.
-if(NOT TARGET check-qml)
-    if(TARGET all_qmllint)
-        add_custom_target(check-qml
-            DEPENDS all_qmllint
-            COMMENT "Linting QML files with qmllint"
-        )
-    elseif(QMLLINT_BIN)
-        set(_stremio_qml_lint_files "")
-        foreach(_qml_file IN LISTS STREMIO_QML_FILES)
-            list(APPEND _stremio_qml_lint_files "${CMAKE_CURRENT_SOURCE_DIR}/${_qml_file}")
-        endforeach()
-        add_custom_target(check-qml
-            COMMAND ${QMLLINT_BIN} ${_stremio_qml_lint_files}
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-            COMMENT "Linting QML files with qmllint"
-        )
-        unset(_stremio_qml_lint_files)
-        unset(_qml_file)
-    endif()
+# qt_add_qml_module creates all_qmllint (per-module lint with the
+# generated import paths, resources, and the .qmllint.ini severities);
+# a hand-rolled qmllint invocation would miss the C++ type info, so
+# there is deliberately no fallback. Expose it as check-qml next to
+# check-aot. Not part of the default build.
+if(NOT TARGET check-qml AND TARGET all_qmllint)
+    add_custom_target(check-qml
+        DEPENDS all_qmllint
+        COMMENT "Linting QML files with qmllint"
+    )
 endif()
 
 include(CTest)

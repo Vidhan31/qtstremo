@@ -222,12 +222,12 @@ ColumnLayout {
             landscape: catalogShelfRoot.isLandscape
             square: catalogShelfRoot.isSquare
             dismissible: catalogShelfRoot.isContinueWatching
-            focusPolicy: ListView.isCurrentItem ? Qt.StrongFocus : Qt.NoFocus
-            selected: ListView.isCurrentItem
+            focusPolicy: shelfList.ListView.isCurrentItem ? Qt.StrongFocus : Qt.NoFocus
+            selected: shelfList.ListView.isCurrentItem
             onActiveFocusChanged: {
-                if (activeFocus && ListView.view !== null) {
-                    ListView.view.currentIndex = index;
-                    ListView.view.positionViewAtIndex(index, ListView.Contain);
+                if (activeFocus && shelfList.ListView.view !== null) {
+                    shelfList.ListView.view.currentIndex = index;
+                    shelfList.ListView.view.positionViewAtIndex(index, shelfList.ListView.Contain);
                     catalogShelfRoot.itemFocused(index);
                 }
             }

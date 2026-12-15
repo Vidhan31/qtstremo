@@ -807,8 +807,8 @@ Item {
                                             spacing: Theme.spaceXs
 
                                             Rectangle {
-                                                width: 8
-                                                height: 8
+                                                implicitWidth: 8
+                                                implicitHeight: 8
                                                 radius: 4
                                                 color: SettingsController.traktAuthenticated ? Theme.success :
                                                                                                Theme.textMuted
@@ -1178,8 +1178,8 @@ Item {
                                                         spacing: Theme.spaceXs
 
                                                         Rectangle {
-                                                            width: 7
-                                                            height: 7
+                                                            implicitWidth: 7
+                                                            implicitHeight: 7
                                                             radius: 4
                                                             color: {
                                                                 if (SettingsController.streamingServerStatus
