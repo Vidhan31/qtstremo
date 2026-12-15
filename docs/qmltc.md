@@ -115,8 +115,10 @@ passes the wrong context across that component boundary.
 
 Consequences:
 
-- Debug builds print the assert and continue. The lookup that
-  depends on that id slot is then wrong or missing.
+- Debug builds abort at startup. The failed `Q_ASSERT` goes through
+  `qFatal`, so the process dies during `SettingsPage` construction
+  before the window finishes coming up. In the smoke run it dumped
+  core within a second of launch.
 - Release builds compile the assert out. `setIdValue(20)` on a
   too-small vector is an out-of-bounds write.
 
