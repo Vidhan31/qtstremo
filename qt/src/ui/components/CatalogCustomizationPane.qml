@@ -240,6 +240,17 @@ ColumnLayout {
 
             readonly property bool editing: paneRoot.editingKey === itemRow.key
             readonly property bool dimmed: !itemRow.itemVisible
+            // Effective titles repeat across addons and catalog types
+            // (a movie and a series "Popular" row), so per-row controls
+            // name the addon and type too or they are indistinguishable
+            // by accessible name.
+            readonly property string accessibleLabel: itemRow.catalogType.length > 0 ? qsTr("%1 (%2, %3)").arg(
+                                                                                           itemRow.effectiveTitle).arg(
+                                                                                           itemRow.addonName).arg(
+                                                                                           itemRow.catalogType) : qsTr(
+                                                                                           "%1 (%2)").arg(
+                                                                                           itemRow.effectiveTitle).arg(
+                                                                                           itemRow.addonName)
 
             function moveUp(): void {
                 if (!itemRow.canMoveUp) {
@@ -349,7 +360,7 @@ ColumnLayout {
                         buttonSize: 36
                         enabled: ContentSettingsController.canCustomize && itemRow.canMoveUp
                         tooltipText: qsTr("Move %1 up").arg(itemRow.effectiveTitle)
-                        accessibleName: qsTr("Move %1 up").arg(itemRow.effectiveTitle)
+                        accessibleName: qsTr("Move %1 up").arg(itemRow.accessibleLabel)
                         onClicked: itemRow.moveUp()
                     }
 
@@ -359,7 +370,7 @@ ColumnLayout {
                         buttonSize: 36
                         enabled: ContentSettingsController.canCustomize && itemRow.canMoveDown
                         tooltipText: qsTr("Move %1 down").arg(itemRow.effectiveTitle)
-                        accessibleName: qsTr("Move %1 down").arg(itemRow.effectiveTitle)
+                        accessibleName: qsTr("Move %1 down").arg(itemRow.accessibleLabel)
                         onClicked: itemRow.moveDown()
                     }
                 }
@@ -441,7 +452,7 @@ ColumnLayout {
 
                             Layout.fillWidth: true
                             placeholderText: itemRow.defaultTitle
-                            Accessible.name: qsTr("Custom title for %1").arg(itemRow.effectiveTitle)
+                            accessibleName: qsTr("Custom title for %1").arg(itemRow.accessibleLabel)
                             onSubmitted: itemRow.saveEdit()
                         }
 
@@ -449,6 +460,7 @@ ColumnLayout {
                             variant: "primary"
                             text: qsTr("Save")
                             implicitHeight: 36
+                            accessibleName: qsTr("Save custom title for %1").arg(itemRow.accessibleLabel)
                             Accessible.defaultButton: true
                             onClicked: itemRow.saveEdit()
                         }
@@ -457,6 +469,7 @@ ColumnLayout {
                             variant: "ghost"
                             text: qsTr("Cancel")
                             implicitHeight: 36
+                            accessibleName: qsTr("Cancel renaming %1").arg(itemRow.accessibleLabel)
                             onClicked: itemRow.cancelEdit()
                         }
 
@@ -465,6 +478,7 @@ ColumnLayout {
                             variant: "ghost"
                             text: qsTr("Reset")
                             implicitHeight: 36
+                            accessibleName: qsTr("Reset custom title for %1").arg(itemRow.accessibleLabel)
                             onClicked: {
                                 ContentSettingsController.resetItemTitle(itemRow.key);
                                 paneRoot.editingKey = "";
@@ -478,6 +492,7 @@ ColumnLayout {
                     variant: "ghost"
                     text: qsTr("Rename")
                     implicitHeight: 36
+                    accessibleName: qsTr("Rename %1").arg(itemRow.accessibleLabel)
                     Layout.alignment: Qt.AlignVCenter
                     onClicked: paneRoot.editingKey = itemRow.key
                 }
@@ -486,7 +501,7 @@ ColumnLayout {
                     checked: itemRow.itemVisible
                     enabled: ContentSettingsController.canCustomize
                     Layout.alignment: Qt.AlignVCenter
-                    Accessible.name: qsTr("Visible: %1").arg(itemRow.effectiveTitle)
+                    Accessible.name: qsTr("Visible: %1").arg(itemRow.accessibleLabel)
                     onToggled: ContentSettingsController.setItemVisible(itemRow.key, checked)
                 }
             }

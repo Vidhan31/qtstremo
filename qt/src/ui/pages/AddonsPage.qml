@@ -95,7 +95,7 @@ Item {
 
                 model: AddonsController.sources
                 currentIndex: Math.max(0, AddonsController.sources.indexOf(AddonsController.activeSource))
-                Accessible.name: qsTr("Addon Source")
+                Accessible.name: qsTr("Addon Source: %1").arg(AddonsController.activeSource)
                 onActivated: idx => {
                     if (idx >= 0 && idx < AddonsController.sources.length) {
                         AddonsController.setSource(AddonsController.sources[idx]);
@@ -108,7 +108,7 @@ Item {
 
                 model: AddonsController.types
                 currentIndex: Math.max(0, AddonsController.types.indexOf(AddonsController.activeType))
-                Accessible.name: qsTr("Addon Type")
+                Accessible.name: qsTr("Addon Type: %1").arg(AddonsController.activeType)
                 onActivated: idx => {
                     if (idx >= 0 && idx < AddonsController.types.length) {
                         AddonsController.setType(AddonsController.types[idx]);
@@ -123,7 +123,7 @@ Item {
                 model: AddonsController.communitySortOptions
                 currentIndex: Math.max(0, AddonsController.communitySortOptions.indexOf(
                                            AddonsController.activeCommunitySort))
-                Accessible.name: qsTr("Community Sort")
+                Accessible.name: qsTr("Community Sort: %1").arg(AddonsController.activeCommunitySort)
                 onActivated: idx => {
                     if (idx >= 0 && idx < AddonsController.communitySortOptions.length) {
                         AddonsController.setCommunitySort(AddonsController.communitySortOptions[idx]);

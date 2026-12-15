@@ -555,6 +555,17 @@ impl AddonsController {
     pub fn open_details(&self, transport_url: &str) {
         let normalized = normalize_manifest_url(transport_url);
         let Ok(transport_url) = Url::parse(&normalized) else {
+            // The Qt preview path sets its loading state before calling
+            // here, so a silent return would strand the dialog on
+            // "Loading..." forever. Settle it with an error instead.
+            self.ui
+                .emit(UiEvent::AddonDetailsSynced(AddonDetailsSyncView {
+                    loading: false,
+                    error: "Invalid URL format".to_owned(),
+                    addon: None,
+                    configurable: false,
+                    configuration_required: false,
+                }));
             return;
         };
         self.ui_state.set_addon_details_open(true);
@@ -1442,6 +1453,30 @@ mod tests {
                 .iter()
                 .any(|installed| installed.transport_url == addon.transport_url),
             "the uninstall requested under the previous identity must not remove the guest add-on"
+        );
+    }
+
+    #[test]
+    fn open_details_with_unparsable_url_settles_loading_with_an_error() {
+        let (controller, events) = controller_with_profile(Profile::default());
+
+        controller.open_details("not a url");
+
+        let snapshot = recorded(&events);
+        assert_eq!(
+            snapshot.len(),
+            1,
+            "an unparsable details URL must settle the preview exactly once: {snapshot:?}"
+        );
+        assert!(
+            matches!(
+                &snapshot[0],
+                UiEvent::AddonDetailsSynced(view)
+                    if !view.loading
+                        && view.error == "Invalid URL format"
+                        && view.addon.is_none()
+            ),
+            "the preview must clear loading and report the invalid URL: {snapshot:?}"
         );
     }
 }
