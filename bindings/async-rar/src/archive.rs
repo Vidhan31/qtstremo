@@ -119,8 +119,8 @@ fn header_file_name(header: &ffi::RARHeaderDataEx_Wrapper) -> String {
         let units: Vec<u16> = header
             .FileNameW
             .iter()
-            .take_while(|&&w| w != 0)
-            .map(autocxx::wchar_t::from)
+            .take_while(|&&w| autocxx::wchar_t::from(w) != 0)
+            .map(|&w| autocxx::wchar_t::from(w))
             .collect();
         return char::decode_utf16(units.into_iter())
             .map(|result| result.unwrap_or('\u{FFFD}'))

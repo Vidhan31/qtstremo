@@ -648,9 +648,15 @@ impl LibtorrentPlaybackCoordinator {
             .find_torrent(info_hash)
             .map_err(|error| anyhow!("Torrent not found: {error}"))?;
         let status = handle.status();
-        // Drop the session read guard before awaiting entry state
-        // locks; the owned handle clone remains usable afterwards.
-        drop(session);
+        // Keep the session read guard until after the resume/reannounce
+        // calls below: dropping it here would let a concurrent removal
+        // (which needs the session write lock) invalidate `handle`
+        // before those calls. Lock order is session -> entry.state,
+        // matching apply_hot_window and resume_idle_torrents_for_seeding;
+        // removal releases the session write lock before taking
+        // entry.state, so holding the read guard across the state locks
+        // below cannot invert that order. The state sections are short
+        // synchronous updates, so writers are blocked only briefly.
         let generation = {
             let mut state = entry.state.lock().await;
             state.metadata_permits = state.metadata_permits.saturating_add(1);
@@ -691,6 +697,7 @@ impl LibtorrentPlaybackCoordinator {
             handle.force_reannounce_with_flags(true, false);
             handle.force_dht_announce();
         }
+        drop(session);
         Ok(permit)
     }
 
