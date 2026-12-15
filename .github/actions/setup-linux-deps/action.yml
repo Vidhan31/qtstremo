@@ -1,86 +1,105 @@
 name: "Setup Linux Build Dependencies"
-description: "Install Linux apt build dependencies for Rust, vcpkg, Qt 6.12, and libmpv"
+description: "Install Fedora dnf build dependencies for Rust, vcpkg, Qt 6.12, and libmpv (expects a Fedora container job)"
 inputs:
   with-qt-mpv:
     description: "Also install Qt 6.12 / Wayland / libmpv / ffmpeg / vulkan build dependencies"
     required: false
     default: "false"
   extra-packages:
-    description: "Additional apt packages to install"
+    description: "Additional dnf packages to install"
     required: false
     default: ""
 runs:
   using: "composite"
   steps:
-    - name: Install base Rust & vcpkg APT dependencies
+    - name: Install base Rust & vcpkg DNF dependencies
       shell: bash
       env:
         WITH_QT_MPV: ${{ inputs.with-qt-mpv }}
         EXTRA_PACKAGES: ${{ inputs.extra-packages }}
       run: |
-        sudo apt-get update -y
+        mkdir -p /etc/dnf/libdnf5.conf.d
+        if [[ ! -f /etc/dnf/libdnf5.conf.d/90-parallel-downloads.conf ]]; then
+          printf '[main]\nfastestmirror=True\nmax_parallel_downloads=10\nmax_downloads_per_mirror=10\n' \
+            > /etc/dnf/libdnf5.conf.d/90-parallel-downloads.conf
+        fi
         BASE_PKGS=(
           autoconf
           automake
           clang
+          clang-devel
+          cmake
           curl
-          libclang-dev
-          libssl-dev
+          gcc
+          gcc-c++
+          git
           mold
+          ninja-build
           perl
-          pkg-config
+          pkgconf-pkg-config
+          python3
           tar
           unzip
+          xz
           zip
         )
         QT_MPV_PKGS=()
         if [[ "${WITH_QT_MPV}" == "true" ]]; then
           QT_MPV_PKGS=(
             ccache
-            glslang-tools
-            libarchive-dev
-            libasound2-dev
-            libass-dev
-            libavcodec-dev
-            libavdevice-dev
-            libavfilter-dev
-            libavformat-dev
-            libavutil-dev
-            libdrm-dev
-            libegl-dev
-            libfontconfig-dev
-            libfreetype-dev
-            libgbm-dev
-            libgl-dev
-            liblcms2-dev
-            libluajit-5.1-dev
-            libpipewire-0.3-dev
-            libpulse-dev
-            libshaderc-dev
-            libswresample-dev
-            libswscale-dev
-            libuchardet-dev
-            libvulkan-dev
-            libwayland-dev
-            libx11-dev
-            libxext-dev
-            libxkbcommon-dev
-            libxpresent-dev
-            libxrandr-dev
-            libxss-dev
-            libxv-dev
-            libxxhash-dev
-            libzimg-dev
+            glslang-devel
+            libarchive-devel
+            alsa-lib-devel
+            libass-devel
+            libavcodec-free-devel
+            libavdevice-free-devel
+            libavfilter-free-devel
+            libavformat-free-devel
+            libavutil-free-devel
+            libdrm-devel
+            fontconfig-devel
+            freetype-devel
+            glib2-devel
+            lcms2-devel
+            libxcb-devel
+            libxkbcommon-devel
+            libxkbcommon-x11-devel
+            luajit-devel
+            mesa-libEGL-devel
+            mesa-libGL-devel
+            mesa-libgbm-devel
+            mujs-devel
+            pipewire-devel
+            pulseaudio-libs-devel
+            libshaderc-devel
+            libswresample-free-devel
+            libswscale-free-devel
+            uchardet-devel
+            vulkan-headers
+            vulkan-loader-devel
+            vulkan-tools
+            wayland-devel
+            wayland-protocols-devel
+            xcb-util-devel
+            xcb-util-image-devel
+            xcb-util-keysyms-devel
+            xcb-util-renderutil-devel
+            xcb-util-wm-devel
+            libX11-devel
+            libXext-devel
+            libXpresent-devel
+            libXrandr-devel
+            libXScrnSaver-devel
+            libXv-devel
+            xxhash-devel
+            zimg-devel
             meson
-            ninja-build
             python3-jinja2
             ripgrep
-            vulkan-tools
-            wayland-protocols
           )
         fi
         # shellcheck disable=SC2086
-        sudo apt-get install -y --no-install-recommends \
+        dnf install -y \
           "${BASE_PKGS[@]}" \
           "${QT_MPV_PKGS[@]}" \
           ${EXTRA_PACKAGES}

@@ -24,10 +24,20 @@ env:
   QT_VERSION: '6.12.1'
   STREMIO_IN_ENV_NATIVE: '1'
 
+# Linux jobs run in Fedora 45 containers on Ubuntu 24.04 hosts (GitHub has
+# no Fedora hosted runners). The first step in each Linux job installs git
+# before checkout because actions/checkout needs a real git repo for
+# submodules/path filtering, which the minimal fedora image lacks.
+# Harden Runner is not used in these jobs: it does not support container jobs.
 jobs:
   detect-changes:
     name: Detect Changed Files
     runs-on: ubuntu-24.04
+    container:
+      image: fedora:45
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 5
     permissions:
       contents: read
@@ -38,10 +48,8 @@ jobs:
       cpp_qml: ${{ steps.filter.outputs.cpp_qml }}
       workflows_scripts: ${{ steps.filter.outputs.workflows_scripts }}
     steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
-        with:
-          egress-policy: audit
+      - name: Install Git for checkout
+        run: dnf install -y git tar curl
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -109,52 +117,64 @@ jobs:
   secrets:
     name: Secret Scan (Gitleaks)
     runs-on: ubuntu-24.04
+    container:
+      image: fedora:45
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
-        with:
-          egress-policy: audit
+      - name: Install Git for checkout
+        run: dnf install -y git tar curl
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Install gitleaks
+        run: |
+          version='8.30.1'
+          curl -fsSL -o "/tmp/gitleaks_${version}_linux_x64.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_x64.tar.gz"
+          curl -fsSL -o "/tmp/gitleaks_${version}_checksums.txt" "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_checksums.txt"
+          (cd /tmp && sha256sum -c "gitleaks_${version}_checksums.txt" --ignore-missing)
+          tar xz -f "/tmp/gitleaks_${version}_linux_x64.tar.gz" -C /usr/local/bin gitleaks
       - name: Scan repository for secrets
-        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gitleaks detect --source . --redact --verbose
 
   lint-infra:
     name: Lint Workflows, Configs & Scripts
     runs-on: ubuntu-24.04
+    container:
+      image: fedora:45
+    defaults:
+      run:
+        shell: bash
     needs: [detect-changes]
     if: github.event_name != 'pull_request' || needs.detect-changes.outputs.workflows_scripts == 'true'
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
-        with:
-          egress-policy: audit
+      - name: Install Git for checkout
+        run: dnf install -y git tar curl
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install OS validation tools
-        run: |
-          sudo apt-get update -y
-          sudo apt-get install -y --no-install-recommends yamllint shellcheck
+        run: dnf install -y yamllint ShellCheck python3 python3-pip
       - name: Install lint tools
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: taplo, typos
       - name: Register actionlint problem matcher
         run: echo "::add-matcher::.github/actionlint-matcher.json"
-      - name: Run actionlint on GitHub Actions workflows
+      - name: Install actionlint
         run: |
-          docker run --rm -v "${GITHUB_WORKSPACE}:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
+          set -o pipefail
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" | tar xz -C /usr/local/bin actionlint
+      - name: Run actionlint on GitHub Actions workflows
+        run: actionlint -color
       - name: Run zizmor security audit on GitHub Actions
         uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
         with:
@@ -180,34 +200,43 @@ jobs:
   audit:
     name: Security & Policy Audit (cargo-deny, cargo-machete)
     runs-on: ubuntu-24.04
+    container:
+      image: fedora:45
+    defaults:
+      run:
+        shell: bash
     needs: [detect-changes]
     if: github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true'
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
-        with:
-          egress-policy: audit
+      - name: Install Git for checkout
+        run: dnf install -y git tar curl
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Check dependency advisories, bans, licenses, and sources (cargo-deny)
-        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          command: check
-      - name: Install cargo-machete
+          toolchain: stable
+          cache: false
+      - name: Install cargo-deny and cargo-machete
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: cargo-machete
+          tool: cargo-deny, cargo-machete
+      - name: Check dependency advisories, bans, licenses, and sources (cargo-deny)
+        run: cargo deny --all-features check
       - name: Check for unused dependencies (cargo-machete)
         run: cargo machete
 
   rust-linux:
     name: Rust Linux (fmt, clippy, nextest, server)
     runs-on: ubuntu-24.04
+    container:
+      image: fedora:45
+    defaults:
+      run:
+        shell: bash
     needs: [detect-changes]
     if: github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true'
     timeout-minutes: 45
@@ -220,10 +249,8 @@ jobs:
         -C link-arg=-Wl,-z,relro,-z,now
         -C link-arg=-Wl,-z,noexecstack
     steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
-        with:
-          egress-policy: audit
+      - name: Install Git for checkout
+        run: dnf install -y git tar curl
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
@@ -236,9 +263,11 @@ jobs:
         uses: ./.github/actions/setup-vcpkg
         with:
           triplet: x64-linux-release
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
+          toolchain: stable
           components: rustfmt, clippy
+          cache: false
       - name: Install Rust CI tools
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
@@ -262,16 +291,19 @@ jobs:
   qt-linux:
     name: Qt Linux (build, test, qmllint, AOT, style, format)
     runs-on: ubuntu-24.04
+    container:
+      image: fedora:45
+    defaults:
+      run:
+        shell: bash
     needs: [detect-changes]
     if: github.event_name != 'pull_request' || needs.detect-changes.outputs.qt == 'true'
     timeout-minutes: 60
     permissions:
       contents: read
     steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
-        with:
-          egress-policy: audit
+      - name: Install Git for checkout
+        run: dnf install -y git tar curl
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
@@ -288,21 +320,25 @@ jobs:
           modules: qtshadertools qtimageformats qttasktree
           cache: true
           setup-python: false
+          # Dependencies come from setup-linux-deps (dnf), not apt-get.
+          install-deps: false
           aqtversion: '==3.3.0'
       - name: Install Linux Qt & mpv dependencies
         uses: ./.github/actions/setup-linux-deps
         with:
           with-qt-mpv: 'true'
-          extra-packages: clang-format
+          extra-packages: clang-tools-extra
       - name: Setup pinned libmpv
         uses: ./.github/actions/setup-mpv-linux
       - name: Setup vcpkg dependencies
         uses: ./.github/actions/setup-vcpkg
         with:
           triplet: x64-linux-release
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
+          toolchain: stable
           components: rustfmt, clippy
+          cache: false
       - name: Install just
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
@@ -339,16 +375,19 @@ jobs:
   qt-clang-tidy:
     name: Qt Static Analysis (clang-tidy)
     runs-on: ubuntu-24.04
+    container:
+      image: fedora:45
+    defaults:
+      run:
+        shell: bash
     needs: [detect-changes]
     if: github.event_name != 'pull_request' || needs.detect-changes.outputs.cpp_qml == 'true'
     timeout-minutes: 60
     permissions:
       contents: read
     steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
-        with:
-          egress-policy: audit
+      - name: Install Git for checkout
+        run: dnf install -y git tar curl
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
@@ -365,24 +404,24 @@ jobs:
           modules: qtshadertools qtimageformats qttasktree
           cache: true
           setup-python: false
+          # Dependencies come from setup-linux-deps (dnf), not apt-get.
+          install-deps: false
           aqtversion: '==3.3.0'
-      - name: Install Linux Qt & mpv dependencies
+      - name: Install Linux Qt, mpv & clang-tidy dependencies
         uses: ./.github/actions/setup-linux-deps
         with:
           with-qt-mpv: 'true'
-      - name: Install LLVM 22 and Clang-Tidy 22
-        run: |
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
-          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
-          sudo apt-get update -y
-          sudo apt-get install -y --no-install-recommends clang-22 clang-tidy-22
+          extra-packages: clang-tools-extra
       - name: Setup pinned libmpv
         uses: ./.github/actions/setup-mpv-linux
       - name: Setup vcpkg dependencies
         uses: ./.github/actions/setup-vcpkg
         with:
           triplet: x64-linux-release
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
@@ -400,9 +439,9 @@ jobs:
           cmake -B qt/build-tidy -S qt -GNinja \
             -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}" \
-            -DCMAKE_C_COMPILER=clang-22 \
-            -DCMAKE_CXX_COMPILER=clang++-22 \
-            -DCLANG_TIDY_EXE=clang-tidy-22 \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCLANG_TIDY_EXE=clang-tidy \
             -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DENABLE_CLANG_TIDY=ON
@@ -414,16 +453,19 @@ jobs:
   qt-sanitizers:
     name: Qt Sanitizers (ASan + UBSan)
     runs-on: ubuntu-24.04
+    container:
+      image: fedora:45
+    defaults:
+      run:
+        shell: bash
     needs: [detect-changes]
     if: github.event_name != 'pull_request' || needs.detect-changes.outputs.qt == 'true'
     timeout-minutes: 60
     permissions:
       contents: read
     steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
-        with:
-          egress-policy: audit
+      - name: Install Git for checkout
+        run: dnf install -y git tar curl
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
@@ -440,19 +482,24 @@ jobs:
           modules: qtshadertools qtimageformats qttasktree
           cache: true
           setup-python: false
+          # Dependencies come from setup-linux-deps (dnf), not apt-get.
+          install-deps: false
           aqtversion: '==3.3.0'
       - name: Install Linux Qt, mpv & sanitizer runtime dependencies
         uses: ./.github/actions/setup-linux-deps
         with:
           with-qt-mpv: 'true'
-          extra-packages: libasan8 libubsan1
+          extra-packages: libasan libubsan
       - name: Setup pinned libmpv
         uses: ./.github/actions/setup-mpv-linux
       - name: Setup vcpkg dependencies
         uses: ./.github/actions/setup-vcpkg
         with:
           triplet: x64-linux-release
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
@@ -512,9 +559,11 @@ jobs:
         uses: ./.github/actions/setup-vcpkg
         with:
           triplet: x64-windows-v3-static-md-release
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
+          toolchain: stable
           components: clippy
+          cache: false
       - name: Install Windows CI tools
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:

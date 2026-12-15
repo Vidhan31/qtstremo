@@ -19,20 +19,26 @@ permissions:
 env:
   QT_VERSION: '6.12.1'
 
+# Linux jobs run in Fedora 45 containers on Ubuntu 24.04 hosts (GitHub has
+# no Fedora hosted runners). The first step in each job installs git before
+# checkout; Harden Runner is not used because it does not support containers.
 jobs:
   analyze-rust:
     name: CodeQL Analysis (Rust)
     runs-on: ubuntu-24.04
+    container:
+      image: fedora:45
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 45
     permissions:
       actions: read
       contents: read
       security-events: write
     steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
-        with:
-          egress-policy: audit
+      - name: Install Git for checkout
+        run: dnf install -y git tar curl
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,7 +52,10 @@ jobs:
         uses: ./.github/actions/setup-vcpkg
         with:
           triplet: x64-linux-release
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Initialize CodeQL
         uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
@@ -62,16 +71,19 @@ jobs:
   analyze-cpp:
     name: CodeQL Analysis (C++)
     runs-on: ubuntu-24.04
+    container:
+      image: fedora:45
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 60
     permissions:
       actions: read
       contents: read
       security-events: write
     steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
-        with:
-          egress-policy: audit
+      - name: Install Git for checkout
+        run: dnf install -y git tar curl
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,6 +101,7 @@ jobs:
           modules: qtshadertools qtimageformats qttasktree
           cache: true
           setup-python: false
+          install-deps: false
           aqtversion: '==3.3.0'
       - name: Install Linux Qt & mpv dependencies
         uses: ./.github/actions/setup-linux-deps
@@ -100,7 +113,10 @@ jobs:
         uses: ./.github/actions/setup-vcpkg
         with:
           triplet: x64-linux-release
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
