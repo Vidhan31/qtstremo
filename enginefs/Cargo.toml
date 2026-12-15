@@ -25,6 +25,8 @@ thiserror.workspace = true
 moka = { workspace = true, features = ["sync"] }
 m3u8-rs.workspace = true
 reqwest = { workspace = true, features = ["json", "rustls"] }
+flate2 = "1.1.5"
+base64.workspace = true
 parking_lot.workspace = true
 encoding_rs.workspace = true
 chardetng.workspace = true

@@ -888,6 +888,10 @@ pub fn build_router(state: AppState) -> Router {
             "/{infoHash}/{fileIdx}/subtitles.vtt",
             get(routes::subtitles::get_subtitles_vtt),
         )
+        .route(
+            "/subtitleSignature",
+            get(routes::subtitles::subtitle_signature),
+        )
         .route("/opensubHash", get(routes::subtitles::opensub_hash))
         .route(
             "/opensubHash/{infoHash}/{fileIdx}",

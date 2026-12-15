@@ -39,6 +39,52 @@ pub(crate) struct OpensubHashResult {
     pub size: u64,
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct SubtitleSignatureQuery {
+    #[serde(rename = "videoUrl")]
+    pub video_url: Option<String>,
+    pub container: Option<String>,
+}
+
+/// Mirrors the upstream envelope: `result` is omitted (not null) on error.
+#[derive(Debug, Serialize)]
+pub(crate) struct SubtitleSignatureHttpResponse {
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<enginefs::subtitle_signature::SubtitleSignatureResult>,
+}
+
+/// `GET /subtitleSignature?videoUrl=…&container=…` — signature of a media
+/// file's embedded subtitle timing (upstream `stremio-server` ≥ 4.23.0).
+pub(crate) async fn subtitle_signature(Query(query): Query<SubtitleSignatureQuery>) -> Response {
+    let result = enginefs::subtitle_signature::subtitle_signature(
+        query.video_url.as_deref().unwrap_or_default(),
+        query.container.as_deref().unwrap_or_default(),
+    )
+    .await;
+    match result {
+        Ok(result) => (
+            StatusCode::OK,
+            Json(SubtitleSignatureHttpResponse {
+                error: None,
+                result: Some(result),
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::warn!(error = %error, "subtitle signature computation failed");
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(SubtitleSignatureHttpResponse {
+                    error: Some(error.to_string()),
+                    result: None,
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SubtitleTrackEntry {
     pub id: usize,
@@ -467,6 +513,12 @@ async fn proxy_subtitles_response(
             .into_response();
     }
 
+    let declared_charset = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(declared_charset_from_content_type);
+
     let mut stream = resp.bytes_stream();
     let mut bytes = Vec::new();
     while let Some(chunk) = stream.next().await {
@@ -491,7 +543,10 @@ async fn proxy_subtitles_response(
         }
         bytes.extend_from_slice(&chunk);
     }
-    let content = enginefs::subtitles::decode_subtitle_bytes(&bytes);
+    let content = enginefs::subtitles::decode_subtitle_bytes_with_declared_charset(
+        &bytes,
+        declared_charset.as_deref(),
+    );
 
     let offset = query.offset.unwrap_or(0);
     match ext.as_str() {
@@ -524,6 +579,29 @@ async fn proxy_subtitles_response(
         )
             .into_response(),
     }
+}
+
+/// Extract a `charset` parameter from a `Content-Type` header value,
+/// mirroring upstream's `(?:^|;)\s*charset\s*=\s*["']?([^;"'\s]+)` match.
+fn declared_charset_from_content_type(content_type: &str) -> Option<String> {
+    for part in content_type.split(';') {
+        let Some((name, value)) = part.split_once('=') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case("charset") {
+            continue;
+        }
+        let token: String = value
+            .trim()
+            .trim_start_matches(['"', '\''])
+            .chars()
+            .take_while(|ch| !ch.is_whitespace() && !matches!(ch, ';' | '"' | '\''))
+            .collect();
+        if !token.is_empty() {
+            return Some(token);
+        }
+    }
+    None
 }
 
 fn apply_subtitle_offset(content: &str, offset_ms: i64) -> String {
@@ -567,6 +645,28 @@ mod tests {
     #[test]
     fn test_parse_video_url_invalid() {
         assert_eq!(parse_video_url("http://localhost:11470/not_a_hash/0"), None);
+    }
+
+    #[test]
+    fn declared_charset_parsed_from_content_type() {
+        assert_eq!(
+            declared_charset_from_content_type("text/plain; charset=windows-1251").as_deref(),
+            Some("windows-1251")
+        );
+        assert_eq!(
+            declared_charset_from_content_type("text/html; CHARSET = \"ISO-8859-8\"").as_deref(),
+            Some("ISO-8859-8")
+        );
+        assert_eq!(
+            declared_charset_from_content_type("text/plain; charset='utf-8'; boundary=x")
+                .as_deref(),
+            Some("utf-8")
+        );
+        assert_eq!(declared_charset_from_content_type("text/plain"), None);
+        assert_eq!(
+            declared_charset_from_content_type("text/plain; boundary=charset=windows-1251"),
+            None
+        );
     }
 
     #[test]

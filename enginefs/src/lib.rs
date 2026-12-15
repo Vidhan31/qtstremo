@@ -36,6 +36,7 @@ pub mod metadata_cache;
 pub mod metadata_pins;
 pub mod piece_cache;
 pub mod piece_waiter;
+pub mod subtitle_signature;
 pub mod subtitles;
 /// HTTP and UDP tracker latency prober.
 pub mod tracker_prober;
@@ -76,17 +77,29 @@ fn playback_lease_is_active(lease: &PlaybackLease, now: u64) -> bool {
     lease.expires_at_secs > now
 }
 
-const DEFAULT_TRACKERS: &[&str] = &[
+/// Fallback trackers seeded before the first `ngosang` refresh completes;
+/// mirrors the default list bundled with upstream `stremio-server` 4.23.0.
+pub(crate) const DEFAULT_TRACKERS: &[&str] = &[
     "udp://tracker.opentrackr.org:1337/announce",
-    "udp://9.rarbg.com:2810/announce",
-    "udp://tracker.openbittorrent.com:80/announce",
-    "http://tracker.openbittorrent.com:80/announce",
-    "udp://opentracker.i2p.rocks:6969/announce",
     "udp://open.stealth.si:80/announce",
     "udp://tracker.torrent.eu.org:451/announce",
-    "udp://tracker.tiny-vps.com:6969/announce",
-    "udp://tracker.moeking.me:6969/announce",
-    "udp://ipv4.tracker.harry.lu:80/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://open.tracker.cl:1337/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://tracker.qu.ax:6969/announce",
+    "udp://tracker-udp.gbitt.info:80/announce",
+    "udp://tracker.corpscorp.online:80/announce",
+    "udp://tracker.bittor.pw:1337/announce",
+    "udp://tracker.dler.org:6969/announce",
+    "http://tracker2.dler.org:80/announce",
+    "http://tracker.dler.com:6969/announce",
+    "udp://tracker.ducks.party:1984/announce",
+    "udp://tracker.tryhackx.org:6969/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://tracker.nyaa.vc:6969/announce",
+    "udp://tracker.gmi.gd:6969/announce",
+    "udp://tracker.t-rb.org:6969/announce",
+    "udp://tracker.ixuexi.click:6969/announce",
 ];
 
 /// Top-level `EngineFS` coordinator managing active torrent engines and stream leases.
