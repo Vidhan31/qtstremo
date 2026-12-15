@@ -21,6 +21,11 @@ T.ComboBox {
     Accessible.description: accessibleDescription
     Accessible.expandable: true
     Accessible.expanded: popup.visible
+    // AT-SPI exposes no keyboard for the popup, so without a press
+    // action assistive-tech users (and automation) cannot open the
+    // list at all; toggling the popup is the combo's press semantics.
+    Accessible.onPressAction: appComboBoxRoot.popup.visible ? appComboBoxRoot.popup.close() : appComboBoxRoot.popup.open(
+                                                                  )
 
     background: Rectangle {
         radius: Theme.radiusPill
@@ -72,6 +77,14 @@ T.ComboBox {
         Accessible.name: modelData
         Accessible.selected: appComboBoxRoot.currentIndex === index
         Accessible.description: appComboBoxRoot.currentIndex === index ? qsTr("Selected") : ""
+        // List items expose no actions by default, so activating via
+        // assistive tech must select explicitly (setting the index
+        // alone would not emit `activated`, which pages listen to).
+        Accessible.onPressAction: {
+            appComboBoxRoot.currentIndex = index;
+            appComboBoxRoot.activated(index);
+            appComboBoxRoot.popup.close();
+        }
 
         background: Rectangle {
             radius: Theme.radiusSm

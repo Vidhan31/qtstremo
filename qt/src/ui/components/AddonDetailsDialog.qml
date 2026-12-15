@@ -30,6 +30,25 @@ DialogShell {
         return qsTr("Press again to uninstall %1").arg(AddonsController.detailsName);
     }
 
+    // The preview texts carry no accessible names of their own, so the
+    // dialog description aggregates them for assistive-tech users.
+    function detailsSummary(): string {
+        var summary = AddonsController.detailsName;
+        if (AddonsController.detailsVersion.length > 0) {
+            summary += ", " + AddonsController.detailsVersion;
+        }
+        if (AddonsController.detailsTypesLabel.length > 0) {
+            summary += ", " + AddonsController.detailsTypesLabel;
+        }
+        if (AddonsController.detailsDescription.length > 0) {
+            summary += ", " + AddonsController.detailsDescription;
+        }
+        if (AddonsController.detailsTransportUrl.length > 0) {
+            summary += ", " + qsTr("Manifest URL: %1").arg(AddonsController.detailsTransportUrl);
+        }
+        return summary;
+    }
+
     function updateManifestInputTab(): void {
         const nextAction = loadManifestButton.enabled ? loadManifestButton : (installManifestButton.enabled
                                                                               ? installManifestButton :
@@ -116,6 +135,7 @@ DialogShell {
     contentItem: ColumnLayout {
         Accessible.role: Accessible.Dialog
         Accessible.name: addonDetailsDialogRoot.titleText
+        Accessible.description: AddonsController.detailsHasAddon ? addonDetailsDialogRoot.detailsSummary() : ""
         spacing: Theme.spaceLg
 
         RowLayout {
