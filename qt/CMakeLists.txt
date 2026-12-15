@@ -29,6 +29,14 @@ endif()
 project(StremioQt VERSION 1.0.6 LANGUAGES C CXX)
 
 option(STREMIO_QT_WERROR "Treat compiler warnings as errors for first-party C++ targets" ON)
+# Compile QML to C++ with the QML type compiler (qmltc, tech preview in
+# Qt 6.12). OFF by default: generated code needs Qt private headers/libs
+# and the root type cannot be instantiated from C++ yet (see the
+# QT_QML_SKIP_TYPE_COMPILER note on Main.qml below). Turning this on
+# verifies the QML compiles under qmltc and is the prerequisite step
+# for using generated types from C++ once Qt exports the missing
+# private symbols.
+option(STREMIO_ENABLE_QMLTC "Compile QML files with qmltc (experimental)" OFF)
 option(ENABLE_CLANG_TIDY "Enable clang-tidy static analysis on first-party targets" OFF)
 option(ENABLE_LTO "Enable Link-Time Optimization (LTO) for release executables" OFF)
 option(STREMIO_MIMALLOC "Use mimalloc for Rust allocations in qt-bridge (via its default Cargo features); OFF falls back to the system allocator" ON)
@@ -38,7 +46,7 @@ set(CMAKE_BUILD_WITH_INSTALL_RPATH FALSE)
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
-find_package(Qt6 6.12 REQUIRED COMPONENTS
+set(_stremio_qt_components
     Gui
     Qml
     Quick
@@ -46,6 +54,31 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS
     QuickTemplates2
     Svg
 )
+set(_stremio_qmltc_libs "")
+if(STREMIO_ENABLE_QMLTC)
+    # qmltc-generated code includes <private/...> headers from these
+    # modules (per the QML type compiler "Known Limitations", apps must
+    # link the private libraries of the modules they use).
+    list(APPEND _stremio_qt_components
+        QmlPrivate
+        QuickPrivate
+        QuickLayoutsPrivate
+        QuickTemplates2Private
+        QuickDialogs2
+        QuickDialogs2Private
+        QuickDialogs2UtilsPrivate
+    )
+    set(_stremio_qmltc_libs
+        Qt6::QmlPrivate
+        Qt6::QuickPrivate
+        Qt6::QuickLayoutsPrivate
+        Qt6::QuickTemplates2Private
+        Qt6::QuickDialogs2
+        Qt6::QuickDialogs2Private
+        Qt6::QuickDialogs2UtilsPrivate
+    )
+endif()
+find_package(Qt6 6.12 REQUIRED COMPONENTS ${_stremio_qt_components})
 qt_standard_project_setup(REQUIRES 6.12)
 
 include(cmake/CompilerFlags.cmake)
@@ -216,6 +249,8 @@ set(STREMIO_QML_FILES
     src/ui/components/SettingsCard.qml
     src/ui/components/SettingsRow.qml
     src/ui/components/ShareDialog.qml
+    src/ui/components/ShortcutKeyBadge.qml
+    src/ui/components/SidebarNavButton.qml
     src/ui/components/SpotlightCatalogsDialog.qml
     src/ui/components/SpotlightHero.qml
     src/ui/components/TopBar.qml
@@ -243,6 +278,18 @@ set_source_files_properties(src/ui/a11y/A11y.qml PROPERTIES
     QT_RESOURCE_ALIAS A11y.qml
 )
 
+if(STREMIO_ENABLE_QMLTC)
+    # Main.qml uses LayoutMirroring attached properties; qmltc-generated
+    # code references QQuickLayoutMirroringAttached, whose symbols are
+    # not exported by any Qt 6.12.1 shared library, so the generated
+    # root type cannot link yet. Skip qmltc for the root file only; it
+    # stays on qmlcachegen and main.cpp keeps instantiating it via
+    # QQmlComponent. Revisit when Qt exports the private symbol.
+    set_source_files_properties(src/ui/Main.qml PROPERTIES
+        QT_QML_SKIP_TYPE_COMPILER TRUE
+    )
+endif()
+
 foreach(_qml_file IN LISTS STREMIO_QML_FILES)
     if(NOT _qml_file STREQUAL "src/ui/theme/Theme.qml" AND NOT _qml_file STREQUAL "src/ui/a11y/A11y.qml")
         get_filename_component(_qml_name "${_qml_file}" NAME)
@@ -257,9 +304,14 @@ file(GLOB STREMIO_IMAGE_ASSETS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_
 file(GLOB STREMIO_FONT_ASSETS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS "assets/fonts/*")
 
 qt_add_library(stremio_qt_ui STATIC)
+set(_stremio_qmltc_arg "")
+if(STREMIO_ENABLE_QMLTC)
+    set(_stremio_qmltc_arg ENABLE_TYPE_COMPILER)
+endif()
 qt_add_qml_module(stremio_qt_ui
     URI Stremio
     VERSION 1.0
+    ${_stremio_qmltc_arg}
     RESOURCE_PREFIX /qt/qml
     OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Stremio"
     NO_GENERATE_EXTRA_QMLDIRS
@@ -338,16 +390,17 @@ qt_add_qml_module(stremio_qt_ui
         ${STREMIO_FONT_ASSETS}
 )
 
-# qmlcachegen-generated TUs are compiled as part of stremio_qt_ui itself
-# (Qt adds them to the backing target as ${BINARY_DIR}/.rcc/qmlcache/*.cpp,
-# there is no separate qmlcachegen target to retarget). Keep -Werror for
-# first-party sources, but demote diagnostics on the generated ones so
-# Release (-O3) false positives such as -Wnull-dereference cannot fail
+# qmlcachegen- and qmltc-generated TUs are compiled as part of
+# stremio_qt_ui itself (Qt adds them to the backing target as
+# ${BINARY_DIR}/.rcc/qmlcache/*.cpp and ${BINARY_DIR}/.qmltc/<target>/*.cpp;
+# there is no separate generated-code target to retarget). Keep -Werror
+# for first-party sources, but demote diagnostics on the generated ones
+# so Release (-O3) false positives such as -Wnull-dereference cannot fail
 # the build. Mirrors the qt_bridge_cxx exemption above.
 get_target_property(_stremio_ui_sources stremio_qt_ui SOURCES)
 set(_stremio_qmlcache_sources "")
 foreach(_stremio_source IN LISTS _stremio_ui_sources)
-    if(_stremio_source MATCHES "/\\.rcc/qmlcache/[^/]+\\.cpp$")
+    if(_stremio_source MATCHES "/\\.(rcc/qmlcache|qmltc/[^/]+)/[^/]+\\.cpp$")
         list(APPEND _stremio_qmlcache_sources "${_stremio_source}")
     endif()
 endforeach()
@@ -382,6 +435,9 @@ target_link_libraries(stremio_qt_ui
         qt_bridge
         ${STREMIO_RUST_NATIVE_LIBS}
     PRIVATE
+        # Empty unless STREMIO_ENABLE_QMLTC; the qmltc-generated sources
+        # in this target need the private headers at compile time.
+        ${_stremio_qmltc_libs}
         stremio::compiler_flags
 )
 

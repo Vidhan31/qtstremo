@@ -82,91 +82,6 @@ Item {
         }
     }
 
-    component ShortcutKeyBadge: Rectangle {
-        id: keyBadgeRoot
-
-        required property string keyText
-
-        radius: Theme.radiusSm
-        color: Theme.controlBackground
-        border.color: Theme.border
-        border.width: Theme.borderWidth
-        implicitWidth: keyLabel.implicitWidth + Theme.spaceMd * 2
-        implicitHeight: 28
-
-        Text {
-            id: keyLabel
-
-            anchors.centerIn: parent
-            text: keyBadgeRoot.keyText
-            color: Theme.textPrimary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontCaption
-            font.weight: Font.Medium
-        }
-    }
-
-    component SidebarNavButton: T.Button {
-        id: navBtn
-
-        required property int sectionIndex
-        required property string iconName
-
-        readonly property bool isActive: settingsPageRoot.activeSection === sectionIndex
-
-        Layout.fillWidth: true
-        implicitHeight: 42
-        leftPadding: Theme.spaceMd
-        rightPadding: Theme.spaceMd
-        focusPolicy: Qt.StrongFocus
-        Accessible.role: Accessible.PageTab
-        Accessible.name: text
-        Accessible.selectable: true
-        Accessible.selected: isActive
-        onClicked: settingsPageRoot.activeSection = sectionIndex
-
-        background: Rectangle {
-            radius: Theme.radiusPill
-            color: {
-                if (navBtn.isActive) {
-                    return navBtn.hovered ? Theme.surfaceHover : Theme.surface;
-                }
-                return navBtn.down ? Theme.overlayPressed : (navBtn.hovered ? Theme.overlayHover : "transparent");
-            }
-            border.color: navBtn.visualFocus ? Theme.focusRingColor : (navBtn.isActive ? Theme.border : "transparent")
-            border.width: navBtn.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
-
-            Behavior on color {
-                enabled: !Theme.reducedMotion
-                ColorAnimation {
-                    duration: Theme.animFast
-                }
-            }
-        }
-
-        contentItem: RowLayout {
-            spacing: Theme.spaceMd
-
-            AppIcon {
-                iconName: navBtn.iconName
-                iconSize: 17
-                tintColor: navBtn.isActive ? Theme.textPrimary : Theme.textSecondary
-                Layout.alignment: Qt.AlignVCenter
-            }
-
-            Text {
-                Layout.fillWidth: true
-                text: navBtn.text
-                color: navBtn.isActive ? Theme.textPrimary : Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBody
-                font.weight: navBtn.isActive ? Font.DemiBold : Font.Medium
-                elide: Text.ElideRight
-                verticalAlignment: Text.AlignVCenter
-            }
-        }
-    }
-
     RowLayout {
         anchors.fill: parent
         spacing: 0
@@ -255,6 +170,8 @@ Item {
                     SidebarNavButton {
                         id: navGeneralButton
                         sectionIndex: 0
+                        pageActiveSection: settingsPageRoot.activeSection
+                        onActivated: settingsPageRoot.activeSection = sectionIndex
                         KeyNavigation.down: navPlayerButton
                         iconName: "settings-outline"
                         text: qsTr("General")
@@ -263,6 +180,8 @@ Item {
                     SidebarNavButton {
                         id: navPlayerButton
                         sectionIndex: 1
+                        pageActiveSection: settingsPageRoot.activeSection
+                        onActivated: settingsPageRoot.activeSection = sectionIndex
                         KeyNavigation.up: navGeneralButton
                         KeyNavigation.down: navCatalogsButton
                         iconName: "play"
@@ -272,6 +191,8 @@ Item {
                     SidebarNavButton {
                         id: navCatalogsButton
                         sectionIndex: 2
+                        pageActiveSection: settingsPageRoot.activeSection
+                        onActivated: settingsPageRoot.activeSection = sectionIndex
                         KeyNavigation.up: navPlayerButton
                         iconName: "filters"
                         text: qsTr("Catalogs & Streams")
@@ -297,6 +218,8 @@ Item {
                     SidebarNavButton {
                         id: navStreamingButton
                         sectionIndex: 3
+                        pageActiveSection: settingsPageRoot.activeSection
+                        onActivated: settingsPageRoot.activeSection = sectionIndex
                         KeyNavigation.down: navShortcutsButton
                         iconName: "download"
                         text: qsTr("Streaming")
@@ -305,6 +228,8 @@ Item {
                     SidebarNavButton {
                         id: navShortcutsButton
                         sectionIndex: 4
+                        pageActiveSection: settingsPageRoot.activeSection
+                        onActivated: settingsPageRoot.activeSection = sectionIndex
                         KeyNavigation.up: navStreamingButton
                         KeyNavigation.down: navAboutButton
                         iconName: "settings"
@@ -314,6 +239,8 @@ Item {
                     SidebarNavButton {
                         id: navAboutButton
                         sectionIndex: 5
+                        pageActiveSection: settingsPageRoot.activeSection
+                        onActivated: settingsPageRoot.activeSection = sectionIndex
                         KeyNavigation.up: navShortcutsButton
                         iconName: "notifications-outline"
                         text: qsTr("About")
