@@ -69,7 +69,8 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug",
                 "CMAKE_PREFIX_PATH": "$env{QT_DIR};$env{CMAKE_PREFIX_PATH}",
-                "ENABLE_ASAN_UBSAN": "ON"
+                "ENABLE_ASAN_UBSAN": "ON",
+                "STREMIO_MIMALLOC": "OFF"
             },
             "environment": {
                 "QT_QPA_PLATFORM": "offscreen",
@@ -174,6 +175,14 @@
             "name": "test-win-debug",
             "displayName": "Test (Windows Debug)",
             "configurePreset": "windows-msvc-debug",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "test-win-release",
+            "displayName": "Test (Windows Release)",
+            "configurePreset": "windows-msvc-release",
             "output": {
                 "outputOnFailure": true
             }

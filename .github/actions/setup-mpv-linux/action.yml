@@ -1,0 +1,20 @@
+name: "Setup Pinned libmpv (Linux)"
+description: "Build and cache pinned libplacebo + libmpv into /opt/stremio-mpv"
+runs:
+  using: "composite"
+  steps:
+    - name: Cache /opt/stremio-mpv
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /opt/stremio-mpv
+        key: stremio-mpv-${{ runner.os }}-${{ hashFiles('scripts/build-mpv-linux.sh') }}
+
+    - name: Build pinned libplacebo + libmpv if cache missed
+      shell: bash
+      run: |
+        bash scripts/build-mpv-linux.sh --prefix /opt/stremio-mpv
+        {
+          echo "STREMIO_MPV_DIR=/opt/stremio-mpv"
+          echo "PKG_CONFIG_PATH=/opt/stremio-mpv/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          echo "LD_LIBRARY_PATH=/opt/stremio-mpv/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        } >> "${GITHUB_ENV}"

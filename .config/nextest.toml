@@ -1,0 +1,5 @@
+[profile.ci]
+# Do not stop on the first failing test so all failures are visible in one run.
+fail-fast = false
+# Warn on slow tests (>30s) and terminate runaway tests after 60s.
+slow-timeout = { period = "30s", terminate-after = 2 }

@@ -1,0 +1,86 @@
+name: "Setup Linux Build Dependencies"
+description: "Install Linux apt build dependencies for Rust, vcpkg, Qt 6.12, and libmpv"
+inputs:
+  with-qt-mpv:
+    description: "Also install Qt 6.12 / Wayland / libmpv / ffmpeg / vulkan build dependencies"
+    required: false
+    default: "false"
+  extra-packages:
+    description: "Additional apt packages to install"
+    required: false
+    default: ""
+runs:
+  using: "composite"
+  steps:
+    - name: Install base Rust & vcpkg APT dependencies
+      shell: bash
+      env:
+        WITH_QT_MPV: ${{ inputs.with-qt-mpv }}
+        EXTRA_PACKAGES: ${{ inputs.extra-packages }}
+      run: |
+        sudo apt-get update -y
+        BASE_PKGS=(
+          autoconf
+          automake
+          clang
+          curl
+          libclang-dev
+          libssl-dev
+          mold
+          perl
+          pkg-config
+          tar
+          unzip
+          zip
+        )
+        QT_MPV_PKGS=()
+        if [[ "${WITH_QT_MPV}" == "true" ]]; then
+          QT_MPV_PKGS=(
+            ccache
+            glslang-tools
+            libarchive-dev
+            libasound2-dev
+            libass-dev
+            libavcodec-dev
+            libavdevice-dev
+            libavfilter-dev
+            libavformat-dev
+            libavutil-dev
+            libdrm-dev
+            libegl-dev
+            libfontconfig-dev
+            libfreetype-dev
+            libgbm-dev
+            libgl-dev
+            liblcms2-dev
+            libluajit-5.1-dev
+            libpipewire-0.3-dev
+            libpulse-dev
+            libshaderc-dev
+            libswresample-dev
+            libswscale-dev
+            libuchardet-dev
+            libvulkan-dev
+            libwayland-dev
+            libx11-dev
+            libxext-dev
+            libxkbcommon-dev
+            libxpresent-dev
+            libxrandr-dev
+            libxss-dev
+            libxv-dev
+            libxxhash-dev
+            libzimg-dev
+            meson
+            ninja-build
+            python3-jinja2
+            ripgrep
+            vulkan-tools
+            wayland-protocols
+          )
+        fi
+        # shellcheck disable=SC2086
+        sudo apt-get install -y --no-install-recommends \
+          "${BASE_PKGS[@]}" \
+          "${QT_MPV_PKGS[@]}" \
+          ${EXTRA_PACKAGES}

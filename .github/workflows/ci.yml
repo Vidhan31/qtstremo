@@ -1,0 +1,536 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      run_windows:
+        description: Run Windows build, lint, and test job
+        type: boolean
+        default: true
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  QT_VERSION: '6.12.1'
+  STREMIO_IN_ENV_NATIVE: '1'
+
+jobs:
+  detect-changes:
+    name: Detect Changed Files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      qt: ${{ steps.filter.outputs.qt }}
+      cpp_qml: ${{ steps.filter.outputs.cpp_qml }}
+      workflows_scripts: ${{ steps.filter.outputs.workflows_scripts }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Detect file changes
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            rust:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'rustfmt.toml'
+              - 'clippy.toml'
+              - 'deny.toml'
+              - '.cargo/**'
+              - 'vcpkg.json'
+              - 'vcpkg-overlays/**'
+              - 'triplets/**'
+              - 'server/**'
+              - 'enginefs/**'
+              - 'bindings/**'
+              - 'client-core/**'
+              - 'qt-bridge/**'
+              - 'credential-store/**'
+              - 'core-env/**'
+              - 'server-connector/**'
+              - 'stream-ranking/**'
+              - 'Justfile'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+            qt:
+              - 'qt/**'
+              - 'qt-bridge/**'
+              - 'client-core/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'vcpkg.json'
+              - 'vcpkg-overlays/**'
+              - 'triplets/**'
+              - 'scripts/build-mpv-linux.sh'
+              - 'Justfile'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+            cpp_qml:
+              - 'qt/**'
+              - 'Justfile'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+            workflows_scripts:
+              - '.github/**'
+              - 'scripts/**'
+              - 'qt/scripts/**'
+              - '.pre-commit-config.yaml'
+              - '.editorconfig'
+              - '.yamllint.yml'
+              - '_typos.toml'
+              - 'Justfile'
+              - '*.toml'
+              - 'qt/.clang-format'
+              - 'qt/.clang-tidy'
+              - 'qt/.qmlformat.ini'
+              - 'qt/.qmllint.ini'
+
+  secrets:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan repository for secrets
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  lint-infra:
+    name: Lint Workflows, Configs & Scripts
+    runs-on: ubuntu-24.04
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.workflows_scripts == 'true'
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install OS validation tools
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends yamllint shellcheck
+      - name: Install lint tools
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: taplo, typos
+      - name: Register actionlint problem matcher
+        run: echo "::add-matcher::.github/actionlint-matcher.json"
+      - name: Run actionlint on GitHub Actions workflows
+        run: |
+          docker run --rm -v "${GITHUB_WORKSPACE}:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
+      - name: Run zizmor security audit on GitHub Actions
+        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+        with:
+          advanced-security: false
+          min-severity: medium
+      - name: Lint YAML files
+        run: yamllint -c .yamllint.yml .github/ .pre-commit-config.yaml .yamllint.yml
+      - name: Lint TOML files
+        run: taplo lint --no-schema Cargo.toml */Cargo.toml bindings/*/Cargo.toml clippy.toml deny.toml rust-toolchain.toml rustfmt.toml _typos.toml .config/nextest.toml
+      - name: Check spelling (typos)
+        run: typos
+      - name: Run shellcheck on repository scripts
+        run: |
+          shellcheck \
+            scripts/build-mpv-linux.sh \
+            scripts/devbox.sh \
+            scripts/dev-docker.sh \
+            scripts/init-devbox.sh \
+            qt/scripts/check-aot-stats.sh \
+            qt/scripts/check-no-qt-copy-reloc.sh
+
+  audit:
+    name: Security & Policy Audit (cargo-deny, cargo-machete)
+    runs-on: ubuntu-24.04
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true'
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Check dependency advisories, bans, licenses, and sources (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+        with:
+          command: check
+      - name: Install cargo-machete
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-machete
+      - name: Check for unused dependencies (cargo-machete)
+        run: cargo machete
+
+  rust-linux:
+    name: Rust Linux (fmt, clippy, nextest, server)
+    runs-on: ubuntu-24.04
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true'
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: >-
+        -C link-arg=-fuse-ld=mold
+        -C link-arg=-Wl,-z,relro,-z,now
+        -C link-arg=-Wl,-z,noexecstack
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          with-qt-mpv: 'false'
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt, clippy
+      - name: Install Rust CI tools
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just, taplo, cargo-nextest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Check formatting (Rust & TOML)
+        run: just fmt-check
+      - name: Run Clippy
+        run: just lint
+      - name: Check crate feature combinations
+        run: |
+          cargo check --locked -p enginefs --no-default-features
+          cargo check --locked -p server --no-default-features
+          cargo check --locked -p qt-bridge --no-default-features
+          cargo check --locked -p client-core --features profiling
+      - name: Run workspace tests (nextest)
+        run: cargo nextest run --locked --workspace --profile ci
+      - name: Build server binary
+        run: cargo build --locked --package server
+
+  qt-linux:
+    name: Qt Linux (build, test, qmllint, AOT, style, format)
+    runs-on: ubuntu-24.04
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.qt == 'true'
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: linux_gcc_64
+          modules: qtshadertools qtimageformats qttasktree
+          cache: true
+          setup-python: false
+          aqtversion: '==3.3.0'
+      - name: Install Linux Qt & mpv dependencies
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          with-qt-mpv: 'true'
+          extra-packages: clang-format
+      - name: Setup pinned libmpv
+        uses: ./.github/actions/setup-mpv-linux
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt, clippy
+      - name: Install just
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> qt/build/cargo
+      - name: Cache ccache objects
+        # zizmor: ignore[cache-poisoning]
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-qt-linux-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ runner.os }}-qt-linux-
+      - name: Export QT_DIR
+        run: echo "QT_DIR=${QT_ROOT_DIR}" >> "${GITHUB_ENV}"
+      - name: Configure Qt CMake project
+        run: just qt-configure linux-qt6-debug
+      - name: Run Qt CI (build, test, qmllint, style, strict AOT, format-check)
+        run: just qt-ci
+      - name: Show ccache stats
+        if: always()
+        run: ccache --show-stats
+      - name: Upload QML AOT stats artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qml-aotstats
+          path: qt/build/.rcc/qmlcache/all_aotstats.txt
+          if-no-files-found: warn
+
+  qt-clang-tidy:
+    name: Qt Static Analysis (clang-tidy)
+    runs-on: ubuntu-24.04
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.cpp_qml == 'true'
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: linux_gcc_64
+          modules: qtshadertools qtimageformats qttasktree
+          cache: true
+          setup-python: false
+          aqtversion: '==3.3.0'
+      - name: Install Linux Qt & mpv dependencies
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          with-qt-mpv: 'true'
+      - name: Install LLVM 22 and Clang-Tidy 22
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends clang-22 clang-tidy-22
+      - name: Setup pinned libmpv
+        uses: ./.github/actions/setup-mpv-linux
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> qt/build-tidy/cargo
+      - name: Cache ccache objects
+        # zizmor: ignore[cache-poisoning]
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-clang-tidy-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ runner.os }}-clang-tidy-
+      - name: Configure CMake with clang-tidy
+        run: |
+          cmake -B qt/build-tidy -S qt -GNinja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}" \
+            -DCMAKE_C_COMPILER=clang-22 \
+            -DCMAKE_CXX_COMPILER=clang++-22 \
+            -DCLANG_TIDY_EXE=clang-tidy-22 \
+            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DENABLE_CLANG_TIDY=ON
+      - name: Run clang-tidy on first-party C++ targets
+        run: |
+          cmake --build qt/build-tidy --target stremio_qt_ui stremio-qt
+          ccache --show-stats
+
+  qt-sanitizers:
+    name: Qt Sanitizers (ASan + UBSan)
+    runs-on: ubuntu-24.04
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.qt == 'true'
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: linux_gcc_64
+          modules: qtshadertools qtimageformats qttasktree
+          cache: true
+          setup-python: false
+          aqtversion: '==3.3.0'
+      - name: Install Linux Qt, mpv & sanitizer runtime dependencies
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          with-qt-mpv: 'true'
+          extra-packages: libasan8 libubsan1
+      - name: Setup pinned libmpv
+        uses: ./.github/actions/setup-mpv-linux
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> qt/build-sanitizer/cargo
+      - name: Cache ccache objects
+        # zizmor: ignore[cache-poisoning]
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-asan-ubsan-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ runner.os }}-asan-ubsan-
+      - name: Export QT_DIR
+        run: echo "QT_DIR=${QT_ROOT_DIR}" >> "${GITHUB_ENV}"
+      - name: Build and test with ASan + UBSan
+        run: |
+          cd qt
+          cmake --preset ci-sanitizer
+          cmake --build --preset build-ci-sanitizer
+          ctest --preset test-ci-sanitizer --output-on-failure
+
+  windows:
+    name: Windows (Rust + Qt build & test)
+    runs-on: windows-latest
+    needs: [detect-changes]
+    if: toJSON(inputs.run_windows) != 'false' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true' || needs.detect-changes.outputs.qt == 'true')
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: win64_msvc2022_64
+          modules: qtshadertools qtimageformats qttasktree
+          cache: true
+          setup-python: false
+          aqtversion: '==3.3.0'
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-windows-v3-static-md-release
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+      - name: Install Windows CI tools
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest, ninja
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          workspaces: |
+            .
+            . -> qt/build-win-release/cargo
+      - name: Run Rust workspace tests (nextest)
+        run: cargo nextest run --locked --workspace --profile ci
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Build server binary
+        run: cargo build --locked --package server
+      - name: Build and test Qt frontend
+        shell: pwsh
+        run: |
+          $env:QT_DIR = $env:QT_ROOT_DIR
+          cd qt
+          cmake --preset windows-msvc-release
+          cmake --build --preset build-win-release
+          ctest --preset test-win-release --output-on-failure

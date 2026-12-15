@@ -1,0 +1,7 @@
+paths-ignore:
+  - 'target/**'
+  - 'qt/build*/**'
+  - '**/_deps/**'
+  - 'vcpkg_installed/**'
+  - 'vendor/**'
+  - 'bindings/*/vendor/**'

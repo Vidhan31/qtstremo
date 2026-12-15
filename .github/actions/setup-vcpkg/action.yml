@@ -1,0 +1,61 @@
+name: "Setup vcpkg & Install Dependencies"
+description: "Provision pinned vcpkg, cache binary archives, and install manifest dependencies"
+inputs:
+  triplet:
+    description: "vcpkg triplet (e.g., x64-linux-release or x64-windows-v3-static-md-release)"
+    required: true
+runs:
+  using: "composite"
+  steps:
+    - name: Cache vcpkg binary archives
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vcpkg-cache
+        key: vcpkg-bin-${{ runner.os }}-${{ inputs.triplet }}-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}
+        restore-keys: |
+          vcpkg-bin-${{ runner.os }}-${{ inputs.triplet }}-
+
+    - name: Cache pinned vcpkg tool checkout
+      id: vcpkg-tool-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vcpkg-root
+        key: vcpkg-tool-${{ runner.os }}-84bab45d415d22042bd0b9081aea57f362da3f35
+
+    - name: Bootstrap pinned vcpkg
+      if: steps.vcpkg-tool-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        rm -rf "${RUNNER_TEMP}/vcpkg-root"
+        git clone https://github.com/microsoft/vcpkg.git "${RUNNER_TEMP}/vcpkg-root"
+        git -C "${RUNNER_TEMP}/vcpkg-root" checkout 84bab45d415d22042bd0b9081aea57f362da3f35
+        if [[ "${RUNNER_OS}" == "Windows" ]]; then
+          "${RUNNER_TEMP}/vcpkg-root/bootstrap-vcpkg.bat" -disableMetrics
+        else
+          "${RUNNER_TEMP}/vcpkg-root/bootstrap-vcpkg.sh" -disableMetrics
+        fi
+
+    - name: Install vcpkg dependencies
+      shell: bash
+      env:
+        TRIPLET: ${{ inputs.triplet }}
+      run: |
+        VCPKG_ROOT_DIR="${RUNNER_TEMP}/vcpkg-root"
+        VCPKG_INST_DIR="${GITHUB_WORKSPACE}/vcpkg_installed"
+        VCPKG_BIN_CACHE="${RUNNER_TEMP}/vcpkg-cache"
+        mkdir -p "${VCPKG_INST_DIR}/vcpkg" "${VCPKG_BIN_CACHE}"
+
+        export VCPKG_BINARY_SOURCES="clear;files,${VCPKG_BIN_CACHE},readwrite"
+        "${VCPKG_ROOT_DIR}/vcpkg" install \
+          --x-install-root="${VCPKG_INST_DIR}" \
+          --x-buildtrees-root="${RUNNER_TEMP}/vcpkg-buildtrees" \
+          --triplet="${TRIPLET}" \
+          --overlay-triplets="${GITHUB_WORKSPACE}/triplets" \
+          --overlay-ports="${GITHUB_WORKSPACE}/vcpkg-overlays"
+
+        {
+          echo "VCPKG_ROOT=${VCPKG_ROOT_DIR}"
+          echo "VCPKG_INSTALLED_DIR=${VCPKG_INST_DIR}"
+          echo "VCPKGRS_TRIPLET=${TRIPLET}"
+          echo "VCPKG_BINARY_SOURCES=clear;files,${VCPKG_BIN_CACHE},readwrite"
+        } >> "${GITHUB_ENV}"
