@@ -78,13 +78,12 @@ T.ComboBox {
         Accessible.selected: appComboBoxRoot.currentIndex === index
         Accessible.description: appComboBoxRoot.currentIndex === index ? qsTr("Selected") : ""
         // List items expose no actions by default, so activating via
-        // assistive tech must select explicitly (setting the index
-        // alone would not emit `activated`, which pages listen to).
-        Accessible.onPressAction: {
-            appComboBoxRoot.currentIndex = index;
-            appComboBoxRoot.activated(index);
-            appComboBoxRoot.popup.close();
-        }
+        // assistive tech must go through the delegate's own click,
+        // which lets the combo set currentIndex and emit `activated`
+        // itself. Assigning currentIndex here in JS would destroy
+        // the caller's binding (e.g. AddonsPage's to the active
+        // source), leaving the combo stuck after a profile switch.
+        Accessible.onPressAction: comboDelegate.click()
 
         background: Rectangle {
             radius: Theme.radiusSm
