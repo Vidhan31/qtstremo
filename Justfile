@@ -82,6 +82,7 @@ qt-test preset="test-debug":
 # Run qmllint on the Qt QML frontend
 qt-lint build_dir="qt/build":
     @just _in-env "cmake --build {{build_dir}} --target all_qmllint"
+    @bash qt/scripts/check-style.sh
 
 # Check QML AOT compilation statistics (set STRICT_AOT=1 to fail on interpreted bindings)
 qt-aot build_dir="qt/build":

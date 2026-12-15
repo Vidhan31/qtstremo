@@ -320,7 +320,7 @@ Rectangle {
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontH1
-                        font.weight: Font.Bold
+                        font.weight: Font.DemiBold
                     }
 
                     Text {
@@ -351,8 +351,8 @@ Rectangle {
 
                     visible: profilePickerViewRoot.canDismiss
                     iconName: "close"
-                    iconSize: 16
-                    buttonSize: 32
+                    iconSize: Theme.iconMd
+                    buttonSize: Theme.touchTargetMin
                     tooltipText: qsTr("Close")
                     onClicked: ProfilePickerController.closePicker()
                 }
@@ -477,7 +477,7 @@ Rectangle {
                                     AppIcon {
                                         visible: profileTile.hasPin && !profileTile.isMaster
                                         iconName: "lock"
-                                        iconSize: 12
+                                        iconSize: Theme.iconXs
                                         tintColor: Theme.textMuted
                                     }
 
@@ -510,8 +510,8 @@ Rectangle {
                                 anchors.right: editProfileButton.left
                                 anchors.rightMargin: Theme.spaceXs
                                 iconName: "sort-up-down"
-                                iconSize: 13
-                                buttonSize: 26
+                                iconSize: Theme.iconSm
+                                buttonSize: Theme.touchTargetMin
                                 tooltipText: qsTr("Customize catalogs for %1").arg(profileTile.name)
                                 accessibleName: qsTr("Customize catalogs for %1").arg(profileTile.name)
                                 onClicked: {
@@ -527,8 +527,8 @@ Rectangle {
                                 anchors.top: parent.top
                                 anchors.right: parent.right
                                 iconName: "settings-outline"
-                                iconSize: 13
-                                buttonSize: 26
+                                iconSize: Theme.iconSm
+                                buttonSize: Theme.touchTargetMin
                                 tooltipText: qsTr("Edit profile %1").arg(profileTile.name)
                                 accessibleName: qsTr("Edit profile %1").arg(profileTile.name)
                                 onClicked: {
@@ -790,7 +790,7 @@ Rectangle {
                                         anchors.centerIn: parent
                                         visible: createAvatarSwatch.checked
                                         iconName: "checkmark"
-                                        iconSize: 16
+                                        iconSize: Theme.iconMd
                                         tintColor: Theme.textOnAccent
                                     }
                                 }
@@ -946,7 +946,7 @@ Rectangle {
                                         anchors.centerIn: parent
                                         visible: editAvatarSwatch.checked
                                         iconName: "checkmark"
-                                        iconSize: 16
+                                        iconSize: Theme.iconMd
                                         tintColor: Theme.textOnAccent
                                     }
                                 }

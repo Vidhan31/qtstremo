@@ -109,7 +109,7 @@ Item {
         AppBusyIndicator {
             anchors.centerIn: parent
             implicitWidth: 36
-            implicitHeight: 36
+            implicitHeight: Theme.touchTargetMin
         }
     }
 
@@ -180,25 +180,26 @@ Item {
                 Accessible.ignored: true
             }
 
-            // Left-to-right readability scrim
+            // Left-to-right readability scrim (mirrored under RTL so it
+            // stays under the text column)
             Rectangle {
                 anchors.fill: parent
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
                     GradientStop {
-                        position: 0.0
-                        color: "#eb0c0b11"
+                        position: ThemeHelper.systemRightToLeft ? 1.0 : 0.0
+                        color: Theme.imageScrimVeryStrong
                     }
                     GradientStop {
-                        position: 0.36
-                        color: "#b30c0b11"
+                        position: ThemeHelper.systemRightToLeft ? 0.64 : 0.36
+                        color: Theme.imageScrimStrong
                     }
                     GradientStop {
-                        position: 0.68
-                        color: "#330c0b11"
+                        position: ThemeHelper.systemRightToLeft ? 0.32 : 0.68
+                        color: Theme.imageScrimWeak
                     }
                     GradientStop {
-                        position: 1.0
+                        position: ThemeHelper.systemRightToLeft ? 0.0 : 1.0
                         color: "transparent"
                     }
                 }
@@ -210,7 +211,7 @@ Item {
                 gradient: Gradient {
                     GradientStop {
                         position: 0.0
-                        color: "#4d0c0b11"
+                        color: Theme.imageScrimLow
                     }
                     GradientStop {
                         position: 0.3
@@ -218,7 +219,7 @@ Item {
                     }
                     GradientStop {
                         position: 0.72
-                        color: "#800c0b11"
+                        color: Theme.imageScrimMedium
                     }
                     GradientStop {
                         position: 1.0
@@ -275,7 +276,7 @@ Item {
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontDisplay
-                        font.weight: Font.Bold
+                        font.weight: Font.DemiBold
                         maximumLineCount: 2
                         elide: Text.ElideRight
                         wrapMode: Text.WordWrap
@@ -322,28 +323,21 @@ Item {
                             font.weight: Font.DemiBold
                         }
 
-                        Rectangle {
-                            radius: 3
-                            color: Theme.imdbYellow
-                            implicitWidth: imdbTagText.implicitWidth + 8
-                            implicitHeight: imdbTagText.implicitHeight + 4
-
-                            Text {
-                                id: imdbTagText
-
-                                anchors.centerIn: parent
-                                text: "IMDb"
-                                textFormat: Text.PlainText
-                                color: Theme.textOnLight
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontMicro
-                                font.weight: Font.Black
-                            }
+                        AppBadge {
+                            text: "IMDb"
+                            fillColor: Theme.imdbYellow
+                            labelColor: Theme.textOnLight
+                            badgeRadius: Theme.radiusXs
+                            horizontalPadding: Theme.spaceXxs
+                            verticalPadding: Theme.spaceXxs
+                            labelWeight: Font.Black
+                            Accessible.ignored: true
                         }
                     }
 
                     Text {
                         visible: slideItem.genresText.length > 0
+                        width: Math.min(implicitWidth, Math.round(220 * Theme.uiScale))
                         text: slideItem.genresText
                         textFormat: Text.PlainText
                         color: Theme.textSecondary
@@ -390,7 +384,7 @@ Item {
 
                         objectName: slideItem.isActive ? "spotlightLibraryButton" : ""
                         iconName: slideItem.inLibrary ? "remove-from-library" : "add-to-library"
-                        iconSize: 18
+                        iconSize: Theme.iconLg
                         buttonSize: 42
                         fillColor: Theme.overlay
                         hoverColor: Theme.overlayHover
@@ -411,7 +405,7 @@ Item {
                         // trailer-preview surface to send this to yet.
                         visible: false
                         iconName: "trailer"
-                        iconSize: 18
+                        iconSize: Theme.iconLg
                         buttonSize: 42
                         fillColor: Theme.overlay
                         hoverColor: Theme.overlayHover
@@ -446,8 +440,8 @@ Item {
 
             objectName: "spotlightPrevButton"
             iconName: "chevron-back"
-            iconSize: 16
-            buttonSize: 36
+            iconSize: Theme.iconMd
+            buttonSize: Theme.touchTargetMin
             fillColor: Theme.overlay
             hoverColor: Theme.overlayHover
             pressedColor: Theme.overlayPressed
@@ -472,7 +466,7 @@ Item {
                     readonly property bool active: dotButton.index === spotlightHeroRoot.currentIndex
 
                     implicitWidth: 36
-                    implicitHeight: 36
+                    implicitHeight: Theme.touchTargetMin
                     focusPolicy: Qt.StrongFocus
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("Spotlight item %1 of %2").arg(dotButton.index + 1).arg(
@@ -489,7 +483,7 @@ Item {
                             height: 4
                             radius: Theme.radiusPill
                             color: dotButton.active ? Theme.textPrimary : (dotButton.hovered ? Theme.textSecondary :
-                                                                                               "#66ffffff")
+                                                                                               Theme.borderStrong)
 
                         }
                     }
@@ -509,8 +503,8 @@ Item {
 
             objectName: "spotlightNextButton"
             iconName: "chevron-forward"
-            iconSize: 16
-            buttonSize: 36
+            iconSize: Theme.iconMd
+            buttonSize: Theme.touchTargetMin
             fillColor: Theme.overlay
             hoverColor: Theme.overlayHover
             pressedColor: Theme.overlayPressed
@@ -526,8 +520,8 @@ Item {
 
             objectName: "spotlightPauseButton"
             iconName: spotlightHeroRoot.paused ? "play" : "pause"
-            iconSize: 15
-            buttonSize: 36
+            iconSize: Theme.iconMd
+            buttonSize: Theme.touchTargetMin
             fillColor: Theme.overlay
             hoverColor: Theme.overlayHover
             pressedColor: Theme.overlayPressed

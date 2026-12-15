@@ -50,7 +50,7 @@ Item {
         AppIcon {
             visible: pageStateRoot.iconName.length > 0
             iconName: pageStateRoot.iconName
-            iconSize: 38
+            iconSize: Theme.icon4xl
             tintColor: Theme.textMuted
             Layout.alignment: Qt.AlignHCenter
             Accessible.ignored: true

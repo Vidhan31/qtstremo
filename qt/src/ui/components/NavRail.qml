@@ -23,13 +23,15 @@ Rectangle {
         T.Button {
             id: logoButton
 
-            implicitWidth: 44
-            implicitHeight: 44
+            implicitWidth: Math.max(Theme.touchTargetMin, Math.round(44 * Theme.uiScale))
+            implicitHeight: Math.max(Theme.touchTargetMin, Math.round(44 * Theme.uiScale))
             Layout.alignment: Qt.AlignHCenter
             Layout.bottomMargin: Theme.spaceMd
-            focusPolicy: Qt.NoFocus
+            focusPolicy: Qt.StrongFocus
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Home")
+            KeyNavigation.down: boardButton
+            KeyNavigation.up: settingsButton
             onClicked: NavigationState.selectTab(NavigationState.BoardTab)
 
             background: Rectangle {
@@ -61,6 +63,7 @@ Rectangle {
             activeIcon: "home"
             inactiveIcon: "home-outline"
             label: qsTr("Board")
+            KeyNavigation.up: logoButton
             KeyNavigation.down: discoverButton
         }
 
@@ -125,6 +128,7 @@ Rectangle {
             inactiveIcon: "settings-outline"
             label: qsTr("Settings")
             KeyNavigation.up: addonsButton
+            KeyNavigation.down: logoButton
         }
     }
 }

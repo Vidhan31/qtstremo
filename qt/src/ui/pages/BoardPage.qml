@@ -137,7 +137,8 @@ Item {
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontH1
-            font.weight: Font.Bold
+            font.weight: Font.DemiBold
+            font.underline: boardHeading.activeFocus
             Accessible.role: Accessible.Heading
             focus: true
         }
@@ -156,7 +157,7 @@ Item {
                 variant: "ghost"
                 iconName: "sort-up-down"
                 text: qsTr("Customize")
-                implicitHeight: 36
+                implicitHeight: Theme.touchTargetMin
                 onClicked: ContentSettingsController.openForGroup("Board")
             }
         }
@@ -233,7 +234,7 @@ Item {
                                 variant: "ghost"
                                 iconName: "sort-up-down"
                                 text: qsTr("Customize")
-                                implicitHeight: 36
+                                implicitHeight: Theme.touchTargetMin
                                 onClicked: ContentSettingsController.openForGroup("Board")
                             }
                         }

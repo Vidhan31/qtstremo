@@ -25,6 +25,12 @@ T.Popup {
     modal: true
     focus: true
     closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+    // Templates ships no default dimming visual; provide the shared
+    // scrim so modal dialogs sit on a dimmed window (Qt docs:
+    // Overlay.modal attached property).
+    T.Overlay.modal: Rectangle {
+        color: Theme.scrim
+    }
 
     function capturePreviousFocus(): void {
         // Popup is not an Item, so Window.window on this root warns

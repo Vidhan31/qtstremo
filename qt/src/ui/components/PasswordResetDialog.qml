@@ -16,7 +16,7 @@ DialogShell {
     firstTrapItem: emailInput.textInputItem
     lastTrapItem: continueResetButton
     anchors.centerIn: T.Overlay.overlay
-    width: 400
+    width: Theme.dialogWidthSm
     implicitHeight: implicitContentHeight + topPadding + bottomPadding
     padding: Theme.spaceXl
 
@@ -43,13 +43,6 @@ DialogShell {
         }
     }
 
-    background: Rectangle {
-        radius: Theme.radiusLg
-        color: Theme.modalBackground
-        border.color: Theme.borderStrong
-        border.width: Theme.borderWidth
-    }
-
     contentItem: ColumnLayout {
         Accessible.role: Accessible.Dialog
         Accessible.name: passwordResetDialogRoot.titleText
@@ -60,7 +53,7 @@ DialogShell {
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontH2
-            font.weight: Font.Bold
+            font.weight: Font.DemiBold
             Accessible.ignored: true
         }
 

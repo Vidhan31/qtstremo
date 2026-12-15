@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QColor>
+#include <QEvent>
 #include <QObject>
 #include <QString>
 #include <QUrl>
@@ -20,7 +21,7 @@ class ThemeHelper final : public QObject {
     // OS application-font point size relative to the bundled-font baseline
     // (12pt), clamped to [0.85, 1.5]. Lets the OS text-size setting reach
     // pixelSize-based QML typography. 1.0 when no GUI application exists.
-    Q_PROPERTY(double systemFontScale READ systemFontScale CONSTANT FINAL)
+    Q_PROPERTY(double systemFontScale READ systemFontScale NOTIFY systemFontScaleChanged FINAL)
 
 public:
     explicit ThemeHelper(QObject* parent = nullptr);
@@ -63,11 +64,16 @@ signals:
     void systemReducedMotionChanged();
     void systemHighContrastChanged();
     void systemRightToLeftChanged();
+    void systemFontScaleChanged();
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     bool m_systemReducedMotion = false;
     bool m_systemHighContrast = false;
     bool m_systemRightToLeft = false;
+    double m_systemFontScale = 1.0;
 };
 
 QString encodeMediaImageUrl(const QString& rawUrl);

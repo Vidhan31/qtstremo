@@ -225,15 +225,19 @@ set(STREMIO_QML_FILES
     src/ui/a11y/PageState.qml
     src/ui/components/AddonDetailsDialog.qml
     src/ui/components/AppAvatar.qml
+    src/ui/components/AppBadge.qml
     src/ui/components/AppBanner.qml
     src/ui/components/AppBusyIndicator.qml
     src/ui/components/AppButton.qml
     src/ui/components/AppCheckBox.qml
     src/ui/components/AppChip.qml
     src/ui/components/AppComboBox.qml
+    src/ui/components/AppEyebrow.qml
     src/ui/components/AppIcon.qml
     src/ui/components/AppIconButton.qml
+    src/ui/components/AppRadioButton.qml
     src/ui/components/AppScrollBar.qml
+    src/ui/components/AppStepper.qml
     src/ui/components/AppSwitch.qml
     src/ui/components/AppTextField.qml
     src/ui/components/CatalogCustomizationDialog.qml
@@ -245,7 +249,9 @@ set(STREMIO_QML_FILES
     src/ui/components/NavRailButton.qml
     src/ui/components/DeleteAccountDialog.qml
     src/ui/components/PasswordResetDialog.qml
+    src/ui/components/PopupPanel.qml
     src/ui/components/ProfilePickerView.qml
+    src/ui/components/RowButtonBackground.qml
     src/ui/components/SettingsCard.qml
     src/ui/components/SettingsRow.qml
     src/ui/components/ShareDialog.qml
@@ -253,6 +259,7 @@ set(STREMIO_QML_FILES
     src/ui/components/SidebarNavButton.qml
     src/ui/components/SpotlightCatalogsDialog.qml
     src/ui/components/SpotlightHero.qml
+    src/ui/components/TaxonomySection.qml
     src/ui/components/TopBar.qml
     src/ui/pages/AddonsPage.qml
     src/ui/pages/AuthPage.qml

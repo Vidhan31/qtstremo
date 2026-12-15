@@ -29,11 +29,15 @@ T.ComboBox {
 
     background: Rectangle {
         radius: Theme.radiusPill
-        color: appComboBoxRoot.down ? Theme.surfacePressed : (appComboBoxRoot.hovered ? Theme.controlHover :
-                                                                                        Theme.controlBackground)
+        color: !appComboBoxRoot.enabled ? Theme.overlay : (appComboBoxRoot.down ? Theme.surfacePressed : (
+                                                                                      appComboBoxRoot.hovered
+                                                                                      ? Theme.controlHover :
+                                                                                        Theme.controlBackground))
 
-        border.color: appComboBoxRoot.visualFocus ? Theme.focusRingColor : (appComboBoxRoot.hovered
-                                                                            ? Theme.borderStrong : Theme.border)
+        border.color: appComboBoxRoot.visualFocus ? Theme.focusRingColor : (!appComboBoxRoot.enabled
+                                                                            ? Theme.borderSubtle : (
+                                                                                  appComboBoxRoot.hovered
+                                                                                  ? Theme.borderStrong : Theme.border))
 
         border.width: appComboBoxRoot.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
     }
@@ -47,7 +51,7 @@ T.ComboBox {
             Layout.fillWidth: true
             text: appComboBoxRoot.prefixText.length > 0 ? qsTr("%1: %2").arg(appComboBoxRoot.prefixText).arg(
                                                               appComboBoxRoot.displayText) : appComboBoxRoot.displayText
-            color: Theme.textPrimary
+            color: appComboBoxRoot.enabled ? Theme.textPrimary : Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody
             font.weight: Font.Medium
@@ -57,8 +61,8 @@ T.ComboBox {
 
         AppIcon {
             iconName: appComboBoxRoot.popup.visible ? "chevron-up" : "chevron-down"
-            iconSize: 14
-            tintColor: Theme.textSecondary
+            iconSize: Theme.iconSm
+            tintColor: appComboBoxRoot.enabled ? Theme.textSecondary : Theme.textMuted
             Layout.alignment: Qt.AlignVCenter
         }
     }
@@ -70,7 +74,7 @@ T.ComboBox {
         required property int index
 
         width: ListView.view ? ListView.view.width : 0
-        implicitHeight: Math.max(36, Math.round(36 * Theme.uiScale))
+        implicitHeight: Math.max(Theme.touchTargetMin, Math.round(36 * Theme.uiScale))
         highlighted: appComboBoxRoot.highlightedIndex === index
         hoverEnabled: true
         Accessible.role: Accessible.ListItem
@@ -88,6 +92,9 @@ T.ComboBox {
         background: Rectangle {
             radius: Theme.radiusSm
             color: comboDelegate.highlighted || comboDelegate.hovered ? Theme.surfaceHover : "transparent"
+            // The keyboard cursor needs more than a fill change.
+            border.color: comboDelegate.highlighted ? Theme.accent : "transparent"
+            border.width: comboDelegate.highlighted ? Theme.borderWidth : 0
         }
 
         contentItem: RowLayout {
@@ -108,7 +115,7 @@ T.ComboBox {
             AppIcon {
                 visible: appComboBoxRoot.currentIndex === comboDelegate.index
                 iconName: "checkmark"
-                iconSize: 14
+                iconSize: Theme.iconSm
                 tintColor: Theme.accent
             }
         }
@@ -126,12 +133,7 @@ T.ComboBox {
         padding: 6
         margins: 4
 
-        background: Rectangle {
-            radius: Theme.radiusMd
-            color: Theme.modalBackground
-            border.color: Theme.borderStrong
-            border.width: Theme.borderWidth
-        }
+        background: PopupPanel {}
 
         contentItem: ListView {
             clip: true
@@ -140,7 +142,7 @@ T.ComboBox {
             currentIndex: appComboBoxRoot.highlightedIndex
             boundsBehavior: Flickable.StopAtBounds
 
-            T.ScrollIndicator.vertical: T.ScrollIndicator {}
+            T.ScrollBar.vertical: AppScrollBar {}
         }
     }
 }

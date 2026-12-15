@@ -35,8 +35,29 @@ bool highContrastFromHints(const QAccessibilityHints* hints) {
 
 } // namespace
 
+namespace {
+
+double fontScaleFromAppFont() {
+    if (qGuiApp == nullptr) {
+        return 1.0;
+    }
+    const qreal pointSize = qGuiApp->font().pointSizeF();
+    if (pointSize <= 0) {
+        return 1.0;
+    }
+    return std::clamp(pointSize / 12.0, 0.85, 1.5);
+}
+
+} // namespace
+
 ThemeHelper::ThemeHelper(QObject* parent)
     : QObject(parent) {
+    m_systemFontScale = fontScaleFromAppFont();
+    if (qGuiApp != nullptr) {
+        // Qt 6 removed QGuiApplication::fontChanged; the platform theme
+        // font arrives as QEvent::ApplicationFontChange instead.
+        qGuiApp->installEventFilter(this);
+    }
     const QAccessibilityHints* hints = accessibilityHints();
     m_systemReducedMotion = reducedMotionFromHints(hints);
     m_systemHighContrast = highContrastFromHints(hints);
@@ -72,6 +93,17 @@ ThemeHelper::ThemeHelper(QObject* parent)
     });
 }
 
+bool ThemeHelper::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == qGuiApp && event->type() == QEvent::ApplicationFontChange) {
+        const double scale = fontScaleFromAppFont();
+        if (scale != m_systemFontScale) {
+            m_systemFontScale = scale;
+            emit systemFontScaleChanged();
+        }
+    }
+    return QObject::eventFilter(watched, event);
+}
+
 bool ThemeHelper::systemReducedMotion() const {
     return m_systemReducedMotion;
 }
@@ -85,14 +117,7 @@ bool ThemeHelper::systemRightToLeft() const {
 }
 
 double ThemeHelper::systemFontScale() const {
-    if (qGuiApp == nullptr) {
-        return 1.0;
-    }
-    const qreal pointSize = qGuiApp->font().pointSizeF();
-    if (pointSize <= 0) {
-        return 1.0;
-    }
-    return std::clamp(pointSize / 12.0, 0.85, 1.5);
+    return m_systemFontScale;
 }
 
 bool ThemeHelper::announce(QObject* item, const QString& message, bool assertive) const {

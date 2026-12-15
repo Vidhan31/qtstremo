@@ -30,9 +30,25 @@ QtObject {
     readonly property color scrim: theme.highContrast ? "#ff000000" : "#b3000000"
     readonly property color panelScrim: theme.highContrast ? "#ff13111c" : "#d9161423"
     readonly property color border: theme.highContrast ? "#ff7d8199" : "#6b7194"
-    readonly property color borderSubtle: theme.highContrast ? "#ff7d8199" : "#656a82"
+    // Subtle stays a distinct step below border in both modes (measured
+    // >= 3.2:1 on surfaceHover, the lightest surface it sits on).
+    readonly property color borderSubtle: theme.highContrast ? "#ff6e728c" : "#6a6f88"
     readonly property color borderStrong: theme.highContrast ? "#ffa2a7bd" : "#66ffffff"
     readonly property int borderWidth: theme.highContrast ? 2 : 1
+
+    // Image scrims: Theme.background at fixed alphas, used as gradient
+    // stops under text over artwork. High contrast raises every floor
+    // so text zones stay readable over bright backdrops.
+    readonly property color imageScrimWeak: theme.highContrast ? "#80000000" : "#330c0b11"
+    readonly property color imageScrimLow: theme.highContrast ? "#b3000000" : "#4d0c0b11"
+    readonly property color imageScrimSoft: theme.highContrast ? "#cc000000" : "#660c0b11"
+    readonly property color imageScrimMedium: theme.highContrast ? "#e6000000" : "#800c0b11"
+    readonly property color imageScrimStrong: theme.highContrast ? "#ff000000" : "#b30c0b11"
+    readonly property color imageScrimVeryStrong: theme.highContrast ? "#ff000000" : "#eb0c0b11"
+    // MetaPreviewPane's vertical drawer gradient stops.
+    readonly property color previewScrimTop: theme.highContrast ? "#ff000000" : "#cc151322"
+    readonly property color previewScrimMiddle: theme.highContrast ? "#ff000000" : "#e613111c"
+    readonly property color previewScrimBottom: theme.highContrast ? "#ff000000" : "#f50e0c18"
 
     // Brand & interactive colors. accentHover stays bright for text/icons
     // on dark surfaces; accentFillHover is the darker hover *fill* so
@@ -46,6 +62,12 @@ QtObject {
     readonly property color accentBright: "#a48cff"
     readonly property color facebookBlue: "#1464d2"
     readonly property color facebookBlueHover: "#1263d6"
+    readonly property color redditOrange: "#ff4500"
+    readonly property color redditOrangeHover: "#ff571a"
+    // Apple sign-in fills (light surfaces with dark text).
+    readonly property color appleFill: "#f0f1f6"
+    readonly property color appleFillHover: "#ffffff"
+    readonly property color appleFillPressed: "#d8dae3"
 
     // Text colors (muted tokens boosted to high contrast against surfaces)
     readonly property color textPrimary: "#f4f5f8"
@@ -64,10 +86,15 @@ QtObject {
     readonly property color focusRing: theme.focusRingColor
     readonly property color success: "#22b365"
     readonly property color successFill: "#157347"
+    // Hover/pressed fills keep white glyphs at >= 3:1 (non-text) and
+    // >= 4.5:1 when pressed (measured).
+    readonly property color successFillHover: "#1d9956"
+    readonly property color successFillPressed: "#157347"
     readonly property color warning: "#f6c700"
     readonly property color danger: "#e5484d"
     readonly property color dangerFill: "#c92f36"
     readonly property color dangerFillHover: "#d13438"
+    readonly property color dangerFillPressed: "#b93136"
     readonly property color info: "#3b82f6"
     readonly property color imdbYellow: "#f5c518"
     readonly property color playerBackdrop: "#000000"
@@ -80,9 +107,30 @@ QtObject {
     readonly property int fontDisplay: Math.round(30 * uiScale)
     readonly property int fontH1: Math.round(24 * uiScale)
     readonly property int fontH2: Math.round(18 * uiScale)
-    readonly property int fontBody: Math.round(14 * uiScale)
-    readonly property int fontCaption: Math.round(12 * uiScale)
+    // Floors keep the ordering body >= caption >= micro at the composite
+    // minimum scale (0.75 interface x 0.85 OS), where unfloored caption
+    // would drop below micro.
+    readonly property int fontBody: Math.max(11, Math.round(14 * uiScale))
+    readonly property int fontCaption: Math.max(10, Math.round(12 * uiScale))
     readonly property int fontMicro: Math.max(10, Math.round(11 * uiScale))
+    readonly property string fontMono: "monospace"
+    // Letter tracking for eyebrow/section labels and display titles.
+    readonly property real trackingEyebrow: 1.0
+    readonly property real trackingDisplay: 3.0
+    // Paragraph leading for wrapped body text (1.45x the font's own).
+    readonly property real lineHeightBody: 1.45
+
+    // Icon size scale (unscaled device-independent steps; button hit
+    // areas are governed by touchTargetMin/control heights, not icons).
+    readonly property int iconXs: 12
+    readonly property int iconSm: 14
+    readonly property int iconMd: 16
+    readonly property int iconLg: 18
+    readonly property int iconXl: 20
+    readonly property int icon2xl: 24
+    readonly property int icon3xl: 28
+    readonly property int icon4xl: 36
+    readonly property int icon5xl: 40
 
     // Spacing
     readonly property int spaceXxs: Math.round(4 * uiScale)
@@ -94,6 +142,7 @@ QtObject {
     readonly property int space2xl: Math.round(32 * uiScale)
 
     // Radii
+    readonly property int radiusXs: 3
     readonly property int radiusSm: 6
     readonly property int radiusMd: 10
     readonly property int radiusLg: 14
@@ -101,6 +150,19 @@ QtObject {
 
     // Layout metrics. Heights keep a 36px floor at the smallest offered
     // scale; card/drawer widths scale with the text they contain.
+    // touchTargetMin is the interactive floor: 36px passes WCAG 2.2
+    // AA target-size (2.5.8, 24px) with headroom for this dense desktop
+    // UI; 44px (AAA) is deliberately not adopted as the floor.
+    readonly property int touchTargetMin: 36
+    readonly property int badgeHeight: Math.max(22, Math.round(22 * uiScale))
+    readonly property int dialogWidthSm: Math.round(400 * uiScale)
+    readonly property int dialogWidthMd: Math.round(420 * uiScale)
+    readonly property int dialogWidthLg: Math.round(540 * uiScale)
+    readonly property int dialogWidthXl: Math.round(720 * uiScale)
+    readonly property int dialogWidth2xl: Math.round(760 * uiScale)
+    readonly property int dialogHeightLg: Math.round(640 * uiScale)
+    readonly property int dialogHeightXl: Math.round(680 * uiScale)
+    readonly property int contentMaxWidth: Math.round(780 * uiScale)
     readonly property int railWidth: Math.round(68 * uiScale)
     readonly property int topBarHeight: Math.round(64 * uiScale)
     readonly property int controlHeight: Math.round(40 * uiScale)
@@ -118,4 +180,7 @@ QtObject {
     // Motion (durations collapse to 0 when the OS requests reduced motion)
     readonly property int animFast: theme.reducedMotion ? 0 : 120
     readonly property int animNormal: theme.reducedMotion ? 0 : 200
+    // Busy-indicator rotation; still gated by Theme.reducedMotion (the
+    // indicator stops rather than rotating at 0ms loops).
+    readonly property int animBusy: theme.reducedMotion ? 0 : 900
 }

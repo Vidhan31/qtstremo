@@ -67,7 +67,8 @@ Item {
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontH1
-                font.weight: Font.Bold
+                font.weight: Font.DemiBold
+                font.underline: discoverHeading.activeFocus
                 Accessible.role: Accessible.Heading
                 focus: true
             }
@@ -173,9 +174,9 @@ Item {
             Flickable {
                 visible: DiscoverController.extraOptionsModel.count > 0
                 Layout.fillWidth: true
-                Layout.preferredHeight: 34
+                Layout.preferredHeight: Theme.controlHeightMin
                 contentWidth: extraRow.implicitWidth
-                contentHeight: 34
+                contentHeight: Theme.controlHeightMin
                 clip: true
 
                 Row {

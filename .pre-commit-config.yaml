@@ -87,6 +87,15 @@ repos:
         types: [file]
         pass_filenames: false
 
+      - id: qt-style-check
+        name: Qt QML style tokens (no raw hex/sizes outside Theme.qml)
+        description: Enforce Theme token usage in QML (docs/styling.md); rg-based, no build needed
+        entry: bash qt/scripts/check-style.sh
+        language: system
+        files: ^qt/src/ui/.*\.qml$
+        pass_filenames: false
+        always_run: true
+
       - id: qt-qml-aot-check
         name: Qt QML AOT compilation check (local build)
         description: Check that Qt QML files maintain 100% AOT compilation when a local build exists

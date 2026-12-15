@@ -15,54 +15,23 @@ Item {
     onVisibleChanged: {
         if (visible) {
             A11y.say(calendarPageRoot, qsTr("%1 page").arg(qsTr("Calendar")), false);
-            monthTitleText.forceActiveFocus();
+            // The month title lives in the authenticated layout; forcing
+            // focus onto it while hidden strands keyboard users.
+            if (showCalendarContent) {
+                monthTitleText.forceActiveFocus();
+            }
         }
     }
 
     // Unauthenticated empty state
-    ColumnLayout {
+    PageState {
         anchors.centerIn: parent
-        width: Math.min(calendarPageRoot.width - 48, 440)
-        spacing: Theme.spaceLg
+        width: Math.min(calendarPageRoot.width - Theme.spaceXl * 2, Math.round(440 * Theme.uiScale))
         visible: !calendarPageRoot.showCalendarContent
-
-        Rectangle {
-            Layout.alignment: Qt.AlignHCenter
-            Layout.preferredWidth: 72
-            Layout.preferredHeight: 72
-            radius: 36
-            color: Theme.surface
-            border.color: Theme.border
-            border.width: Theme.borderWidth
-
-            AppIcon {
-                anchors.centerIn: parent
-                iconName: "calendar-outline"
-                iconSize: 32
-                tintColor: Theme.accentHover
-            }
-        }
-
-        Text {
-            Layout.fillWidth: true
-            horizontalAlignment: Text.AlignHCenter
-            text: qsTr("Schedule your personal watching calendar")
-            color: Theme.textPrimary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontH1
-            font.weight: Font.Bold
-            wrapMode: Text.WordWrap
-        }
-
-        Text {
-            Layout.fillWidth: true
-            horizontalAlignment: Text.AlignHCenter
-            text: qsTr("Log in to see release dates for series in your Library.")
-            color: Theme.textSecondary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontBody
-            wrapMode: Text.WordWrap
-        }
+        iconName: "calendar-outline"
+        title: qsTr("Schedule your personal watching calendar")
+        description: qsTr("Log in to see release dates for series in your Library.")
+        announceOnShow: false
     }
 
     // Authenticated calendar view
@@ -84,7 +53,6 @@ Item {
             // Month switcher header
             RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 48
                 spacing: Theme.spaceLg
 
                 Item {
@@ -125,7 +93,8 @@ Item {
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontH1
-                        font.weight: Font.Bold
+                        font.weight: Font.DemiBold
+                        font.underline: monthTitleText.activeFocus
                         Accessible.role: Accessible.Heading
                         focus: true
                     }
@@ -136,8 +105,8 @@ Item {
                     objectName: "calendarNextMonthButton"
 
                     enabled: !CalendarController.loading && CalendarController.nextMonth.length > 0
-                    implicitWidth: nextBtnRow.implicitWidth + 28
-                    implicitHeight: Theme.controlHeight
+                    implicitWidth: nextBtnRow.implicitWidth + Theme.spaceXl + Theme.spaceXxs
+                    implicitHeight: Theme.controlHeightMin
                     Accessible.name: qsTr("Next month %1").arg(CalendarController.nextMonth)
                     onClicked: CalendarController.next()
 
@@ -165,7 +134,7 @@ Item {
 
                         AppIcon {
                             iconName: "chevron-forward"
-                            iconSize: 16
+                            iconSize: Theme.iconMd
                             tintColor: nextMonthButton.enabled ? Theme.textPrimary : Theme.textMuted
                         }
                     }
@@ -215,7 +184,7 @@ Item {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.preferredWidth: 48
                         Layout.preferredHeight: 48
-                        radius: 24
+                        radius: width / 2
                         color: Theme.surface
                         border.color: Theme.border
                         border.width: Theme.borderWidth
@@ -223,7 +192,7 @@ Item {
                         AppIcon {
                             anchors.centerIn: parent
                             iconName: "calendar"
-                            iconSize: 22
+                            iconSize: Theme.icon2xl
                             tintColor: Theme.accentHover
                         }
                     }
@@ -267,15 +236,13 @@ Item {
                         Layout.fillHeight: true
                         Layout.preferredWidth: 1
                         Layout.preferredHeight: 1
-                        Layout.minimumWidth: 36
-                        Layout.minimumHeight: 36
+                        Layout.minimumWidth: Theme.touchTargetMin
+                        Layout.minimumHeight: Theme.touchTargetMin
                         enabled: !dayCellRoot.blank
                         Accessible.role: Accessible.Button
                         Accessible.ignored: dayCellRoot.blank
                         Accessible.expandable: !dayCellRoot.blank
                         Accessible.expanded: dayCellRoot.selected
-                        Accessible.selectable: !dayCellRoot.blank
-                        Accessible.selected: dayCellRoot.selected
                         Accessible.name: {
                             if (dayCellRoot.blank) {
                                 return "";
@@ -284,8 +251,9 @@ Item {
                                       dayCellRoot.day).arg(CalendarController.selectedYear);
                             const items = dayCellRoot.itemCount === 1 ? qsTr("%1 item").arg(dayCellRoot.itemCount) : qsTr(
                                                                             "%1 items").arg(dayCellRoot.itemCount);
-                            return dayCellRoot.today ? qsTr("%1, Today, %2").arg(date).arg(items) : qsTr("%1, %2").arg(
-                                                           date).arg(items);
+                            const base = dayCellRoot.today ? qsTr("%1, Today, %2").arg(date).arg(items) : qsTr("%1, %2").arg(
+                                                                 date).arg(items);
+                            return dayCellRoot.selected ? qsTr("%1, Selected").arg(base) : base;
                         }
                         onClicked: {
                             CalendarController.selectDay(dayCellRoot.day);
@@ -340,7 +308,7 @@ Item {
                                 Rectangle {
                                     Layout.preferredWidth: 26
                                     Layout.preferredHeight: 26
-                                    radius: 13
+                                    radius: width / 2
                                     color: dayCellRoot.today ? Theme.accent : "transparent"
 
                                     Text {
@@ -357,22 +325,14 @@ Item {
                                     Layout.fillWidth: true
                                 }
 
-                                Rectangle {
+                                AppBadge {
                                     visible: dayCellRoot.itemCount > 0
-                                    Layout.preferredHeight: 20
-                                    Layout.preferredWidth: countText.implicitWidth + 10
-                                    radius: Theme.radiusPill
-                                    color: Theme.accentSoft
-
-                                    Text {
-                                        id: countText
-                                        anchors.centerIn: parent
-                                        text: qsTr("%1").arg(dayCellRoot.itemCount)
-                                        color: Theme.accentHover
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontMicro
-                                        font.weight: Font.Bold
-                                    }
+                                    text: qsTr("%1").arg(dayCellRoot.itemCount)
+                                    fillColor: Theme.accentSoft
+                                    labelColor: Theme.accentBright
+                                    labelWeight: Font.Bold
+                                    horizontalPadding: Theme.spaceXxs
+                                    Accessible.ignored: true
                                 }
                             }
 
@@ -389,35 +349,18 @@ Item {
                                 Repeater {
                                     model: dayCellRoot.itemsModel
 
-                                    delegate: T.AbstractButton {
+                                    delegate: Item {
                                         id: posterButton
 
                                         required property int index
-                                        required property string metaId
-                                        required property string mediaType
-                                        required property string videoId
-                                        required property string title
                                         required property string posterSource
 
                                         visible: index < 3
                                         height: parent ? parent.height : 0
                                         width: height * 2 / 3
-                                        focusPolicy: Qt.NoFocus
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: posterButton.title
                                         Accessible.ignored: true
-                                        onClicked: CalendarController.selectItem(posterButton.metaId,
-                                                                                 posterButton.mediaType,
-                                                                                 posterButton.videoId)
 
-                                        background: Rectangle {
-                                            radius: Theme.radiusSm
-                                            color: Theme.controlBackground
-                                            border.width: posterButton.hovered ? 1 : 0
-                                            border.color: Theme.accentHover
-                                        }
-
-                                        contentItem: Image {
+                                        Image {
                                             source: posterButton.posterSource
                                             fillMode: Image.PreserveAspectCrop
                                             asynchronous: true
@@ -489,62 +432,33 @@ Item {
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontH2
-                        font.weight: Font.Bold
+                        font.weight: Font.DemiBold
                         elide: Text.ElideRight
                     }
 
-                    Rectangle {
+                    AppBadge {
                         visible: CalendarController.selectedDayIsToday
-                        Layout.preferredHeight: 22
-                        Layout.preferredWidth: todayBadgeText.implicitWidth + 14
-                        radius: Theme.radiusPill
-                        color: Theme.accentSoft
-
-                        Text {
-                            id: todayBadgeText
-                            anchors.centerIn: parent
-                            text: qsTr("Today")
-                            color: Theme.accentHover
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontMicro
-                            font.weight: Font.Bold
-                        }
+                        text: qsTr("Today")
+                        fillColor: Theme.accentSoft
+                        labelColor: Theme.accentBright
+                        labelWeight: Font.Bold
+                        horizontalPadding: Theme.spaceSm
                     }
                 }
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 1
+                    Layout.preferredHeight: Theme.borderWidth
                     color: Theme.borderSubtle
                 }
 
-                Item {
+                PageState {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     visible: CalendarController.selectedDayItemsModel.count === 0
-
-                    ColumnLayout {
-                        anchors.centerIn: parent
-                        width: parent.width - 24
-                        spacing: Theme.spaceSm
-
-                        AppIcon {
-                            Layout.alignment: Qt.AlignHCenter
-                            iconName: "calendar-outline"
-                            iconSize: 28
-                            tintColor: Theme.textMuted
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            horizontalAlignment: Text.AlignHCenter
-                            text: qsTr("No releases scheduled for this day")
-                            color: Theme.textSecondary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontBody
-                            wrapMode: Text.WordWrap
-                        }
-                    }
+                    iconName: "calendar-outline"
+                    title: qsTr("No releases scheduled for this day")
+                    announceOnShow: false
                 }
 
                 ListView {
@@ -576,12 +490,10 @@ Item {
                         onClicked: CalendarController.selectItem(dayItemDelegate.metaId, dayItemDelegate.mediaType,
                                                                  dayItemDelegate.videoId)
 
-                        background: Rectangle {
-                            radius: Theme.radiusMd
-                            color: dayItemDelegate.down ? Theme.surfacePressed : (dayItemDelegate.hovered
-                                                                                  ? Theme.surfaceHover : Theme.surface)
-                            border.width: dayItemDelegate.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
-                            border.color: dayItemDelegate.visualFocus ? Theme.focusRingColor : Theme.borderSubtle
+                        background: RowButtonBackground {
+                            hovered: dayItemDelegate.hovered
+                            down: dayItemDelegate.down
+                            focused: dayItemDelegate.visualFocus
                         }
 
                         contentItem: RowLayout {
@@ -638,7 +550,7 @@ Item {
 
                             AppIcon {
                                 iconName: "chevron-forward"
-                                iconSize: 16
+                                iconSize: Theme.iconMd
                                 tintColor: Theme.textMuted
                             }
                         }
