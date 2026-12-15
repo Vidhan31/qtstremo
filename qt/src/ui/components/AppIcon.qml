@@ -8,7 +8,11 @@ Item {
 
     required property string iconName
     property color tintColor: Theme.textPrimary
-    property int iconSize: 18
+    property int iconSize: Theme.iconLg
+    // Force horizontal mirroring (e.g. for directional glyphs LayoutMirroring
+    // cannot flip). Directional names mirror automatically under RTL.
+    property bool mirror: false
+    readonly property bool directional: iconName === "chevron-back" || iconName === "chevron-forward"
 
     implicitWidth: iconSize
     implicitHeight: iconSize
@@ -19,6 +23,7 @@ Item {
         sourceSize.width: ThemeHelper.cappedLogicalSize(appIconRoot.iconSize, Screen.devicePixelRatio, 128)
         sourceSize.height: ThemeHelper.cappedLogicalSize(appIconRoot.iconSize, Screen.devicePixelRatio, 128)
         fillMode: Image.PreserveAspectFit
+        mirror: appIconRoot.mirror || (appIconRoot.directional && ThemeHelper.systemRightToLeft)
         asynchronous: false
         cache: true
         mipmap: false

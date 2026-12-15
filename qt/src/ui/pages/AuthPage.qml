@@ -79,6 +79,7 @@ Rectangle {
         sourceSize.width: 1920
         sourceSize.height: 1080
         opacity: status === Image.Ready ? 0.35 : 0.0
+        Accessible.ignored: true
     }
 
     Rectangle {
@@ -86,15 +87,15 @@ Rectangle {
         gradient: Gradient {
             GradientStop {
                 position: 0.0
-                color: "#d90c0b11"
+                color: Theme.imageScrimVeryStrong
             }
             GradientStop {
                 position: 0.5
-                color: "#e60c0b11"
+                color: Theme.imageScrimVeryStrong
             }
             GradientStop {
                 position: 1.0
-                color: "#f80c0b11"
+                color: Theme.background
             }
         }
     }
@@ -151,7 +152,7 @@ Rectangle {
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontH2
-                        font.weight: Font.Bold
+                        font.weight: Font.DemiBold
                         Accessible.role: Accessible.Heading
                     }
 
@@ -167,7 +168,7 @@ Rectangle {
                         RowLayout {
                             anchors.fill: parent
                             anchors.margins: 4
-                            spacing: 4
+                            spacing: Theme.spaceXxs
 
                             AppButton {
                                 Layout.fillWidth: true

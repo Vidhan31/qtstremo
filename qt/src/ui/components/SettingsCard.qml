@@ -24,7 +24,7 @@ ColumnLayout {
 
         ColumnLayout {
             Layout.fillWidth: true
-            spacing: 2
+            spacing: Theme.spaceXxs
 
             Text {
                 visible: cardRoot.title.length > 0
@@ -43,29 +43,14 @@ ColumnLayout {
                 color: Theme.textSecondary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontCaption
+                lineHeight: Theme.lineHeightBody
                 wrapMode: Text.WordWrap
             }
         }
 
-        Rectangle {
+        AppBadge {
             visible: cardRoot.badgeText.length > 0
-            radius: Theme.radiusPill
-            color: Theme.overlay
-            border.color: Theme.borderSubtle
-            border.width: Theme.borderWidth
-            implicitWidth: badgeLabel.implicitWidth + Theme.spaceMd * 2
-            implicitHeight: 24
-
-            Text {
-                id: badgeLabel
-
-                anchors.centerIn: parent
-                text: cardRoot.badgeText
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontMicro
-                font.weight: Font.Medium
-            }
+            text: cardRoot.badgeText
         }
     }
 

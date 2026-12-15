@@ -80,11 +80,21 @@ repos:
 
       - id: qt-qmllint
         name: Qt QML linting (qmllint)
-        description: Verify Qt QML files against Qt 6 qmllint when a Qt build directory exists
-        entry: bash -c 'if [ ! -d qt/build ] && [ ! -d qt/build-release ] && [ ! -d qt/build-relwithdebinfo ]; then exit 0; fi; if [ -n "${QT_DIR:-}" ] && [ -x "${QT_DIR}/bin/qmllint" ]; then exec "${QT_DIR}/bin/qmllint" -I qt/build -I qt/build-release -I qt/build-relwithdebinfo "$@"; elif [ -x "/opt/qt/6.12.1/gcc_64/bin/qmllint" ]; then exec "/opt/qt/6.12.1/gcc_64/bin/qmllint" -I qt/build -I qt/build-release -I qt/build-relwithdebinfo "$@"; elif [ ! -f /run/.containerenv ] && command -v distrobox >/dev/null 2>&1 && distrobox enter stremio-dev -- test -x /opt/qt/6.12.1/gcc_64/bin/qmllint >/dev/null 2>&1; then exec distrobox enter stremio-dev -- /opt/qt/6.12.1/gcc_64/bin/qmllint -I qt/build -I qt/build-release -I qt/build-relwithdebinfo "$@"; elif command -v qmllint-qt6 >/dev/null 2>&1; then exec qmllint-qt6 -I qt/build -I qt/build-release -I qt/build-relwithdebinfo "$@"; fi' --
+        description: Lint all Qt QML files via the CMake check-qml target (correct import paths/resources and .qmllint.ini severities) when a local build exists
+        entry: bash -c 'BUILD_DIR=""; for candidate in qt/build qt/build-release qt/build-relwithdebinfo; do if [ -f "$candidate/CMakeCache.txt" ]; then BUILD_DIR="$candidate"; break; fi; done; if [ -z "$BUILD_DIR" ]; then exit 0; fi; if [ -f /run/.containerenv ] || [ "$(uname -s)" != Linux ] || command -v distrobox >/dev/null 2>&1; then exec just _in-env "cmake --build $BUILD_DIR --target check-qml"; elif command -v cmake >/dev/null 2>&1 && command -v just >/dev/null 2>&1; then exec env STREMIO_IN_ENV_NATIVE=1 just _in-env "cmake --build $BUILD_DIR --target check-qml"; else echo "error - qt-qmllint hook requires Distrobox (stremio-dev) or native just + cmake; neither is available" >&2; exit 1; fi'
         language: system
         files: ^qt/src/ui/.*\.qml$
         types: [file]
+        pass_filenames: false
+
+      - id: qt-style-check
+        name: Qt QML style tokens (no raw hex/sizes outside Theme.qml)
+        description: Enforce Theme token usage in QML (docs/styling.md); rg-based, no build needed
+        entry: bash qt/scripts/check-style.sh
+        language: system
+        files: ^qt/src/ui/.*\.qml$
+        pass_filenames: false
+        always_run: true
 
       - id: qt-qml-aot-check
         name: Qt QML AOT compilation check (local build)

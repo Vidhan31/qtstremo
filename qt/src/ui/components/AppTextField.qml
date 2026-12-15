@@ -80,8 +80,10 @@ ColumnLayout {
         Layout.fillWidth: true
         implicitHeight: Theme.controlHeightLgMin
         radius: Theme.radiusMd
-        color: Theme.controlBackground
-        border.color: input.activeFocus ? Theme.focusRing : (appTextFieldRoot.hasError ? Theme.danger : Theme.border)
+        color: input.enabled ? Theme.controlBackground : Theme.overlay
+        border.color: input.activeFocus ? Theme.focusRing : (!input.enabled ? Theme.borderSubtle : (appTextFieldRoot.hasError
+                                                                                                    ? Theme.danger :
+                                                                                                      Theme.border))
         border.width: input.activeFocus ? Theme.focusRingWidth : Theme.borderWidth
 
         RowLayout {
@@ -93,7 +95,7 @@ ColumnLayout {
             AppIcon {
                 visible: appTextFieldRoot.leadingIcon.length > 0
                 iconName: appTextFieldRoot.leadingIcon
-                iconSize: 16
+                iconSize: Theme.iconMd
                 tintColor: Theme.textMuted
                 Layout.alignment: Qt.AlignVCenter
             }
@@ -110,7 +112,7 @@ ColumnLayout {
 
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                color: Theme.textPrimary
+                color: input.enabled ? Theme.textPrimary : Theme.textMuted
                 selectionColor: Theme.accentSoft
                 selectedTextColor: Theme.textPrimary
                 echoMode: (appTextFieldRoot.isPassword && !appTextFieldRoot.passwordVisible) ? TextInput.Password :
@@ -161,8 +163,8 @@ ColumnLayout {
 
                 visible: appTextFieldRoot.clearable && input.text.length > 0
                 iconName: "close"
-                iconSize: 13
-                buttonSize: 28
+                iconSize: Theme.iconSm
+                buttonSize: Theme.touchTargetMin
                 iconColor: Theme.textMuted
                 tooltipText: qsTr("Clear")
                 Layout.alignment: Qt.AlignVCenter
@@ -179,11 +181,11 @@ ColumnLayout {
             AppIconButton {
                 visible: appTextFieldRoot.isPassword
                 iconName: appTextFieldRoot.passwordVisible ? "eye-off" : "eye"
-                iconSize: 16
-                buttonSize: 30
+                iconSize: Theme.iconMd
+                buttonSize: Theme.touchTargetMin
                 iconColor: Theme.textSecondary
                 tooltipText: appTextFieldRoot.passwordVisible ? qsTr("Hide password") : qsTr("Show password")
-                accessibleName: qsTr("Show password")
+                accessibleName: appTextFieldRoot.passwordVisible ? qsTr("Hide password") : qsTr("Show password")
                 toggleControl: true
                 checkable: true
                 checked: appTextFieldRoot.passwordVisible

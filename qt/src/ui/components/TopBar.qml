@@ -76,8 +76,8 @@ Rectangle {
 
             AppIconButton {
                 iconName: "chevron-back"
-                iconSize: 18
-                buttonSize: 36
+                iconSize: Theme.iconLg
+                buttonSize: Theme.touchTargetMin
                 enabled: NavigationState.canGoBack
                 tooltipText: qsTr("Back")
                 accessibleName: qsTr("Back")
@@ -86,8 +86,8 @@ Rectangle {
 
             AppIconButton {
                 iconName: "chevron-forward"
-                iconSize: 18
-                buttonSize: 36
+                iconSize: Theme.iconLg
+                buttonSize: Theme.touchTargetMin
                 enabled: NavigationState.canGoForward
                 tooltipText: qsTr("Forward")
                 accessibleName: qsTr("Forward")
@@ -201,8 +201,8 @@ Rectangle {
                 AppIconButton {
                     visible: searchField.text.length > 0
                     iconName: "close"
-                    iconSize: 13
-                    buttonSize: 26
+                    iconSize: Theme.iconSm
+                    buttonSize: Theme.touchTargetMin
                     iconColor: Theme.textMuted
                     tooltipText: qsTr("Clear search")
                     onClicked: {
@@ -215,8 +215,8 @@ Rectangle {
 
                 AppIconButton {
                     iconName: "search"
-                    iconSize: 16
-                    buttonSize: 30
+                    iconSize: Theme.iconMd
+                    buttonSize: Theme.touchTargetMin
                     iconColor: Theme.textSecondary
                     tooltipText: qsTr("Submit search")
                     onClicked: {
@@ -250,15 +250,10 @@ Rectangle {
                     }
                 }
 
-                background: Rectangle {
-                    radius: Theme.radiusMd
-                    color: Theme.modalBackground
-                    border.color: Theme.borderStrong
-                    border.width: Theme.borderWidth
-                }
+                background: PopupPanel {}
 
                 contentItem: ColumnLayout {
-                    spacing: 4
+                    spacing: Theme.spaceXxs
 
                     Text {
                         visible: topBarRoot.showRecentSearches
@@ -280,7 +275,7 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
-                        spacing: 4
+                        spacing: Theme.spaceXxs
                         currentIndex: -1
                         highlightFollowsCurrentItem: true
                         model: SearchController.suggestionsModel
@@ -328,6 +323,12 @@ Rectangle {
                                 radius: Theme.radiusSm
                                 color: suggestionItem.hovered || suggestionItem.visualFocus
                                        || suggestionItem.isHighlighted ? Theme.surfaceHover : "transparent"
+                                border.color: suggestionItem.visualFocus ? Theme.focusRingColor : (
+                                                                               suggestionItem.isHighlighted
+                                                                               ? Theme.accent : "transparent")
+                                border.width: suggestionItem.visualFocus ? Theme.focusRingWidth : (
+                                                                               suggestionItem.isHighlighted
+                                                                               ? Theme.borderWidth : 0)
                             }
 
                             contentItem: RowLayout {
@@ -357,7 +358,7 @@ Rectangle {
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 2
+                                    spacing: Theme.spaceXxs
 
                                     Text {
                                         Layout.fillWidth: true
@@ -399,7 +400,7 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
-                        spacing: 4
+                        spacing: Theme.spaceXxs
                         currentIndex: -1
                         highlightFollowsCurrentItem: true
                         model: SearchController.recentSearches
@@ -432,6 +433,13 @@ Rectangle {
                                 radius: Theme.radiusSm
                                 color: recentItem.hovered || recentItem.visualFocus || recentList.currentIndex
                                        === recentItem.index ? Theme.surfaceHover : "transparent"
+                                border.color: recentItem.visualFocus ? Theme.focusRingColor : (recentList.currentIndex
+                                                                                               === recentItem.index
+                                                                                               ? Theme.accent :
+                                                                                                 "transparent")
+                                border.width: recentItem.visualFocus ? Theme.focusRingWidth : (recentList.currentIndex
+                                                                                               === recentItem.index
+                                                                                               ? Theme.borderWidth : 0)
                             }
 
                             contentItem: RowLayout {
@@ -439,7 +447,7 @@ Rectangle {
 
                                 AppIcon {
                                     iconName: "search"
-                                    iconSize: 16
+                                    iconSize: Theme.iconMd
                                     tintColor: Theme.textMuted
                                 }
 
@@ -469,8 +477,8 @@ Rectangle {
 
             AppIconButton {
                 iconName: "link"
-                iconSize: 17
-                buttonSize: 36
+                iconSize: Theme.iconLg
+                buttonSize: Theme.touchTargetMin
                 iconColor: Theme.textSecondary
                 tooltipText: qsTr("Play stream URL or magnet from clipboard")
                 accessibleName: qsTr("Play from clipboard")
@@ -479,8 +487,8 @@ Rectangle {
 
             AppIconButton {
                 iconName: topBarRoot.isFullscreen ? "minimize" : "maximize"
-                iconSize: 17
-                buttonSize: 36
+                iconSize: Theme.iconLg
+                buttonSize: Theme.touchTargetMin
                 iconColor: Theme.textSecondary
                 tooltipText: topBarRoot.isFullscreen ? qsTr("Exit Fullscreen") : qsTr("Fullscreen")
                 accessibleName: topBarRoot.isFullscreen ? qsTr("Exit Fullscreen") : qsTr("Fullscreen")
@@ -524,7 +532,7 @@ Rectangle {
 
                     AppIcon {
                         iconName: "chevron-down"
-                        iconSize: 12
+                        iconSize: Theme.iconXs
                         tintColor: Theme.textSecondary
                     }
                 }
@@ -540,12 +548,7 @@ Rectangle {
                     modal: true
                     closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
 
-                    background: Rectangle {
-                        radius: Theme.radiusMd
-                        color: Theme.modalBackground
-                        border.color: Theme.borderStrong
-                        border.width: Theme.borderWidth
-                    }
+                    background: PopupPanel {}
 
                     contentItem: ColumnLayout {
                         spacing: Theme.spaceXs
@@ -553,7 +556,7 @@ Rectangle {
                         ColumnLayout {
                             Layout.fillWidth: true
                             Layout.margins: Theme.spaceSm
-                            spacing: 2
+                            spacing: Theme.spaceXxs
 
                             Text {
                                 Layout.fillWidth: true

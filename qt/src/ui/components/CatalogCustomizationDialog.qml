@@ -9,9 +9,12 @@ DialogShell {
     id: customizationDialogRoot
 
     titleText: qsTr("Customize Catalogs")
+    firstFocusItem: customizationPane.searchInputItem
+    firstTrapItem: closeCustomizationButton
+    lastTrapItem: customizationPane.lastTrapControl
     anchors.centerIn: T.Overlay.overlay
-    width: Math.min(760, parent ? parent.width - Theme.spaceXl * 2 : 760)
-    height: Math.min(680, parent ? parent.height - Theme.spaceXl * 2 : 680)
+    width: Math.min(Theme.dialogWidth2xl, parent ? parent.width - Theme.spaceXl * 2 : Theme.dialogWidth2xl)
+    height: Math.min(Theme.dialogHeightXl, parent ? parent.height - Theme.spaceXl * 2 : Theme.dialogHeightXl)
     padding: Theme.spaceXl
 
     Component.onCompleted: {
@@ -47,13 +50,6 @@ DialogShell {
         }
     }
 
-    background: Rectangle {
-        radius: Theme.radiusLg
-        color: Theme.modalBackground
-        border.color: Theme.borderStrong
-        border.width: Theme.borderWidth
-    }
-
     contentItem: ColumnLayout {
         Accessible.role: Accessible.Dialog
         Accessible.name: customizationDialogRoot.titleText
@@ -70,7 +66,7 @@ DialogShell {
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontH2
-                font.weight: Font.Bold
+                font.weight: Font.DemiBold
                 Accessible.ignored: true
             }
 
@@ -78,8 +74,8 @@ DialogShell {
                 id: closeCustomizationButton
 
                 iconName: "close"
-                iconSize: 16
-                buttonSize: 32
+                iconSize: Theme.iconMd
+                buttonSize: Theme.touchTargetMin
                 tooltipText: qsTr("Close")
                 onClicked: customizationDialogRoot.close()
             }

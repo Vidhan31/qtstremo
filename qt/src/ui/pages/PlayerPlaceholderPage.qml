@@ -45,7 +45,7 @@ Rectangle {
 
                 AppIconButton {
                     iconName: "chevron-back"
-                    iconSize: 18
+                    iconSize: Theme.iconLg
                     buttonSize: 38
                     fillColor: Theme.scrim
                     tooltipText: qsTr("Close Player")
@@ -54,7 +54,7 @@ Rectangle {
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 2
+                    spacing: Theme.spaceXxs
 
                     Text {
                         Layout.fillWidth: true
@@ -84,45 +84,16 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            ColumnLayout {
+            PageState {
                 anchors.centerIn: parent
-                width: Math.min(parent.width - 48, 460)
-                spacing: Theme.spaceMd
-
-                AppIcon {
-                    Layout.alignment: Qt.AlignHCenter
-                    iconName: "play"
-                    iconSize: 40
-                    tintColor: Theme.textMuted
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: qsTr("Video player integration pending")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontH2
-                    font.weight: Font.DemiBold
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: qsTr(
-                              "libmpv video rendering is deferred from this first iteration. Press Back or Escape to return.")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                    wrapMode: Text.WordWrap
-                }
-
-                AppButton {
-                    Layout.alignment: Qt.AlignHCenter
-                    variant: "secondary"
-                    text: qsTr("Back")
-                    onClicked: NavigationState.back()
-                }
+                width: Math.min(parent.width - Theme.spaceXl * 2, Math.round(460 * Theme.uiScale))
+                iconName: "play"
+                title: qsTr("Video player integration pending")
+                description: qsTr(
+                                 "libmpv video rendering is deferred from this first iteration. Press Back or Escape to return.")
+                actionLabel: qsTr("Back")
+                announceOnShow: false
+                onActionTriggered: NavigationState.back()
             }
         }
     }

@@ -8,22 +8,22 @@ T.Button {
     id: appIconButtonRoot
 
     required property string iconName
-    property int iconSize: 18
+    property int iconSize: Theme.iconLg
     property int buttonSize: 38
     property color iconColor: Theme.textPrimary
     property color fillColor: "transparent"
     property color hoverColor: Theme.overlayHover
     property color pressedColor: Theme.overlayPressed
-    property int buttonRadius: Math.max(buttonSize, 36) / 2
+    property int buttonRadius: Math.max(buttonSize, Theme.touchTargetMin) / 2
     property string tooltipText: ""
     property string accessibleName: ""
     // When true the button is a toggle: it reports the CheckBox role
     // with checkable/checked bound to the Templates `checked` state.
     property bool toggleControl: false
 
-    // Interactive hit area never drops below 36x36 logical pixels.
-    implicitWidth: Math.max(buttonSize, 36)
-    implicitHeight: Math.max(buttonSize, 36)
+    // Interactive hit area never drops below Theme.touchTargetMin.
+    implicitWidth: Math.max(buttonSize, Theme.touchTargetMin)
+    implicitHeight: Math.max(buttonSize, Theme.touchTargetMin)
     focusPolicy: Qt.StrongFocus
     hoverEnabled: true
     Accessible.role: toggleControl ? Accessible.CheckBox : Accessible.Button
@@ -71,14 +71,7 @@ T.Button {
         x: Math.round((appIconButtonRoot.width - width) / 2)
         y: appIconButtonRoot.height + 6
 
-        // Same visual treatment as the combo popup and dialogs:
-        // modal fill, strong border, medium radius.
-        background: Rectangle {
-            radius: Theme.radiusMd
-            color: Theme.modalBackground
-            border.color: Theme.borderStrong
-            border.width: Theme.borderWidth
-        }
+        background: PopupPanel {}
 
         contentItem: Text {
             text: appToolTip.text

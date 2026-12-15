@@ -16,8 +16,8 @@ T.Button {
     property string accessibleDescription: ""
 
     implicitWidth: implicitContentWidth + leftPadding + rightPadding
-    implicitHeight: Math.max(36, implicitContentHeight + topPadding + bottomPadding, Math.round(Theme.controlHeight
-                                                                                                * 0.9))
+    implicitHeight: Math.max(Theme.touchTargetMin, implicitContentHeight + topPadding + bottomPadding, Math.round(Theme.controlHeight
+                                                                                                                  * 0.9))
     leftPadding: Theme.spaceMd
     rightPadding: Theme.spaceMd
     focusPolicy: Qt.StrongFocus
@@ -30,6 +30,9 @@ T.Button {
     background: Rectangle {
         radius: Theme.radiusPill
         color: {
+            if (!appChipRoot.enabled) {
+                return Theme.overlay;
+            }
             if (appChipRoot.selected) {
                 return appChipRoot.hovered ? Theme.accentFillHover : Theme.accent;
             }
@@ -37,10 +40,12 @@ T.Button {
         }
         // Selected state is also conveyed by font weight (below) and, in
         // high contrast, by a bright border — never by fill color alone.
-        border.color: appChipRoot.visualFocus ? Theme.focusRingColor : (appChipRoot.selected ? (Theme.highContrast
-                                                                                                ? Theme.textPrimary :
-                                                                                                  "transparent") :
-                                                                                               Theme.borderSubtle)
+        border.color: appChipRoot.visualFocus ? Theme.focusRingColor : (!appChipRoot.enabled ? Theme.borderSubtle : (
+                                                                                                   appChipRoot.selected
+                                                                                                   ? (Theme.highContrast
+                                                                                                      ? Theme.textPrimary :
+                                                                                                        "transparent") :
+                                                                                                     Theme.borderSubtle))
 
         border.width: appChipRoot.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
     }

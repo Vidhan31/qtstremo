@@ -39,9 +39,11 @@ ColumnLayout {
 
     readonly property bool isLandscape: posterShape === "landscape"
     readonly property bool isSquare: posterShape === "square"
+    // Poster + gap + two caption lines (fontCaption token scales with
+    // the interface) + slack.
     readonly property int rowHeight: (isLandscape ? Theme.cardLandscapeHeight : (isSquare ? Theme.cardSquareHeight :
                                                                                             Theme.cardPosterHeight))
-                                     + Theme.spaceXs + Math.round(34 * Theme.uiScale) + 4
+                                     + Theme.spaceXs + Math.round(Theme.fontCaption * 2.8) + Theme.spaceXxs
 
     Accessible.role: Accessible.Grouping
     Accessible.name: sectionTitle
@@ -113,7 +115,7 @@ ColumnLayout {
                      && catalogShelfRoot.cardsModel.count > 0
             text: qsTr("See All")
             implicitWidth: implicitContentWidth + leftPadding + rightPadding
-            implicitHeight: Math.max(36, implicitContentHeight + topPadding + bottomPadding)
+            implicitHeight: Math.max(Theme.touchTargetMin, implicitContentHeight + topPadding + bottomPadding)
             Layout.minimumWidth: seeAllButton.implicitWidth
             focusPolicy: Qt.StrongFocus
             padding: Theme.spaceSm
@@ -129,7 +131,7 @@ ColumnLayout {
             }
 
             contentItem: RowLayout {
-                spacing: 4
+                spacing: Theme.spaceXxs
 
                 Text {
                     text: seeAllButton.text
@@ -141,7 +143,7 @@ ColumnLayout {
 
                 AppIcon {
                     iconName: "chevron-forward"
-                    iconSize: 12
+                    iconSize: Theme.iconXs
                     tintColor: seeAllButton.hovered ? Theme.textPrimary : Theme.textSecondary
                 }
             }
@@ -160,6 +162,7 @@ ColumnLayout {
         color: Theme.danger
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontCaption
+        lineHeight: Theme.lineHeightBody
         wrapMode: Text.WordWrap
     }
 
@@ -222,12 +225,12 @@ ColumnLayout {
             landscape: catalogShelfRoot.isLandscape
             square: catalogShelfRoot.isSquare
             dismissible: catalogShelfRoot.isContinueWatching
-            focusPolicy: ListView.isCurrentItem ? Qt.StrongFocus : Qt.NoFocus
-            selected: ListView.isCurrentItem
+            focusPolicy: shelfList.ListView.isCurrentItem ? Qt.StrongFocus : Qt.NoFocus
+            selected: shelfList.ListView.isCurrentItem
             onActiveFocusChanged: {
-                if (activeFocus && ListView.view !== null) {
-                    ListView.view.currentIndex = index;
-                    ListView.view.positionViewAtIndex(index, ListView.Contain);
+                if (activeFocus) {
+                    shelfList.currentIndex = index;
+                    shelfList.positionViewAtIndex(index, ListView.Contain);
                     catalogShelfRoot.itemFocused(index);
                 }
             }

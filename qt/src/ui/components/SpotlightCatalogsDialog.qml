@@ -12,12 +12,12 @@ DialogShell {
     property int selectedCountBeforeToggle: -1
 
     titleText: qsTr("Spotlight Catalogs")
-    firstFocusItem: doneButton
+    firstFocusItem: closeSpotlightButton
     firstTrapItem: closeSpotlightButton
     lastTrapItem: doneButton
     anchors.centerIn: T.Overlay.overlay
-    width: Math.min(720, parent ? parent.width - Theme.spaceXl * 2 : 720)
-    height: Math.min(640, parent ? parent.height - Theme.spaceXl * 2 : 640)
+    width: Math.min(Theme.dialogWidthXl, parent ? parent.width - Theme.spaceXl * 2 : Theme.dialogWidthXl)
+    height: Math.min(Theme.dialogHeightLg, parent ? parent.height - Theme.spaceXl * 2 : Theme.dialogHeightLg)
     padding: Theme.spaceXl
 
     Connections {
@@ -47,13 +47,6 @@ DialogShell {
         }
     }
 
-    background: Rectangle {
-        radius: Theme.radiusLg
-        color: Theme.modalBackground
-        border.color: Theme.borderStrong
-        border.width: Theme.borderWidth
-    }
-
     contentItem: ColumnLayout {
         Accessible.role: Accessible.Dialog
         Accessible.name: spotlightDialogRoot.titleText
@@ -65,7 +58,7 @@ DialogShell {
 
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 2
+                spacing: Theme.spaceXxs
 
                 Text {
                     text: qsTr("Spotlight Catalogs")
@@ -73,7 +66,7 @@ DialogShell {
                     color: Theme.textPrimary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontH2
-                    font.weight: Font.Bold
+                    font.weight: Font.DemiBold
                     Accessible.ignored: true
                 }
 
@@ -94,8 +87,8 @@ DialogShell {
                 id: closeSpotlightButton
 
                 iconName: "close"
-                iconSize: 16
-                buttonSize: 32
+                iconSize: Theme.iconMd
+                buttonSize: Theme.touchTargetMin
                 tooltipText: qsTr("Close")
                 onClicked: spotlightDialogRoot.close()
             }
@@ -128,16 +121,16 @@ DialogShell {
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
                     GradientStop {
-                        position: 0.0
-                        color: "#e6121020"
+                        position: ThemeHelper.systemRightToLeft ? 1.0 : 0.0
+                        color: Theme.imageScrimVeryStrong
                     }
                     GradientStop {
-                        position: 0.6
-                        color: "#a6121020"
+                        position: ThemeHelper.systemRightToLeft ? 0.4 : 0.6
+                        color: Theme.imageScrimStrong
                     }
                     GradientStop {
-                        position: 1.0
-                        color: "#4d121020"
+                        position: ThemeHelper.systemRightToLeft ? 0.0 : 1.0
+                        color: Theme.imageScrimLow
                     }
                 }
             }
@@ -179,7 +172,7 @@ DialogShell {
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontH2
-                        font.weight: Font.Bold
+                        font.weight: Font.DemiBold
                         elide: Text.ElideRight
                     }
 
@@ -197,35 +190,12 @@ DialogShell {
             }
         }
 
-        ColumnLayout {
+        PageState {
             visible: SettingsController.boardCatalogsModel.count === 0
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: Theme.spaceMd
-
-            Item {
-                Layout.fillHeight: true
-            }
-
-            AppIcon {
-                Layout.alignment: Qt.AlignHCenter
-                iconName: "addons-outline"
-                iconSize: 36
-                tintColor: Theme.textMuted
-            }
-
-            Text {
-                Layout.alignment: Qt.AlignHCenter
-                text: qsTr("No Board catalogs available")
-                textFormat: Text.PlainText
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBody
-            }
-
-            Item {
-                Layout.fillHeight: true
-            }
+            iconName: "addons-outline"
+            title: qsTr("No Board catalogs available")
         }
 
         ListView {
@@ -310,21 +280,16 @@ DialogShell {
                                                                    catalogRow.catalogId);
                 }
 
-                background: Rectangle {
-                    radius: Theme.radiusMd
-                    color: catalogRow.selected ? Theme.accentSoft : (catalogRow.hovered ? Theme.surfaceHover :
-                                                                                          Theme.surface)
-
-                    border.color: catalogRow.visualFocus ? Theme.focusRingColor : (catalogRow.selected ? Theme.accent :
-                                                                                                         Theme.borderSubtle)
-                    border.width: catalogRow.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
+                background: RowButtonBackground {
+                    selected: catalogRow.selected
+                    hovered: catalogRow.hovered
+                    focused: catalogRow.visualFocus
                 }
 
                 contentItem: RowLayout {
                     anchors.fill: parent
                     anchors.margins: Theme.spaceMd
                     spacing: Theme.spaceMd
-                    opacity: catalogRow.atLimit || catalogRow.lastSelected ? 0.5 : 1.0
 
                     // Preview thumbnail
                     Rectangle {
@@ -336,6 +301,7 @@ DialogShell {
 
                         Image {
                             anchors.fill: parent
+                            opacity: catalogRow.atLimit || catalogRow.lastSelected ? 0.5 : 1.0
                             visible: catalogRow.previewBackgroundSource.length > 0
                             source: catalogRow.previewBackgroundSource
                             fillMode: Image.PreserveAspectCrop
@@ -357,14 +323,14 @@ DialogShell {
                             anchors.centerIn: parent
                             visible: !catalogRow.loading && catalogRow.previewBackgroundSource.length === 0
                             iconName: "discover-outline"
-                            iconSize: 20
+                            iconSize: Theme.iconXl
                             tintColor: Theme.textMuted
                         }
                     }
 
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 2
+                        spacing: Theme.spaceXxs
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -374,33 +340,24 @@ DialogShell {
                                 Layout.fillWidth: true
                                 text: catalogRow.displayTitle
                                 textFormat: Text.PlainText
-                                color: Theme.textPrimary
+                                color: catalogRow.atLimit || catalogRow.lastSelected ? Theme.textMuted :
+                                                                                       Theme.textPrimary
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontBody
                                 font.weight: Font.DemiBold
                                 elide: Text.ElideRight
                             }
 
-                            Rectangle {
+                            AppBadge {
                                 visible: catalogRow.isDefault
-                                radius: Theme.radiusSm
-                                color: Theme.controlBackground
-                                border.color: Theme.border
-                                border.width: Theme.borderWidth
-                                implicitWidth: defaultLabel.implicitWidth + Theme.spaceSm * 2
-                                implicitHeight: defaultLabel.implicitHeight + 4
-
-                                Text {
-                                    id: defaultLabel
-
-                                    anchors.centerIn: parent
-                                    text: qsTr("Default")
-                                    textFormat: Text.PlainText
-                                    color: Theme.textSecondary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontMicro
-                                    font.weight: Font.Medium
-                                }
+                                text: qsTr("Default")
+                                fillColor: Theme.controlBackground
+                                labelColor: catalogRow.atLimit || catalogRow.lastSelected ? Theme.textMuted :
+                                                                                            Theme.textSecondary
+                                borderColor: Theme.border
+                                badgeRadius: Theme.radiusSm
+                                horizontalPadding: Theme.spaceSm
+                                Accessible.ignored: true
                             }
                         }
 
@@ -418,7 +375,9 @@ DialogShell {
                                 return qsTr("%1 • %2").arg(catalogRow.addonName).arg(catalogRow.catalogType);
                             }
                             textFormat: Text.PlainText
-                            color: catalogRow.errorMessage.length > 0 ? Theme.danger : Theme.textSecondary
+                            color: catalogRow.errorMessage.length > 0 ? Theme.danger : (catalogRow.atLimit || catalogRow.lastSelected
+                                                                                        ? Theme.textMuted :
+                                                                                          Theme.textSecondary)
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontCaption
                             elide: Text.ElideRight

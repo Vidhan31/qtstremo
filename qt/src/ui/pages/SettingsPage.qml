@@ -14,7 +14,43 @@ Item {
     property bool confirmClearSearchHistory: false
     property int lastAnnouncedInterfaceScale: SettingsController.interfaceScale
     readonly property bool compactLayout: width < Math.round(840 * Theme.uiScale)
-    readonly property Item pageHeading: sectionHeadingText
+    readonly property Item pageHeading: settingsSectionHeader.headingItem
+
+    // Settings section title + subtitle. The heading is the page's initial
+    // focus target (see onActiveSectionChanged), so it carries an underline
+    // while focused instead of landing invisibly.
+    component SectionHeader: ColumnLayout {
+        id: sectionHeaderRoot
+
+        property string title: ""
+        property string subtitle: ""
+        property alias headingItem: headingText
+
+        spacing: Theme.spaceXxs
+
+        Text {
+            id: headingText
+
+            focus: true
+            Accessible.role: Accessible.Heading
+            text: sectionHeaderRoot.title
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontH1
+            font.weight: Font.DemiBold
+            font.underline: headingText.activeFocus
+        }
+
+        Text {
+            Layout.fillWidth: true
+            text: sectionHeaderRoot.subtitle
+            color: Theme.textSecondary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontCaption
+            lineHeight: Theme.lineHeightBody
+            wrapMode: Text.WordWrap
+        }
+    }
 
     onVisibleChanged: {
         if (visible && BridgeClient.sessionReady && !SettingsController.boardCatalogsLoaded) {
@@ -26,9 +62,9 @@ Item {
         settingsFlickable.contentY = 0;
         A11y.say(settingsPageRoot, sectionTitle(activeSection), false);
         if (activeSection === 2) {
-            catalogsHeadingText.forceActiveFocus();
-        } else if (sectionHeadingText !== null) {
-            sectionHeadingText.forceActiveFocus();
+            catalogsSectionHeader.headingItem.forceActiveFocus();
+        } else if (settingsSectionHeader.headingItem !== null) {
+            settingsSectionHeader.headingItem.forceActiveFocus();
         }
     }
 
@@ -126,7 +162,7 @@ Item {
 
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 2
+                            spacing: Theme.spaceXxs
 
                             Text {
                                 Layout.fillWidth: true
@@ -156,15 +192,10 @@ Item {
                     spacing: Theme.spaceXxs
                     Accessible.role: Accessible.PageTabList
 
-                    Text {
+                    AppEyebrow {
                         Layout.leftMargin: Theme.spaceMd
                         Layout.bottomMargin: Theme.spaceXs
                         text: qsTr("PREFERENCES")
-                        color: Theme.textMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontMicro
-                        font.weight: Font.Bold
-                        font.letterSpacing: 0.8
                     }
 
                     SidebarNavButton {
@@ -194,6 +225,7 @@ Item {
                         pageActiveSection: settingsPageRoot.activeSection
                         onActivated: settingsPageRoot.activeSection = sectionIndex
                         KeyNavigation.up: navPlayerButton
+                        KeyNavigation.down: navStreamingButton
                         iconName: "filters"
                         text: qsTr("Catalogs & Streams")
                     }
@@ -204,15 +236,10 @@ Item {
                     spacing: Theme.spaceXxs
                     Accessible.role: Accessible.PageTabList
 
-                    Text {
+                    AppEyebrow {
                         Layout.leftMargin: Theme.spaceMd
                         Layout.bottomMargin: Theme.spaceXs
                         text: qsTr("THIS DEVICE")
-                        color: Theme.textMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontMicro
-                        font.weight: Font.Bold
-                        font.letterSpacing: 0.8
                     }
 
                     SidebarNavButton {
@@ -220,6 +247,7 @@ Item {
                         sectionIndex: 3
                         pageActiveSection: settingsPageRoot.activeSection
                         onActivated: settingsPageRoot.activeSection = sectionIndex
+                        KeyNavigation.up: navCatalogsButton
                         KeyNavigation.down: navShortcutsButton
                         iconName: "download"
                         text: qsTr("Streaming")
@@ -395,31 +423,13 @@ Item {
                 Layout.margins: Theme.spaceXl
                 spacing: Theme.spaceLg
 
-                ColumnLayout {
+                SectionHeader {
+                    id: catalogsSectionHeader
+
                     Layout.fillWidth: true
-                    Layout.maximumWidth: 780
-                    spacing: Theme.spaceXxs
-
-                    Text {
-                        id: catalogsHeadingText
-
-                        focus: true
-                        Accessible.role: Accessible.Heading
-                        text: settingsPageRoot.sectionTitle(2)
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontH1
-                        font.weight: Font.Bold
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: settingsPageRoot.sectionSubtitle(2)
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontCaption
-                        wrapMode: Text.WordWrap
-                    }
+                    Layout.maximumWidth: Theme.contentMaxWidth
+                    title: settingsPageRoot.sectionTitle(2)
+                    subtitle: settingsPageRoot.sectionSubtitle(2)
                 }
 
                 CatalogCustomizationPane {
@@ -500,30 +510,12 @@ Item {
                         spacing: Theme.spaceXl
 
                         // Section header
-                        ColumnLayout {
+                        SectionHeader {
+                            id: settingsSectionHeader
+
                             Layout.fillWidth: true
-                            spacing: Theme.spaceXxs
-
-                            Text {
-                                id: sectionHeadingText
-
-                                focus: true
-                                Accessible.role: Accessible.Heading
-                                text: settingsPageRoot.sectionTitle(settingsPageRoot.activeSection)
-                                color: Theme.textPrimary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontH1
-                                font.weight: Font.Bold
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: settingsPageRoot.sectionSubtitle(settingsPageRoot.activeSection)
-                                color: Theme.textSecondary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontCaption
-                                wrapMode: Text.WordWrap
-                            }
+                            title: settingsPageRoot.sectionTitle(settingsPageRoot.activeSection)
+                            subtitle: settingsPageRoot.sectionSubtitle(settingsPageRoot.activeSection)
                         }
 
                         // ==========================================
@@ -807,9 +799,9 @@ Item {
                                             spacing: Theme.spaceXs
 
                                             Rectangle {
-                                                width: 8
-                                                height: 8
-                                                radius: 4
+                                                implicitWidth: 8
+                                                implicitHeight: 8
+                                                radius: width / 2
                                                 color: SettingsController.traktAuthenticated ? Theme.success :
                                                                                                Theme.textMuted
                                             }
@@ -1026,7 +1018,7 @@ Item {
 
                                     AppIcon {
                                         iconName: "notifications"
-                                        iconSize: 16
+                                        iconSize: Theme.iconMd
                                         tintColor: Theme.info
                                         Layout.alignment: Qt.AlignVCenter
                                     }
@@ -1078,9 +1070,12 @@ Item {
                                                 SettingsController.isDefaultStreamingServerUrl(serverUrlRow.modelData)
 
                                             Layout.fillWidth: true
-                                            implicitHeight: 46
+                                            implicitHeight: Math.max(Theme.touchTargetMin, Math.round(46
+                                                                                                      * Theme.uiScale))
                                             radius: Theme.radiusMd
-                                            color: isSelected ? Theme.surfaceHover : Theme.controlBackground
+                                            color: isSelected ? Theme.surfaceHover : (serverRowMouseArea.containsMouse
+                                                                                      ? Theme.surfaceHover :
+                                                                                        Theme.controlBackground)
                                             border.color: isSelected ? Theme.accent : Theme.borderSubtle
                                             border.width: Theme.borderWidth
 
@@ -1093,7 +1088,11 @@ Item {
                                             }
 
                                             MouseArea {
+                                                id: serverRowMouseArea
+
                                                 anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                hoverEnabled: true
                                                 onClicked: {
                                                     if (!serverUrlRow.isSelected) {
                                                         SettingsController.selectStreamingServerUrl(
@@ -1109,45 +1108,16 @@ Item {
                                                 anchors.rightMargin: Theme.spaceSm
                                                 spacing: Theme.spaceMd
 
-                                                T.RadioButton {
+                                                AppRadioButton {
                                                     id: serverUrlRadio
-                                                    // No text content: derive the control size
-                                                    // from the indicator plus padding so the
-                                                    // layout gives it a real hit target.
-                                                    implicitWidth: indicator.implicitWidth + leftPadding + rightPadding
-                                                    implicitHeight: Math.max(Theme.controlHeightMin,
-                                                                             indicator.implicitHeight + topPadding
-                                                                             + bottomPadding)
+
                                                     checked: serverUrlRow.isSelected
-                                                    focusPolicy: Qt.StrongFocus
                                                     objectName: "settingsServerUrlSelectRadio"
                                                     Accessible.name: qsTr("Select %1").arg(serverUrlRow.modelData)
                                                     onClicked: {
                                                         if (!serverUrlRow.isSelected) {
                                                             SettingsController.selectStreamingServerUrl(
                                                                         serverUrlRow.modelData);
-                                                        }
-                                                    }
-
-                                                    indicator: Rectangle {
-                                                        implicitWidth: 18
-                                                        implicitHeight: 18
-                                                        radius: 9
-                                                        color: "transparent"
-                                                        border.color: serverUrlRadio.visualFocus ? Theme.focusRingColor :
-                                                                                                   (serverUrlRow.isSelected
-                                                                                                    ? Theme.accent :
-                                                                                                      Theme.borderStrong)
-                                                        border.width: serverUrlRadio.visualFocus ? Theme.focusRingWidth :
-                                                                                                   2
-
-                                                        Rectangle {
-                                                            anchors.centerIn: parent
-                                                            width: 8
-                                                            height: 8
-                                                            radius: 4
-                                                            visible: serverUrlRow.isSelected
-                                                            color: Theme.accent
                                                         }
                                                     }
                                                 }
@@ -1161,57 +1131,28 @@ Item {
                                                     elide: Text.ElideMiddle
                                                 }
 
-                                                Rectangle {
+                                                AppBadge {
                                                     visible: serverUrlRow.isSelected
                                                              && SettingsController.streamingServerStatus.length > 0
-                                                    radius: Theme.radiusPill
-                                                    color: Theme.overlay
-                                                    border.color: Theme.borderSubtle
-                                                    border.width: Theme.borderWidth
-                                                    implicitWidth: statusBadgeRow.implicitWidth + Theme.spaceMd * 2
-                                                    implicitHeight: 24
-
-                                                    RowLayout {
-                                                        id: statusBadgeRow
-
-                                                        anchors.centerIn: parent
-                                                        spacing: Theme.spaceXs
-
-                                                        Rectangle {
-                                                            width: 7
-                                                            height: 7
-                                                            radius: 4
-                                                            color: {
-                                                                if (SettingsController.streamingServerStatus
-                                                                        === "Online") {
-                                                                    return Theme.success;
-                                                                }
-                                                                if (SettingsController.streamingServerStatus
-                                                                        === "Error") {
-                                                                    return Theme.danger;
-                                                                }
-                                                                if (SettingsController.streamingServerStatus
-                                                                        === "Loading") {
-                                                                    return Theme.warning;
-                                                                }
-                                                                return Theme.textMuted;
-                                                            }
+                                                    text: SettingsController.streamingServerStatus
+                                                    dotColor: {
+                                                        if (SettingsController.streamingServerStatus === "Online") {
+                                                            return Theme.success;
                                                         }
-
-                                                        Text {
-                                                            text: SettingsController.streamingServerStatus
-                                                            color: Theme.textSecondary
-                                                            font.family: Theme.fontFamily
-                                                            font.pixelSize: Theme.fontMicro
-                                                            font.weight: Font.Medium
+                                                        if (SettingsController.streamingServerStatus === "Error") {
+                                                            return Theme.danger;
                                                         }
+                                                        if (SettingsController.streamingServerStatus === "Loading") {
+                                                            return Theme.warning;
+                                                        }
+                                                        return Theme.textMuted;
                                                     }
                                                 }
 
                                                 AppIconButton {
                                                     iconName: "close"
-                                                    iconSize: 15
-                                                    buttonSize: 32
+                                                    iconSize: Theme.iconMd
+                                                    buttonSize: Theme.touchTargetMin
                                                     tooltipText: serverUrlRow.awaitingRemoveConfirm ? qsTr(
                                                                                                           "Click again to confirm removal") :
                                                                                                       qsTr("Remove server URL")

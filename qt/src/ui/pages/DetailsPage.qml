@@ -18,6 +18,26 @@ Item {
     property bool userRatingInitialized: false
     readonly property Item pageHeading: heroTitle
 
+    // Pill-shaped toggle group for the Library/Watched and Like/Love
+    // action clusters: one fill/border/radius recipe, slotted buttons.
+    component PillGroup: Rectangle {
+        default property alias content: groupRow.data
+
+        implicitHeight: Theme.controlHeight
+        implicitWidth: groupRow.implicitWidth + Theme.spaceMd
+        radius: Theme.radiusPill
+        color: Theme.controlBackground
+        border.color: Theme.border
+        border.width: Theme.borderWidth
+
+        RowLayout {
+            id: groupRow
+
+            anchors.centerIn: parent
+            spacing: Theme.spaceXxs
+        }
+    }
+
     function stepManualSeason(delta: int): void {
         detailsPageRoot.manualSeason = Math.max(0, detailsPageRoot.manualSeason + delta);
         A11y.say(detailsPageRoot, qsTr("Season %1").arg(detailsPageRoot.manualSeason), false);
@@ -39,7 +59,7 @@ Item {
             A11y.say(detailsPageRoot, qsTr("%1").arg(DetailsController.title), false);
             if (heroLogo.visible) {
                 heroLogo.forceActiveFocus();
-            } else {
+            } else if (heroTitle.visible) {
                 heroTitle.forceActiveFocus();
             }
         }
@@ -152,16 +172,16 @@ Item {
         gradient: Gradient {
             orientation: Gradient.Horizontal
             GradientStop {
-                position: 0.0
-                color: "#f20c0b11"
+                position: ThemeHelper.systemRightToLeft ? 1.0 : 0.0
+                color: Theme.imageScrimVeryStrong
             }
             GradientStop {
-                position: 0.45
-                color: "#b30c0b11"
+                position: ThemeHelper.systemRightToLeft ? 0.55 : 0.45
+                color: Theme.imageScrimStrong
             }
             GradientStop {
-                position: 1.0
-                color: "#660c0b11"
+                position: ThemeHelper.systemRightToLeft ? 0.0 : 1.0
+                color: Theme.imageScrimSoft
             }
         }
     }
@@ -171,7 +191,7 @@ Item {
         gradient: Gradient {
             GradientStop {
                 position: 0.0
-                color: "#730c0b11"
+                color: Theme.imageScrimMedium
             }
             GradientStop {
                 position: 0.4
@@ -179,7 +199,7 @@ Item {
             }
             GradientStop {
                 position: 1.0
-                color: "#e60c0b11"
+                color: Theme.imageScrimVeryStrong
             }
         }
     }
@@ -198,6 +218,8 @@ Item {
             Layout.fillHeight: true
 
             Flickable {
+                id: leftFlickable
+
                 anchors.fill: parent
                 visible: DetailsController.hasContent
                 contentWidth: width
@@ -206,6 +228,44 @@ Item {
                 boundsBehavior: Flickable.StopAtBounds
 
                 T.ScrollBar.vertical: AppScrollBar {}
+
+                // Tabbing to a control below the fold must scroll it into
+                // view (mirrors the Settings flickable pattern).
+                function ensureVisible(item: Item): void {
+                    if (item === null) {
+                        return;
+                    }
+                    var offsetY = 0;
+                    var current = item;
+                    while (current !== null && current !== contentItem) {
+                        offsetY += current.y;
+                        current = current.parent;
+                    }
+                    if (current !== contentItem) {
+                        return;
+                    }
+                    if (offsetY < contentY) {
+                        contentY = offsetY;
+                    } else if (offsetY + item.height > contentY + height) {
+                        contentY = offsetY + item.height - height;
+                    }
+                    const maxY = Math.max(0, contentHeight - height);
+                    contentY = Math.max(0, Math.min(contentY, maxY));
+                }
+
+                Connections {
+                    target: leftFlickable.Window.window
+                    function onActiveFocusItemChanged(): void {
+                        var current = leftFlickable.Window.window.activeFocusItem;
+                        while (current !== null) {
+                            if (current === leftFlickable.contentItem) {
+                                leftFlickable.ensureVisible(leftFlickable.Window.window.activeFocusItem);
+                                break;
+                            }
+                            current = current.parent;
+                        }
+                    }
+                }
 
                 ColumnLayout {
                     id: leftMetaCol
@@ -244,6 +304,22 @@ Item {
                             focus: true
                             Accessible.role: Accessible.Graphic
                             Accessible.name: DetailsController.title
+                            onStatusChanged: {
+                                if (status === Image.Ready && heroTitle.activeFocus) {
+                                    heroLogo.forceActiveFocus();
+                                }
+                            }
+                        }
+
+                        // Visible focus ring for the logo (an Image has no
+                        // border of its own; the title underlines instead).
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Theme.radiusSm
+                            color: "transparent"
+                            border.color: heroLogo.activeFocus ? Theme.focusRingColor : "transparent"
+                            border.width: heroLogo.activeFocus ? Theme.focusRingWidth : Theme.borderWidth
+                            Accessible.ignored: true
                         }
 
                         Text {
@@ -257,9 +333,10 @@ Item {
                             color: Theme.textPrimary
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontDisplay
-                            font.weight: Font.Bold
+                            font.weight: Font.DemiBold
                             font.capitalization: Font.AllUppercase
-                            font.letterSpacing: 3.0
+                            font.letterSpacing: Theme.trackingDisplay
+                            font.underline: heroTitle.activeFocus
                             wrapMode: Text.WordWrap
                             focus: true
                             Accessible.role: Accessible.Heading
@@ -312,23 +389,15 @@ Item {
                                 Accessible.ignored: true
                             }
 
-                            Rectangle {
-                                radius: 3
-                                color: Theme.imdbYellow
-                                implicitWidth: imdbTag.implicitWidth + 8
-                                implicitHeight: imdbTag.implicitHeight + 4
-
-                                Text {
-                                    id: imdbTag
-
-                                    anchors.centerIn: parent
-                                    text: "IMDb"
-                                    color: Theme.textOnLight
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontMicro
-                                    font.weight: Font.Black
-                                    Accessible.ignored: true
-                                }
+                            AppBadge {
+                                text: "IMDb"
+                                fillColor: Theme.imdbYellow
+                                labelColor: Theme.textOnLight
+                                badgeRadius: Theme.radiusXs
+                                horizontalPadding: Theme.spaceXxs
+                                verticalPadding: Theme.spaceXxs
+                                labelWeight: Font.Black
+                                Accessible.ignored: true
                             }
                         }
                     }
@@ -341,104 +410,35 @@ Item {
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontBody
-                        lineHeight: 1.45
+                        lineHeight: Theme.lineHeightBody
                         wrapMode: Text.WordWrap
                     }
 
-                    ColumnLayout {
+                    TaxonomySection {
                         Layout.fillWidth: true
                         visible: DetailsController.genres.length > 0
-                        spacing: Theme.spaceSm
-
-                        Text {
-                            text: qsTr("GENRES")
-                            color: Theme.textMuted
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontMicro
-                            font.weight: Font.Bold
-                            font.letterSpacing: 1.0
-                            Accessible.role: Accessible.Heading
-                        }
-
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSm
-
-                            Repeater {
-                                model: DetailsController.genres
-
-                                delegate: AppChip {
-                                    required property string modelData
-                                    text: modelData
-                                    accessibleName: qsTr("Genre %1").arg(modelData)
-                                    onClicked: DetailsController.openLink("genre", modelData)
-                                }
-                            }
-                        }
+                        heading: qsTr("GENRES")
+                        labels: DetailsController.genres
+                        linkKind: "genre"
+                        kindName: qsTr("Genre")
                     }
 
-                    ColumnLayout {
+                    TaxonomySection {
                         Layout.fillWidth: true
                         visible: DetailsController.cast.length > 0
-                        spacing: Theme.spaceSm
-
-                        Text {
-                            text: qsTr("CAST")
-                            color: Theme.textMuted
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontMicro
-                            font.weight: Font.Bold
-                            font.letterSpacing: 1.0
-                            Accessible.role: Accessible.Heading
-                        }
-
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSm
-
-                            Repeater {
-                                model: DetailsController.cast
-
-                                delegate: AppChip {
-                                    required property string modelData
-                                    text: modelData
-                                    accessibleName: qsTr("Cast %1").arg(modelData)
-                                    onClicked: DetailsController.openLink("cast", modelData)
-                                }
-                            }
-                        }
+                        heading: qsTr("CAST")
+                        labels: DetailsController.cast
+                        linkKind: "cast"
+                        kindName: qsTr("Cast")
                     }
 
-                    ColumnLayout {
+                    TaxonomySection {
                         Layout.fillWidth: true
                         visible: DetailsController.directors.length > 0
-                        spacing: Theme.spaceSm
-
-                        Text {
-                            text: qsTr("DIRECTORS")
-                            color: Theme.textMuted
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontMicro
-                            font.weight: Font.Bold
-                            font.letterSpacing: 1.0
-                            Accessible.role: Accessible.Heading
-                        }
-
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSm
-
-                            Repeater {
-                                model: DetailsController.directors
-
-                                delegate: AppChip {
-                                    required property string modelData
-                                    text: modelData
-                                    accessibleName: qsTr("Director %1").arg(modelData)
-                                    onClicked: DetailsController.openLink("director", modelData)
-                                }
-                            }
-                        }
+                        heading: qsTr("DIRECTORS")
+                        labels: DetailsController.directors
+                        linkKind: "director"
+                        kindName: qsTr("Director")
                     }
 
                     // Bottom action row: Trailer, Library, Watched, Notifications, Share
@@ -456,121 +456,91 @@ Item {
                             onClicked: DetailsController.playTrailer()
                         }
 
-                        Rectangle {
-                            implicitHeight: Theme.controlHeight
-                            implicitWidth: actionGroupRow.implicitWidth + 12
-                            radius: Theme.radiusPill
-                            color: Theme.controlBackground
-                            border.color: Theme.border
-                            border.width: Theme.borderWidth
+                        PillGroup {
 
-                            RowLayout {
-                                id: actionGroupRow
+                            AppIconButton {
+                                iconName: DetailsController.isInLibrary ? "remove-from-library" : "add-to-library"
+                                iconSize: Theme.iconMd
+                                buttonSize: Theme.touchTargetMin
+                                iconColor: DetailsController.isInLibrary ? Theme.accent : Theme.textPrimary
+                                tooltipText: DetailsController.isInLibrary ? qsTr("Remove from Library") : qsTr(
+                                                                                 "Add to Library")
+                                toggleControl: true
+                                checkable: true
+                                checked: DetailsController.isInLibrary
+                                accessibleName: qsTr("Library")
+                                onClicked: DetailsController.toggleLibrary()
+                            }
 
-                                anchors.centerIn: parent
-                                spacing: 4
+                            AppIconButton {
+                                iconName: DetailsController.isWatched ? "eye-off" : "eye"
+                                iconSize: Theme.iconMd
+                                buttonSize: Theme.touchTargetMin
+                                iconColor: DetailsController.isWatched ? Theme.accent : Theme.textPrimary
+                                tooltipText: DetailsController.isWatched ? qsTr("Mark Unwatched") : qsTr("Mark Watched")
+                                toggleControl: true
+                                checkable: true
+                                checked: DetailsController.isWatched
+                                accessibleName: qsTr("Watched")
+                                onClicked: DetailsController.toggleWatched()
+                            }
 
-                                AppIconButton {
-                                    iconName: DetailsController.isInLibrary ? "remove-from-library" : "add-to-library"
-                                    iconSize: 16
-                                    buttonSize: 34
-                                    iconColor: DetailsController.isInLibrary ? Theme.accent : Theme.textPrimary
-                                    tooltipText: DetailsController.isInLibrary ? qsTr("Remove from Library") : qsTr(
-                                                                                     "Add to Library")
-                                    toggleControl: true
-                                    checkable: true
-                                    checked: DetailsController.isInLibrary
-                                    accessibleName: qsTr("Library")
-                                    onClicked: DetailsController.toggleLibrary()
-                                }
-
-                                AppIconButton {
-                                    iconName: DetailsController.isWatched ? "eye-off" : "eye"
-                                    iconSize: 16
-                                    buttonSize: 34
-                                    iconColor: DetailsController.isWatched ? Theme.accent : Theme.textPrimary
-                                    tooltipText: DetailsController.isWatched ? qsTr("Mark Unwatched") : qsTr(
-                                                                                   "Mark Watched")
-                                    toggleControl: true
-                                    checkable: true
-                                    checked: DetailsController.isWatched
-                                    accessibleName: qsTr("Watched")
-                                    onClicked: DetailsController.toggleWatched()
-                                }
-
-                                AppIconButton {
-                                    visible: DetailsController.isSeries && DetailsController.isInLibrary
-                                    iconName: DetailsController.notificationsEnabled ? "notifications" :
-                                                                                       "notifications-outline"
-                                    iconSize: 16
-                                    buttonSize: 34
-                                    iconColor: DetailsController.notificationsEnabled ? Theme.accent : Theme.textPrimary
-                                    tooltipText: DetailsController.notificationsEnabled ? qsTr("Disable notifications") :
-                                                                                          qsTr("Enable notifications")
-                                    toggleControl: true
-                                    checkable: true
-                                    checked: DetailsController.notificationsEnabled
-                                    accessibleName: qsTr("Notifications")
-                                    onClicked: DetailsController.setNotificationsEnabled(
-                                                   !DetailsController.notificationsEnabled)
-                                }
+                            AppIconButton {
+                                visible: DetailsController.isSeries && DetailsController.isInLibrary
+                                iconName: DetailsController.notificationsEnabled ? "notifications" :
+                                                                                   "notifications-outline"
+                                iconSize: Theme.iconMd
+                                buttonSize: Theme.touchTargetMin
+                                iconColor: DetailsController.notificationsEnabled ? Theme.accent : Theme.textPrimary
+                                tooltipText: DetailsController.notificationsEnabled ? qsTr("Disable notifications") :
+                                                                                      qsTr("Enable notifications")
+                                toggleControl: true
+                                checkable: true
+                                checked: DetailsController.notificationsEnabled
+                                accessibleName: qsTr("Notifications")
+                                onClicked: DetailsController.setNotificationsEnabled(
+                                               !DetailsController.notificationsEnabled)
                             }
                         }
 
-                        Rectangle {
+                        PillGroup {
                             visible: DetailsController.userRatingSupported
-                            implicitHeight: Theme.controlHeight
-                            implicitWidth: userRatingRow.implicitWidth + 12
-                            radius: Theme.radiusPill
-                            color: Theme.controlBackground
-                            border.color: Theme.border
-                            border.width: Theme.borderWidth
 
-                            RowLayout {
-                                id: userRatingRow
+                            AppIconButton {
+                                iconName: DetailsController.userRating === "liked" ? "thumbs-up" : "thumbs-up-outline"
+                                iconSize: Theme.iconMd
+                                buttonSize: Theme.touchTargetMin
+                                enabled: !DetailsController.userRatingLoading
+                                iconColor: DetailsController.userRating === "liked" ? Theme.accent : Theme.textPrimary
+                                tooltipText: DetailsController.userRating === "liked" ? qsTr("Remove like") : qsTr(
+                                                                                            "Like")
+                                toggleControl: true
+                                checkable: true
+                                checked: DetailsController.userRating === "liked"
+                                accessibleName: qsTr("Like")
+                                onClicked: DetailsController.toggleUserRating("liked")
+                            }
 
-                                anchors.centerIn: parent
-                                spacing: 4
-
-                                AppIconButton {
-                                    iconName: DetailsController.userRating === "liked" ? "thumbs-up" :
-                                                                                         "thumbs-up-outline"
-                                    iconSize: 16
-                                    buttonSize: 34
-                                    enabled: !DetailsController.userRatingLoading
-                                    iconColor: DetailsController.userRating === "liked" ? Theme.accent :
-                                                                                          Theme.textPrimary
-                                    tooltipText: DetailsController.userRating === "liked" ? qsTr("Remove like") : qsTr(
-                                                                                                "Like")
-                                    toggleControl: true
-                                    checkable: true
-                                    checked: DetailsController.userRating === "liked"
-                                    accessibleName: qsTr("Like")
-                                    onClicked: DetailsController.toggleUserRating("liked")
-                                }
-
-                                AppIconButton {
-                                    iconName: DetailsController.userRating === "loved" ? "heart" : "heart-outline"
-                                    iconSize: 16
-                                    buttonSize: 34
-                                    enabled: !DetailsController.userRatingLoading
-                                    iconColor: DetailsController.userRating === "loved" ? Theme.accent :
-                                                                                          Theme.textPrimary
-                                    tooltipText: DetailsController.userRating === "loved" ? qsTr("Remove love") : qsTr(
-                                                                                                "Love")
-                                    toggleControl: true
-                                    checkable: true
-                                    checked: DetailsController.userRating === "loved"
-                                    accessibleName: qsTr("Love")
-                                    onClicked: DetailsController.toggleUserRating("loved")
-                                }
+                            AppIconButton {
+                                iconName: DetailsController.userRating === "loved" ? "heart" : "heart-outline"
+                                iconSize: Theme.iconMd
+                                buttonSize: Theme.touchTargetMin
+                                enabled: !DetailsController.userRatingLoading
+                                iconColor: DetailsController.userRating === "loved" ? Theme.accent : Theme.textPrimary
+                                tooltipText: DetailsController.userRating === "loved" ? qsTr("Remove love") : qsTr(
+                                                                                            "Love")
+                                toggleControl: true
+                                checkable: true
+                                checked: DetailsController.userRating === "loved"
+                                accessibleName: qsTr("Love")
+                                onClicked: DetailsController.toggleUserRating("loved")
                             }
                         }
 
                         AppIconButton {
                             visible: DetailsController.shareUrl.length > 0
                             iconName: "share"
-                            iconSize: 16
+                            iconSize: Theme.iconMd
                             buttonSize: Theme.controlHeight
                             fillColor: Theme.controlBackground
                             tooltipText: qsTr("Share")
@@ -590,39 +560,15 @@ Item {
                 }
             }
 
-            ColumnLayout {
+            PageState {
                 anchors.centerIn: parent
-                width: Math.min(parent.width - Theme.space2xl, 420)
+                width: Math.min(parent.width - Theme.space2xl, Math.round(420 * Theme.uiScale))
                 visible: !DetailsController.hasContent
-                spacing: Theme.spaceMd
-
-                AppIcon {
-                    Layout.alignment: Qt.AlignHCenter
-                    iconName: DetailsController.loading ? "play" : "library-outline"
-                    iconSize: 36
-                    tintColor: DetailsController.loading ? Theme.accent : Theme.textMuted
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: DetailsController.loading ? qsTr("Loading details...") : qsTr("Details unavailable")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontH2
-                    font.weight: Font.DemiBold
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    text: DetailsController.loading ? qsTr("Fetching title metadata and episode information...") : qsTr(
-                                                          "Metadata could not be loaded for this title. Any available addon streams still appear on the right.")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                }
+                iconName: DetailsController.loading ? "play" : "library-outline"
+                title: DetailsController.loading ? qsTr("Loading details...") : qsTr("Details unavailable")
+                description: DetailsController.loading ? qsTr("Fetching title metadata and episode information...") :
+                                                         qsTr("Metadata could not be loaded for this title. Any available addon streams still appear on the right.")
+                announceOnShow: false
             }
         }
 
@@ -662,7 +608,7 @@ Item {
                             variant: detailsPageRoot.showEpisodesTab ? "primary" : "secondary"
                             iconName: "episodes"
                             text: qsTr("Episodes")
-                            implicitHeight: 36
+                            implicitHeight: Theme.touchTargetMin
                             Accessible.role: Accessible.PageTab
                             Accessible.selectable: true
                             Accessible.selected: detailsPageRoot.showEpisodesTab
@@ -679,7 +625,7 @@ Item {
                             variant: !detailsPageRoot.showEpisodesTab ? "primary" : "secondary"
                             iconName: "play"
                             text: qsTr("Streams")
-                            implicitHeight: 36
+                            implicitHeight: Theme.touchTargetMin
                             Accessible.role: Accessible.PageTab
                             Accessible.selectable: true
                             Accessible.selected: !detailsPageRoot.showEpisodesTab
@@ -704,17 +650,17 @@ Item {
 
                         AppIconButton {
                             iconName: "chevron-back"
-                            iconSize: 14
-                            buttonSize: 32
+                            iconSize: Theme.iconSm
+                            buttonSize: Theme.touchTargetMin
                             tooltipText: qsTr("Previous season")
                             onClicked: DetailsController.stepSeason(-1)
                         }
 
                         Flickable {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 32
+                            Layout.preferredHeight: Theme.controlHeightMin
                             contentWidth: seasonRow.implicitWidth
-                            contentHeight: 32
+                            contentHeight: Theme.controlHeightMin
                             clip: true
 
                             Row {
@@ -739,16 +685,16 @@ Item {
 
                         AppIconButton {
                             iconName: "chevron-forward"
-                            iconSize: 14
-                            buttonSize: 32
+                            iconSize: Theme.iconSm
+                            buttonSize: Theme.touchTargetMin
                             tooltipText: qsTr("Next season")
                             onClicked: DetailsController.stepSeason(1)
                         }
 
                         AppIconButton {
                             iconName: "checkmark"
-                            iconSize: 14
-                            buttonSize: 32
+                            iconSize: Theme.iconSm
+                            buttonSize: Theme.touchTargetMin
                             tooltipText: qsTr("Toggle season watched")
                             onClicked: DetailsController.toggleSeasonWatched(DetailsController.activeSeason)
                         }
@@ -772,6 +718,7 @@ Item {
                         spacing: Theme.spaceSm
                         clip: true
                         boundsBehavior: Flickable.StopAtBounds
+                        keyNavigationEnabled: true
                         model: DetailsController.episodesModel
 
                         T.ScrollBar.vertical: AppScrollBar {}
@@ -825,17 +772,10 @@ Item {
                                 streamsHeading.forceActiveFocus();
                             }
 
-                            background: Rectangle {
-                                radius: Theme.radiusMd
-                                color: (DetailsController.activeEpisodeId === epItem.episodeId) ? Theme.accentSoft : (
-                                                                                                      epItem.hovered
-                                                                                                      ? Theme.surfaceHover :
-                                                                                                        Theme.surface)
-                                border.color: epItem.visualFocus ? Theme.focusRingColor : (
-                                                                       DetailsController.activeEpisodeId
-                                                                       === epItem.episodeId ? Theme.accent :
-                                                                                              Theme.borderSubtle)
-                                border.width: epItem.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
+                            background: RowButtonBackground {
+                                selected: DetailsController.activeEpisodeId === epItem.episodeId
+                                hovered: epItem.hovered
+                                focused: epItem.visualFocus
                             }
 
                             contentItem: RowLayout {
@@ -879,7 +819,7 @@ Item {
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 2
+                                    spacing: Theme.spaceXxs
 
                                     Text {
                                         Layout.fillWidth: true
@@ -909,8 +849,8 @@ Item {
 
                                 AppIconButton {
                                     iconName: epItem.isWatched ? "checkmark" : "eye"
-                                    iconSize: 14
-                                    buttonSize: 30
+                                    iconSize: Theme.iconSm
+                                    buttonSize: Theme.touchTargetMin
                                     iconColor: epItem.isWatched ? Theme.success : Theme.textMuted
                                     tooltipText: qsTr("Toggle episode watched")
                                     toggleControl: true
@@ -935,26 +875,21 @@ Item {
                         Layout.fillWidth: true
                         spacing: Theme.spaceSm
 
-                        Text {
+                        AppEyebrow {
                             id: streamsHeading
 
                             Layout.fillWidth: true
                             text: DetailsController.streamLoadingCount > 0 ? qsTr("Loading %1 addons...").arg(
                                                                                  DetailsController.streamLoadingCount) :
                                                                              qsTr("STREAMS")
-                            color: Theme.textMuted
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontMicro
-                            font.weight: Font.Bold
-                            font.letterSpacing: 1.0
+                            font.underline: streamsHeading.activeFocus
                             focus: true
-                            Accessible.role: Accessible.Heading
                         }
 
                         AppIconButton {
                             iconName: "filters"
-                            iconSize: 14
-                            buttonSize: 28
+                            iconSize: Theme.iconSm
+                            buttonSize: Theme.touchTargetMin
                             iconColor: DetailsController.showFilteredStreams ? Theme.accent : Theme.textSecondary
                             tooltipText: qsTr("Show filtered streams")
                             toggleControl: true
@@ -967,8 +902,8 @@ Item {
                         AppIconButton {
                             visible: ContentSettingsController.canCustomize
                             iconName: "settings-outline"
-                            iconSize: 14
-                            buttonSize: 28
+                            iconSize: Theme.iconSm
+                            buttonSize: Theme.touchTargetMin
                             iconColor: Theme.textSecondary
                             tooltipText: qsTr("Manage Stream Addons")
                             accessibleName: qsTr("Manage Stream Addons")
@@ -1021,6 +956,7 @@ Item {
                         spacing: Theme.spaceSm
                         clip: true
                         boundsBehavior: Flickable.StopAtBounds
+                        keyNavigationEnabled: true
                         model: DetailsController.streamsModel
 
                         T.ScrollBar.vertical: AppScrollBar {}
@@ -1055,13 +991,10 @@ Item {
                             }
                             onClicked: DetailsController.playStream(streamDelegate.streamId)
 
-                            background: Rectangle {
-                                radius: Theme.radiusMd
-                                color: streamDelegate.down ? Theme.surfacePressed : (streamDelegate.hovered
-                                                                                     ? Theme.surfaceHover :
-                                                                                       Theme.surface)
-                                border.color: streamDelegate.visualFocus ? Theme.focusRingColor : Theme.borderSubtle
-                                border.width: streamDelegate.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
+                            background: RowButtonBackground {
+                                hovered: streamDelegate.hovered
+                                down: streamDelegate.down
+                                focused: streamDelegate.visualFocus
                             }
 
                             contentItem: ColumnLayout {
@@ -1142,8 +1075,8 @@ Item {
 
                                     AppIconButton {
                                         iconName: "link"
-                                        iconSize: 13
-                                        buttonSize: 26
+                                        iconSize: Theme.iconSm
+                                        buttonSize: Theme.touchTargetMin
                                         iconColor: Theme.textSecondary
                                         tooltipText: qsTr("Copy stream link")
                                         accessibleName: qsTr("Copy stream link for %1").arg(streamDelegate.name)
@@ -1157,8 +1090,8 @@ Item {
 
                                     AppIconButton {
                                         iconName: "magnet-link"
-                                        iconSize: 13
-                                        buttonSize: 26
+                                        iconSize: Theme.iconSm
+                                        buttonSize: Theme.touchTargetMin
                                         iconColor: Theme.textSecondary
                                         tooltipText: qsTr("Copy magnet link")
                                         accessibleName: qsTr("Copy magnet link for %1").arg(streamDelegate.name)
@@ -1172,8 +1105,8 @@ Item {
 
                                     AppIconButton {
                                         iconName: "external-player"
-                                        iconSize: 13
-                                        buttonSize: 26
+                                        iconSize: Theme.iconSm
+                                        buttonSize: Theme.touchTargetMin
                                         iconColor: Theme.textSecondary
                                         tooltipText: qsTr("Play stream")
                                         accessibleName: qsTr("Play %1").arg(streamDelegate.name)
@@ -1230,126 +1163,24 @@ Item {
                                     Layout.alignment: Qt.AlignHCenter
                                     spacing: Theme.spaceMd
 
-                                    RowLayout {
-                                        spacing: Theme.spaceXxs
-
-                                        Text {
-                                            text: qsTr("S")
-                                            color: Theme.textMuted
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.fontCaption
-                                            font.weight: Font.Bold
-                                            Accessible.ignored: true
-                                        }
-
-                                        AppIconButton {
-                                            iconName: "chevron-back"
-                                            iconSize: 12
-                                            buttonSize: 28
-                                            fillColor: Theme.controlBackground
-                                            enabled: detailsPageRoot.manualSeason > 0
-                                            tooltipText: qsTr("Decrease season")
-                                            onClicked: detailsPageRoot.stepManualSeason(-1)
-                                        }
-
-                                        Item {
-                                            property int value: detailsPageRoot.manualSeason
-                                            property int minimumValue: 0
-                                            property int maximumValue: 2147483647
-                                            property int stepSize: 1
-
-                                            Layout.minimumWidth: 24
-                                            implicitWidth: Math.max(24, manualSeasonValueLabel.implicitWidth)
-                                            implicitHeight: manualSeasonValueLabel.implicitHeight
-                                            focus: true
-                                            Accessible.role: Accessible.SpinBox
-                                            Accessible.name: qsTr("Season")
-                                            Accessible.onIncreaseAction: detailsPageRoot.stepManualSeason(1)
-                                            Accessible.onDecreaseAction: detailsPageRoot.stepManualSeason(-1)
-
-                                            Text {
-                                                id: manualSeasonValueLabel
-
-                                                anchors.centerIn: parent
-                                                horizontalAlignment: Text.AlignHCenter
-                                                text: qsTr("%1").arg(detailsPageRoot.manualSeason)
-                                                color: Theme.textPrimary
-                                                font.family: Theme.fontFamily
-                                                font.pixelSize: Theme.fontBody
-                                                font.weight: Font.DemiBold
-                                                Accessible.ignored: true
-                                            }
-                                        }
-
-                                        AppIconButton {
-                                            iconName: "chevron-forward"
-                                            iconSize: 12
-                                            buttonSize: 28
-                                            fillColor: Theme.controlBackground
-                                            tooltipText: qsTr("Increase season")
-                                            onClicked: detailsPageRoot.stepManualSeason(1)
-                                        }
+                                    AppStepper {
+                                        labelText: qsTr("S")
+                                        value: detailsPageRoot.manualSeason
+                                        minimumValue: 0
+                                        accessibleName: qsTr("Season")
+                                        decreaseTooltip: qsTr("Decrease season")
+                                        increaseTooltip: qsTr("Increase season")
+                                        onValueStepped: step => detailsPageRoot.stepManualSeason(step)
                                     }
 
-                                    RowLayout {
-                                        spacing: Theme.spaceXxs
-
-                                        Text {
-                                            text: qsTr("E")
-                                            color: Theme.textMuted
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.fontCaption
-                                            font.weight: Font.Bold
-                                            Accessible.ignored: true
-                                        }
-
-                                        AppIconButton {
-                                            iconName: "chevron-back"
-                                            iconSize: 12
-                                            buttonSize: 28
-                                            fillColor: Theme.controlBackground
-                                            enabled: detailsPageRoot.manualEpisode > 1
-                                            tooltipText: qsTr("Decrease episode")
-                                            onClicked: detailsPageRoot.stepManualEpisode(-1)
-                                        }
-
-                                        Item {
-                                            property int value: detailsPageRoot.manualEpisode
-                                            property int minimumValue: 1
-                                            property int maximumValue: 2147483647
-                                            property int stepSize: 1
-
-                                            Layout.minimumWidth: 24
-                                            implicitWidth: Math.max(24, manualEpisodeValueLabel.implicitWidth)
-                                            implicitHeight: manualEpisodeValueLabel.implicitHeight
-                                            focus: true
-                                            Accessible.role: Accessible.SpinBox
-                                            Accessible.name: qsTr("Episode")
-                                            Accessible.onIncreaseAction: detailsPageRoot.stepManualEpisode(1)
-                                            Accessible.onDecreaseAction: detailsPageRoot.stepManualEpisode(-1)
-
-                                            Text {
-                                                id: manualEpisodeValueLabel
-
-                                                anchors.centerIn: parent
-                                                horizontalAlignment: Text.AlignHCenter
-                                                text: qsTr("%1").arg(detailsPageRoot.manualEpisode)
-                                                color: Theme.textPrimary
-                                                font.family: Theme.fontFamily
-                                                font.pixelSize: Theme.fontBody
-                                                font.weight: Font.DemiBold
-                                                Accessible.ignored: true
-                                            }
-                                        }
-
-                                        AppIconButton {
-                                            iconName: "chevron-forward"
-                                            iconSize: 12
-                                            buttonSize: 28
-                                            fillColor: Theme.controlBackground
-                                            tooltipText: qsTr("Increase episode")
-                                            onClicked: detailsPageRoot.stepManualEpisode(1)
-                                        }
+                                    AppStepper {
+                                        labelText: qsTr("E")
+                                        value: detailsPageRoot.manualEpisode
+                                        minimumValue: 1
+                                        accessibleName: qsTr("Episode")
+                                        decreaseTooltip: qsTr("Decrease episode")
+                                        increaseTooltip: qsTr("Increase episode")
+                                        onValueStepped: step => detailsPageRoot.stepManualEpisode(step)
                                     }
                                 }
 
