@@ -182,10 +182,6 @@ QString AddonsController::detailsDescription() const {
 }
 
 QString AddonsController::detailsLogoSource() const {
-    if (m_detailsLogoSourceFor != m_detailsState.addon.logoUrl) {
-        m_detailsLogoSourceFor = m_detailsState.addon.logoUrl;
-        m_detailsLogoSource = encodeMediaImageUrl(m_detailsState.addon.logoUrl);
-    }
     return m_detailsLogoSource;
 }
 
@@ -358,6 +354,7 @@ void AddonsController::openAddAddonModal() {
     m_addMode = true;
     m_detailsOpen = true;
     m_detailsState = AddonDetailsSyncState {};
+    m_detailsLogoSource.clear();
     emit detailsChanged();
 }
 
@@ -405,6 +402,7 @@ void AddonsController::closeDetails() {
     m_detailsOpen = false;
     m_addMode = false;
     m_detailsState = AddonDetailsSyncState {};
+    m_detailsLogoSource.clear();
     emit detailsChanged();
 
     if (hadLoadedDetails && !m_bridge.isNull()) {
@@ -455,6 +453,7 @@ void AddonsController::handleAddonsSynced(const AddonsSyncState& state) {
 
 void AddonsController::handleAddonDetailsSynced(const AddonDetailsSyncState& state) {
     m_detailsState = state;
+    m_detailsLogoSource = encodeMediaImageUrl(state.addon.logoUrl);
     emit detailsChanged();
 }
 
@@ -584,6 +583,7 @@ void AddonsController::handleProfileSwitchedCleanup() {
     m_detailsOpen = false;
     m_addMode = false;
     m_detailsState = AddonDetailsSyncState {};
+    m_detailsLogoSource.clear();
 
     m_itemsModel->clear();
     emit filtersChanged();

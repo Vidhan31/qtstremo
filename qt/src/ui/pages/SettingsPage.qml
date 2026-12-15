@@ -35,7 +35,7 @@ Item {
     Connections {
         target: SettingsController
 
-        function onSettingsChanged() {
+        function onSettingsChanged(): void {
             if (SettingsController.interfaceScale !== settingsPageRoot.lastAnnouncedInterfaceScale) {
                 settingsPageRoot.lastAnnouncedInterfaceScale = SettingsController.interfaceScale;
                 A11y.say(settingsPageRoot, qsTr("Interface scale %1 percent").arg(SettingsController.interfaceScale),

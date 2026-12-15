@@ -1,6 +1,9 @@
 #include "AddonListModel.h"
 
+#include "ModelUtils.h"
 #include "ThemeHelper.h"
+
+#include <utility>
 
 namespace stremio::qt {
 
@@ -15,6 +18,72 @@ bool addonEntriesEqual(const AddonItemEntry& lhs, const AddonItemEntry& rhs) {
            lhs.supportsSeries == rhs.supportsSeries && lhs.supportsAnime == rhs.supportsAnime &&
            lhs.supportsTv == rhs.supportsTv && lhs.adult == rhs.adult && lhs.p2p == rhs.p2p &&
            lhs.official == rhs.official && lhs.protectedAddon == rhs.protectedAddon;
+}
+
+QVector<int> addonChangedRoles(const AddonItemEntry& a, const AddonItemEntry& b) {
+    QVector<int> roles;
+    if (a.name != b.name) {
+        roles.append(AddonListModel::NameRole);
+    }
+    if (a.version != b.version) {
+        roles.append(AddonListModel::VersionRole);
+    }
+    if (a.description != b.description) {
+        roles.append(AddonListModel::DescriptionRole);
+    }
+    if (a.logoUrl != b.logoUrl) {
+        roles.append(AddonListModel::LogoUrlRole);
+        roles.append(AddonListModel::LogoSourceRole);
+    }
+    if (a.isInstalled != b.isInstalled) {
+        roles.append(AddonListModel::IsInstalledRole);
+    }
+    if (a.transportUrl != b.transportUrl) {
+        roles.append(AddonListModel::TransportUrlRole);
+    }
+    if (a.configurationUrl != b.configurationUrl) {
+        roles.append(AddonListModel::ConfigurationUrlRole);
+    }
+    if (a.typesLabel != b.typesLabel) {
+        roles.append(AddonListModel::TypesLabelRole);
+    }
+    if (a.configurable != b.configurable) {
+        roles.append(AddonListModel::ConfigurableRole);
+    }
+    if (a.configurationRequired != b.configurationRequired) {
+        roles.append(AddonListModel::ConfigurationRequiredRole);
+    }
+    if (a.supportsMovie != b.supportsMovie) {
+        roles.append(AddonListModel::SupportsMovieRole);
+    }
+    if (a.supportsSeries != b.supportsSeries) {
+        roles.append(AddonListModel::SupportsSeriesRole);
+    }
+    if (a.supportsAnime != b.supportsAnime) {
+        roles.append(AddonListModel::SupportsAnimeRole);
+    }
+    if (a.supportsTv != b.supportsTv) {
+        roles.append(AddonListModel::SupportsTvRole);
+    }
+    if (a.adult != b.adult) {
+        roles.append(AddonListModel::AdultRole);
+    }
+    if (a.p2p != b.p2p) {
+        roles.append(AddonListModel::P2pRole);
+    }
+    if (a.official != b.official) {
+        roles.append(AddonListModel::OfficialRole);
+    }
+    if (a.protectedAddon != b.protectedAddon) {
+        roles.append(AddonListModel::ProtectedAddonRole);
+    }
+    return roles;
+}
+
+void precomputeDerivedFields(QVector<AddonItemEntry>& items) {
+    for (auto& item : items) {
+        item.logoSource = encodeMediaImageUrl(item.logoUrl);
+    }
 }
 
 } // namespace
@@ -42,13 +111,8 @@ QVariant AddonListModel::data(const QModelIndex& index, int role) const {
             return item.description;
         case LogoUrlRole:
             return item.logoUrl;
-        case LogoSourceRole: {
-            if (item.logoSourceFor != item.logoUrl) {
-                item.logoSourceFor = item.logoUrl;
-                item.logoSource = encodeMediaImageUrl(item.logoUrl);
-            }
+        case LogoSourceRole:
             return item.logoSource;
-        }
         case IsInstalledRole:
             return item.isInstalled;
         case TransportUrlRole:
@@ -83,7 +147,7 @@ QVariant AddonListModel::data(const QModelIndex& index, int role) const {
 }
 
 QHash<int, QByteArray> AddonListModel::roleNames() const {
-    return {
+    static const QHash<int, QByteArray> kRoleNames = {
         {AddonIdRole, "addonId"},
         {NameRole, "name"},
         {VersionRole, "version"},
@@ -105,59 +169,31 @@ QHash<int, QByteArray> AddonListModel::roleNames() const {
         {OfficialRole, "official"},
         {ProtectedAddonRole, "protectedAddon"},
     };
+    return kRoleNames;
 }
 
 int AddonListModel::count() const {
     return static_cast<int>(m_items.size());
 }
 
-void AddonListModel::setItems(const QVector<AddonItemEntry>& items) {
+void AddonListModel::setItems(QVector<AddonItemEntry> items) {
+    precomputeDerivedFields(items);
     const int previousCount = count();
-    if (m_items.size() == items.size()) {
-        for (int i = 0; i < items.size(); ++i) {
-            if (!addonEntriesEqual(m_items.at(i), items.at(i))) {
-                m_items[i] = items.at(i);
-                const QModelIndex modelIdx = index(i, 0);
-                emit dataChanged(modelIdx, modelIdx);
-            }
-        }
-        return;
-    }
-
-    if (items.size() > m_items.size()) {
-        bool prefixMatches = true;
-        for (int i = 0; i < m_items.size(); ++i) {
-            if (m_items.at(i).transportUrl != items.at(i).transportUrl) {
-                prefixMatches = false;
-                break;
-            }
-        }
-        if (prefixMatches) {
-            for (int i = 0; i < m_items.size(); ++i) {
-                if (!addonEntriesEqual(m_items.at(i), items.at(i))) {
-                    m_items[i] = items.at(i);
-                    const QModelIndex modelIdx = index(i, 0);
-                    emit dataChanged(modelIdx, modelIdx);
-                }
-            }
-            const int firstNew = static_cast<int>(m_items.size());
-            const int lastNew = static_cast<int>(items.size()) - 1;
-            beginInsertRows(QModelIndex(), firstNew, lastNew);
-            for (int i = firstNew; i <= lastNew; ++i) {
-                m_items.append(items.at(i));
-            }
-            endInsertRows();
-            if (previousCount != count()) {
-                emit countChanged();
-            }
-            return;
-        }
-    }
-
-    beginResetModel();
-    m_items = items;
-    endResetModel();
-    if (previousCount != count()) {
+    const DiffOperations ops {
+        [this](int row) { beginRemoveRows(QModelIndex(), row, row); },
+        [this]() { endRemoveRows(); },
+        [this](int row) { beginInsertRows(QModelIndex(), row, row); },
+        [this]() { endInsertRows(); },
+        [this](int source, int destination) {
+            beginMoveRows(QModelIndex(), source, source, QModelIndex(), destination);
+        },
+        [this]() { endMoveRows(); },
+        [this](int row, const QVector<int>& roles) { emit dataChanged(index(row), index(row), roles); },
+    };
+    applyKeyedDiff(
+        ops, m_items, std::move(items), [](const AddonItemEntry& item) { return item.id; }, addonEntriesEqual,
+        addonChangedRoles);
+    if (count() != previousCount) {
         emit countChanged();
     }
 }
@@ -166,9 +202,9 @@ void AddonListModel::clear() {
     if (m_items.isEmpty()) {
         return;
     }
-    beginResetModel();
+    beginRemoveRows(QModelIndex(), 0, static_cast<int>(m_items.size() - 1));
     m_items.clear();
-    endResetModel();
+    endRemoveRows();
     emit countChanged();
 }
 

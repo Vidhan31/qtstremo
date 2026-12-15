@@ -1494,6 +1494,7 @@ void on_cloud_profiles_updated(std::size_t receiver, const CloudProfilesData& da
             .gravatar = stremio::qt::toQString(item.gravatar),
             .isMaster = item.is_master,
             .selected = item.selected,
+            .avatarSource = {},
         });
     }
     state.isMasterAccount = data.is_master_account;

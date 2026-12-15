@@ -73,7 +73,7 @@ default = [
     "in-process",
 ]
 in-process = ["core-env/in-process", "server-connector/in-process"]
-profiling = ["dep:hotpath", "hotpath/hotpath", "hotpath/hotpath-alloc", "hotpath/tokio", "hotpath/reqwest-0-12"]
+profiling = ["dep:hotpath", "hotpath/hotpath", "hotpath/hotpath-alloc", "hotpath/tokio", "hotpath/reqwest-0-13"]
 
 [lints]
 workspace = true

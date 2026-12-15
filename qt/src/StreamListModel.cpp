@@ -1,6 +1,9 @@
 #include "StreamListModel.h"
 
+#include "ModelUtils.h"
 #include "ThemeHelper.h"
+
+#include <utility>
 
 namespace stremio::qt {
 
@@ -30,6 +33,48 @@ QString formatStreamDescription(const QString& raw) {
     return out;
 }
 
+bool streamFieldsEqual(const StreamEntry& a, const StreamEntry& b) {
+    return a.streamId == b.streamId && a.name == b.name && a.description == b.description && a.provider == b.provider &&
+           a.thumbnailUrl == b.thumbnailUrl && a.progress == b.progress && a.score == b.score &&
+           a.scoreReasons == b.scoreReasons && a.scoreSummary == b.scoreSummary && a.filtered == b.filtered;
+}
+
+QVector<int> streamChangedRoles(const StreamEntry& a, const StreamEntry& b) {
+    QVector<int> roles;
+    if (a.name != b.name) {
+        roles.append(StreamListModel::NameRole);
+    }
+    if (a.description != b.description) {
+        roles.append(StreamListModel::DescriptionRole);
+    }
+    if (a.provider != b.provider) {
+        roles.append(StreamListModel::ProviderRole);
+    }
+    if (a.thumbnailUrl != b.thumbnailUrl) {
+        roles.append(StreamListModel::ThumbnailSourceRole);
+    }
+    if (a.progress != b.progress) {
+        roles.append(StreamListModel::ProgressRole);
+    }
+    if (a.score != b.score) {
+        roles.append(StreamListModel::ScoreRole);
+    }
+    if (a.scoreSummary != b.scoreSummary) {
+        roles.append(StreamListModel::ScoreSummaryRole);
+    }
+    if (a.filtered != b.filtered) {
+        roles.append(StreamListModel::FilteredRole);
+    }
+    return roles;
+}
+
+void precomputeDerivedFields(QVector<StreamEntry>& streams) {
+    for (auto& stream : streams) {
+        stream.thumbnailSource = encodeMediaImageUrl(stream.thumbnailUrl);
+        stream.formattedDescription = formatStreamDescription(stream.description);
+    }
+}
+
 } // namespace
 
 StreamListModel::StreamListModel(QObject* parent)
@@ -49,22 +94,12 @@ QVariant StreamListModel::data(const QModelIndex& index, int role) const {
             return s.streamId;
         case NameRole:
             return s.name;
-        case DescriptionRole: {
-            if (s.formattedDescriptionFor != s.description) {
-                s.formattedDescriptionFor = s.description;
-                s.formattedDescription = formatStreamDescription(s.description);
-            }
+        case DescriptionRole:
             return s.formattedDescription;
-        }
         case ProviderRole:
             return s.provider;
-        case ThumbnailSourceRole: {
-            if (s.thumbnailSourceFor != s.thumbnailUrl) {
-                s.thumbnailSourceFor = s.thumbnailUrl;
-                s.thumbnailSource = encodeMediaImageUrl(s.thumbnailUrl);
-            }
+        case ThumbnailSourceRole:
             return s.thumbnailSource;
-        }
         case ProgressRole:
             return static_cast<double>(s.progress);
         case ScoreRole:
@@ -79,7 +114,7 @@ QVariant StreamListModel::data(const QModelIndex& index, int role) const {
 }
 
 QHash<int, QByteArray> StreamListModel::roleNames() const {
-    return {
+    static const QHash<int, QByteArray> kRoleNames = {
         {StreamIdRole, "streamId"},
         {NameRole, "name"},
         {DescriptionRole, "description"},
@@ -90,18 +125,31 @@ QHash<int, QByteArray> StreamListModel::roleNames() const {
         {ScoreSummaryRole, "scoreSummary"},
         {FilteredRole, "filtered"},
     };
+    return kRoleNames;
 }
 
 int StreamListModel::count() const {
     return static_cast<int>(m_streams.size());
 }
 
-void StreamListModel::setStreams(const QVector<StreamEntry>& streams) {
-    const int prevCount = count();
-    beginResetModel();
-    m_streams = streams;
-    endResetModel();
-    if (count() != prevCount) {
+void StreamListModel::setStreams(QVector<StreamEntry> streams) {
+    precomputeDerivedFields(streams);
+    const int previousCount = count();
+    const DiffOperations ops {
+        [this](int row) { beginRemoveRows(QModelIndex(), row, row); },
+        [this]() { endRemoveRows(); },
+        [this](int row) { beginInsertRows(QModelIndex(), row, row); },
+        [this]() { endInsertRows(); },
+        [this](int source, int destination) {
+            beginMoveRows(QModelIndex(), source, source, QModelIndex(), destination);
+        },
+        [this]() { endMoveRows(); },
+        [this](int row, const QVector<int>& roles) { emit dataChanged(index(row), index(row), roles); },
+    };
+    applyKeyedDiff(
+        ops, m_streams, std::move(streams), [](const StreamEntry& stream) { return stream.streamId; },
+        streamFieldsEqual, streamChangedRoles);
+    if (count() != previousCount) {
         emit countChanged();
     }
 }
@@ -110,9 +158,9 @@ void StreamListModel::clear() {
     if (m_streams.isEmpty()) {
         return;
     }
-    beginResetModel();
+    beginRemoveRows(QModelIndex(), 0, static_cast<int>(m_streams.size() - 1));
     m_streams.clear();
-    endResetModel();
+    endRemoveRows();
     emit countChanged();
 }
 

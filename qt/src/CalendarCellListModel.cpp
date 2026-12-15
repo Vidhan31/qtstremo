@@ -33,11 +33,12 @@ QVariant CalendarCellListModel::data(const QModelIndex& index, int role) const {
 }
 
 QHash<int, QByteArray> CalendarCellListModel::roleNames() const {
-    return {
+    static const QHash<int, QByteArray> kRoleNames = {
         {BlankRole, "blank"},         {DayRole, "day"},
         {TodayRole, "today"},         {SelectedRole, "selected"},
         {ItemCountRole, "itemCount"}, {ItemsModelRole, "itemsModel"},
     };
+    return kRoleNames;
 }
 
 int CalendarCellListModel::count() const {
@@ -48,7 +49,7 @@ void CalendarCellListModel::setCells(const QVector<CalendarCellEntry>& cells, in
     const int previousCount = count();
     beginResetModel();
     for (const auto& cell : m_cells) {
-        delete cell.itemsModel;
+        cell.itemsModel->deleteLater();
     }
     m_cells.clear();
     m_cells.reserve(cells.size());
@@ -89,7 +90,7 @@ void CalendarCellListModel::clear() {
     }
     beginResetModel();
     for (const auto& cell : m_cells) {
-        delete cell.itemsModel;
+        cell.itemsModel->deleteLater();
     }
     m_cells.clear();
     m_selectedDay = 0;

@@ -1,8 +1,11 @@
 #include "BoardCatalogListModel.h"
 
+#include "ModelUtils.h"
 #include "ThemeHelper.h"
 
 #include <QHash>
+
+#include <utility>
 
 namespace stremio::qt {
 namespace {
@@ -17,6 +20,56 @@ bool boardCatalogFieldsEqual(const BoardCatalogEntry& a, const BoardCatalogEntry
            a.selectedIndex == b.selectedIndex && a.isDefault == b.isDefault && a.loading == b.loading &&
            a.errorMessage == b.errorMessage && a.previewBackgroundUrl == b.previewBackgroundUrl &&
            a.previewLogoUrl == b.previewLogoUrl && a.previewName == b.previewName && a.previewCount == b.previewCount;
+}
+
+QVector<int> boardCatalogChangedRoles(const BoardCatalogEntry& a, const BoardCatalogEntry& b) {
+    QVector<int> roles;
+    if (a.name != b.name) {
+        roles.append(BoardCatalogListModel::NameRole);
+    }
+    if (a.addonName != b.addonName) {
+        roles.append(BoardCatalogListModel::AddonNameRole);
+    }
+    if (a.title != b.title) {
+        roles.append(BoardCatalogListModel::TitleRole);
+    }
+    if (a.selected != b.selected) {
+        roles.append(BoardCatalogListModel::SelectedRole);
+    }
+    if (a.selectedIndex != b.selectedIndex) {
+        roles.append(BoardCatalogListModel::SelectedIndexRole);
+    }
+    if (a.isDefault != b.isDefault) {
+        roles.append(BoardCatalogListModel::IsDefaultRole);
+    }
+    if (a.loading != b.loading) {
+        roles.append(BoardCatalogListModel::LoadingRole);
+    }
+    if (a.errorMessage != b.errorMessage) {
+        roles.append(BoardCatalogListModel::ErrorMessageRole);
+    }
+    if (a.previewBackgroundUrl != b.previewBackgroundUrl) {
+        roles.append(BoardCatalogListModel::PreviewBackgroundUrlRole);
+        roles.append(BoardCatalogListModel::PreviewBackgroundSourceRole);
+    }
+    if (a.previewLogoUrl != b.previewLogoUrl) {
+        roles.append(BoardCatalogListModel::PreviewLogoUrlRole);
+        roles.append(BoardCatalogListModel::PreviewLogoSourceRole);
+    }
+    if (a.previewName != b.previewName) {
+        roles.append(BoardCatalogListModel::PreviewNameRole);
+    }
+    if (a.previewCount != b.previewCount) {
+        roles.append(BoardCatalogListModel::PreviewCountRole);
+    }
+    return roles;
+}
+
+void precomputeDerivedFields(QVector<BoardCatalogEntry>& catalogs) {
+    for (auto& entry : catalogs) {
+        entry.previewBackgroundSource = encodeMediaImageUrl(entry.previewBackgroundUrl);
+        entry.previewLogoSource = encodeMediaImageUrl(entry.previewLogoUrl);
+    }
 }
 
 } // namespace
@@ -58,22 +111,12 @@ QVariant BoardCatalogListModel::data(const QModelIndex& index, int role) const {
             return entry.errorMessage;
         case PreviewBackgroundUrlRole:
             return entry.previewBackgroundUrl;
-        case PreviewBackgroundSourceRole: {
-            if (entry.previewBackgroundSourceFor != entry.previewBackgroundUrl) {
-                entry.previewBackgroundSourceFor = entry.previewBackgroundUrl;
-                entry.previewBackgroundSource = encodeMediaImageUrl(entry.previewBackgroundUrl);
-            }
+        case PreviewBackgroundSourceRole:
             return entry.previewBackgroundSource;
-        }
         case PreviewLogoUrlRole:
             return entry.previewLogoUrl;
-        case PreviewLogoSourceRole: {
-            if (entry.previewLogoSourceFor != entry.previewLogoUrl) {
-                entry.previewLogoSourceFor = entry.previewLogoUrl;
-                entry.previewLogoSource = encodeMediaImageUrl(entry.previewLogoUrl);
-            }
+        case PreviewLogoSourceRole:
             return entry.previewLogoSource;
-        }
         case PreviewNameRole:
             return entry.previewName;
         case PreviewCountRole:
@@ -84,7 +127,7 @@ QVariant BoardCatalogListModel::data(const QModelIndex& index, int role) const {
 }
 
 QHash<int, QByteArray> BoardCatalogListModel::roleNames() const {
-    return {
+    static const QHash<int, QByteArray> kRoleNames = {
         {CatalogIdRole, "catalogId"},
         {NameRole, "name"},
         {CatalogTypeRole, "catalogType"},
@@ -103,73 +146,28 @@ QHash<int, QByteArray> BoardCatalogListModel::roleNames() const {
         {PreviewNameRole, "previewName"},
         {PreviewCountRole, "previewCount"},
     };
+    return kRoleNames;
 }
 
 int BoardCatalogListModel::count() const {
     return static_cast<int>(m_catalogs.size());
 }
 
-void BoardCatalogListModel::setCatalogs(const QVector<BoardCatalogEntry>& catalogs) {
+void BoardCatalogListModel::setCatalogs(QVector<BoardCatalogEntry> catalogs) {
+    precomputeDerivedFields(catalogs);
     const int previousCount = count();
-
-    QHash<QString, int> wantedCounts;
-    wantedCounts.reserve(catalogs.size());
-    for (const auto& entry : catalogs) {
-        wantedCounts[catalogKey(entry)] += 1;
-    }
-    for (qsizetype i = m_catalogs.size() - 1; i >= 0; --i) {
-        const QString existingKey = catalogKey(m_catalogs.at(static_cast<int>(i)));
-        auto wanted = wantedCounts.find(existingKey);
-        if (wanted != wantedCounts.end() && wanted.value() > 0) {
-            wanted.value() -= 1;
-        } else {
-            beginRemoveRows(QModelIndex(), static_cast<int>(i), static_cast<int>(i));
-            m_catalogs.removeAt(static_cast<int>(i));
-            endRemoveRows();
-        }
-    }
-
-    for (qsizetype target = 0; target < catalogs.size(); ++target) {
-        const auto& desired = catalogs.at(target);
-        const QString desiredKey = catalogKey(desired);
-        const int pos = static_cast<int>(target);
-        if (pos < m_catalogs.size() && catalogKey(m_catalogs.at(pos)) == desiredKey) {
-            if (!boardCatalogFieldsEqual(m_catalogs.at(pos), desired)) {
-                m_catalogs[pos] = desired;
-                emit dataChanged(index(pos), index(pos));
-            }
-            continue;
-        }
-        int existing = -1;
-        for (qsizetype i = target + 1; i < m_catalogs.size(); ++i) {
-            if (catalogKey(m_catalogs.at(static_cast<int>(i))) == desiredKey) {
-                existing = static_cast<int>(i);
-                break;
-            }
-        }
-        if (existing >= 0) {
-            beginMoveRows(QModelIndex(), existing, existing, QModelIndex(), pos);
-            const BoardCatalogEntry moved = m_catalogs.takeAt(existing);
-            m_catalogs.insert(pos, moved);
-            endMoveRows();
-            if (!boardCatalogFieldsEqual(m_catalogs.at(pos), desired)) {
-                m_catalogs[pos] = desired;
-                emit dataChanged(index(pos), index(pos));
-            }
-        } else {
-            beginInsertRows(QModelIndex(), pos, pos);
-            m_catalogs.insert(pos, desired);
-            endInsertRows();
-        }
-    }
-
-    while (m_catalogs.size() > catalogs.size()) {
-        const int last = static_cast<int>(m_catalogs.size() - 1);
-        beginRemoveRows(QModelIndex(), last, last);
-        m_catalogs.removeAt(last);
-        endRemoveRows();
-    }
-
+    const DiffOperations ops {
+        [this](int row) { beginRemoveRows(QModelIndex(), row, row); },
+        [this]() { endRemoveRows(); },
+        [this](int row) { beginInsertRows(QModelIndex(), row, row); },
+        [this]() { endInsertRows(); },
+        [this](int source, int destination) {
+            beginMoveRows(QModelIndex(), source, source, QModelIndex(), destination);
+        },
+        [this]() { endMoveRows(); },
+        [this](int row, const QVector<int>& roles) { emit dataChanged(index(row), index(row), roles); },
+    };
+    applyKeyedDiff(ops, m_catalogs, std::move(catalogs), catalogKey, boardCatalogFieldsEqual, boardCatalogChangedRoles);
     if (count() != previousCount) {
         emit countChanged();
     }

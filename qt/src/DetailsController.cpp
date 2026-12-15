@@ -97,26 +97,14 @@ QString DetailsController::rating() const {
 }
 
 QString DetailsController::posterSource() const {
-    if (m_posterSourceFor != m_details.posterUrl) {
-        m_posterSourceFor = m_details.posterUrl;
-        m_posterSource = encodeMediaImageUrl(m_details.posterUrl);
-    }
     return m_posterSource;
 }
 
 QString DetailsController::logoSource() const {
-    if (m_logoSourceFor != m_details.logoUrl) {
-        m_logoSourceFor = m_details.logoUrl;
-        m_logoSource = encodeMediaImageUrl(m_details.logoUrl);
-    }
     return m_logoSource;
 }
 
 QString DetailsController::backgroundSource() const {
-    if (m_backgroundSourceFor != m_details.backgroundUrl) {
-        m_backgroundSourceFor = m_details.backgroundUrl;
-        m_backgroundSource = encodeMediaImageUrl(m_details.backgroundUrl);
-    }
     return m_backgroundSource;
 }
 
@@ -417,6 +405,9 @@ void DetailsController::handleLoadingChanged(bool loading) {
     m_loading = loading;
     if (loading) {
         m_details = DetailsSyncState {};
+        m_posterSource.clear();
+        m_logoSource.clear();
+        m_backgroundSource.clear();
         m_trailerSelectionId.clear();
         m_episodesModel->clear();
         m_allStreams.clear();
@@ -452,6 +443,9 @@ void DetailsController::handleDetailsSynced(const DetailsSyncState& state) {
     }
 
     m_details = state;
+    m_posterSource = encodeMediaImageUrl(m_details.posterUrl);
+    m_logoSource = encodeMediaImageUrl(m_details.logoUrl);
+    m_backgroundSource = encodeMediaImageUrl(m_details.backgroundUrl);
     if (!state.mediaId.isEmpty() && m_loading) {
         m_loading = false;
         emit loadingChanged();
@@ -548,6 +542,9 @@ void DetailsController::handleProfileSwitchedCleanup() {
     m_detailsMediaId.clear();
     m_discoverPreviewId.clear();
     m_details = DetailsSyncState {};
+    m_posterSource.clear();
+    m_logoSource.clear();
+    m_backgroundSource.clear();
     m_trailerSelectionId.clear();
     m_streamLoadingCount = 0;
     m_allStreams.clear();

@@ -78,7 +78,7 @@ QVariant ContentSettingsModel::data(const QModelIndex& index, int role) const {
 }
 
 QHash<int, QByteArray> ContentSettingsModel::roleNames() const {
-    return {
+    static const QHash<int, QByteArray> kRoleNames = {
         {KeyRole, "key"},
         {GroupRole, "group"},
         {PositionRole, "position"},
@@ -94,6 +94,7 @@ QHash<int, QByteArray> ContentSettingsModel::roleNames() const {
         {CanMoveDownRole, "canMoveDown"},
         {HasCustomTitleRole, "hasCustomTitle"},
     };
+    return kRoleNames;
 }
 
 int ContentSettingsModel::count() const {

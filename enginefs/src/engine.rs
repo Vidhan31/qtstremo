@@ -221,14 +221,6 @@ impl<H: TorrentHandle> Engine<H> {
         Ok(res)
     }
 
-    /// Finds a file index matching `regex_str` (currently unimplemented).
-    pub fn find_file_by_regex(&self, regex_str: &str) -> Option<usize> {
-        let _re = Regex::new(regex_str).ok()?;
-        // Backend-specific metainfo lookup belongs in the backend layer.
-        // For now, we'll assume we can list files.
-        None
-    }
-
     /// Heuristically selects the primary media file index in the torrent.
     pub async fn guess_file_index(
         &self,

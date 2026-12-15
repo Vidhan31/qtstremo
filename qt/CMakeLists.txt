@@ -41,13 +41,9 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 find_package(Qt6 6.12 REQUIRED COMPONENTS
     Gui
     Qml
-    QmlPrivate
     Quick
-    QuickPrivate
     QuickLayouts
-    QuickLayoutsPrivate
     QuickTemplates2
-    QuickTemplates2Private
     Svg
 )
 qt_standard_project_setup(REQUIRES 6.12)
@@ -264,6 +260,7 @@ qt_add_library(stremio_qt_ui STATIC)
 qt_add_qml_module(stremio_qt_ui
     URI Stremio
     VERSION 1.0
+    RESOURCE_PREFIX /qt/qml
     OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Stremio"
     NO_GENERATE_EXTRA_QMLDIRS
     IMPORTS
@@ -310,6 +307,7 @@ qt_add_qml_module(stremio_qt_ui
         src/LibraryController.h
         src/MediaCardListModel.cpp
         src/MediaCardListModel.h
+        src/ModelUtils.h
         src/NavigationState.cpp
         src/NavigationState.h
         src/ProfileListModel.cpp
@@ -340,6 +338,33 @@ qt_add_qml_module(stremio_qt_ui
         ${STREMIO_FONT_ASSETS}
 )
 
+# qmlcachegen-generated TUs are compiled as part of stremio_qt_ui itself
+# (Qt adds them to the backing target as ${BINARY_DIR}/.rcc/qmlcache/*.cpp,
+# there is no separate qmlcachegen target to retarget). Keep -Werror for
+# first-party sources, but demote diagnostics on the generated ones so
+# Release (-O3) false positives such as -Wnull-dereference cannot fail
+# the build. Mirrors the qt_bridge_cxx exemption above.
+get_target_property(_stremio_ui_sources stremio_qt_ui SOURCES)
+set(_stremio_qmlcache_sources "")
+foreach(_stremio_source IN LISTS _stremio_ui_sources)
+    if(_stremio_source MATCHES "/\\.rcc/qmlcache/[^/]+\\.cpp$")
+        list(APPEND _stremio_qmlcache_sources "${_stremio_source}")
+    endif()
+endforeach()
+if(_stremio_qmlcache_sources)
+    set_source_files_properties(${_stremio_qmlcache_sources} PROPERTIES
+        COMPILE_WARNING_AS_ERROR OFF
+    )
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set_source_files_properties(${_stremio_qmlcache_sources} PROPERTIES
+            COMPILE_OPTIONS "-Wno-error=null-dereference"
+        )
+    endif()
+endif()
+unset(_stremio_ui_sources)
+unset(_stremio_qmlcache_sources)
+unset(_stremio_source)
+
 target_include_directories(stremio_qt_ui
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -349,13 +374,9 @@ target_link_libraries(stremio_qt_ui
     PUBLIC
         Qt6::Gui
         Qt6::Qml
-        Qt6::QmlPrivate
         Qt6::Quick
-        Qt6::QuickPrivate
         Qt6::QuickLayouts
-        Qt6::QuickLayoutsPrivate
         Qt6::QuickTemplates2
-        Qt6::QuickTemplates2Private
         Qt6::Svg
         qt_bridge_cxx
         qt_bridge
@@ -395,6 +416,13 @@ find_program(CLANG_FORMAT_BIN
 
 find_program(QMLFORMAT_BIN
     NAMES qmlformat qmlformat-qt6
+    HINTS
+        ${QT6_INSTALL_BINS}
+        ${_qt6_install_prefix}/bin
+)
+
+find_program(QMLLINT_BIN
+    NAMES qmllint qmllint-qt6
     HINTS
         ${QT6_INSTALL_BINS}
         ${_qt6_install_prefix}/bin
@@ -442,6 +470,31 @@ add_custom_target(check-aot
     DEPENDS all_aotstats
     COMMENT "Validating QML AOT compilation statistics"
 )
+
+# qt_add_qml_module already creates all_qmllint (per-module lint with the
+# generated import paths); expose it as check-qml next to check-aot. Fall
+# back to a bare qmllint run over the QML files when that target is absent.
+# Not part of the default build.
+if(NOT TARGET check-qml)
+    if(TARGET all_qmllint)
+        add_custom_target(check-qml
+            DEPENDS all_qmllint
+            COMMENT "Linting QML files with qmllint"
+        )
+    elseif(QMLLINT_BIN)
+        set(_stremio_qml_lint_files "")
+        foreach(_qml_file IN LISTS STREMIO_QML_FILES)
+            list(APPEND _stremio_qml_lint_files "${CMAKE_CURRENT_SOURCE_DIR}/${_qml_file}")
+        endforeach()
+        add_custom_target(check-qml
+            COMMAND ${QMLLINT_BIN} ${_stremio_qml_lint_files}
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+            COMMENT "Linting QML files with qmllint"
+        )
+        unset(_stremio_qml_lint_files)
+        unset(_qml_file)
+    endif()
+endif()
 
 include(CTest)
 enable_testing()

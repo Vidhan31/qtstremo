@@ -44,7 +44,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     int count() const;
-    void setCatalogs(const QVector<BoardCatalogEntry>& catalogs);
+    void setCatalogs(QVector<BoardCatalogEntry> catalogs);
     void clear();
 
 signals:

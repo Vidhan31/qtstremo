@@ -38,7 +38,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     int count() const;
-    void setProfiles(const QVector<ProfileEntry>& profiles);
+    void setProfiles(QVector<ProfileEntry> profiles);
 
 signals:
     void countChanged();

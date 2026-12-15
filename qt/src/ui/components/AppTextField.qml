@@ -119,7 +119,7 @@ ColumnLayout {
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
                 inputMethodHints: appTextFieldRoot.inputMethodHints
-                focus: true
+                selectByMouse: true
                 activeFocusOnTab: true
                 // Automation contract (showing-state filtering, dialog
                 // scoping, masked password names): docs/accessibility-e2e.md.

@@ -678,7 +678,7 @@ pub(crate) fn dispatch_initial_state(receiver: usize, active: &ActiveControllers
 fn dispatch_auth_event(
     receiver: usize,
     ui_state: &Arc<AppUiState>,
-    controllers: &Weak<Mutex<Option<ActiveControllers>>>,
+    controllers: &Weak<Mutex<Option<Arc<ActiveControllers>>>>,
     event: UiEvent,
 ) {
     match event {
@@ -973,7 +973,7 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: UiEvent) {
 pub(crate) fn dispatch_ui_event(
     receiver: usize,
     ui_state: &Arc<AppUiState>,
-    controllers: &Weak<Mutex<Option<ActiveControllers>>>,
+    controllers: &Weak<Mutex<Option<Arc<ActiveControllers>>>>,
     event: UiEvent,
 ) {
     #[cfg(not(test))]

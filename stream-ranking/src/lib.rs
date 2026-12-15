@@ -1,6 +1,5 @@
 //! Stream metadata parsing and quality/seeder/debrid ranking.
 
-use std::cmp::Ordering;
 use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
@@ -147,12 +146,11 @@ pub fn rank_streams(
 
     match mode {
         RankingMode::Original => streams.sort_by_key(|stream| stream.input.original_index),
-        RankingMode::Quality => streams.sort_by(|left, right| {
-            right
-                .parsed
-                .quality_height
-                .cmp(&left.parsed.quality_height)
-                .then_with(|| left.input.original_index.cmp(&right.input.original_index))
+        RankingMode::Quality => streams.sort_by_cached_key(|stream| {
+            (
+                std::cmp::Reverse(stream.parsed.quality_height),
+                stream.input.original_index,
+            )
         }),
         // Effective size/seeders are parsed from text at most once per
         // stream: the text parsers allocate, and a comparator would
@@ -175,19 +173,15 @@ pub fn rank_streams(
                 .unwrap_or_default();
             (std::cmp::Reverse(seeds), stream.input.original_index)
         }),
-        RankingMode::Smart => streams.sort_by(|left, right| {
-            right
-                .score
-                .cmp(&left.score)
-                .then_with(|| compare_quality(right, left))
-                .then_with(|| left.input.original_index.cmp(&right.input.original_index))
+        RankingMode::Smart => streams.sort_by_cached_key(|stream| {
+            (
+                std::cmp::Reverse(stream.score),
+                std::cmp::Reverse(stream.parsed.quality_height),
+                stream.input.original_index,
+            )
         }),
     }
     streams
-}
-
-fn compare_quality(left: &RankedStream, right: &RankedStream) -> Ordering {
-    left.parsed.quality_height.cmp(&right.parsed.quality_height)
 }
 
 #[expect(

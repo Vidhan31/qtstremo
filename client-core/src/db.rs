@@ -1,6 +1,6 @@
 use std::sync::{
-    Mutex, MutexGuard, OnceLock,
-    atomic::{AtomicUsize, Ordering},
+    LazyLock, Mutex, MutexGuard,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::{
     collections::HashMap,
@@ -17,8 +17,14 @@ use turso::{Builder, Connection, Database};
 #[cfg(test)]
 pub(crate) static DB_LIFECYCLE_TEST_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
-static DB: OnceLock<Mutex<Option<Database>>> = OnceLock::new();
-static DB_CONNECTION: OnceLock<AsyncMutex<Option<Connection>>> = OnceLock::new();
+static DB: LazyLock<Mutex<Option<Database>>> = LazyLock::new(|| Mutex::new(None));
+static DB_CONNECTION: LazyLock<AsyncMutex<Option<Connection>>> =
+    LazyLock::new(|| AsyncMutex::new(None));
+/// Set once `init_db` installs both slots successfully. `LazyLock`
+/// slots are always initialized, so this preserves the distinction
+/// between "never initialized" and "shut down" that
+/// `OnceLock::get()` used to provide.
+static DB_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static LOG_INSERTS_SINCE_CLEANUP: AtomicUsize = AtomicUsize::new(0);
 
 const DB_BUSY_TIMEOUT_MS: u64 = 1_000;
@@ -34,15 +40,10 @@ const LATEST_SCHEMA_VERSION: i64 = 6;
     reason = "database initialization preserves the ordered schema and migration transaction"
 )]
 pub async fn init_db(database_path: &Path) -> anyhow::Result<()> {
-    if lock_slot(DB.get_or_init(|| Mutex::new(None))).is_some() {
+    if lock_slot(&DB).is_some() {
         return Err(anyhow::anyhow!("DB already initialized"));
     }
-    if DB_CONNECTION
-        .get_or_init(|| AsyncMutex::new(None))
-        .lock()
-        .await
-        .is_some()
-    {
+    if DB_CONNECTION.lock().await.is_some() {
         return Err(anyhow::anyhow!("DB connection already initialized"));
     }
 
@@ -120,19 +121,16 @@ pub async fn init_db(database_path: &Path) -> anyhow::Result<()> {
 
     let core_database = db.clone();
     {
-        let mut db_slot = lock_slot(DB.get_or_init(|| Mutex::new(None)));
+        let mut db_slot = lock_slot(&DB);
         if db_slot.is_some() {
             return Err(anyhow::anyhow!("DB already initialized"));
         }
         *db_slot = Some(db);
     }
     {
-        let mut conn_slot = DB_CONNECTION
-            .get_or_init(|| AsyncMutex::new(None))
-            .lock()
-            .await;
+        let mut conn_slot = DB_CONNECTION.lock().await;
         if conn_slot.is_some() {
-            lock_slot(DB.get_or_init(|| Mutex::new(None))).take();
+            lock_slot(&DB).take();
             return Err(anyhow::anyhow!("DB connection already initialized"));
         }
         *conn_slot = Some(conn);
@@ -143,18 +141,15 @@ pub async fn init_db(database_path: &Path) -> anyhow::Result<()> {
         // profile/library writes land in a file nothing else opens.
         // Roll the slots back and fail initialization instead of
         // continuing against two databases.
-        lock_slot(DB.get_or_init(|| Mutex::new(None))).take();
-        DB_CONNECTION
-            .get_or_init(|| AsyncMutex::new(None))
-            .lock()
-            .await
-            .take();
+        lock_slot(&DB).take();
+        DB_CONNECTION.lock().await.take();
         return Err(anyhow::anyhow!(
             "core storage database was already installed ({error}); \
              refusing to split app and core storage across two databases"
         ));
     }
 
+    DB_INITIALIZED.store(true, Ordering::Release);
     tracing::info!(
         elapsed_ms = start.elapsed().as_millis(),
         "Turso database schemas created/verified and optimizations applied"
@@ -329,10 +324,10 @@ async fn run_startup_maintenance() -> anyhow::Result<()> {
 pub type ConnectionGuard<'a> = AsyncMappedMutexGuard<'a, Connection>;
 
 pub async fn get_conn() -> anyhow::Result<ConnectionGuard<'static>> {
-    let slot = DB_CONNECTION
-        .get()
-        .ok_or_else(|| anyhow::anyhow!("DB not initialized"))?;
-    active_connection(slot.lock().await)
+    if !DB_INITIALIZED.load(Ordering::Acquire) {
+        return Err(anyhow::anyhow!("DB not initialized"));
+    }
+    active_connection(DB_CONNECTION.lock().await)
 }
 
 fn active_connection(
@@ -658,11 +653,7 @@ pub async fn get_logs(limit: usize) -> anyhow::Result<Vec<String>> {
 /// are released.
 #[cfg_attr(feature = "profiling", hotpath::measure)]
 pub async fn close_and_checkpoint_db() -> anyhow::Result<()> {
-    let connection = if let Some(slot) = DB_CONNECTION.get() {
-        slot.lock().await.take()
-    } else {
-        None
-    };
+    let connection = DB_CONNECTION.lock().await.take();
 
     let mut checkpoint_error: Option<anyhow::Error> = None;
     if let Some(conn) = connection {
@@ -711,7 +702,7 @@ pub async fn close_and_checkpoint_db() -> anyhow::Result<()> {
     } else {
         core_env::shutdown_database().await;
     }
-    if let Some(database) = DB.get().and_then(|slot| lock_slot(slot).take()) {
+    if let Some(database) = lock_slot(&DB).take() {
         drop(database);
     }
 

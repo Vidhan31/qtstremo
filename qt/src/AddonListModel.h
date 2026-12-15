@@ -47,7 +47,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     int count() const;
-    void setItems(const QVector<AddonItemEntry>& items);
+    void setItems(QVector<AddonItemEntry> items);
     void clear();
 
 signals:

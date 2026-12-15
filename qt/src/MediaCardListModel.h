@@ -39,7 +39,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     int count() const;
-    void setCards(const QVector<MediaCardEntry>& cards);
+    void setCards(QVector<MediaCardEntry> cards);
     void clear();
 
 signals:

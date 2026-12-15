@@ -75,7 +75,7 @@ QVariant BoardSectionModel::data(const QModelIndex& index, int role) const {
 }
 
 QHash<int, QByteArray> BoardSectionModel::roleNames() const {
-    return {
+    static const QHash<int, QByteArray> kRoleNames = {
         {TitleRole, "sectionTitle"},
         {MediaTypeRole, "rType"},
         {CatalogIdRole, "catalogId"},
@@ -90,6 +90,7 @@ QHash<int, QByteArray> BoardSectionModel::roleNames() const {
         {HasNextPageRole, "hasNextPage"},
         {LoadingNextPageRole, "loadingNextPage"},
     };
+    return kRoleNames;
 }
 
 int BoardSectionModel::count() const {
