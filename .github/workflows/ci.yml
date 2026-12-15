@@ -163,7 +163,7 @@ jobs:
       - name: Lint YAML files
         run: yamllint -c .yamllint.yml .github/ .pre-commit-config.yaml .yamllint.yml
       - name: Lint TOML files
-        run: taplo lint --no-schema Cargo.toml */Cargo.toml bindings/*/Cargo.toml clippy.toml deny.toml rust-toolchain.toml rustfmt.toml _typos.toml .config/nextest.toml
+        run: taplo lint --no-schema Cargo.toml ./*/Cargo.toml ./bindings/*/Cargo.toml clippy.toml deny.toml rust-toolchain.toml rustfmt.toml _typos.toml .config/nextest.toml
       - name: Check spelling (typos)
         run: typos
       - name: Run shellcheck on repository scripts
@@ -244,7 +244,7 @@ jobs:
         with:
           tool: just, taplo, cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Check formatting (Rust & TOML)
+      - name: Check formatting (Rust)
         run: just fmt-check
       - name: Run Clippy
         run: just lint
@@ -499,7 +499,11 @@ jobs:
           modules: qtshadertools qtimageformats qttasktree
           cache: true
           setup-python: false
-          aqtversion: '==3.3.0'
+          # aqtinstall 3.3.0 (latest release) cannot resolve the Windows
+          # repository layout Qt 6.11+ introduced (qt6_6121/qt6_6121_<arch>).
+          # Pin the upstream fix commit until a release containing it ships;
+          # then drop `aqtsource` and restore `aqtversion: '==3.3.0'`.
+          aqtsource: https://github.com/miurahr/aqtinstall/archive/4c759852b1108cc801d8e24979136b895b5155d4.tar.gz
       - name: Set up MSVC environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:

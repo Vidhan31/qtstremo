@@ -73,7 +73,11 @@ clone_pinned() {
 
 printf 'Building libplacebo (%s) into %s...\n' "$LIBPLACEBO_COMMIT" "$PREFIX"
 clone_pinned "$LIBPLACEBO_REPOSITORY" "$LIBPLACEBO_COMMIT" "${BUILD_DIR}/libplacebo"
-git -C "${BUILD_DIR}/libplacebo" submodule update --quiet --init --depth 1 3rdparty/glad 3rdparty/fast_float
+# Ubuntu 24.04 ships Vulkan-Headers 1.3, but this libplacebo pin requires the
+# 1.4 headers (VK_VERSION_1_4). libplacebo prefers its bundled copy when the
+# submodule is present, so fetch it alongside the other build-time submodules.
+git -C "${BUILD_DIR}/libplacebo" submodule update --quiet --init --depth 1 \
+    3rdparty/glad 3rdparty/fast_float 3rdparty/Vulkan-Headers
 
 meson setup "${BUILD_DIR}/libplacebo/build" "${BUILD_DIR}/libplacebo" \
     --prefix="$PREFIX" \

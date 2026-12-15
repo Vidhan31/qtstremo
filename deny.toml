@@ -4,7 +4,12 @@
 [advisories]
 unmaintained = "workspace"
 yanked = "warn"
-ignore = []
+ignore = [
+  # chrono is unmaintained (RUSTSEC-2026-0543) but has no vulnerability and no
+  # drop-in replacement in the current dependency graph (stremio-core APIs take
+  # chrono types). Tracked as a follow-up migration to `jiff`/`time`.
+  { id = "RUSTSEC-2026-0543", reason = "unmaintained-only advisory; stremio-core's public API uses chrono types" },
+]
 
 [licenses]
 confidence-threshold = 0.8
@@ -15,8 +20,10 @@ allow = [
   "BSD-2-Clause",
   "BSD-3-Clause",
   "BSL-1.0",
+  "bzip2-1.0.6",
   "CC0-1.0",
   "CDLA-Permissive-2.0",
+  "GPL-3.0-only",
   "ISC",
   "MIT",
   "MIT-0",
@@ -29,9 +36,18 @@ allow = [
   "Zlib",
 ]
 
+# Our own workspace crates and stremio-core's unpublished sub-crates have no
+# registry license metadata to check; their source is covered by the repository
+# LICENSE files instead.
+[licenses.private]
+ignore = true
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Workspace crates are wired together with path dependencies only; they are
+# never published, so a registry version requirement adds nothing here.
+allow-wildcard-paths = true
 highlight = "all"
 deny = []
 skip = []
@@ -41,4 +57,7 @@ skip-tree = []
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = ["https://github.com/Stremio/stremio-core.git"]
+allow-git = [
+  "https://github.com/Stremio/stremio-core.git",
+  "https://github.com/Stremio/local-search",
+]

@@ -43,13 +43,14 @@ _in-env cmd:
         eval "$1"
     ' _ '{{cmd}}'
 
-# Format Rust code and TOML files (if taplo is installed)
+# Format Rust code. TOML manifests are hand-formatted (aligned comments) and are
+# only validated for syntax by `taplo lint` in CI, so taplo does not rewrite them.
 fmt:
-    @just _in-env "cargo fmt --all && if command -v taplo >/dev/null 2>&1; then taplo fmt; fi"
+    @just _in-env "cargo fmt --all"
 
 # Check formatting without modifying files
 fmt-check:
-    @just _in-env "cargo fmt --all -- --check && if command -v taplo >/dev/null 2>&1; then taplo fmt --check; fi"
+    @just _in-env "cargo fmt --all -- --check"
 
 # Lint Rust code with Clippy (defaults to entire workspace)
 lint *args="":
