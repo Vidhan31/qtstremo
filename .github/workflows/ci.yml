@@ -174,7 +174,8 @@ jobs:
             scripts/dev-docker.sh \
             scripts/init-devbox.sh \
             qt/scripts/check-aot-stats.sh \
-            qt/scripts/check-no-qt-copy-reloc.sh
+            qt/scripts/check-no-qt-copy-reloc.sh \
+            qt/scripts/check-style.sh
 
   audit:
     name: Security & Policy Audit (cargo-deny, cargo-machete)

@@ -23,7 +23,7 @@ T.CheckBox {
     Accessible.checkable: true
     Accessible.checked: checked
 
-    implicitHeight: Math.max(36, implicitIndicatorHeight, implicitContentHeight)
+    implicitHeight: Math.max(Theme.touchTargetMin, implicitIndicatorHeight, implicitContentHeight)
     implicitWidth: implicitIndicatorWidth + spacing + implicitContentWidth
     spacing: Theme.spaceSm
     leftPadding: implicitIndicatorWidth + spacing
@@ -32,7 +32,7 @@ T.CheckBox {
         implicitWidth: Math.max(18, Math.round(20 * Theme.uiScale))
         implicitHeight: Math.max(18, Math.round(20 * Theme.uiScale))
         y: appCheckBoxRoot.height / 2 - height / 2
-        radius: 5
+        radius: Theme.radiusSm
         color: !appCheckBoxRoot.enabled ? Theme.surface : (appCheckBoxRoot.checked ? Theme.accent :
                                                                                      Theme.controlBackground)
         border.color: appCheckBoxRoot.visualFocus ? Theme.focusRingColor : (appCheckBoxRoot.checked ? Theme.accent :
@@ -44,7 +44,7 @@ T.CheckBox {
             anchors.centerIn: parent
             visible: appCheckBoxRoot.checked
             iconName: "checkmark"
-            iconSize: 12
+            iconSize: Theme.iconXs
             tintColor: Theme.textOnAccent
         }
     }

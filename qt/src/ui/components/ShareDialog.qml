@@ -21,7 +21,7 @@ DialogShell {
     firstTrapItem: closeShareButton
     lastTrapItem: copyShareButton
     anchors.centerIn: T.Overlay.overlay
-    width: 420
+    width: Math.min(Theme.dialogWidthMd, parent ? parent.width - Theme.spaceXl * 2 : Theme.dialogWidthMd)
     implicitHeight: implicitContentHeight + topPadding + bottomPadding
     padding: Theme.spaceXl
 
@@ -33,6 +33,12 @@ DialogShell {
         }
     }
 
+    // Initial focus lands on the Facebook button, which sits after
+    // the header close button in the tab order; wire its Shift-Tab
+    // back to Close so the trap ends are actually reachable (DialogShell
+    // only loops firstTrapItem/lastTrapItem).
+    Component.onCompleted: facebookShareButton.KeyNavigation.backtab = closeShareButton
+
     Timer {
         id: copiedResetTimer
 
@@ -42,13 +48,6 @@ DialogShell {
             shareDialogRoot.copied = false;
             A11y.reset(qsTr("Link copied to clipboard"));
         }
-    }
-
-    background: Rectangle {
-        radius: Theme.radiusLg
-        color: Theme.modalBackground
-        border.color: Theme.borderStrong
-        border.width: Theme.borderWidth
     }
 
     contentItem: ColumnLayout {
@@ -65,7 +64,7 @@ DialogShell {
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontH2
-                font.weight: Font.Bold
+                font.weight: Font.DemiBold
                 Accessible.ignored: true
             }
 
@@ -73,8 +72,8 @@ DialogShell {
                 id: closeShareButton
 
                 iconName: "close"
-                iconSize: 16
-                buttonSize: 32
+                iconSize: Theme.iconMd
+                buttonSize: Theme.touchTargetMin
                 tooltipText: qsTr("Close")
                 onClicked: shareDialogRoot.close()
             }
@@ -84,14 +83,15 @@ DialogShell {
             Layout.fillWidth: true
             spacing: Theme.spaceMd
 
-            T.Button {
+            AppButton {
                 id: facebookShareButton
 
                 Layout.fillWidth: true
+                variant: "facebook"
+                iconName: "facebook"
+                iconSize: Theme.iconLg
                 implicitHeight: Theme.controlHeightLg
-                focusPolicy: Qt.StrongFocus
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Share on Facebook")
+                accessibleName: qsTr("Share on Facebook")
                 onClicked: {
                     if (shareDialogRoot.useCustomHandlers) {
                         shareDialogRoot.socialShareRequested("facebook");
@@ -99,32 +99,17 @@ DialogShell {
                         DetailsController.shareSocial("facebook");
                     }
                 }
-
-                background: Rectangle {
-                    radius: Theme.radiusMd
-                    color: facebookShareButton.hovered ? Theme.facebookBlueHover : Theme.facebookBlue
-                    border.color: facebookShareButton.visualFocus ? Theme.focusRingColor : "transparent"
-                    border.width: facebookShareButton.visualFocus ? Theme.focusRingWidth : 0
-                }
-
-                contentItem: Item {
-                    AppIcon {
-                        anchors.centerIn: parent
-                        iconName: "facebook"
-                        iconSize: 18
-                        tintColor: Theme.textOnAccent
-                    }
-                }
             }
 
-            T.Button {
+            AppButton {
                 id: xShareButton
 
                 Layout.fillWidth: true
+                variant: "x"
+                iconName: "x"
+                iconSize: Theme.iconLg
                 implicitHeight: Theme.controlHeightLg
-                focusPolicy: Qt.StrongFocus
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Share on X")
+                accessibleName: qsTr("Share on X")
                 onClicked: {
                     if (shareDialogRoot.useCustomHandlers) {
                         shareDialogRoot.socialShareRequested("x");
@@ -132,53 +117,22 @@ DialogShell {
                         DetailsController.shareSocial("x");
                     }
                 }
-
-                background: Rectangle {
-                    radius: Theme.radiusMd
-                    color: xShareButton.hovered ? Theme.surfaceHover : Theme.controlBackground
-                    border.color: xShareButton.visualFocus ? Theme.focusRingColor : Theme.borderStrong
-                    border.width: xShareButton.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
-                }
-
-                contentItem: Item {
-                    AppIcon {
-                        anchors.centerIn: parent
-                        iconName: "x"
-                        iconSize: 18
-                        tintColor: Theme.textPrimary
-                    }
-                }
             }
 
-            T.Button {
+            AppButton {
                 id: redditShareButton
 
                 Layout.fillWidth: true
+                variant: "reddit"
+                iconName: "reddit"
+                iconSize: Theme.iconLg
                 implicitHeight: Theme.controlHeightLg
-                focusPolicy: Qt.StrongFocus
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Share on Reddit")
+                accessibleName: qsTr("Share on Reddit")
                 onClicked: {
                     if (shareDialogRoot.useCustomHandlers) {
                         shareDialogRoot.socialShareRequested("reddit");
                     } else {
                         DetailsController.shareSocial("reddit");
-                    }
-                }
-
-                background: Rectangle {
-                    radius: Theme.radiusMd
-                    color: redditShareButton.hovered ? "#ff571a" : "#ff4500"
-                    border.color: redditShareButton.visualFocus ? Theme.focusRingColor : "transparent"
-                    border.width: redditShareButton.visualFocus ? Theme.focusRingWidth : 0
-                }
-
-                contentItem: Item {
-                    AppIcon {
-                        anchors.centerIn: parent
-                        iconName: "reddit"
-                        iconSize: 18
-                        tintColor: Theme.textOnAccent
                     }
                 }
             }
@@ -227,7 +181,7 @@ DialogShell {
                     variant: "primary"
                     iconName: shareDialogRoot.copied ? "checkmark" : "link"
                     text: shareDialogRoot.copied ? qsTr("Copied") : qsTr("Copy")
-                    implicitHeight: 36
+                    implicitHeight: Theme.touchTargetMin
                     Accessible.defaultButton: true
                     onClicked: {
                         shareDialogRoot.copied = false;

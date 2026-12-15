@@ -19,7 +19,7 @@ T.Button {
     signal activated(int sectionIndex)
 
     Layout.fillWidth: true
-    implicitHeight: 42
+    implicitHeight: Math.max(Theme.touchTargetMin, Math.round(42 * Theme.uiScale))
     leftPadding: Theme.spaceMd
     rightPadding: Theme.spaceMd
     focusPolicy: Qt.StrongFocus
@@ -53,7 +53,7 @@ T.Button {
 
         AppIcon {
             iconName: navBtn.iconName
-            iconSize: 17
+            iconSize: Theme.iconLg
             tintColor: navBtn.isActive ? Theme.textPrimary : Theme.textSecondary
             Layout.alignment: Qt.AlignVCenter
         }

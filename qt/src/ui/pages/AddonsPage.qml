@@ -208,7 +208,7 @@ Item {
 
                 AppIcon {
                     iconName: "lock"
-                    iconSize: 18
+                    iconSize: Theme.iconLg
                     tintColor: Theme.warning
                 }
 
@@ -256,7 +256,7 @@ Item {
 
                 AppIcon {
                     iconName: "warning"
-                    iconSize: 18
+                    iconSize: Theme.iconLg
                     tintColor: Theme.warning
                 }
 
@@ -453,7 +453,7 @@ Item {
                             AppIcon {
                                 anchors.centerIn: parent
                                 iconName: "addons"
-                                iconSize: 26
+                                iconSize: Theme.icon2xl
                                 tintColor: Theme.textMuted
                                 visible: addonLogoImage.status !== Image.Ready
                             }
@@ -475,7 +475,7 @@ Item {
                                     color: Theme.textPrimary
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontH2
-                                    font.weight: Font.Bold
+                                    font.weight: Font.DemiBold
                                     elide: Text.ElideRight
                                     Layout.maximumWidth: Math.round(360 * Theme.uiScale)
                                 }
@@ -559,12 +559,12 @@ Item {
                             AppIconButton {
                                 visible: addonCard.configurable
                                 iconName: "settings"
-                                iconSize: 18
+                                iconSize: Theme.iconLg
                                 buttonSize: 38
                                 iconColor: Theme.textOnAccent
                                 fillColor: Theme.successFill
-                                hoverColor: "#28c973"
-                                pressedColor: "#1d9956"
+                                hoverColor: Theme.successFillHover
+                                pressedColor: Theme.successFillPressed
                                 tooltipText: qsTr("Configure")
                                 activeFocusOnTab: addonCard.currentCard
                                 accessibleName: !addonCard.isInstalled && addonCard.configurationRequired ? qsTr(
@@ -643,7 +643,7 @@ Item {
 
                             AppIconButton {
                                 iconName: "share"
-                                iconSize: 18
+                                iconSize: Theme.iconLg
                                 buttonSize: 38
                                 tooltipText: qsTr("Share addon")
                                 activeFocusOnTab: addonCard.currentCard

@@ -46,7 +46,7 @@ T.BusyIndicator {
             RotationAnimator on rotation {
                 from: 0
                 to: 360
-                duration: 900
+                duration: Theme.animBusy
                 loops: Animation.Infinite
                 running: appBusyIndicatorRoot.running
             }
@@ -56,6 +56,9 @@ T.BusyIndicator {
         // the word keeps the state readable.
         Text {
             anchors.centerIn: parent
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
             visible: Theme.reducedMotion && appBusyIndicatorRoot.visible && appBusyIndicatorRoot.accessibleLabel.length
                      > 0
             text: appBusyIndicatorRoot.accessibleLabel

@@ -96,7 +96,7 @@ T.Button {
                 anchors.centerIn: parent
                 visible: posterImage.status !== Image.Ready
                 iconName: mediaCardRoot.mediaType === "series" ? "episodes" : "play"
-                iconSize: 28
+                iconSize: Theme.icon3xl
                 tintColor: Theme.textMuted
             }
 
@@ -129,10 +129,12 @@ T.Button {
                 anchors.fill: parent
                 radius: Theme.radiusMd
                 color: "transparent"
-                border.color: (mediaCardRoot.selected || mediaCardRoot.visualFocus) ? Theme.focusRingColor : (
-                                                                                          mediaCardRoot.hovered
-                                                                                          ? Theme.borderStrong :
-                                                                                            Theme.borderSubtle)
+                // Focused-only gets the accent ring (visible on both
+                // bright and dark poster art); selected keeps white.
+                border.color: mediaCardRoot.selected ? Theme.focusRingColor : (mediaCardRoot.visualFocus ? Theme.accent :
+                                                                                                           (mediaCardRoot.hovered
+                                                                                                            ? Theme.borderStrong :
+                                                                                                              Theme.borderSubtle))
                 border.width: (mediaCardRoot.selected || mediaCardRoot.visualFocus) ? Theme.focusRingWidth :
                                                                                       Theme.borderWidth
                 Accessible.ignored: true
@@ -146,14 +148,14 @@ T.Button {
                 anchors.margins: Theme.spaceSm
                 width: 24
                 height: 24
-                radius: 12
+                radius: width / 2
                 color: Theme.accent
                 Accessible.ignored: true
 
                 AppIcon {
                     anchors.centerIn: parent
                     iconName: "checkmark"
-                    iconSize: 13
+                    iconSize: Theme.iconSm
                     tintColor: Theme.textOnAccent
                 }
             }
@@ -166,7 +168,7 @@ T.Button {
                 anchors.margins: Theme.spaceSm
                 height: 22
                 width: Math.max(24, newLabel.implicitWidth + 12)
-                radius: 11
+                radius: height / 2
                 color: Theme.accent
                 Accessible.ignored: true
 
@@ -192,8 +194,8 @@ T.Button {
                 anchors.left: parent.left
                 anchors.margins: Theme.spaceSm
                 iconName: "close"
-                iconSize: 12
-                buttonSize: 26
+                iconSize: Theme.iconXs
+                buttonSize: Theme.touchTargetMin
                 fillColor: Theme.scrim
                 tooltipText: qsTr("Remove from Continue Watching")
                 onClicked: mediaCardRoot.dismissRequested()
@@ -212,8 +214,8 @@ T.Button {
                     id: markWatchedButton
 
                     iconName: mediaCardRoot.showCheckmark ? "eye-off" : "eye"
-                    iconSize: 13
-                    buttonSize: 26
+                    iconSize: Theme.iconSm
+                    buttonSize: Theme.touchTargetMin
                     fillColor: Theme.scrim
                     tooltipText: mediaCardRoot.showCheckmark ? qsTr("Mark as Unwatched") : qsTr("Mark as Watched")
                     onClicked: mediaCardRoot.toggleWatchedRequested()
@@ -223,8 +225,8 @@ T.Button {
                     id: removeFromLibraryButton
 
                     iconName: "remove-from-library"
-                    iconSize: 13
-                    buttonSize: 26
+                    iconSize: Theme.iconSm
+                    buttonSize: Theme.touchTargetMin
                     fillColor: Theme.scrim
                     hoverColor: Theme.danger
                     tooltipText: qsTr("Remove from Library")
@@ -239,7 +241,7 @@ T.Button {
                 visible: mediaCardRoot.canPlay && (mediaCardRoot.hovered || mediaCardRoot.focusWithin)
                 anchors.centerIn: parent
                 iconName: "play"
-                iconSize: 20
+                iconSize: Theme.iconXl
                 buttonSize: 48
                 fillColor: Theme.scrim
                 hoverColor: Theme.accent
@@ -257,7 +259,7 @@ T.Button {
                 anchors.bottom: parent.bottom
                 anchors.margins: Theme.spaceSm
                 height: 4
-                radius: 2
+                radius: height / 2
                 color: Theme.scrim
                 Accessible.ignored: true
 

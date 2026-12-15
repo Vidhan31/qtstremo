@@ -28,6 +28,7 @@ Rectangle {
         sourceSize.width: ThemeHelper.cappedLogicalSize(360, Screen.devicePixelRatio, 720)
         sourceSize.height: ThemeHelper.cappedLogicalSize(540, Screen.devicePixelRatio, 1080)
         opacity: (status === Image.Ready || (status === Image.Loading && paintedWidth > 0)) ? 0.24 : 0.0
+        Accessible.ignored: true
     }
 
     Rectangle {
@@ -35,15 +36,15 @@ Rectangle {
         gradient: Gradient {
             GradientStop {
                 position: 0.0
-                color: "#cc151322"
+                color: Theme.previewScrimTop
             }
             GradientStop {
                 position: 0.45
-                color: "#e613111c"
+                color: Theme.previewScrimMiddle
             }
             GradientStop {
                 position: 1.0
-                color: "#f50e0c18"
+                color: Theme.previewScrimBottom
             }
         }
     }
@@ -111,6 +112,7 @@ Rectangle {
                         sourceSize.width: ThemeHelper.cappedLogicalSize(260, Screen.devicePixelRatio, 520)
                         sourceSize.height: ThemeHelper.cappedLogicalSize(76, Screen.devicePixelRatio, 152)
                         visible: DetailsController.logoSource.length > 0 && status === Image.Ready
+                        Accessible.ignored: true
                     }
 
                     Text {
@@ -125,7 +127,7 @@ Rectangle {
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontH1
-                        font.weight: Font.Bold
+                        font.weight: Font.DemiBold
                         font.capitalization: Font.AllUppercase
                         font.letterSpacing: 1.8
                         horizontalAlignment: Text.AlignHCenter
@@ -174,22 +176,14 @@ Rectangle {
                             font.weight: Font.DemiBold
                         }
 
-                        Rectangle {
-                            radius: 3
-                            color: Theme.imdbYellow
-                            implicitWidth: imdbText.implicitWidth + 8
-                            implicitHeight: imdbText.implicitHeight + 4
-
-                            Text {
-                                id: imdbText
-
-                                anchors.centerIn: parent
-                                text: "IMDb"
-                                color: Theme.textOnLight
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontMicro
-                                font.weight: Font.Black
-                            }
+                        AppBadge {
+                            text: "IMDb"
+                            fillColor: Theme.imdbYellow
+                            labelColor: Theme.textOnLight
+                            badgeRadius: Theme.radiusXs
+                            horizontalPadding: Theme.spaceXxs
+                            verticalPadding: Theme.spaceXxs
+                            labelWeight: Font.Black
                         }
                     }
                 }
@@ -202,98 +196,35 @@ Rectangle {
                     color: Theme.textPrimary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontCaption
-                    lineHeight: 1.45
+                    lineHeight: Theme.lineHeightBody
                     wrapMode: Text.WordWrap
                 }
 
-                ColumnLayout {
+                TaxonomySection {
                     Layout.fillWidth: true
                     visible: DetailsController.genres.length > 0
-                    spacing: Theme.spaceSm
-
-                    Text {
-                        text: qsTr("GENRES")
-                        color: Theme.textMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontMicro
-                        font.weight: Font.Bold
-                        font.letterSpacing: 1.0
-                    }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSm
-
-                        Repeater {
-                            model: DetailsController.genres
-
-                            delegate: AppChip {
-                                required property string modelData
-                                text: modelData
-                                onClicked: DetailsController.openLink("genre", modelData)
-                            }
-                        }
-                    }
+                    heading: qsTr("GENRES")
+                    labels: DetailsController.genres
+                    linkKind: "genre"
+                    kindName: qsTr("Genre")
                 }
 
-                ColumnLayout {
+                TaxonomySection {
                     Layout.fillWidth: true
                     visible: DetailsController.cast.length > 0
-                    spacing: Theme.spaceSm
-
-                    Text {
-                        text: qsTr("CAST")
-                        color: Theme.textMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontMicro
-                        font.weight: Font.Bold
-                        font.letterSpacing: 1.0
-                    }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSm
-
-                        Repeater {
-                            model: DetailsController.cast
-
-                            delegate: AppChip {
-                                required property string modelData
-                                text: modelData
-                                onClicked: DetailsController.openLink("cast", modelData)
-                            }
-                        }
-                    }
+                    heading: qsTr("CAST")
+                    labels: DetailsController.cast
+                    linkKind: "cast"
+                    kindName: qsTr("Cast")
                 }
 
-                ColumnLayout {
+                TaxonomySection {
                     Layout.fillWidth: true
                     visible: DetailsController.directors.length > 0
-                    spacing: Theme.spaceSm
-
-                    Text {
-                        text: qsTr("DIRECTORS")
-                        color: Theme.textMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontMicro
-                        font.weight: Font.Bold
-                        font.letterSpacing: 1.0
-                    }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSm
-
-                        Repeater {
-                            model: DetailsController.directors
-
-                            delegate: AppChip {
-                                required property string modelData
-                                text: modelData
-                                onClicked: DetailsController.openLink("director", modelData)
-                            }
-                        }
-                    }
+                    heading: qsTr("DIRECTORS")
+                    labels: DetailsController.directors
+                    linkKind: "director"
+                    kindName: qsTr("Director")
                 }
             }
         }
@@ -306,7 +237,7 @@ Rectangle {
                 visible: DetailsController.hasTrailer
                 enabled: DetailsController.trailerSelectionId.length > 0
                 iconName: "trailer"
-                iconSize: 18
+                iconSize: Theme.iconLg
                 buttonSize: Theme.controlHeight
                 fillColor: Theme.controlBackground
                 tooltipText: qsTr("Watch Trailer")
@@ -325,12 +256,12 @@ Rectangle {
                     id: previewActionRow
 
                     anchors.centerIn: parent
-                    spacing: 2
+                    spacing: Theme.spaceXxs
 
                     AppIconButton {
                         iconName: DetailsController.isInLibrary ? "remove-from-library" : "add-to-library"
-                        iconSize: 16
-                        buttonSize: 34
+                        iconSize: Theme.iconMd
+                        buttonSize: Theme.touchTargetMin
                         iconColor: DetailsController.isInLibrary ? Theme.accent : Theme.textPrimary
                         tooltipText: DetailsController.isInLibrary ? qsTr("Remove from Library") : qsTr(
                                                                          "Add to Library")
@@ -343,8 +274,8 @@ Rectangle {
 
                     AppIconButton {
                         iconName: DetailsController.isWatched ? "eye-off" : "eye"
-                        iconSize: 16
-                        buttonSize: 34
+                        iconSize: Theme.iconMd
+                        buttonSize: Theme.touchTargetMin
                         iconColor: DetailsController.isWatched ? Theme.accent : Theme.textPrimary
                         tooltipText: DetailsController.isWatched ? qsTr("Mark Unwatched") : qsTr("Mark Watched")
                         accessibleName: qsTr("Watched")

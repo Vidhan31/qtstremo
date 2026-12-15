@@ -16,7 +16,7 @@ DialogShell {
     firstTrapItem: manifestUrlField.textInputItem
     lastTrapItem: closeAddonButton
     anchors.centerIn: T.Overlay.overlay
-    width: Math.min(540, parent ? parent.width - Theme.spaceXl * 2 : 540)
+    width: Math.min(Theme.dialogWidthLg, parent ? parent.width - Theme.spaceXl * 2 : Theme.dialogWidthLg)
     height: Math.min(contentItem.implicitHeight + padding * 2, parent ? parent.height - Theme.spaceXl * 2 : contentItem.implicitHeight
                                                                         + padding * 2)
     padding: Theme.spaceXl
@@ -125,13 +125,6 @@ DialogShell {
         }
     }
 
-    background: Rectangle {
-        radius: Theme.radiusLg
-        color: Theme.modalBackground
-        border.color: Theme.borderStrong
-        border.width: Theme.borderWidth
-    }
-
     contentItem: ColumnLayout {
         Accessible.role: Accessible.Dialog
         Accessible.name: addonDetailsDialogRoot.titleText
@@ -148,7 +141,7 @@ DialogShell {
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontH2
-                font.weight: Font.Bold
+                font.weight: Font.DemiBold
                 Accessible.ignored: true
             }
 
@@ -156,8 +149,8 @@ DialogShell {
                 id: closeAddonButton
 
                 iconName: "close"
-                iconSize: 16
-                buttonSize: 32
+                iconSize: Theme.iconMd
+                buttonSize: Theme.touchTargetMin
                 tooltipText: qsTr("Close")
                 KeyNavigation.backtab: AddonsController.addMode ? (installManifestButton.enabled
                                                                    ? installManifestButton :
@@ -290,7 +283,7 @@ DialogShell {
                         AppIcon {
                             anchors.centerIn: parent
                             iconName: "addons"
-                            iconSize: 28
+                            iconSize: Theme.icon3xl
                             tintColor: Theme.textMuted
                             visible: detailsLogoImage.status !== Image.Ready
                         }
@@ -310,31 +303,19 @@ DialogShell {
                                 color: Theme.textPrimary
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontH2
-                                font.weight: Font.Bold
+                                font.weight: Font.DemiBold
                                 elide: Text.ElideRight
-                                Layout.maximumWidth: 300
+                                Layout.maximumWidth: Math.round(300 * Theme.uiScale)
                             }
 
-                            Rectangle {
+                            AppBadge {
                                 visible: AddonsController.detailsVersion.length > 0
-                                implicitWidth: detailsVersionText.implicitWidth + Theme.spaceSm * 2
-                                implicitHeight: 22
-                                radius: Theme.radiusSm
-                                color: Theme.controlBackground
-                                border.color: Theme.border
-                                border.width: Theme.borderWidth
-
-                                Text {
-                                    id: detailsVersionText
-
-                                    anchors.centerIn: parent
-                                    text: AddonsController.detailsVersion
-                                    textFormat: Text.PlainText
-                                    color: Theme.textSecondary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontMicro
-                                    font.weight: Font.Medium
-                                }
+                                text: AddonsController.detailsVersion
+                                fillColor: Theme.controlBackground
+                                labelColor: Theme.textSecondary
+                                borderColor: Theme.border
+                                badgeRadius: Theme.radiusSm
+                                horizontalPadding: Theme.spaceSm
                             }
                         }
 

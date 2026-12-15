@@ -20,14 +20,14 @@ Item {
 
     ColumnLayout {
         anchors.centerIn: parent
-        width: Math.min(placeholderTabPageRoot.width - 48, 420)
+        width: Math.min(placeholderTabPageRoot.width - Theme.spaceXl * 2, Math.round(420 * Theme.uiScale))
         spacing: Theme.spaceLg
 
         Rectangle {
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredWidth: 68
             Layout.preferredHeight: 68
-            radius: 34
+            radius: width / 2
             color: Theme.surface
             border.color: Theme.border
             border.width: Theme.borderWidth
@@ -35,7 +35,7 @@ Item {
             AppIcon {
                 anchors.centerIn: parent
                 iconName: placeholderTabPageRoot.iconName
-                iconSize: 30
+                iconSize: Theme.icon3xl
                 tintColor: Theme.accentHover
             }
         }
@@ -49,7 +49,8 @@ Item {
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontH1
-            font.weight: Font.Bold
+            font.weight: Font.DemiBold
+            font.underline: sectionTitleText.activeFocus
             Accessible.role: Accessible.Heading
             focus: true
         }

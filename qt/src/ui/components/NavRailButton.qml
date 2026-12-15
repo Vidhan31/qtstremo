@@ -14,8 +14,8 @@ T.Button {
 
     readonly property bool isCurrent: NavigationState.activeTab === tabIndex
 
-    implicitWidth: 46
-    implicitHeight: 46
+    implicitWidth: Math.max(Theme.touchTargetMin, Math.round(46 * Theme.uiScale))
+    implicitHeight: Math.max(Theme.touchTargetMin, Math.round(46 * Theme.uiScale))
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.PageTab
     Accessible.name: label
@@ -41,7 +41,7 @@ T.Button {
         AppIcon {
             anchors.centerIn: parent
             iconName: navRailButtonRoot.isCurrent ? navRailButtonRoot.activeIcon : navRailButtonRoot.inactiveIcon
-            iconSize: 22
+            iconSize: Theme.icon2xl
             tintColor: navRailButtonRoot.isCurrent ? Theme.accentHover : (navRailButtonRoot.hovered ? Theme.textPrimary :
                                                                                                       Theme.textSecondary)
         }

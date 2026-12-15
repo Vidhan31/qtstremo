@@ -84,7 +84,7 @@ Rectangle {
         AppIcon {
             visible: appBannerRoot.severity !== "info"
             iconName: "warning"
-            iconSize: 18
+            iconSize: Theme.iconLg
             tintColor: appBannerRoot.toneColor
             Layout.alignment: Qt.AlignVCenter
         }
@@ -96,6 +96,7 @@ Rectangle {
             font.pixelSize: Theme.fontCaption
             font.weight: Font.Bold
             Layout.alignment: Qt.AlignVCenter
+            Accessible.ignored: true
         }
 
         Text {
@@ -105,8 +106,10 @@ Rectangle {
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody
+            lineHeight: Theme.lineHeightBody
             wrapMode: Text.WordWrap
             Layout.alignment: Qt.AlignVCenter
+            Accessible.ignored: true
         }
 
         AppButton {
@@ -126,8 +129,8 @@ Rectangle {
         AppIconButton {
             visible: appBannerRoot.dismissible
             iconName: "close"
-            iconSize: 14
-            buttonSize: 28
+            iconSize: Theme.iconSm
+            buttonSize: Theme.touchTargetMin
             iconColor: Theme.textSecondary
             tooltipText: qsTr("Dismiss")
             onClicked: appBannerRoot.dismissed()

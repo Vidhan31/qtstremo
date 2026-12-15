@@ -111,14 +111,14 @@ T.ApplicationWindow {
     }
 
     Shortcut {
-        sequences: ["Alt+Left"]
+        sequences: ThemeHelper.systemRightToLeft ? ["Alt+Right"] : ["Alt+Left"]
         enabled: window.workspaceActive && !window.profilePickerActive && !addonDetailsDialog.opened &&
                  !ContentSettingsController.dialogOpen
         onActivated: NavigationState.back()
     }
 
     Shortcut {
-        sequences: ["Alt+Right"]
+        sequences: ThemeHelper.systemRightToLeft ? ["Alt+Left"] : ["Alt+Right"]
         enabled: window.workspaceActive && !window.profilePickerActive && !addonDetailsDialog.opened &&
                  !ContentSettingsController.dialogOpen
         onActivated: NavigationState.forward()

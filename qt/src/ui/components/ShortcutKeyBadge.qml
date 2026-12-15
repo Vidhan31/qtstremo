@@ -13,7 +13,7 @@ Rectangle {
     border.color: Theme.border
     border.width: Theme.borderWidth
     implicitWidth: keyLabel.implicitWidth + Theme.spaceMd * 2
-    implicitHeight: 28
+    implicitHeight: Math.max(Math.round(28 * Theme.uiScale), keyLabel.implicitHeight + Theme.spaceSm)
 
     Text {
         id: keyLabel

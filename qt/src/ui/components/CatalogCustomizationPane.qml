@@ -15,6 +15,13 @@ ColumnLayout {
     property string pendingMoveKey: ""
     property string pendingMoveName: ""
     property string lastSyncedSearch: ContentSettingsController.searchQuery
+    // DialogShell trap ends for hosts embedding this pane in a modal
+    // dialog: the search input is the initial focus target; the last
+    // tab stop is the current row's visibility checkbox (delegates
+    // update it as the current item changes, search is the fallback
+    // while the list is empty).
+    readonly property Item searchInputItem: searchField.textInputItem
+    property Item lastTrapControl: searchField.textInputItem
 
     Component.onCompleted: {
         // The controller's query survives the pane (it is only cleared on
@@ -166,43 +173,13 @@ ColumnLayout {
         wrapMode: Text.WordWrap
     }
 
-    ColumnLayout {
+    PageState {
         visible: paneRoot.showStatePanel
         Layout.fillWidth: true
         Layout.fillHeight: true
-        spacing: Theme.spaceMd
-
-        AppIcon {
-            Layout.alignment: Qt.AlignHCenter
-            iconName: paneRoot.groupEmpty && !paneRoot.signedOut && !paneRoot.notEntitled ? "addons-outline" : "lock"
-            iconSize: 40
-            tintColor: Theme.textMuted
-        }
-
-        Text {
-            Layout.alignment: Qt.AlignHCenter
-            Layout.maximumWidth: 420
-            horizontalAlignment: Text.AlignHCenter
-            text: paneRoot.stateTitle
-            textFormat: Text.PlainText
-            color: Theme.textPrimary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontBody
-            font.weight: Font.DemiBold
-            wrapMode: Text.WordWrap
-        }
-
-        Text {
-            Layout.alignment: Qt.AlignHCenter
-            Layout.maximumWidth: 420
-            horizontalAlignment: Text.AlignHCenter
-            text: paneRoot.stateMessage
-            textFormat: Text.PlainText
-            color: Theme.textSecondary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontCaption
-            wrapMode: Text.WordWrap
-        }
+        iconName: paneRoot.groupEmpty && !paneRoot.signedOut && !paneRoot.notEntitled ? "addons-outline" : "lock"
+        title: paneRoot.stateTitle
+        description: paneRoot.stateMessage
     }
 
     ListView {
@@ -239,6 +216,18 @@ ColumnLayout {
             required property bool hasCustomTitle
 
             readonly property bool editing: paneRoot.editingKey === itemRow.key
+            readonly property bool isCurrent: ListView.isCurrentItem
+
+            Component.onCompleted: {
+                if (isCurrent) {
+                    paneRoot.lastTrapControl = visibilityCheck;
+                }
+            }
+            onIsCurrentChanged: {
+                if (isCurrent) {
+                    paneRoot.lastTrapControl = visibilityCheck;
+                }
+            }
             readonly property bool dimmed: !itemRow.itemVisible
             // Effective titles repeat across addons and catalog types
             // (a movie and a series "Popular" row), so per-row controls
@@ -289,7 +278,9 @@ ColumnLayout {
             Accessible.role: Accessible.ListItem
             Accessible.name: itemRow.effectiveTitle
             Accessible.description: itemRow.addonName + (itemRow.catalogType.length > 0 ? ", " + itemRow.catalogType :
-                                                                                          "")
+                                                                                          "") + (itemRow.dimmed ? ", "
+                                                                                                                  + qsTr("Hidden") :
+                                                                                                                  "")
 
             onEditingChanged: {
                 if (itemRow.editing) {
@@ -356,8 +347,8 @@ ColumnLayout {
 
                     AppIconButton {
                         iconName: "chevron-up"
-                        iconSize: 16
-                        buttonSize: 36
+                        iconSize: Theme.iconMd
+                        buttonSize: Theme.touchTargetMin
                         enabled: ContentSettingsController.canCustomize && itemRow.canMoveUp
                         tooltipText: qsTr("Move %1 up").arg(itemRow.effectiveTitle)
                         accessibleName: qsTr("Move %1 up").arg(itemRow.accessibleLabel)
@@ -366,8 +357,8 @@ ColumnLayout {
 
                     AppIconButton {
                         iconName: "chevron-down"
-                        iconSize: 16
-                        buttonSize: 36
+                        iconSize: Theme.iconMd
+                        buttonSize: Theme.touchTargetMin
                         enabled: ContentSettingsController.canCustomize && itemRow.canMoveDown
                         tooltipText: qsTr("Move %1 down").arg(itemRow.effectiveTitle)
                         accessibleName: qsTr("Move %1 down").arg(itemRow.accessibleLabel)
@@ -408,26 +399,14 @@ ColumnLayout {
                                 elide: Text.ElideRight
                             }
 
-                            Rectangle {
+                            AppBadge {
                                 visible: itemRow.catalogType.length > 0
-                                implicitWidth: catalogTypeText.implicitWidth + Theme.spaceSm * 2
-                                implicitHeight: 20
-                                radius: Theme.radiusSm
-                                color: Theme.controlBackground
-                                border.color: Theme.borderSubtle
-                                border.width: Theme.borderWidth
-
-                                Text {
-                                    id: catalogTypeText
-
-                                    anchors.centerIn: parent
-                                    text: itemRow.catalogType
-                                    textFormat: Text.PlainText
-                                    color: Theme.textSecondary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontMicro
-                                    font.weight: Font.Medium
-                                }
+                                text: itemRow.catalogType
+                                fillColor: Theme.controlBackground
+                                labelColor: Theme.textSecondary
+                                badgeRadius: Theme.radiusSm
+                                horizontalPadding: Theme.spaceSm
+                                Accessible.ignored: true
                             }
 
                             Text {
@@ -459,7 +438,7 @@ ColumnLayout {
                         AppButton {
                             variant: "primary"
                             text: qsTr("Save")
-                            implicitHeight: 36
+                            implicitHeight: Theme.touchTargetMin
                             accessibleName: qsTr("Save custom title for %1").arg(itemRow.accessibleLabel)
                             Accessible.defaultButton: true
                             onClicked: itemRow.saveEdit()
@@ -468,7 +447,7 @@ ColumnLayout {
                         AppButton {
                             variant: "ghost"
                             text: qsTr("Cancel")
-                            implicitHeight: 36
+                            implicitHeight: Theme.touchTargetMin
                             accessibleName: qsTr("Cancel renaming %1").arg(itemRow.accessibleLabel)
                             onClicked: itemRow.cancelEdit()
                         }
@@ -477,7 +456,7 @@ ColumnLayout {
                             visible: itemRow.hasCustomTitle
                             variant: "ghost"
                             text: qsTr("Reset")
-                            implicitHeight: 36
+                            implicitHeight: Theme.touchTargetMin
                             accessibleName: qsTr("Reset custom title for %1").arg(itemRow.accessibleLabel)
                             onClicked: {
                                 ContentSettingsController.resetItemTitle(itemRow.key);
@@ -491,13 +470,15 @@ ColumnLayout {
                     visible: !itemRow.editing && ContentSettingsController.canCustomize
                     variant: "ghost"
                     text: qsTr("Rename")
-                    implicitHeight: 36
+                    implicitHeight: Theme.touchTargetMin
                     accessibleName: qsTr("Rename %1").arg(itemRow.accessibleLabel)
                     Layout.alignment: Qt.AlignVCenter
                     onClicked: paneRoot.editingKey = itemRow.key
                 }
 
                 AppCheckBox {
+                    id: visibilityCheck
+
                     checked: itemRow.itemVisible
                     enabled: ContentSettingsController.canCustomize
                     Layout.alignment: Qt.AlignVCenter

@@ -11,7 +11,7 @@ T.Switch {
 
     implicitWidth: Math.max(implicitIndicatorWidth, implicitIndicatorWidth + (text.length > 0 ? spacing + implicitContentWidth :
                                                                                                 0))
-    implicitHeight: Math.max(36, implicitIndicatorHeight, implicitContentHeight)
+    implicitHeight: Math.max(Theme.touchTargetMin, implicitIndicatorHeight, implicitContentHeight)
     spacing: Theme.spaceSm
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.CheckBox
@@ -33,7 +33,7 @@ T.Switch {
                 return Theme.surface;
             }
             if (appSwitchRoot.checked) {
-                return appSwitchRoot.hovered ? "#1d8a52" : Theme.successFill;
+                return appSwitchRoot.hovered ? Theme.successFillHover : Theme.successFill;
             }
             return appSwitchRoot.hovered ? Theme.controlHover : Theme.controlBackground;
         }
@@ -52,11 +52,16 @@ T.Switch {
         Rectangle {
             id: thumb
 
-            width: 18
-            height: 18
-            radius: 9
+            readonly property int thumbMargin: Math.max(2, Math.round(3 * Theme.uiScale))
+
+            width: Math.max(14, Math.round(18 * Theme.uiScale))
+            height: width
+            radius: width / 2
             y: (parent.height - height) / 2
-            x: appSwitchRoot.checked ? parent.width - width - 3 : 3
+            // Manual x does not follow LayoutMirroring; flip travel in RTL.
+            x: appSwitchRoot.checked ? (ThemeHelper.systemRightToLeft ? thumbMargin : parent.width - width - thumbMargin) :
+                                       (ThemeHelper.systemRightToLeft ? parent.width - width - thumbMargin :
+                                                                        thumbMargin)
             color: appSwitchRoot.enabled ? Theme.textPrimary : Theme.textMuted
 
             Behavior on x {

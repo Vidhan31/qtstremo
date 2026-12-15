@@ -21,10 +21,21 @@ T.Popup {
     property Item firstTrapItem: null
     property Item lastTrapItem: null
     property Item previouslyFocusedItem: null
+    // Endpoints wired by the last wireTrap() call, so changing a trap
+    // end clears the stale KeyNavigation links it left behind (e.g. the
+    // previous row's checkbox or search field in the customization pane).
+    property Item wiredFirstTrapItem: null
+    property Item wiredLastTrapItem: null
 
     modal: true
     focus: true
     closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+    // Templates ships no default dimming visual; provide the shared
+    // scrim so modal dialogs sit on a dimmed window (Qt docs:
+    // Overlay.modal attached property).
+    T.Overlay.modal: Rectangle {
+        color: Theme.scrim
+    }
 
     function capturePreviousFocus(): void {
         // Popup is not an Item, so Window.window on this root warns
@@ -43,9 +54,19 @@ T.Popup {
     }
 
     function wireTrap(): void {
+        if (wiredFirstTrapItem !== null) {
+            wiredFirstTrapItem.KeyNavigation.backtab = null;
+        }
+        if (wiredLastTrapItem !== null) {
+            wiredLastTrapItem.KeyNavigation.tab = null;
+        }
+        wiredFirstTrapItem = null;
+        wiredLastTrapItem = null;
         if (firstTrapItem !== null && lastTrapItem !== null) {
             firstTrapItem.KeyNavigation.backtab = lastTrapItem;
             lastTrapItem.KeyNavigation.tab = firstTrapItem;
+            wiredFirstTrapItem = firstTrapItem;
+            wiredLastTrapItem = lastTrapItem;
         }
     }
 

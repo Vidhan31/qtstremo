@@ -55,7 +55,7 @@ ColumnLayout {
         ColumnLayout {
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter
-            spacing: 2
+            spacing: Theme.spaceXxs
 
             Text {
                 id: titleText
@@ -78,6 +78,7 @@ ColumnLayout {
                 color: Theme.textSecondary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontCaption
+                lineHeight: Theme.lineHeightBody
                 wrapMode: Text.WordWrap
             }
         }
@@ -95,7 +96,7 @@ ColumnLayout {
         Layout.leftMargin: Theme.spaceLg
         Layout.rightMargin: Theme.spaceLg
         visible: rowRoot.showDivider
-        implicitHeight: 1
+        implicitHeight: Theme.borderWidth
         color: Theme.borderSubtle
     }
 }

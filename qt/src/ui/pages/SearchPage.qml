@@ -56,12 +56,15 @@ Item {
             Text {
                 id: searchHeading
 
+                Layout.fillWidth: true
+                elide: Text.ElideRight
                 text: SearchController.submittedQuery.length > 0 ? qsTr("Search results for \"%1\"").arg(
                                                                        SearchController.submittedQuery) : qsTr("Search")
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontH1
-                font.weight: Font.Bold
+                font.weight: Font.DemiBold
+                font.underline: searchHeading.activeFocus
                 Accessible.role: Accessible.Heading
                 focus: true
             }
@@ -105,26 +108,15 @@ Item {
                 }
             }
 
-            ColumnLayout {
+            PageState {
                 anchors.centerIn: parent
+                width: Math.min(parent.width - Theme.spaceXl * 2, Math.round(560 * Theme.uiScale))
                 visible: SearchController.resultsModel.count === 0 && !SearchController.loading
-                spacing: Theme.spaceMd
-
-                AppIcon {
-                    Layout.alignment: Qt.AlignHCenter
-                    iconName: "search"
-                    iconSize: 38
-                    tintColor: Theme.textMuted
-                }
-
-                Text {
-                    text: SearchController.submittedQuery.length > 0 ? qsTr("No matching titles for \"%1\"").arg(
-                                                                           SearchController.submittedQuery) : qsTr(
-                                                                           "Type a movie, show, or magnet link above")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                }
+                iconName: "search"
+                title: SearchController.submittedQuery.length > 0 ? qsTr("No matching titles for \"%1\"").arg(
+                                                                        SearchController.submittedQuery) : qsTr(
+                                                                        "Type a movie, show, or magnet link above")
+                announceOnShow: false
             }
         }
     }

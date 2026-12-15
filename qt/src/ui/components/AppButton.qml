@@ -8,9 +8,10 @@ import Stremio
 T.Button {
     id: appButtonRoot
 
-    property string variant: "secondary" // "primary" | "secondary" | "ghost" | "facebook" | "apple" | "danger"
+    property string variant:
+        "secondary" // "primary" | "secondary" | "ghost" | "facebook" | "reddit" | "x" | "apple" | "danger"
     property string iconName: ""
-    property int iconSize: 16
+    property int iconSize: Theme.iconMd
     property bool busy: false
     property int buttonRadius: Theme.radiusMd
     // Optional overrides; default name is `text`, default description
@@ -20,7 +21,9 @@ T.Button {
 
     readonly property color resolvedFillColor: {
         if (!enabled) {
-            return variant === "ghost" ? "transparent" : Theme.surface;
+            // Overlay tint + muted text reads as unavailable against
+            // every enabled fill (including secondary's own surface).
+            return variant === "ghost" ? "transparent" : Theme.overlay;
         }
         if (variant === "primary") {
             return down ? Theme.accentPressed : (hovered ? Theme.accentFillHover : Theme.accent);
@@ -28,11 +31,14 @@ T.Button {
         if (variant === "facebook") {
             return down ? Theme.facebookBlue : (hovered ? Theme.facebookBlueHover : Theme.facebookBlue);
         }
+        if (variant === "reddit") {
+            return down ? Theme.redditOrange : (hovered ? Theme.redditOrangeHover : Theme.redditOrange);
+        }
         if (variant === "apple") {
-            return down ? "#d8dae3" : (hovered ? "#ffffff" : "#f0f1f6");
+            return down ? Theme.appleFillPressed : (hovered ? Theme.appleFillHover : Theme.appleFill);
         }
         if (variant === "danger") {
-            return down ? "#b93136" : (hovered ? Theme.dangerFillHover : Theme.dangerFill);
+            return down ? Theme.dangerFillPressed : (hovered ? Theme.dangerFillHover : Theme.dangerFill);
         }
         if (variant === "ghost") {
             return down ? Theme.overlayPressed : (hovered ? Theme.overlayHover : "transparent");
@@ -47,7 +53,7 @@ T.Button {
         if (variant === "apple") {
             return Theme.textOnLight;
         }
-        if (variant === "primary" || variant === "facebook" || variant === "danger") {
+        if (variant === "primary" || variant === "facebook" || variant === "reddit" || variant === "danger") {
             return Theme.textOnAccent;
         }
         return Theme.textPrimary;
@@ -59,8 +65,8 @@ T.Button {
             // white fill; use accent there instead.
             return variant === "apple" ? Theme.accent : Theme.focusRingColor;
         }
-        if (variant === "ghost" || variant === "primary" || variant === "facebook" || variant === "apple" || variant
-                === "danger") {
+        if (variant === "ghost" || variant === "primary" || variant === "facebook" || variant === "reddit" || variant
+                === "apple" || variant === "danger") {
             return "transparent";
         }
         return hovered ? Theme.borderStrong : Theme.border;
