@@ -314,6 +314,9 @@ jobs:
           cargo check --locked -p qt-bridge --no-default-features
           cargo check --locked -p client-core --features profiling
       - name: Run workspace tests (nextest)
+        # No Secret Service in the container; use the in-memory store.
+        env:
+          STREMIO_CREDENTIAL_STORE: memory
         run: cargo nextest run --locked --workspace --profile ci
       - name: Build server binary
         run: cargo build --locked --package server
@@ -396,6 +399,9 @@ jobs:
       - name: Configure Qt CMake project
         run: just qt-configure linux-qt6-debug
       - name: Run Qt CI (build, test, qmllint, style, strict AOT, format-check)
+        # No Secret Service in the container; use the in-memory store.
+        env:
+          STREMIO_CREDENTIAL_STORE: memory
         run: just qt-ci
       - name: Show ccache stats
         if: always()
@@ -563,6 +569,9 @@ jobs:
       - name: Export QT_DIR
         run: echo "QT_DIR=${QT_ROOT_DIR}" >> "${GITHUB_ENV}"
       - name: Build and test with ASan + UBSan
+        # No Secret Service in the container; use the in-memory store.
+        env:
+          STREMIO_CREDENTIAL_STORE: memory
         run: |
           cd qt
           cmake --preset ci-sanitizer
@@ -615,7 +624,19 @@ jobs:
       - name: Install Windows CI tools
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: cargo-nextest, ninja
+          tool: cargo-nextest
+      # taiki-e has no native ninja binary and falls back to cargo-binstall,
+      # which needs `unzip` in the bash PATH (absent on Windows runners).
+      # Download the official zip instead.
+      - name: Install ninja
+        shell: pwsh
+        run: |
+          $version = 'v1.13.2'
+          $dir = Join-Path $env:RUNNER_TEMP 'ninja'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Invoke-WebRequest "https://github.com/ninja-build/ninja/releases/download/$version/ninja-win.zip" -OutFile (Join-Path $dir 'ninja.zip')
+          Expand-Archive (Join-Path $dir 'ninja.zip') -DestinationPath $dir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true

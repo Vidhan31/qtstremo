@@ -660,7 +660,7 @@ impl AppSession {
         core_env::install_runtime_handle(tokio::runtime::Handle::current());
         lock_handler::init_db_with_lock_handling(paths::get().database()).await?;
         let credential_store: Arc<dyn credential_store::CredentialStore> =
-            Arc::new(credential_store::PlatformCredentialStore::default());
+            credential_store::selected_store();
         core_env::install_credential_store(Arc::clone(&credential_store));
         secure_settings::install(Arc::clone(&credential_store));
 

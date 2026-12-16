@@ -60,7 +60,7 @@ impl ArchiveReader for TgzHandler {
         // ProgressiveCache `new` takes explicit size.
         // We can just use `None` size.
 
-        let (cache, writer) = ProgressiveCache::new(None).await?;
+        let (cache, writer) = ProgressiveCache::new(None)?;
 
         std::thread::spawn(move || {
             let res = (|| -> Result<()> {

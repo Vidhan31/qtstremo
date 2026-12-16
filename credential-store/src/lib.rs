@@ -302,6 +302,21 @@ impl CredentialStore for MemoryCredentialStore {
     }
 }
 
+/// Selects the credential store for the current process.
+///
+/// Production uses the OS keyring. Setting `STREMIO_CREDENTIAL_STORE=memory`
+/// selects the in-memory store instead; entries then persist only for the
+/// process lifetime. This exists for headless test/CI environments with no
+/// Secret Service (e.g. containers), where the platform store can only fail.
+pub fn selected_store() -> Arc<dyn CredentialStore> {
+    match std::env::var("STREMIO_CREDENTIAL_STORE") {
+        Ok(value) if value.eq_ignore_ascii_case("memory") => {
+            Arc::new(MemoryCredentialStore::default())
+        }
+        _ => Arc::new(PlatformCredentialStore::default()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

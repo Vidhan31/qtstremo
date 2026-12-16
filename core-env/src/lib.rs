@@ -954,7 +954,7 @@ async fn write_profile_storage_row(
 }
 
 fn credential_store() -> &'static Arc<dyn credential_store::CredentialStore> {
-    CREDENTIAL_STORE.get_or_init(|| Arc::new(credential_store::PlatformCredentialStore::default()))
+    CREDENTIAL_STORE.get_or_init(credential_store::selected_store)
 }
 
 fn profile_auth_key(value: &mut serde_json::Value) -> Option<&mut serde_json::Value> {
