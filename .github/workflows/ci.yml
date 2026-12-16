@@ -675,7 +675,7 @@ jobs:
             $test = Get-ChildItem target -Recurse -Filter 'libtorrent_sys-*.exe' -ErrorAction SilentlyContinue |
               Sort-Object LastWriteTime -Descending | Select-Object -First 1
             Write-Output "Running $($test.FullName) under cdb"
-            & $cdb -o -c "g; !analyze -v; q" $test.FullName --exact tests::memory_sessions_do_not_hijack_each_others_pieces --nocapture
+            & $cdb -o -c "g; r; u @rip-0x20 @rip+0x20; kb; !analyze -v; q" $test.FullName --exact tests::memory_sessions_do_not_hijack_each_others_pieces --nocapture
           } else {
             Write-Output "cdb not found at $cdb; debuggers present:"
             Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers' -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName

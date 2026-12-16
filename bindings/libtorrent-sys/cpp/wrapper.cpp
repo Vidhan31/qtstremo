@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <iterator>
 #include <sstream>
 #include <utility>
@@ -339,6 +340,17 @@ std::unique_ptr<Session> create_session(SessionSettings const &settings) {
   apply_proxy_settings(pack, settings);
 
   lt::session_params params = make_session_params(std::move(pack), settings);
+  std::fprintf(
+      stderr,
+      "[diag] sizeof(session_params)=%zu ip_filter_off=%td &params=%p "
+      "&ip_filter=%p empty=%d\n",
+      sizeof(lt::session_params),
+      reinterpret_cast<char const *>(&params.ip_filter) -
+          reinterpret_cast<char const *>(&params),
+      static_cast<void const *>(&params),
+      static_cast<void const *>(&params.ip_filter),
+      params.ip_filter.empty() ? 1 : 0);
+  std::fflush(stderr);
   return std::make_unique<Session>(std::move(params), settings.enable_pex);
 }
 
