@@ -381,9 +381,12 @@ fn main() {
 
     // Platform-specific settings
     if is_windows {
-        // UnRAR's pathfn.cpp resolves the AppData folder through the
-        // shell32 (SHGetSpecialFolderLocation/SHGetPathFromIDListW).
+        // UnRAR's pathfn.cpp resolves the AppData folder through shell32
+        // (SHGetSpecialFolderLocation/SHGetPathFromIDListW) and reads the
+        // WinRAR install path from the registry through advapi32
+        // (RegOpenKeyExW/RegQueryValueExW/RegCloseKey).
         println!("cargo:rustc-link-lib=dylib=shell32");
+        println!("cargo:rustc-link-lib=dylib=advapi32");
         cc_build
             .define("_WIN_ALL", None)
             .flag("/std:c++17")
