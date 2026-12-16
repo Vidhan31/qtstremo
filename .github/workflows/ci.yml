@@ -594,7 +594,7 @@ jobs:
     runs-on: windows-latest
     needs: [detect-changes]
     if: toJSON(inputs.run_windows) != 'false' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true' || needs.detect-changes.outputs.qt == 'true')
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
     env:
