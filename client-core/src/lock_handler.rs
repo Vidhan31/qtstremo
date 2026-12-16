@@ -244,9 +244,12 @@ fn terminate_confirmed_lock_owners(database_path: &Path, confirmed: &[LockingPro
         .collect()
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "stderr is the interactive prompt for the non-Windows fallback"
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::print_stderr,
+        reason = "stderr is the interactive prompt for the non-Windows fallback"
+    )
 )]
 fn prompt_user_db_locked(processes: &[LockingProcess]) -> UserPromptChoice {
     let title = "Stremio - Database Locked";
