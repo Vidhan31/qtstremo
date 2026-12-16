@@ -663,6 +663,23 @@ jobs:
             . -> qt/build-win-release/cargo
       - name: Run Rust workspace tests (nextest)
         run: cargo nextest run --locked --workspace --profile ci
+      # One-off diagnostic (remove once the crash is understood): capture a
+      # stack trace for the libtorrent session-creation access violation.
+      - name: Diagnose libtorrent session crash
+        if: failure()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          if (Test-Path $cdb) {
+            $test = Get-ChildItem target\debug\deps\libtorrent_sys-*.exe |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            Write-Output "Running $($test.FullName) under cdb"
+            & $cdb -o -G -c "!analyze -v; q" $test.FullName --exact memory_sessions_do_not_hijack_each_others_pieces --nocapture
+          } else {
+            Write-Output "cdb not found at $cdb; debuggers present:"
+            Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers' -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+          }
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build server binary
