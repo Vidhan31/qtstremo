@@ -661,12 +661,19 @@ jobs:
           workspaces: |
             .
             . -> qt/build-win-release/cargo
+      # Clippy before nextest so lint failures surface without first
+      # compiling and running the whole workspace test suite.
+      # --keep-going checks every crate that does not depend on a failed
+      # one, so one run reports all independent lint failures at once.
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
       - name: Run Rust workspace tests (nextest)
+        id: nextest
         run: cargo nextest run --locked --workspace --profile ci
       # One-off diagnostic (remove once the crash is understood): capture a
       # stack trace for the libtorrent session-creation access violation.
       - name: Diagnose libtorrent session crash
-        if: failure()
+        if: failure() && steps.nextest.outcome == 'failure'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -680,8 +687,6 @@ jobs:
             Write-Output "cdb not found at $cdb; debuggers present:"
             Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers' -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
           }
-      - name: Run Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build server binary
         run: cargo build --locked --package server
       - name: Build and test Qt frontend
