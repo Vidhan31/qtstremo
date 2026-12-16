@@ -370,12 +370,14 @@ pub(crate) fn http_error_message_unknown_body_len(status: u16) -> String {
     format!("HTTP {status} (error body length unknown, content redacted)")
 }
 
+#[cfg(any(debug_assertions, test))]
 const SENSITIVE_LOG_MARKERS: &[&str] = &[
     "auth_key", "authkey", "api_key", "apikey", "password", "secret", "bearer",
 ];
 
 /// Upstream `Env::log` forwards arbitrary strings; some embed whole payload
 /// structs (including the auth key). Redact any message that looks sensitive.
+#[cfg(any(debug_assertions, test))]
 fn redact_upstream_log_message(message: &str) -> String {
     let lowered = message.to_ascii_lowercase();
     if SENSITIVE_LOG_MARKERS
