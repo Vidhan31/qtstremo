@@ -587,6 +587,13 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    env:
+      # VS2026's MSVC 14.52 STL headers static-assert Clang 22+ (STL1000)
+      # when parsed by bindgen's libclang (autocxx in async-rar/async-sevenz).
+      # The runner's libclang is older and VS2022 is not installed, so
+      # report Clang 22 to the STL header check. autocxx-build forwards
+      # BINDGEN_EXTRA_CLANG_ARGS to bindgen.
+      BINDGEN_EXTRA_CLANG_ARGS: '-D__clang_major__=22'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -613,10 +620,6 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
-          # VS2026's MSVC 14.52 STL headers hard-require Clang 22+ (STL1000),
-          # which autocxx/bindgen's libclang on the runner is not. VS2022's
-          # STL accepts the runner's libclang.
-          vsversion: '2022'
       - name: Setup vcpkg dependencies
         uses: ./.github/actions/setup-vcpkg
         with:
