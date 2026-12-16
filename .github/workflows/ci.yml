@@ -42,11 +42,6 @@ jobs:
   detect-changes:
     name: Detect Changed Files
     runs-on: ubuntu-24.04
-    container:
-      image: fedora:45
-    defaults:
-      run:
-        shell: bash
     timeout-minutes: 5
     permissions:
       contents: read
@@ -57,14 +52,6 @@ jobs:
       cpp_qml: ${{ steps.filter.outputs.cpp_qml }}
       workflows_scripts: ${{ steps.filter.outputs.workflows_scripts }}
     steps:
-      - name: Install Git for checkout
-        run: |
-          dnf install -y git tar curl
-          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
-          # Prefer Fedora's system binaries (tar/zstd) over the runner's
-          # bundled ones, which are built against older library versions
-          # than Fedora 45 ships (breaks zstd cache/CodeQL extraction).
-          echo "/usr/bin" >> "${GITHUB_PATH}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -105,7 +92,6 @@ jobs:
               - 'vcpkg.json'
               - 'vcpkg-overlays/**'
               - 'triplets/**'
-              - 'scripts/build-mpv-linux.sh'
               - 'Justfile'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
@@ -133,23 +119,10 @@ jobs:
     name: Secret Scan (Gitleaks)
     if: toJSON(inputs.only_windows) != 'true'
     runs-on: ubuntu-24.04
-    container:
-      image: fedora:45
-    defaults:
-      run:
-        shell: bash
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - name: Install Git for checkout
-        run: |
-          dnf install -y git tar curl
-          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
-          # Prefer Fedora's system binaries (tar/zstd) over the runner's
-          # bundled ones, which are built against older library versions
-          # than Fedora 45 ships (breaks zstd cache/CodeQL extraction).
-          echo "/usr/bin" >> "${GITHUB_PATH}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -157,10 +130,13 @@ jobs:
       - name: Install gitleaks
         run: |
           version='8.30.1'
-          curl -fsSL -o "/tmp/gitleaks_${version}_linux_x64.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_x64.tar.gz"
-          curl -fsSL -o "/tmp/gitleaks_${version}_checksums.txt" "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_checksums.txt"
-          (cd /tmp && sha256sum -c "gitleaks_${version}_checksums.txt" --ignore-missing)
-          tar xz -f "/tmp/gitleaks_${version}_linux_x64.tar.gz" -C /usr/local/bin gitleaks
+          bin_dir="${RUNNER_TEMP}/gitleaks-bin"
+          mkdir -p "${bin_dir}"
+          curl -fsSL -o "${RUNNER_TEMP}/gitleaks_${version}_linux_x64.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_x64.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/gitleaks_${version}_checksums.txt" "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_checksums.txt"
+          (cd "${RUNNER_TEMP}" && sha256sum -c "gitleaks_${version}_checksums.txt" --ignore-missing)
+          tar xz -f "${RUNNER_TEMP}/gitleaks_${version}_linux_x64.tar.gz" -C "${bin_dir}" gitleaks
+          echo "${bin_dir}" >> "${GITHUB_PATH}"
       - name: Scan repository for secrets
         run: gitleaks detect --source . --redact --verbose
 
@@ -401,7 +377,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ runner.os }}-qt-linux-${{ github.sha }}
+          key: ccache-${{ runner.os }}-qt-linux-${{ hashFiles('qt/CMakeLists.txt', 'qt/cmake/**', 'qt/CMakePresets.json') }}
           restore-keys: |
             ccache-${{ runner.os }}-qt-linux-
       - name: Export QT_DIR
@@ -489,7 +465,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ runner.os }}-clang-tidy-${{ github.sha }}
+          key: ccache-${{ runner.os }}-clang-tidy-${{ hashFiles('qt/CMakeLists.txt', 'qt/cmake/**', 'qt/CMakePresets.json', 'qt/.clang-tidy') }}
           restore-keys: |
             ccache-${{ runner.os }}-clang-tidy-
       - name: Configure CMake with clang-tidy
@@ -573,7 +549,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ runner.os }}-asan-ubsan-${{ github.sha }}
+          key: ccache-${{ runner.os }}-asan-ubsan-${{ hashFiles('qt/CMakeLists.txt', 'qt/cmake/**', 'qt/CMakePresets.json') }}
           restore-keys: |
             ccache-${{ runner.os }}-asan-ubsan-
       - name: Export QT_DIR
@@ -589,12 +565,12 @@ jobs:
           cmake --build --preset build-ci-sanitizer
           ctest --preset test-ci-sanitizer --output-on-failure
 
-  windows:
-    name: Windows (Rust + Qt build & test)
+  rust-windows:
+    name: Windows Rust (clippy, nextest, server)
     runs-on: windows-latest
     needs: [detect-changes]
-    if: toJSON(inputs.run_windows) != 'false' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true' || needs.detect-changes.outputs.qt == 'true')
-    timeout-minutes: 90
+    if: toJSON(inputs.run_windows) != 'false' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true')
+    timeout-minutes: 45
     permissions:
       contents: read
     env:
@@ -603,6 +579,70 @@ jobs:
       # The runner's libclang is older and VS2022 is not installed, so
       # report Clang 22 to the STL header check. autocxx-build forwards
       # BINDGEN_EXTRA_CLANG_ARGS to bindgen.
+      BINDGEN_EXTRA_CLANG_ARGS: '-D__clang_major__=22'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-windows-v3-static-md-release
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          components: clippy
+          cache: false
+      - name: Install Windows CI tools
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v2-rust-win
+      # Clippy before nextest so lint failures surface without first
+      # compiling and running the whole workspace test suite.
+      # --keep-going checks every crate that does not depend on a failed
+      # one, so one run reports all independent lint failures at once.
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+      - name: Run Rust workspace tests (nextest)
+        id: nextest
+        run: cargo nextest run --locked --workspace --profile ci
+      # One-off diagnostic (remove once the crash is understood): capture a
+      # stack trace for the libtorrent session-creation access violation.
+      - name: Diagnose libtorrent session crash
+        if: failure() && steps.nextest.outcome == 'failure'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          if (Test-Path $cdb) {
+            $test = Get-ChildItem target -Recurse -Filter 'libtorrent_sys-*.exe' -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            Write-Output "Running $($test.FullName) under cdb"
+            & $cdb -o -c "g; r; u @rip-0x20 @rip+0x20; kb; !analyze -v; q" $test.FullName --exact tests::memory_sessions_do_not_hijack_each_others_pieces --nocapture
+          } else {
+            Write-Output "cdb not found at $cdb; debuggers present:"
+            Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers' -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+          }
+      - name: Build server binary
+        run: cargo build --locked --package server
+
+  qt-windows:
+    name: Windows Qt (build & test)
+    runs-on: windows-latest
+    needs: [detect-changes]
+    if: toJSON(inputs.run_windows) != 'false' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.qt == 'true')
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
       BINDGEN_EXTRA_CLANG_ARGS: '-D__clang_major__=22'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -637,12 +677,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: stable
-          components: clippy
           cache: false
-      - name: Install Windows CI tools
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: cargo-nextest
       # taiki-e has no native ninja binary and falls back to cargo-binstall,
       # which needs `unzip` in the bash PATH (absent on Windows runners).
       # Download the official zip instead.
@@ -657,43 +692,20 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $dir
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-on-failure: true
+          prefix-key: v2-qt-win-${{ github.event_name == 'pull_request' && 'dev' || 'release' }}
           workspaces: |
-            .
             . -> qt/build-win-release/cargo
-      # Clippy before nextest so lint failures surface without first
-      # compiling and running the whole workspace test suite.
-      # --keep-going checks every crate that does not depend on a failed
-      # one, so one run reports all independent lint failures at once.
-      - name: Run Clippy
-        run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
-      - name: Run Rust workspace tests (nextest)
-        id: nextest
-        run: cargo nextest run --locked --workspace --profile ci
-      # One-off diagnostic (remove once the crash is understood): capture a
-      # stack trace for the libtorrent session-creation access violation.
-      - name: Diagnose libtorrent session crash
-        if: failure() && steps.nextest.outcome == 'failure'
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
-          if (Test-Path $cdb) {
-            $test = Get-ChildItem target -Recurse -Filter 'libtorrent_sys-*.exe' -ErrorAction SilentlyContinue |
-              Sort-Object LastWriteTime -Descending | Select-Object -First 1
-            Write-Output "Running $($test.FullName) under cdb"
-            & $cdb -o -c "g; r; u @rip-0x20 @rip+0x20; kb; !analyze -v; q" $test.FullName --exact tests::memory_sessions_do_not_hijack_each_others_pieces --nocapture
-          } else {
-            Write-Output "cdb not found at $cdb; debuggers present:"
-            Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers' -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
-          }
-      - name: Build server binary
-        run: cargo build --locked --package server
       - name: Build and test Qt frontend
         shell: pwsh
+        env:
+          IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
         run: |
           $env:QT_DIR = $env:QT_ROOT_DIR
           cd qt
-          cmake --preset windows-msvc-release
+          $cmakeArgs = @('--preset', 'windows-msvc-release')
+          if ($env:IS_PULL_REQUEST -eq 'true') {
+            $cmakeArgs += '-DSTREMIO_CARGO_PROFILE=dev'
+          }
+          cmake @cmakeArgs
           cmake --build --preset build-win-release
           ctest --preset test-win-release --output-on-failure

@@ -12,9 +12,9 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/vcpkg-cache
-        key: vcpkg-bin-${{ runner.os }}-${{ inputs.triplet }}-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}
+        key: v2-vcpkg-bin-${{ runner.os }}-${{ env.VCToolsVersion || 'linux' }}-${{ inputs.triplet }}-84bab45d-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}
         restore-keys: |
-          vcpkg-bin-${{ runner.os }}-${{ inputs.triplet }}-
+          v2-vcpkg-bin-${{ runner.os }}-${{ env.VCToolsVersion || 'linux' }}-${{ inputs.triplet }}-84bab45d-
 
     - name: Cache pinned vcpkg tool checkout
       id: vcpkg-tool-cache
@@ -81,4 +81,4 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/vcpkg-cache
-        key: vcpkg-bin-${{ runner.os }}-${{ inputs.triplet }}-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}
+        key: v2-vcpkg-bin-${{ runner.os }}-${{ env.VCToolsVersion || 'linux' }}-${{ inputs.triplet }}-84bab45d-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}
