@@ -569,13 +569,10 @@ jobs:
       - name: Export QT_DIR
         run: echo "QT_DIR=${QT_ROOT_DIR}" >> "${GITHUB_ENV}"
       - name: Build and test with ASan + UBSan
+        # No Secret Service in the container; use the in-memory store.
+        # (ASAN_OPTIONS comes from the ci-sanitizer preset.)
         env:
-          # No Secret Service in the container; use the in-memory store.
           STREMIO_CREDENTIAL_STORE: memory
-          # Leak detection reports only Qt/fontconfig/QML-engine allocations
-          # still reachable at process exit (no first-party frames); keep
-          # ASan/UBSan error detection, drop the exit-time leak noise.
-          ASAN_OPTIONS: detect_leaks=0
         run: |
           cd qt
           cmake --preset ci-sanitizer
@@ -616,6 +613,10 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
+          # VS2026's MSVC 14.52 STL headers hard-require Clang 22+ (STL1000),
+          # which autocxx/bindgen's libclang on the runner is not. VS2022's
+          # STL accepts the runner's libclang.
+          vsversion: '2022'
       - name: Setup vcpkg dependencies
         uses: ./.github/actions/setup-vcpkg
         with:
