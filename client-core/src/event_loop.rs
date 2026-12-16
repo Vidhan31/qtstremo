@@ -259,6 +259,9 @@ fn spawn_secure_settings_rebind(ui: &UiHandle, scope_id: String) {
     });
 }
 
+/// Channel receiver for `stremio-core` runtime events consumed by the event loop.
+pub type RuntimeEventReceiver = futures_channel::mpsc::Receiver<RuntimeEvent<DesktopEnv, AppModel>>;
+
 /// Spawns the `stremio-core` runtime event loop that diffs model changes and
 /// emits typed [`UiEvent`] projections onto `ui` with zero UI-toolkit coupling.
 #[expect(
@@ -270,7 +273,8 @@ fn spawn_secure_settings_rebind(ui: &UiHandle, scope_id: String) {
     reason = "each controller is an independent event-loop dependency"
 )]
 pub fn start_event_loop(
-    mut rx: futures_channel::mpsc::Receiver<RuntimeEvent<DesktopEnv, AppModel>>,
+    mut rx: RuntimeEventReceiver,
+    mut shutdown: tokio::sync::oneshot::Receiver<()>,
     runtime: Arc<Runtime<DesktopEnv, AppModel>>,
     ui: UiHandle,
     ui_state: Arc<AppUiState>,
@@ -278,7 +282,7 @@ pub fn start_event_loop(
     navigation: NavigationController,
     discord_rpc: Arc<DiscordRpc>,
     community_addons: crate::community_addons::CommunityAddonsController,
-) -> tokio::task::JoinHandle<()> {
+) -> tokio::task::JoinHandle<RuntimeEventReceiver> {
     tokio::spawn(async move {
         let mut first_render = true;
         let mut last_discord_enabled: Option<bool> = None;
@@ -299,7 +303,15 @@ pub fn start_event_loop(
         let last_stream_fingerprint = Arc::new(Mutex::new(None));
         let last_details_id = Arc::new(Mutex::new(None));
 
-        while let Some(event) = rx.next().await {
+        loop {
+            let event = tokio::select! {
+                biased;
+                _ = &mut shutdown => break,
+                maybe_event = rx.next() => match maybe_event {
+                    Some(event) => event,
+                    None => break,
+                },
+            };
             match event {
                 RuntimeEvent::NewState(mut fields, ..) => {
                     loop {
@@ -1222,6 +1234,7 @@ pub fn start_event_loop(
                 }
             }
         }
+        rx
     })
 }
 
@@ -1934,9 +1947,12 @@ mod tests {
         )
     }
 
-    fn test_runtime_with_board(
+    fn test_runtime_pair(
         board: stremio_core::models::catalogs_with_extra::CatalogsWithExtra,
-    ) -> Arc<Runtime<core_env::DesktopEnv, AppModel>> {
+    ) -> (
+        Arc<Runtime<core_env::DesktopEnv, AppModel>>,
+        super::RuntimeEventReceiver,
+    ) {
         use stremio_core::{
             models::{ctx::Ctx, streaming_server::StreamingServer},
             types::{
@@ -1985,11 +2001,18 @@ mod tests {
             profiles_manager: stremio_core::models::profiles_manager::ProfilesManager::default(),
         };
         let (runtime, rx) = Runtime::<core_env::DesktopEnv, _>::new(model, vec![], 16);
+        (Arc::new(runtime), rx)
+    }
+
+    fn test_runtime_with_board(
+        board: stremio_core::models::catalogs_with_extra::CatalogsWithExtra,
+    ) -> Arc<Runtime<core_env::DesktopEnv, AppModel>> {
+        let (runtime, rx) = test_runtime_pair(board);
         // Keep the receiver open for the test's lifetime: handlers under
         // test dispatch actions whose processing emits events, and the
         // runtime panics when emitting to a disconnected channel.
         std::mem::forget(rx);
-        Arc::new(runtime)
+        runtime
     }
 
     #[test]
@@ -3476,5 +3499,60 @@ mod tests {
             &crate::community_addons::CommunityAddonsController::new(),
         );
         assert_ranking_reset(&reseeded, &events, &stale_id, "login").await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_returns_receiver_so_in_flight_runtime_emit_does_not_panic() {
+        use stremio_core::runtime::{
+            RuntimeAction,
+            msg::{Action, ActionCtx},
+        };
+
+        let (runtime, rx) = test_runtime_pair(
+            stremio_core::models::catalogs_with_extra::CatalogsWithExtra::default(),
+        );
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let ui_state = Arc::new(AppUiState::new());
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+
+        let handle = super::start_event_loop(
+            rx,
+            shutdown_rx,
+            Arc::clone(&runtime),
+            ui,
+            ui_state,
+            Arc::new(crate::playback::PlaybackSelections::default()),
+            crate::navigation::NavigationController::new(0),
+            Arc::new(crate::discord::DiscordRpc::new()),
+            crate::community_addons::CommunityAddonsController::new(),
+        );
+
+        shutdown_tx
+            .send(())
+            .expect("event loop should still be waiting on shutdown signal");
+        let mut kept_rx = handle.await.expect("event loop task should exit cleanly");
+        while kept_rx.try_recv().is_ok() {}
+        let emitted_before_dispatch = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+
+        // Dispatching after the event loop stopped must not panic on a
+        // disconnected `stremio-core` event channel while `kept_rx` is held.
+        runtime.dispatch(RuntimeAction {
+            field: None,
+            action: Action::Ctx(ActionCtx::Logout),
+        });
+
+        let emitted_after_dispatch = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        assert_eq!(
+            emitted_after_dispatch, emitted_before_dispatch,
+            "stopped event loop must not emit UI events after shutdown"
+        );
+        drop(kept_rx);
     }
 }

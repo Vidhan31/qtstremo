@@ -1130,20 +1130,28 @@ mod bridge_impl {
                 return Ok(());
             };
 
-            let shutdown_result = if let Some(startup_task) = self.startup_task.take() {
+            let (shutdown_result, _event_rx_guard) = if let Some(startup_task) =
+                self.startup_task.take()
+            {
                 runtime.block_on(async move {
                     match startup_task.await {
                         Ok(Ok(session)) => {
-                            // Run AppSession::shutdown on a Tokio worker thread so
+                            // Run AppSession::shutdown_keeping_event_rx on a Tokio worker thread so
                             // `tokio::task::block_in_place` and `db::close_and_checkpoint_db`
                             // execute inside a multi-threaded runtime worker context.
-                            tokio::spawn(async move { session.shutdown() })
-                                .await
-                                .map_err(|error| format!("session shutdown task failed: {error}"))?
-                                .map_err(|error| format!("AppSession shutdown failed: {error}"))
+                            match tokio::spawn(async move { session.shutdown_keeping_event_rx() }).await {
+                                Ok((result, guard)) => (
+                                    result.map_err(|error| format!("AppSession shutdown failed: {error}")),
+                                    guard,
+                                ),
+                                Err(error) => (
+                                    Err(format!("session shutdown task failed: {error}")),
+                                    client_core::app_session::ShutdownEventGuard::default(),
+                                ),
+                            }
                         }
                         Ok(Err(startup_error)) => {
-                            if let Err(checkpoint_error) =
+                            let result = if let Err(checkpoint_error) =
                                 client_core::db::close_and_checkpoint_db().await
                             {
                                 Err(format!(
@@ -1151,10 +1159,11 @@ mod bridge_impl {
                                 ))
                             } else {
                                 Err(startup_error)
-                            }
+                            };
+                            (result, client_core::app_session::ShutdownEventGuard::default())
                         }
                         Err(join_error) => {
-                            if let Err(checkpoint_error) =
+                            let result = if let Err(checkpoint_error) =
                                 client_core::db::close_and_checkpoint_db().await
                             {
                                 Err(format!(
@@ -1162,12 +1171,16 @@ mod bridge_impl {
                                 ))
                             } else {
                                 Err(format!("AppSession startup task failed: {join_error}"))
-                            }
+                            };
+                            (result, client_core::app_session::ShutdownEventGuard::default())
                         }
                     }
                 })
             } else {
-                Ok(())
+                (
+                    Ok(()),
+                    client_core::app_session::ShutdownEventGuard::default(),
+                )
             };
 
             // Clear the global runtime handle before stopping worker threads so a
@@ -1175,6 +1188,8 @@ mod bridge_impl {
             client_core::app_session::clear_runtime_handle();
 
             // Stop all remaining Tokio worker threads before C++ teardown / exit().
+            // `_event_rx_guard` stays alive across `shutdown_timeout` so in-flight
+            // `stremio-core` effects never see a disconnected event channel.
             runtime.shutdown_timeout(Duration::from_secs(2));
             shutdown_result
         }
