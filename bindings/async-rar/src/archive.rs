@@ -122,9 +122,9 @@ fn header_file_name(header: &ffi::RARHeaderDataEx_Wrapper) -> String {
             .take_while(|&&w| autocxx::wchar_t::from(w) != 0)
             .map(|&w| autocxx::wchar_t::from(w))
             .collect();
-        return char::decode_utf16(units.into_iter())
+        char::decode_utf16(units)
             .map(|result| result.unwrap_or('\u{FFFD}'))
-            .collect();
+            .collect()
     }
     #[cfg(not(windows))]
     {
