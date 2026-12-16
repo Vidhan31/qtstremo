@@ -49,7 +49,9 @@ jobs:
       workflows_scripts: ${{ steps.filter.outputs.workflows_scripts }}
     steps:
       - name: Install Git for checkout
-        run: dnf install -y git tar curl
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -127,7 +129,9 @@ jobs:
       contents: read
     steps:
       - name: Install Git for checkout
-        run: dnf install -y git tar curl
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -157,7 +161,9 @@ jobs:
       contents: read
     steps:
       - name: Install Git for checkout
-        run: dnf install -y git tar curl
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -212,7 +218,9 @@ jobs:
       contents: read
     steps:
       - name: Install Git for checkout
-        run: dnf install -y git tar curl
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -250,7 +258,9 @@ jobs:
         -C link-arg=-Wl,-z,noexecstack
     steps:
       - name: Install Git for checkout
-        run: dnf install -y git tar curl
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
@@ -303,7 +313,9 @@ jobs:
       contents: read
     steps:
       - name: Install Git for checkout
-        run: dnf install -y git tar curl
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
@@ -387,7 +399,9 @@ jobs:
       contents: read
     steps:
       - name: Install Git for checkout
-        run: dnf install -y git tar curl
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
@@ -465,7 +479,9 @@ jobs:
       contents: read
     steps:
       - name: Install Git for checkout
-        run: dnf install -y git tar curl
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
