@@ -2284,7 +2284,7 @@ mod bridge_impl {
     enum LoggerState {
         Uninitialized,
         Active {
-            _guards: client_core::logger::LoggerGuards,
+            _guards: Box<client_core::logger::LoggerGuards>,
         },
         Finalized,
     }
@@ -2350,7 +2350,7 @@ mod bridge_impl {
         match client_core::logger::init_logger(&profile, paths) {
             Ok(logger_guards) => {
                 *guards = LoggerState::Active {
-                    _guards: logger_guards,
+                    _guards: Box::new(logger_guards),
                 };
                 Ok(())
             }
