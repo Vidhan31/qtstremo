@@ -1,3 +1,4 @@
+use std::future::Future as _;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -96,10 +97,11 @@ impl ProgressiveCache {
         let (tx, rx) = watch::channel(initial_state);
         let reader_wakers: ReaderWakers = Arc::new(Mutex::new(Vec::new()));
 
-        // Open file for writer. Writes are synchronous (see CacheWriter):
-        // this is a local temp file, and correctness of the published
-        // `written_bytes` count matters more than avoiding a short
-        // blocking write into the page cache.
+        // Open file for writer. Writes are offloaded via `spawn_blocking`
+        // in `CacheWriter` rather than using `tokio::fs::File`, because
+        // `tokio::fs::File::poll_write` returns `Ready(Ok(n))` after
+        // merely buffering bytes internally, which would publish
+        // `written_bytes` before the write actually hits the file.
         let writer_file = std::fs::OpenOptions::new()
             .write(true)
             .create(false) // Created by NamedTempFile
@@ -107,7 +109,7 @@ impl ProgressiveCache {
 
         let writer = CacheWriter {
             state_tx: tx,
-            file: writer_file,
+            state: WriterState::Idle(writer_file),
             reader_wakers: Arc::clone(&reader_wakers),
             path: temp_path.clone(),
             // Writers keep the temp file alive: sync writers are opened
@@ -151,44 +153,138 @@ impl ProgressiveCache {
     }
 }
 
+enum WriterState {
+    Idle(std::fs::File),
+    Writing(tokio::task::JoinHandle<(std::fs::File, io::Result<usize>)>),
+    Flushing(tokio::task::JoinHandle<(std::fs::File, io::Result<()>)>),
+    Poisoned,
+}
+
 pub(crate) struct CacheWriter {
     state_tx: watch::Sender<StateSnapshot>,
-    // Synchronous handle on purpose: tokio's `File::poll_write` returns
-    // `Ready(Ok(n))` after merely copying the bytes into its internal
-    // buffer and spawning the blocking write, so publishing
-    // `written_bytes` from that result races the actual file write and
-    // readers can observe a short file and mistake it for EOF.
-    file: std::fs::File,
+    // Managed blocking writes instead of `tokio::fs::File`: `tokio::fs::File`
+    // returns `Ready(Ok(n))` after merely buffering bytes and spawning the
+    // write, so publishing `written_bytes` from that result races the actual
+    // file write and readers can observe a short file and mistake it for EOF.
+    state: WriterState,
     reader_wakers: ReaderWakers,
     path: PathBuf, // kept for sync writer creation
     _temp_file_handle: Arc<NamedTempFile>,
 }
 
-impl AsyncWrite for CacheWriter {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        match self.file.write(buf) {
-            Ok(0) => Poll::Ready(Ok(0)),
-            Ok(n) => {
-                self.state_tx.send_modify(|state| {
-                    state.written_bytes += u64::try_from(n).unwrap_or(u64::MAX);
-                });
-                wake_readers(&self.reader_wakers);
-                Poll::Ready(Ok(n))
-            }
-            Err(error) => Poll::Ready(Err(error)),
+impl CacheWriter {
+    fn publish_written(&self, n: usize) {
+        if n > 0 {
+            self.state_tx.send_modify(|state| {
+                state.written_bytes += u64::try_from(n).unwrap_or(u64::MAX);
+            });
+            wake_readers(&self.reader_wakers);
         }
     }
 
-    fn poll_flush(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(self.file.flush())
+    fn poll_in_flight(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Option<usize>>> {
+        let current = std::mem::replace(&mut self.state, WriterState::Poisoned);
+        match current {
+            WriterState::Idle(file) => {
+                self.state = WriterState::Idle(file);
+                Poll::Ready(Ok(None))
+            }
+            WriterState::Writing(mut handle) => match Pin::new(&mut handle).poll(cx) {
+                Poll::Pending => {
+                    self.state = WriterState::Writing(handle);
+                    Poll::Pending
+                }
+                Poll::Ready(Ok((file, res))) => {
+                    self.state = WriterState::Idle(file);
+                    let n = res?;
+                    self.publish_written(n);
+                    Poll::Ready(Ok(Some(n)))
+                }
+                Poll::Ready(Err(join_err)) => Poll::Ready(Err(io::Error::other(join_err))),
+            },
+            WriterState::Flushing(mut handle) => match Pin::new(&mut handle).poll(cx) {
+                Poll::Pending => {
+                    self.state = WriterState::Flushing(handle);
+                    Poll::Pending
+                }
+                Poll::Ready(Ok((file, res))) => {
+                    self.state = WriterState::Idle(file);
+                    res?;
+                    Poll::Ready(Ok(None))
+                }
+                Poll::Ready(Err(join_err)) => Poll::Ready(Err(io::Error::other(join_err))),
+            },
+            WriterState::Poisoned => {
+                Poll::Ready(Err(io::Error::other("cache writer task is unavailable")))
+            }
+        }
+    }
+}
+
+impl AsyncWrite for CacheWriter {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.poll_in_flight(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Ok(Some(n))) => return Poll::Ready(Ok(n)),
+            Poll::Ready(Ok(None)) => {}
+        }
+
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+
+        let WriterState::Idle(mut file) = std::mem::replace(&mut self.state, WriterState::Poisoned)
+        else {
+            return Poll::Ready(Err(io::Error::other("cache writer task is unavailable")));
+        };
+        let data = buf.to_vec();
+        let handle = tokio::task::spawn_blocking(move || {
+            let res = file.write(&data);
+            (file, res)
+        });
+        self.state = WriterState::Writing(handle);
+
+        match self.poll_in_flight(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Ready(Ok(Some(n))) => Poll::Ready(Ok(n)),
+            Poll::Ready(Ok(None)) => Poll::Ready(Err(io::Error::other(
+                "cache writer finished without result",
+            ))),
+        }
     }
 
-    fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(self.file.flush())
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.poll_in_flight(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Ok(Some(_) | None)) => {}
+        }
+
+        let WriterState::Idle(mut file) = std::mem::replace(&mut self.state, WriterState::Poisoned)
+        else {
+            return Poll::Ready(Err(io::Error::other("cache writer task is unavailable")));
+        };
+        let handle = tokio::task::spawn_blocking(move || {
+            let res = file.flush();
+            (file, res)
+        });
+        self.state = WriterState::Flushing(handle);
+
+        match self.poll_in_flight(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Ready(Ok(Some(_) | None)) => Poll::Ready(Ok(())),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll_flush(cx)
     }
 }
 

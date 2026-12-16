@@ -4,7 +4,7 @@ publish = false
 version = "0.1.8"
 edition = "2024"
 rust-version.workspace = true
-license = "MIT"
+license = "GPL-3.0-only"
 
 [dependencies]
 libtorrent-sys = { path = "../bindings/libtorrent-sys", optional = true }

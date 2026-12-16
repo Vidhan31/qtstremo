@@ -681,7 +681,7 @@ impl AppSession {
         secure_settings::activate_scope(&profile_scope::active_scope().await?, legacy_tidb_key)
             .await
             .context("could not load the profile credential settings")?;
-        if !config.tidb_api_key.is_empty() {
+        if !config.tidb_api_key.is_empty() && credential_store.is_durable() {
             config.tidb_api_key.clear();
             config::save_config_async(&config)
                 .await

@@ -198,6 +198,27 @@ unsigned int GetArchiveItemCount(SevenZArchive* arch) {
     return numItems;
 }
 
+static UString NormalizeArchiveItemPath(const wchar_t* rawPath) {
+    UString normalized(rawPath);
+#ifdef _WIN32
+    // On Windows the 7-Zip SDK maps stored '/' to '\' and stored '\' to
+    // U+F05C (WCHAR_IN_FILE_NAME_BACKSLASH_REPLACEMENT, the "WSL scheme").
+    // Undo both mappings in one pass so listing (`entries()`) and lookup
+    // (`GetArchiveItemIndex`) share the exact same POSIX-canonical names
+    // without colliding `a/b` with `a\b`.
+    const unsigned len = normalized.Len();
+    for (unsigned i = 0; i < len; i++) {
+        wchar_t c = normalized[i];
+        if (c == L'\\') {
+            normalized.ReplaceOneCharAtPos(i, L'/');
+        } else if (c == WCHAR_IN_FILE_NAME_BACKSLASH_REPLACEMENT) {
+            normalized.ReplaceOneCharAtPos(i, L'\\');
+        }
+    }
+#endif
+    return normalized;
+}
+
 char* GetArchiveItemName(SevenZArchive* arch, unsigned int index) {
      if (!arch || !arch->archive) return nullptr;
     NWindows::NCOM::CPropVariant prop;
@@ -207,33 +228,13 @@ char* GetArchiveItemName(SevenZArchive* arch, unsigned int index) {
     // Convert BSTR (UTF-16) to UTF-8 without std::wstring
     if (!prop.bstrVal) return nullptr;
 
-    AString utf8Name = UnicodeStringToMultiByte(prop.bstrVal, CP_UTF8);
+    UString normalized = NormalizeArchiveItemPath(prop.bstrVal);
+    AString utf8Name = UnicodeStringToMultiByte(normalized, CP_UTF8);
     int size_needed = utf8Name.Len() + 1;
 
     char* str = (char*)malloc(size_needed);
     if (!str) return nullptr;
     std::memcpy(str, (const char*)utf8Name, size_needed);
-#ifdef _WIN32
-    // On Windows the SDK encodes a literal backslash in a stored item name
-    // as U+F05C (WCHAR_IN_FILE_NAME_BACKSLASH_REPLACEMENT, the "WSL scheme")
-    // so it is not mistaken for a path separator. This binding lists raw
-    // stored names on every platform, so restore the backslash here
-    // (UTF-8 for U+F05C is EF 81 9C).
-    {
-        char* read = str;
-        char* write = str;
-        while (*read != '\0') {
-            if ((unsigned char)read[0] == 0xEF && (unsigned char)read[1] == 0x81 &&
-                (unsigned char)read[2] == 0x9C) {
-                *write++ = '\\';
-                read += 3;
-            } else {
-                *write++ = *read++;
-            }
-        }
-        *write = '\0';
-    }
-#endif
     return str;
 }
 
@@ -272,8 +273,8 @@ int GetArchiveItemIndex(SevenZArchive* arch, const char* name) {
         NWindows::NCOM::CPropVariant prop;
         if (arch->archive->GetProperty(i, kpidPath, &prop) == S_OK) {
             if (prop.vt == VT_BSTR && prop.bstrVal) {
-                // Exact match
-                if (target == prop.bstrVal) {
+                // Exact match after the same platform normalization used by GetArchiveItemName.
+                if (target == NormalizeArchiveItemPath(prop.bstrVal)) {
                     return (int)i;
                 }
             }

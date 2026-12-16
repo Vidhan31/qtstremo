@@ -695,7 +695,7 @@ jobs:
           prefix-key: v2-qt-win-${{ github.event_name == 'pull_request' && 'dev' || 'release' }}
           workspaces: |
             . -> qt/build-win-release/cargo
-      - name: Build and test Qt frontend
+      - name: Configure Qt frontend
         shell: pwsh
         env:
           IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
@@ -707,5 +707,18 @@ jobs:
             $cmakeArgs += '-DSTREMIO_CARGO_PROFILE=dev'
           }
           cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Qt frontend
+        shell: pwsh
+        run: |
+          $env:QT_DIR = $env:QT_ROOT_DIR
+          cd qt
           cmake --build --preset build-win-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test Qt frontend
+        shell: pwsh
+        run: |
+          $env:QT_DIR = $env:QT_ROOT_DIR
+          cd qt
           ctest --preset test-win-release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
