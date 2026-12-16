@@ -381,6 +381,9 @@ fn main() {
 
     // Platform-specific settings
     if is_windows {
+        // UnRAR's pathfn.cpp resolves the AppData folder through the
+        // shell32 (SHGetSpecialFolderLocation/SHGetPathFromIDListW).
+        println!("cargo:rustc-link-lib=dylib=shell32");
         cc_build
             .define("_WIN_ALL", None)
             .flag("/std:c++17")

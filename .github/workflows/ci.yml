@@ -5,12 +5,21 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      only_windows:
+        description: Run only the Windows job (for iterating on it without the full suite)
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       run_windows:
         description: Run Windows build, lint, and test job
         type: boolean
         default: true
+      only_windows:
+        description: Run only the Windows job (for iterating on it without the full suite)
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -122,6 +131,7 @@ jobs:
 
   secrets:
     name: Secret Scan (Gitleaks)
+    if: toJSON(inputs.only_windows) != 'true'
     runs-on: ubuntu-24.04
     container:
       image: fedora:45
@@ -163,7 +173,7 @@ jobs:
       run:
         shell: bash
     needs: [detect-changes]
-    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.workflows_scripts == 'true'
+    if: toJSON(inputs.only_windows) != 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.workflows_scripts == 'true')
     timeout-minutes: 10
     permissions:
       contents: read
@@ -224,7 +234,7 @@ jobs:
       run:
         shell: bash
     needs: [detect-changes]
-    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true'
+    if: toJSON(inputs.only_windows) != 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true')
     timeout-minutes: 15
     permissions:
       contents: read
@@ -262,7 +272,7 @@ jobs:
       run:
         shell: bash
     needs: [detect-changes]
-    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true'
+    if: toJSON(inputs.only_windows) != 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true')
     timeout-minutes: 45
     permissions:
       contents: read
@@ -330,7 +340,7 @@ jobs:
       run:
         shell: bash
     needs: [detect-changes]
-    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.qt == 'true'
+    if: toJSON(inputs.only_windows) != 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.qt == 'true')
     timeout-minutes: 60
     permissions:
       contents: read
@@ -423,7 +433,7 @@ jobs:
       run:
         shell: bash
     needs: [detect-changes]
-    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.cpp_qml == 'true'
+    if: toJSON(inputs.only_windows) != 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.cpp_qml == 'true')
     timeout-minutes: 60
     permissions:
       contents: read
@@ -507,7 +517,7 @@ jobs:
       run:
         shell: bash
     needs: [detect-changes]
-    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.qt == 'true'
+    if: toJSON(inputs.only_windows) != 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.qt == 'true')
     timeout-minutes: 60
     permissions:
       contents: read
