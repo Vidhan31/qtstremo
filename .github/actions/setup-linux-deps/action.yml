@@ -90,6 +90,7 @@ runs:
             xcb-util-wm-devel
             libX11-devel
             libXext-devel
+            libXfixes-devel
             libXpresent-devel
             libXrandr-devel
             libXScrnSaver-devel
