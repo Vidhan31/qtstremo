@@ -460,8 +460,13 @@ fn wait_for_process_exit(pid: u32) {
     // closed exactly once after the bounded wait.
     let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     if !process.is_null() {
+        let timeout_ms = u32::try_from(PARENT_EXIT_TIMEOUT.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: `process` is a valid synchronization handle.
         unsafe {
-            WaitForSingleObject(process, PARENT_EXIT_TIMEOUT.as_millis() as u32);
+            WaitForSingleObject(process, timeout_ms);
+        }
+        // SAFETY: `process` is an open handle owned by this function.
+        unsafe {
             let _ = CloseHandle(process);
         }
     }

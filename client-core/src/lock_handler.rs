@@ -89,9 +89,10 @@ fn find_database_lock_owners(database_path: &Path) -> Vec<LockingProcess> {
     };
 
     let mut handle = 0;
-    let mut session_key = [0_u16; CCH_RM_SESSION_KEY as usize + 1];
+    let session_key_len = usize::try_from(CCH_RM_SESSION_KEY).unwrap_or(32) + 1;
+    let mut session_key = vec![0_u16; session_key_len];
     // SAFETY: Both output buffers are writable for the documented lengths.
-    if unsafe { RmStartSession(&mut handle, None, PWSTR(session_key.as_mut_ptr())) }
+    if unsafe { RmStartSession(&raw mut handle, None, PWSTR(session_key.as_mut_ptr())) }
         != ERROR_SUCCESS
     {
         return Vec::new();
@@ -125,10 +126,10 @@ fn find_database_lock_owners(database_path: &Path) -> Vec<LockingProcess> {
     let status = unsafe {
         RmGetList(
             session.0,
-            &mut needed,
-            &mut count,
+            &raw mut needed,
+            &raw mut count,
             None,
-            &mut reboot_reasons,
+            &raw mut reboot_reasons,
         )
     };
     if status == ERROR_SUCCESS {
@@ -140,21 +141,24 @@ fn find_database_lock_owners(database_path: &Path) -> Vec<LockingProcess> {
 
     let mut process_info = Vec::new();
     for _ in 0..3 {
-        process_info.resize(needed as usize, RM_PROCESS_INFO::default());
+        process_info.resize(
+            usize::try_from(needed).unwrap_or(0),
+            RM_PROCESS_INFO::default(),
+        );
         count = needed;
         // SAFETY: `process_info` has capacity for `count` entries and all
         // scalar output pointers are valid for the synchronous call.
         let status = unsafe {
             RmGetList(
                 session.0,
-                &mut needed,
-                &mut count,
+                &raw mut needed,
+                &raw mut count,
                 Some(process_info.as_mut_ptr()),
-                &mut reboot_reasons,
+                &raw mut reboot_reasons,
             )
         };
         if status == ERROR_SUCCESS {
-            process_info.truncate(count as usize);
+            process_info.truncate(usize::try_from(count).unwrap_or(0));
             break;
         }
         if status != ERROR_MORE_DATA {

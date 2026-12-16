@@ -490,7 +490,7 @@ unsafe extern "system" fn windows_exception_filter(
             let exception = MINIDUMP_EXCEPTION_INFORMATION {
                 // SAFETY: GetCurrentThreadId has no preconditions.
                 ThreadId: unsafe { GetCurrentThreadId() },
-                ExceptionPointers: exception_info as *mut _,
+                ExceptionPointers: exception_info.cast_mut(),
                 ClientPointers: false.into(),
             };
             let dump_type = MiniDumpWithThreadInfo
@@ -498,16 +498,20 @@ unsafe extern "system" fn windows_exception_filter(
                 | MiniDumpWithFullMemoryInfo
                 | MiniDumpWithHandleData;
 
+            // SAFETY: GetCurrentProcess has no preconditions.
+            let process = unsafe { GetCurrentProcess() };
+            // SAFETY: GetCurrentProcessId has no preconditions.
+            let pid = unsafe { GetCurrentProcessId() };
             // SAFETY: `exception` borrows the OS-supplied
             // EXCEPTION_POINTERS for this call only, and `file` is a
             // valid dump target owned by this frame.
             let result = unsafe {
                 MiniDumpWriteDump(
-                    GetCurrentProcess(),
-                    GetCurrentProcessId(),
+                    process,
+                    pid,
                     HANDLE(file.as_raw_handle()),
                     dump_type,
-                    Some(&exception),
+                    Some(&raw const exception),
                     None,
                     None,
                 )
@@ -515,10 +519,10 @@ unsafe extern "system" fn windows_exception_filter(
 
             match result {
                 Ok(()) => {
-                    tracing::error!(dump_path = %path_name_for_log(&path), "native crash dump written")
+                    tracing::error!(dump_path = %path_name_for_log(&path), "native crash dump written");
                 }
                 Err(err) => {
-                    tracing::error!(dump_path = %path_name_for_log(&path), error = %err, "failed to write native crash dump")
+                    tracing::error!(dump_path = %path_name_for_log(&path), error = %err, "failed to write native crash dump");
                 }
             }
         }

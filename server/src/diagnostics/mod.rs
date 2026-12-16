@@ -133,35 +133,35 @@ fn current_thread_count_impl() -> u64 {
         },
     };
 
-    // SAFETY: the snapshot handle is closed once before returning, and
-    // `entry` outlives every Thread32First/Next call that fills it.
-    unsafe {
-        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) else {
-            return 0;
-        };
+    // SAFETY: CreateToolhelp32Snapshot has no preconditions when enumerating threads.
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }) else {
+        return 0;
+    };
 
-        let mut entry = THREADENTRY32 {
-            dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
-            ..Default::default()
-        };
-        let pid = std::process::id();
-        let mut count = 0u64;
+    let mut entry = THREADENTRY32 {
+        dwSize: u32::try_from(std::mem::size_of::<THREADENTRY32>()).unwrap_or(0),
+        ..Default::default()
+    };
+    let pid = std::process::id();
+    let mut count = 0u64;
 
-        if Thread32First(snapshot, &mut entry).is_ok() {
-            loop {
-                if entry.th32OwnerProcessID == pid {
-                    count += 1;
-                }
+    // SAFETY: `snapshot` is a valid handle and `entry` outlives the call.
+    if unsafe { Thread32First(snapshot, &raw mut entry) }.is_ok() {
+        loop {
+            if entry.th32OwnerProcessID == pid {
+                count += 1;
+            }
 
-                if Thread32Next(snapshot, &mut entry).is_err() {
-                    break;
-                }
+            // SAFETY: `snapshot` is a valid handle and `entry` outlives the call.
+            if unsafe { Thread32Next(snapshot, &raw mut entry) }.is_err() {
+                break;
             }
         }
-
-        let _ = CloseHandle(snapshot);
-        count
     }
+
+    // SAFETY: `snapshot` is an open handle owned by this function.
+    let _ = unsafe { CloseHandle(snapshot) };
+    count
 }
 
 #[cfg(not(windows))]
