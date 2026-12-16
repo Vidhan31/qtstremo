@@ -8,12 +8,9 @@ runs:
   using: "composite"
   steps:
     - name: Cache vcpkg binary archives
+      id: vcpkg-bin-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        # A job that fails after vcpkg install (e.g. Windows clippy) must
-        # still save the archives, or every retry rebuilds libtorrent
-        # from source (~15 min on Windows).
-        save-always: true
         path: ${{ runner.temp }}/vcpkg-cache
         key: vcpkg-bin-${{ runner.os }}-${{ inputs.triplet }}-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}
         restore-keys: |
@@ -23,7 +20,6 @@ runs:
       id: vcpkg-tool-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        save-always: true
         path: ${{ runner.temp }}/vcpkg-root
         key: vcpkg-tool-${{ runner.os }}-84bab45d415d22042bd0b9081aea57f362da3f35
 
@@ -39,6 +35,19 @@ runs:
         else
           "${RUNNER_TEMP}/vcpkg-root/bootstrap-vcpkg.sh" -disableMetrics
         fi
+
+    # Save during setup, not in a post step: a job that fails later (e.g.
+    # Windows clippy/Qt build) must still persist the caches, or every
+    # retry rebuilds libtorrent from source (~15 min on Windows).
+    # actions/cache's save-always is deprecated and does not do this.
+    # zizmor: ignore[cache-poisoning]
+    - name: Save pinned vcpkg tool checkout
+      if: steps.vcpkg-tool-cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vcpkg-root
+        key: vcpkg-tool-${{ runner.os }}-84bab45d415d22042bd0b9081aea57f362da3f35
 
     - name: Install vcpkg dependencies
       shell: bash
@@ -64,3 +73,12 @@ runs:
           echo "VCPKGRS_TRIPLET=${TRIPLET}"
           echo "VCPKG_BINARY_SOURCES=clear;files,${VCPKG_BIN_CACHE},readwrite"
         } >> "${GITHUB_ENV}"
+
+    # zizmor: ignore[cache-poisoning]
+    - name: Save vcpkg binary archives
+      if: steps.vcpkg-bin-cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vcpkg-cache
+        key: vcpkg-bin-${{ runner.os }}-${{ inputs.triplet }}-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}

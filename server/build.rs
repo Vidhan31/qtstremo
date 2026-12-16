@@ -13,6 +13,13 @@ fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os == "windows" {
         use chrono::Datelike;
+
+        // .cargo/config sets this for workspace builds: the embedded
+        // stream-server library must not link the standalone EXE resource
+        // table into the GUI executable.
+        if std::env::var("STREAM_SERVER_SKIP_WINDOWS_RESOURCES").is_ok_and(|value| value == "1") {
+            return;
+        }
         let now = chrono::Local::now();
         let copyright = format!("Copyright © {} Perpetus", now.year());
         let pkg_name = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| "server".to_string());
@@ -38,7 +45,10 @@ fn main() {
         );
         res.set("LegalCopyright", &copyright);
         res.set("OriginalFilename", &exe_name);
-        res.set_icon_with_id("../icons/app.ico", "MAINICON");
+        let icon_path = "../icons/app.ico";
+        if std::path::Path::new(icon_path).exists() {
+            res.set_icon_with_id(icon_path, "MAINICON");
+        }
         if let Err(e) = res.compile() {
             println!("cargo:warning=Failed to compile Windows resources: {e}");
         }
