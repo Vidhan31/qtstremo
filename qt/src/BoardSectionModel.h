@@ -9,7 +9,7 @@
 
 namespace stremio::qt {
 
-class BoardSectionModel final : public QAbstractListModel {
+class BoardSectionModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("BoardSectionModel is owned by BoardController or SearchController")

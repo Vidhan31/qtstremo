@@ -17,7 +17,7 @@ namespace stremio::qt {
 
 class BridgeClient;
 
-class DiscoverController final : public QObject {
+class DiscoverController : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON

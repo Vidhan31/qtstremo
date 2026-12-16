@@ -16,7 +16,7 @@ namespace stremio::qt {
 
 class BridgeClient;
 
-class CalendarController final : public QObject {
+class CalendarController : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON

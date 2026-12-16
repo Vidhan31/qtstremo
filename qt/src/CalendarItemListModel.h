@@ -8,7 +8,7 @@
 
 namespace stremio::qt {
 
-class CalendarItemListModel final : public QAbstractListModel {
+class CalendarItemListModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("CalendarItemListModel is owned by CalendarController")

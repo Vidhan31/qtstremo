@@ -8,7 +8,7 @@
 
 namespace stremio::qt {
 
-class ProfileListModel final : public QAbstractListModel {
+class ProfileListModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("ProfileListModel is owned by ProfilePickerController")

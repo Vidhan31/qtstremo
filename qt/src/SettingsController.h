@@ -17,7 +17,7 @@ namespace stremio::qt {
 
 class BridgeClient;
 
-class SettingsController final : public QObject {
+class SettingsController : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON

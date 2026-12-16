@@ -8,7 +8,7 @@
 
 namespace stremio::qt {
 
-class BoardCatalogListModel final : public QAbstractListModel {
+class BoardCatalogListModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("BoardCatalogListModel is owned by SettingsController")

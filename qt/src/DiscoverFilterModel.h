@@ -8,7 +8,7 @@
 
 namespace stremio::qt {
 
-class DiscoverFilterModel final : public QAbstractListModel {
+class DiscoverFilterModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("DiscoverFilterModel is owned by DiscoverController")

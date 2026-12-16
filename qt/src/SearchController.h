@@ -19,7 +19,7 @@ namespace stremio::qt {
 
 class BridgeClient;
 
-class SearchController final : public QObject {
+class SearchController : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON

@@ -20,7 +20,7 @@ namespace stremio::qt {
 
 class BridgeClient;
 
-class AddonsController final : public QObject {
+class AddonsController : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
