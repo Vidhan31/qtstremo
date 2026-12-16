@@ -51,6 +51,25 @@ check "literal font.pixelSize" 'font\.pixelSize:\s*[0-9]'
 check "literal animation duration" 'duration:\s*[0-9]'
 check "literal iconSize" 'iconSize:\s*[0-9]'
 
+# QML-registered C++ classes cannot be `final`: QQmlElement<T> inherits from T,
+# which MSVC rejects with error C3246 even though GCC accepts it.
+qml_headers=$(rg -l 'QML_ELEMENT|QML_SINGLETON|QML_ATTACHED|QML_NAMED_ELEMENT' "$ROOT/qt/src" -g '*.h' 2>/dev/null) || {
+    status=$?
+    [ "$status" -le 1 ] || { echo "style: rg scan failed (exit $status) for QML headers" >&2; exit 1; }
+}
+if [ -n "$qml_headers" ]; then
+    mapfile -t qml_header_list <<< "$qml_headers"
+    final_hits=$(rg -n '^\s*(class|struct)\s+\w+\s+final\b' "${qml_header_list[@]}" 2>/dev/null) || {
+        status=$?
+        [ "$status" -le 1 ] || { echo "style: rg scan failed (exit $status) for final QML classes" >&2; exit 1; }
+    }
+    if [ -n "$final_hits" ]; then
+        echo "style: QML-registered classes must not be 'final' (breaks MSVC QQmlElement<T>):"
+        echo "$final_hits"
+        fail=1
+    fi
+fi
+
 if [ "$fail" -ne 0 ]; then
     exit 1
 fi

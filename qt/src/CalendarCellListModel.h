@@ -9,7 +9,7 @@
 
 namespace stremio::qt {
 
-class CalendarCellListModel final : public QAbstractListModel {
+class CalendarCellListModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("CalendarCellListModel is owned by CalendarController")

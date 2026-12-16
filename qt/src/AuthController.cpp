@@ -7,6 +7,8 @@
 
 #include <QByteArray>
 
+#include <utility>
+
 using namespace Qt::StringLiterals;
 
 namespace stremio::qt {
@@ -291,7 +293,7 @@ void AuthController::handleDataExportSynced(bool loading, int state, const QStri
         return;
     }
     m_dataExportLoading = loading;
-    m_dataExportMessage = message;
+    m_dataExportMessage = std::move(message);
     emit dataExportChanged();
 }
 

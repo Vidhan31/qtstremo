@@ -235,6 +235,7 @@ fn collect_unrar_cpp_files(os: TargetOs) -> Vec<PathBuf> {
             "win32stm.cpp" |        // Windows-specific, included conditionally
             "win32lnk.cpp" |        // Windows-specific, included conditionally
             "hardlinks.cpp" |       // included by extinfo.cpp
+            "threadmisc.cpp" |      // included by threadpool.cpp under RAR_SMP (Windows)
             "ulinks.cpp" |          // included by extinfo.cpp on Unix, unused on Windows
             "uowners.cpp" // included by extinfo.cpp on Unix, unused on Windows
             ) {
@@ -381,6 +382,12 @@ fn main() {
 
     // Platform-specific settings
     if is_windows {
+        // UnRAR's pathfn.cpp resolves the AppData folder through shell32
+        // (SHGetSpecialFolderLocation/SHGetPathFromIDListW) and reads the
+        // WinRAR install path from the registry through advapi32
+        // (RegOpenKeyExW/RegQueryValueExW/RegCloseKey).
+        println!("cargo:rustc-link-lib=dylib=shell32");
+        println!("cargo:rustc-link-lib=dylib=advapi32");
         cc_build
             .define("_WIN_ALL", None)
             .flag("/std:c++17")

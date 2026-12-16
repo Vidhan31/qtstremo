@@ -8,7 +8,7 @@
 
 namespace stremio::qt {
 
-class MediaCardListModel final : public QAbstractListModel {
+class MediaCardListModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("MediaCardListModel is owned by its parent controller")

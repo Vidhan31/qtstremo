@@ -9,7 +9,7 @@
 
 namespace stremio::qt {
 
-class ThemeHelper final : public QObject {
+class ThemeHelper : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON

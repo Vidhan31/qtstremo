@@ -684,12 +684,15 @@ void BridgeClient::startSession() {
     try {
         const auto receiverToken = m_impl->callbackToken;
         auto started = stremio::bridge::start_session(receiverToken);
+        std::optional<rust::Box<stremio::bridge::SessionHandle>> cancelledSession;
         bool startCancelled = false;
         {
             const QMutexLocker lock(&m_impl->sessionMutex);
             startCancelled = m_startCancelled;
             if (!startCancelled) {
                 m_impl->session.emplace(std::move(started));
+            } else {
+                cancelledSession.emplace(std::move(started));
             }
             m_sessionStarting = false;
             m_startCancelled = false;
@@ -700,7 +703,7 @@ void BridgeClient::startSession() {
             // down the just-started session instead of publishing it.
             m_impl->callbackGate->alive.store(false, std::memory_order_release);
             try {
-                stremio::bridge::shutdown_session(std::move(started));
+                stremio::bridge::shutdown_session(std::move(*cancelledSession));
             } catch (const std::exception& error) {
                 qCWarning(lcBridge) << "shutdown of cancelled-start session failed:" << error.what();
             }
@@ -776,7 +779,7 @@ void BridgeClient::shutdownSession() {
     m_sessionShutDown = true;
     m_sessionStatus = shutdownError.isEmpty() ? QStringLiteral("Session stopped") : QStringLiteral("Shutdown failed");
     if (!shutdownError.isEmpty()) {
-        m_sessionError = shutdownError;
+        m_sessionError = std::move(shutdownError);
     }
     emit loadingChanged();
     emit sessionStateChanged();
@@ -862,9 +865,10 @@ void BridgeClient::cancelImageAsync(std::uint64_t requestId) {
     }
     try {
         (*m_impl->session)->cancel_image(requestId);
-    } catch (const std::exception&) {
+    } catch (const std::exception& error) {
         // Cancellation is best-effort: the provider-side cancelled set
         // already suppresses the pending decode/delivery.
+        qCDebug(lcBridge) << "image cancellation failed:" << error.what();
     }
 }
 

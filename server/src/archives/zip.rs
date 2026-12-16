@@ -115,7 +115,7 @@ impl ArchiveReader for ZipHandler {
         let size = entry.uncompressed_size();
 
         // Use ProgressiveCache for robust seeking
-        let (cache, mut writer) = ProgressiveCache::new(Some(size)).await?;
+        let (cache, mut writer) = ProgressiveCache::new(Some(size))?;
 
         tokio::spawn(async move {
             let entry_reader = archive.reader_with_entry(index).await;

@@ -8,7 +8,7 @@
 
 namespace stremio::qt {
 
-class SpotlightListModel final : public QAbstractListModel {
+class SpotlightListModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("SpotlightListModel is owned by BoardController")

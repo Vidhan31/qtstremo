@@ -86,7 +86,6 @@ repos:
         files: ^qt/src/ui/.*\.qml$
         types: [file]
         pass_filenames: false
-
       - id: qt-style-check
         name: Qt QML style tokens (no raw hex/sizes outside Theme.qml)
         description: Enforce Theme token usage in QML (docs/styling.md); rg-based, no build needed

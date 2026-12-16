@@ -38,9 +38,17 @@ fn main() {
         }
     }
 
+    // Match libtorrent's PUBLIC CMake compile definitions so Boost.Asio and
+    // libtorrent headers select the exact same ABI as the compiled library.
+    build.define("BOOST_ASIO_NO_DEPRECATED", None);
+    build.define("BOOST_SYSTEM_USE_UTF8", None);
     build.define("TORRENT_USE_OPENSSL", None);
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        build.define("_WIN32_WINNT", Some("0x0A00"));
+        build.define("BOOST_ASIO_ENABLE_CANCELIO", None);
+        build.define("WIN32_LEAN_AND_MEAN", None);
+        build.define("BOOST_ALL_NO_LIB", None);
         build.flag_if_supported("/std:c++17");
         build.flag("/Zc:__cplusplus"); // Force correct C++ version
         build.flag_if_supported("/EHsc"); // Enable C++ exceptions
@@ -48,6 +56,16 @@ fn main() {
 
     // Compile
     build.compile("libtorrent_wrapper");
+
+    // The vcpkg triplet builds libtorrent-rasterbar statically, and its
+    // objects reference OpenSSL symbols (ssl/crypto). The vcpkg crate and
+    // the manual-discovery path only emit the rasterbar lib on Linux, so
+    // link OpenSSL explicitly; the linker finds vcpkg's static archives
+    // via the emitted search path, or the system ones from openssl-devel.
+    if libtorrent.using_vcpkg && std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        println!("cargo:rustc-link-lib=ssl");
+        println!("cargo:rustc-link-lib=crypto");
+    }
 
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-changed=cpp/wrapper.cpp");

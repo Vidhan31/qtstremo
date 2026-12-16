@@ -801,7 +801,7 @@ Item {
                                             Rectangle {
                                                 implicitWidth: 8
                                                 implicitHeight: 8
-                                                radius: width / 2
+                                                radius: 4
                                                 color: SettingsController.traktAuthenticated ? Theme.success :
                                                                                                Theme.textMuted
                                             }

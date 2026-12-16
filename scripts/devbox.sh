@@ -30,6 +30,7 @@ case "$cmd" in
         distrobox enter "$CONTAINER_NAME"
         ;;
     build-server)
+        # shellcheck disable=SC2016 # variables expand in the inner shell by design
         distrobox enter "$CONTAINER_NAME" -- bash -c '
             set -euo pipefail
             export VCPKG_ROOT=/opt/vcpkg
@@ -48,6 +49,7 @@ case "$cmd" in
         '
         ;;
     build-app)
+        # shellcheck disable=SC2016 # variables expand in the inner shell by design
         distrobox enter "$CONTAINER_NAME" -- bash -c '
             set -euo pipefail
             export VCPKG_ROOT=/opt/vcpkg
@@ -62,6 +64,7 @@ case "$cmd" in
         '
         ;;
     run)
+        # shellcheck disable=SC2016 # variables expand in the inner shell by design
         distrobox enter "$CONTAINER_NAME" -- bash -c '
             set -euo pipefail
             export VCPKG_ROOT=/opt/vcpkg

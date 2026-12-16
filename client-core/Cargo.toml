@@ -1,5 +1,6 @@
 [package]
 name = "client-core"
+publish = false
 version = "1.0.6"
 edition.workspace = true
 rust-version.workspace = true

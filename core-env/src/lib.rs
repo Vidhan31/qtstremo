@@ -370,12 +370,14 @@ pub(crate) fn http_error_message_unknown_body_len(status: u16) -> String {
     format!("HTTP {status} (error body length unknown, content redacted)")
 }
 
+#[cfg(any(debug_assertions, test))]
 const SENSITIVE_LOG_MARKERS: &[&str] = &[
     "auth_key", "authkey", "api_key", "apikey", "password", "secret", "bearer",
 ];
 
 /// Upstream `Env::log` forwards arbitrary strings; some embed whole payload
 /// structs (including the auth key). Redact any message that looks sensitive.
+#[cfg(any(debug_assertions, test))]
 fn redact_upstream_log_message(message: &str) -> String {
     let lowered = message.to_ascii_lowercase();
     if SENSITIVE_LOG_MARKERS
@@ -523,6 +525,7 @@ static DB: LazyLock<RwLock<Option<turso::Database>>> = LazyLock::new(|| RwLock::
 static DB_CONNECTION: RwLock<Option<turso::Connection>> = RwLock::new(None);
 static DB_CONNECTION_OP: AsyncMutex<()> = AsyncMutex::const_new(());
 static CREDENTIAL_STORE: OnceLock<Arc<dyn credential_store::CredentialStore>> = OnceLock::new();
+const PROFILE_VAULT_GENERATION_KEY: &str = "profile_vault_generation";
 /// Placeholder stored in the `profile` row instead of the auth key,
 /// which lives in the OS vault. Readers treat rows carrying it as
 /// vault-backed rather than as a literal key.
@@ -704,6 +707,9 @@ async fn read_profile_storage_json_with(
     // the stored row is preserved for recovery, but startup must not
     // brick on a session that can never be used again. Locked or
     // unavailable vaults still error above.
+    if !verify_vault_generation(store, &raw).await? {
+        return Ok(None);
+    }
     if !rehydrate_profile_from_vault_with(store, &mut raw).await? {
         return Ok(None);
     }
@@ -898,24 +904,50 @@ async fn set_profile_storage_json_with(
             // and no DB lock is held across vault awaits.
             let previous_auth = snapshot_secret_slot(store, auth_vault_reference()).await?;
             let previous_master = snapshot_secret_slot(store, master_key_vault_reference()).await?;
+            let previous_generation =
+                snapshot_secret_slot(store, generation_vault_reference()).await?;
             if let Err(error) = write_profile_secrets(store, &mut value).await {
-                restore_secret_slots(store, previous_auth, previous_master).await;
+                restore_secret_slots(store, previous_auth, previous_master, previous_generation)
+                    .await;
+                return Err(error);
+            }
+            let generation = next_vault_generation();
+            if let Err(error) = store
+                .put(
+                    &generation_vault_reference(),
+                    credential_store::SecretKind::StremioAuth,
+                    credential_store::SecretValue::new(generation.as_bytes().to_vec()),
+                )
+                .await
+                .map_err(|error| credential_error("store profile credential generation", &error))
+            {
+                restore_secret_slots(store, previous_auth, previous_master, previous_generation)
+                    .await;
                 return Err(error);
             }
             let conn = match get_db_conn().await {
                 Ok(conn) => conn,
                 Err(error) => {
-                    restore_secret_slots(store, previous_auth, previous_master).await;
+                    restore_secret_slots(
+                        store,
+                        previous_auth,
+                        previous_master,
+                        previous_generation,
+                    )
+                    .await;
                     return Err(error);
                 }
             };
-            if let Err(error) = write_profile_storage_row(&conn, key, Some(value)).await {
+            if let Err(error) =
+                write_profile_storage_row_with_generation(&conn, key, value, &generation).await
+            {
                 // Release the DB connection guard before awaiting the
                 // vault rollback, so unrelated DB reads are not blocked
                 // behind the credential store (same rule as the deletion
                 // branch below).
                 drop(conn);
-                restore_secret_slots(store, previous_auth, previous_master).await;
+                restore_secret_slots(store, previous_auth, previous_master, previous_generation)
+                    .await;
                 return Err(error);
             }
             return Ok(());
@@ -925,6 +957,7 @@ async fn set_profile_storage_json_with(
         // again), never a row pointing at missing credentials.
         let conn = get_db_conn().await?;
         write_profile_storage_row(&conn, key, None).await?;
+        let _ = execute_storage_write(&conn, PROFILE_VAULT_GENERATION_KEY, None).await;
         drop(conn);
         delete_profile_secrets(store).await?;
         if let Some(legacy_id) = legacy_active_profile_id().await
@@ -953,8 +986,38 @@ async fn write_profile_storage_row(
     execute_storage_write(conn, key, val).await
 }
 
+async fn write_profile_storage_row_with_generation(
+    conn: &turso::Connection,
+    key: &str,
+    value_json: serde_json::Value,
+    generation: &str,
+) -> Result<(), EnvError> {
+    let val =
+        serde_json::to_string(&value_json).map_err(|error| EnvError::Serde(error.to_string()))?;
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| EnvError::StorageWriteError(error.to_string()))?;
+    if let Err(error) = execute_storage_write(conn, key, Some(val)).await {
+        let _ = conn.execute_batch("ROLLBACK").await;
+        return Err(error);
+    }
+    if let Err(error) = execute_storage_write(
+        conn,
+        PROFILE_VAULT_GENERATION_KEY,
+        Some(generation.to_owned()),
+    )
+    .await
+    {
+        let _ = conn.execute_batch("ROLLBACK").await;
+        return Err(error);
+    }
+    conn.execute_batch("COMMIT")
+        .await
+        .map_err(|error| EnvError::StorageWriteError(error.to_string()))
+}
+
 fn credential_store() -> &'static Arc<dyn credential_store::CredentialStore> {
-    CREDENTIAL_STORE.get_or_init(|| Arc::new(credential_store::PlatformCredentialStore::default()))
+    CREDENTIAL_STORE.get_or_init(credential_store::selected_store)
 }
 
 fn profile_auth_key(value: &mut serde_json::Value) -> Option<&mut serde_json::Value> {
@@ -983,6 +1046,19 @@ fn auth_vault_reference() -> credential_store::CredentialRef {
 
 fn master_key_vault_reference() -> credential_store::CredentialRef {
     credential_store::CredentialRef::stremio_master_key()
+}
+
+fn generation_vault_reference() -> credential_store::CredentialRef {
+    credential_store::CredentialRef::stremio_auth_generation()
+}
+
+fn next_vault_generation() -> String {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{nanos}-{}-{seq}", std::process::id())
 }
 
 /// Legacy per-local-profile vault reference, used only to migrate
@@ -1015,7 +1091,11 @@ async fn delete_profile_secrets(
     // orphans entries instead of leaving a row bound to missing
     // credentials.
     let mut first_error: Option<EnvError> = None;
-    for reference in [master_key_vault_reference(), auth_vault_reference()] {
+    for reference in [
+        master_key_vault_reference(),
+        auth_vault_reference(),
+        generation_vault_reference(),
+    ] {
         match store.delete(&reference).await {
             Ok(()) | Err(credential_store::CredentialError::Missing) => {}
             Err(error) => {
@@ -1107,10 +1187,12 @@ async fn restore_secret_slots(
     store: &dyn credential_store::CredentialStore,
     previous_auth: Option<credential_store::SecretValue>,
     previous_master: Option<credential_store::SecretValue>,
+    previous_generation: Option<credential_store::SecretValue>,
 ) {
     for (reference, previous) in [
         (auth_vault_reference(), previous_auth),
         (master_key_vault_reference(), previous_master),
+        (generation_vault_reference(), previous_generation),
     ] {
         let result = match previous {
             Some(secret) => {
@@ -1209,6 +1291,38 @@ async fn get_auth_secret(
 /// so restoring the vault entry recovers the session. A missing
 /// *master* credential only degrades that slot to absent — the active
 /// session stays usable. Locked/unavailable vaults remain errors.
+async fn verify_vault_generation(
+    store: &dyn credential_store::CredentialStore,
+    raw: &serde_json::Value,
+) -> Result<bool, EnvError> {
+    let uses_auth_sentinel = raw
+        .get("auth")
+        .and_then(|auth| auth.get("key"))
+        .and_then(serde_json::Value::as_str)
+        == Some(AUTH_VAULT_SENTINEL);
+    let uses_master_sentinel =
+        raw.get("masterKey").and_then(serde_json::Value::as_str) == Some(MASTER_KEY_VAULT_SENTINEL);
+    if !uses_auth_sentinel && !uses_master_sentinel {
+        return Ok(true);
+    }
+    let Some(expected_generation) = query_storage_value(PROFILE_VAULT_GENERATION_KEY).await? else {
+        return Ok(true);
+    };
+    match store.get(&generation_vault_reference()).await {
+        Ok(actual) if actual.expose() == expected_generation.as_bytes() => Ok(true),
+        Ok(_) | Err(credential_store::CredentialError::Missing) => {
+            tracing::warn!(
+                "profile credential generation does not match stored profile; treating profile as signed out"
+            );
+            Ok(false)
+        }
+        Err(error) => Err(credential_error(
+            "read profile credential generation",
+            &error,
+        )),
+    }
+}
+
 async fn rehydrate_profile_from_vault_with(
     store: &dyn credential_store::CredentialStore,
     raw: &mut serde_json::Value,
@@ -1261,16 +1375,25 @@ async fn rehydrate_profile_from_vault_with(
         }
     }
 
-    // One-time plaintext migration: write any plaintext secrets to the
-    // vault first, then replace the SQLite value within a transaction
-    // before returning hydrated data. The database guard is only taken
-    // for the transaction below, never held across the vault writes.
-    // This covers rows copied from legacy per-profile storage, where
-    // `masterKey` was stored in plaintext (only `auth.key` was vaulted).
-    if auth_plaintext.is_none() && master_plaintext.is_none() {
-        return Ok(true);
+    if auth_plaintext.is_some() || master_plaintext.is_some() {
+        migrate_plaintext_profile_slots(
+            store,
+            raw,
+            auth_plaintext.as_ref(),
+            master_plaintext.as_ref(),
+        )
+        .await?;
     }
-    if let Some(plaintext) = &auth_plaintext {
+    Ok(true)
+}
+
+async fn migrate_plaintext_profile_slots(
+    store: &dyn credential_store::CredentialStore,
+    raw: &serde_json::Value,
+    auth_plaintext: Option<&serde_json::Value>,
+    master_plaintext: Option<&serde_json::Value>,
+) -> Result<(), EnvError> {
+    if let Some(plaintext) = auth_plaintext {
         let secret =
             serde_json::to_vec(plaintext).map_err(|error| EnvError::Serde(error.to_string()))?;
         store
@@ -1282,7 +1405,7 @@ async fn rehydrate_profile_from_vault_with(
             .await
             .map_err(|error| credential_error("migrate profile credential", &error))?;
     }
-    if let Some(plaintext) = &master_plaintext {
+    if let Some(plaintext) = master_plaintext {
         let secret =
             serde_json::to_vec(plaintext).map_err(|error| EnvError::Serde(error.to_string()))?;
         store
@@ -1294,6 +1417,15 @@ async fn rehydrate_profile_from_vault_with(
             .await
             .map_err(|error| credential_error("migrate profile master key", &error))?;
     }
+    let generation = next_vault_generation();
+    store
+        .put(
+            &generation_vault_reference(),
+            credential_store::SecretKind::StremioAuth,
+            credential_store::SecretValue::new(generation.as_bytes().to_vec()),
+        )
+        .await
+        .map_err(|error| credential_error("migrate profile credential generation", &error))?;
     // Redact a copy for the stored row; `raw` keeps the original
     // hydrated plaintext values for the caller. Mutating `raw` here
     // would also clobber a slot that was only hydrated from the vault
@@ -1320,10 +1452,18 @@ async fn rehydrate_profile_from_vault_with(
         .await
         .map_err(|error| EnvError::StorageWriteError(error.to_string()))?;
     transaction
+        .execute(
+            "INSERT INTO core_storage (key, value) VALUES (?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (PROFILE_VAULT_GENERATION_KEY, generation),
+        )
+        .await
+        .map_err(|error| EnvError::StorageWriteError(error.to_string()))?;
+    transaction
         .commit()
         .await
         .map_err(|error| EnvError::StorageWriteError(error.to_string()))?;
-    Ok(true)
+    Ok(())
 }
 
 /// Whether `uri` names the embedded streaming server itself: plain
@@ -2037,10 +2177,10 @@ mod tests {
 
         let _test_guard = DATABASE_TEST_LOCK.lock().await;
         let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
-        super::install_credential_store(Arc::clone(&store));
         super::shutdown_database().await;
 
-        let result = super::set_profile_storage_json(
+        let result = super::set_profile_storage_json_with(
+            store.as_ref(),
             stremio_core::constants::PROFILE_STORAGE_KEY,
             Some(serde_json::json!({"auth": {"key": "profile-auth-secret"}})),
         )
@@ -4480,11 +4620,61 @@ mod tests {
             .expect("load_profile succeeds")
             .expect("saved profile is Some");
         assert_eq!(loaded.uid(), profile.uid());
+        super::DesktopEnv::set_storage("library", Some(&serde_json::json!({})))
+            .await
+            .expect("set_storage durable bucket succeeds");
         assert!(
             super::storage_has_any_row()
                 .await
                 .expect("populated storage query"),
             "populated DB must report rows"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn credential_generation_mismatch_refuses_stale_keyring_rehydration() {
+        use credential_store::MemoryCredentialStore;
+
+        let _guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+
+        let keyring_store = MemoryCredentialStore::default();
+        super::set_profile_storage_json_with(
+            &keyring_store,
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            Some(serde_json::json!({
+                "auth": {"key": "account-a-token"},
+                "masterKey": "account-a-master",
+            })),
+        )
+        .await
+        .expect("write account A to keyring store");
+
+        let memory_store = MemoryCredentialStore::default();
+        super::set_profile_storage_json_with(
+            &memory_store,
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            Some(serde_json::json!({
+                "auth": {"key": "account-b-token"},
+                "masterKey": "account-b-master",
+            })),
+        )
+        .await
+        .expect("write account B to memory store");
+
+        // Returning to keyring_store (which still holds Account A's secrets and gen1)
+        // must NOT hydrate Account B's row (which recorded gen2).
+        let read = super::read_profile_storage_json_with(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            &keyring_store,
+        )
+        .await
+        .expect("read with mismatched generation");
+        assert_eq!(
+            read, None,
+            "mismatched credential generation must treat profile as signed out"
         );
 
         super::shutdown_database().await;

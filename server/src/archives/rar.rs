@@ -59,7 +59,7 @@ impl ArchiveReader for RarHandler {
 
         // Create cache in the configured cache directory
         let cache_dir = self.cache_config.get_dir_or_temp();
-        let (cache, mut writer) = ProgressiveCache::new_in_dir(&cache_dir, Some(file_size)).await?;
+        let (cache, mut writer) = ProgressiveCache::new_in_dir(&cache_dir, Some(file_size))?;
 
         tokio::spawn(async move {
             let res = async {

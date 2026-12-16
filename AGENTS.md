@@ -15,3 +15,4 @@
 - Video player integration is not a priority right now. It's for the last.
 - We don't have any users so don't worry about backward compatibility with respect to our app. Compatibility with upstream is still required.
 - Use /websites/doc_qt_io_qt-6 for Context7 query-docs
+- Keep Windows/MSVC CI green from Linux: never mark QML-registered C++ classes (`QML_ELEMENT`, `QML_SINGLETON`, `QML_ATTACHED`, `QML_NAMED_ELEMENT`) as `final` (breaks `QQmlElement<T>` on MSVC, enforced by `qt/scripts/check-style.sh`), and pair `#[expect(...)]` attributes with the same `#[cfg(...)]` condition when the guarded code is platform-specific (unfulfilled expectations fail `-D warnings` on Windows).

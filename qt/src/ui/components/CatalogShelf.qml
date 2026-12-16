@@ -225,8 +225,8 @@ ColumnLayout {
             landscape: catalogShelfRoot.isLandscape
             square: catalogShelfRoot.isSquare
             dismissible: catalogShelfRoot.isContinueWatching
-            focusPolicy: shelfList.ListView.isCurrentItem ? Qt.StrongFocus : Qt.NoFocus
-            selected: shelfList.ListView.isCurrentItem
+            focusPolicy: shelfList.currentIndex === index ? Qt.StrongFocus : Qt.NoFocus
+            selected: shelfList.currentIndex === index
             onActiveFocusChanged: {
                 if (activeFocus) {
                     shelfList.currentIndex = index;

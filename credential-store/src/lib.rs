@@ -70,6 +70,13 @@ impl CredentialRef {
         Self("stremio-master-key/default".to_owned())
     }
 
+    /// Reference for the generation token binding a stored profile row
+    /// to the credential pair committed with it.
+    #[must_use]
+    pub fn stremio_auth_generation() -> Self {
+        Self("stremio-auth-generation/default".to_owned())
+    }
+
     /// Returns the raw reference identifier string.
     pub fn expose_id(&self) -> &str {
         &self.0
@@ -159,6 +166,11 @@ pub trait CredentialStore: Send + Sync {
 
     /// Deletes any secret stored for `reference`.
     async fn delete(&self, reference: &CredentialRef) -> Result<(), CredentialError>;
+
+    /// Returns whether secrets written to this store survive process restarts.
+    fn is_durable(&self) -> bool {
+        true
+    }
 }
 
 /// Credential store backed by the operating system's native keyring.
@@ -300,6 +312,25 @@ impl CredentialStore for MemoryCredentialStore {
         self.entries.lock().await.remove(reference);
         Ok(())
     }
+
+    fn is_durable(&self) -> bool {
+        false
+    }
+}
+
+/// Selects the credential store for the current process.
+///
+/// Production uses the OS keyring. Setting `STREMIO_CREDENTIAL_STORE=memory`
+/// selects the in-memory store instead; entries then persist only for the
+/// process lifetime. This exists for headless test/CI environments with no
+/// Secret Service (e.g. containers), where the platform store can only fail.
+pub fn selected_store() -> Arc<dyn CredentialStore> {
+    match std::env::var("STREMIO_CREDENTIAL_STORE") {
+        Ok(value) if value.eq_ignore_ascii_case("memory") => {
+            Arc::new(MemoryCredentialStore::default())
+        }
+        _ => Arc::new(PlatformCredentialStore::default()),
+    }
 }
 
 #[cfg(test)]
@@ -325,6 +356,12 @@ mod tests {
         );
         store.delete(&reference).await.expect("delete secret");
         assert_eq!(store.get(&reference).await, Err(CredentialError::Missing));
+    }
+
+    #[test]
+    fn memory_store_is_not_durable_and_platform_store_is_durable() {
+        assert!(!MemoryCredentialStore::default().is_durable());
+        assert!(PlatformCredentialStore::default().is_durable());
     }
 
     #[test]

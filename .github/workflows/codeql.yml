@@ -1,0 +1,160 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/**'
+  schedule:
+    - cron: '30 2 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  QT_VERSION: '6.12.1'
+
+# Linux jobs run in Fedora 45 containers on Ubuntu 24.04 hosts (GitHub has
+# no Fedora hosted runners). The first step in each job installs git before
+# checkout; Harden Runner is not used because it does not support containers.
+jobs:
+  analyze-rust:
+    name: CodeQL Analysis (Rust)
+    runs-on: ubuntu-24.04
+    container:
+      image: quay.io/fedora/fedora:45
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Install Git for checkout
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          # Prefer Fedora's system binaries (tar/zstd) over the runner's
+          # bundled ones, which are built against older library versions
+          # than Fedora 45 ships (breaks zstd cache/CodeQL extraction).
+          echo "/usr/bin" >> "${GITHUB_PATH}"
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          with-qt-mpv: 'false'
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: rust
+          queries: ${{ github.event_name == 'pull_request' && 'security-extended' || '+security-and-quality' }}
+          config-file: .github/codeql/codeql-config.yml
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          category: "/language:rust"
+
+  analyze-cpp:
+    name: CodeQL Analysis (C++)
+    runs-on: ubuntu-24.04
+    container:
+      image: quay.io/fedora/fedora:45
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Install Git for checkout
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          # Prefer Fedora's system binaries (tar/zstd) over the runner's
+          # bundled ones, which are built against older library versions
+          # than Fedora 45 ships (breaks zstd cache/CodeQL extraction).
+          echo "/usr/bin" >> "${GITHUB_PATH}"
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install Linux Qt & mpv dependencies
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          with-qt-mpv: 'true'
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        env:
+          # System Python (from setup-linux-deps) is externally managed;
+          # aqtinstall's pip install needs this override in the container.
+          PIP_BREAK_SYSTEM_PACKAGES: '1'
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: linux_gcc_64
+          modules: qtshadertools qtimageformats qttasktree
+          cache: true
+          setup-python: false
+          # Dependencies come from setup-linux-deps (dnf), not apt-get.
+          install-deps: false
+          aqtversion: '==3.3.0'
+      - name: Setup pinned libmpv
+        uses: ./.github/actions/setup-mpv-linux
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> qt/build-codeql/cargo
+      - name: Configure CMake
+        run: |
+          cmake -B qt/build-codeql -S qt -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}" \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+      - name: Pre-build Rust bridge (excluded from C++ CodeQL tracing)
+        run: cmake --build qt/build-codeql --target qt_bridge_cxx
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: c-cpp
+          queries: ${{ github.event_name == 'pull_request' && 'security-extended' || '+security-and-quality' }}
+          config-file: .github/codeql/codeql-config.yml
+      - name: Build first-party C++ targets for CodeQL
+        run: cmake --build qt/build-codeql --target stremio_qt_ui stremio-qt
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          category: "/language:c-cpp"

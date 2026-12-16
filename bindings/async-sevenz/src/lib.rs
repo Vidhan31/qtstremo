@@ -514,6 +514,14 @@ mod tests {
         // Pin the raw name: callers extracting to disk must validate
         // separators themselves (this binding extracts to a writer).
         assert_eq!(entries[0].name, r"..\evil.txt");
+        assert_eq!(
+            archive
+                .get_entry_index(&entries[0].name)
+                .await
+                .expect("lookup backslash entry"),
+            Some(0),
+            "listed entry name must round-trip through get_entry_index"
+        );
     }
 
     #[tokio::test]

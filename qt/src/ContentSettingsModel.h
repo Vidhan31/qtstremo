@@ -10,7 +10,7 @@
 
 namespace stremio::qt {
 
-class ContentSettingsModel final : public QAbstractListModel {
+class ContentSettingsModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("ContentSettingsModel is owned by ContentSettingsController")

@@ -100,11 +100,18 @@ if(NOT STREMIO_MIMALLOC)
     set(_stremio_qt_bridge_no_default_features NO_DEFAULT_FEATURES)
 endif()
 
+set(STREMIO_CARGO_PROFILE "" CACHE STRING "Optional Cargo profile override for Corrosion (e.g. dev, release)")
+set(_stremio_qt_bridge_profile "")
+if(NOT STREMIO_CARGO_PROFILE STREQUAL "")
+    set(_stremio_qt_bridge_profile PROFILE "${STREMIO_CARGO_PROFILE}")
+endif()
+
 corrosion_import_crate(
     MANIFEST_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml"
     CRATES qt-bridge
     LOCKED
     ${_stremio_qt_bridge_no_default_features}
+    ${_stremio_qt_bridge_profile}
 )
 
 corrosion_add_cxxbridge(qt_bridge_cxx

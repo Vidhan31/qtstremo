@@ -8,7 +8,7 @@
 
 namespace stremio::qt {
 
-class EpisodeListModel final : public QAbstractListModel {
+class EpisodeListModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("EpisodeListModel is owned by DetailsController")

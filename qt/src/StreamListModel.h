@@ -8,7 +8,7 @@
 
 namespace stremio::qt {
 
-class StreamListModel final : public QAbstractListModel {
+class StreamListModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("StreamListModel is owned by DetailsController")

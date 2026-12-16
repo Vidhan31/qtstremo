@@ -8,7 +8,6 @@ if [[ ! -f /etc/dnf/libdnf5.conf.d/90-parallel-downloads.conf ]]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # Clone and bootstrap vcpkg in /opt/vcpkg if missing
 if [[ ! -d /opt/vcpkg ]]; then

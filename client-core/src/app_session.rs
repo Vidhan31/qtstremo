@@ -628,8 +628,17 @@ pub struct AppSession {
     pub profiles: crate::models::profiles_manager::ProfilesManagerController,
     pub streams: StreamActionController,
     pub window: WindowController,
-    event_loop_task: tokio::task::JoinHandle<()>,
+    event_loop_shutdown: tokio::sync::oneshot::Sender<()>,
+    event_loop_task: tokio::task::JoinHandle<event_loop::RuntimeEventReceiver>,
     command_task: tokio::task::JoinHandle<()>,
+}
+
+/// Keeps the `stremio-core` runtime event receiver alive while Tokio worker
+/// threads finish shutting down, so in-flight effects that emit an event
+/// during teardown never hit `TrySendError::Disconnected` and panic.
+#[derive(Default)]
+pub struct ShutdownEventGuard {
+    _rx: Option<event_loop::RuntimeEventReceiver>,
 }
 
 impl_opaque_debug!(
@@ -638,6 +647,7 @@ impl_opaque_debug!(
     StreamActionController,
     WindowController,
     AppSession,
+    ShutdownEventGuard,
 );
 
 impl AppSession {
@@ -660,7 +670,7 @@ impl AppSession {
         core_env::install_runtime_handle(tokio::runtime::Handle::current());
         lock_handler::init_db_with_lock_handling(paths::get().database()).await?;
         let credential_store: Arc<dyn credential_store::CredentialStore> =
-            Arc::new(credential_store::PlatformCredentialStore::default());
+            credential_store::selected_store();
         core_env::install_credential_store(Arc::clone(&credential_store));
         secure_settings::install(Arc::clone(&credential_store));
 
@@ -671,7 +681,7 @@ impl AppSession {
         secure_settings::activate_scope(&profile_scope::active_scope().await?, legacy_tidb_key)
             .await
             .context("could not load the profile credential settings")?;
-        if !config.tidb_api_key.is_empty() {
+        if !config.tidb_api_key.is_empty() && credential_store.is_durable() {
             config.tidb_api_key.clear();
             config::save_config_async(&config)
                 .await
@@ -838,8 +848,10 @@ impl AppSession {
         });
 
         let community_addons = CommunityAddonsController::new();
+        let (event_loop_shutdown, event_loop_shutdown_rx) = tokio::sync::oneshot::channel();
         let event_loop_task = event_loop::start_event_loop(
             rx,
+            event_loop_shutdown_rx,
             Arc::clone(&runtime),
             ui.clone(),
             Arc::clone(&ui_state),
@@ -978,14 +990,21 @@ impl AppSession {
             profiles: profiles_controller,
             streams: streams_controller,
             window: window_controller,
+            event_loop_shutdown,
             event_loop_task,
             command_task,
         })
     }
 
-    /// Shuts down background tasks, MPV, `stream-server`, and Turso checkpoints.
     /// Shuts down background tasks, the embedded server, and checkpoints the database.
     pub fn shutdown(self) -> anyhow::Result<()> {
+        self.shutdown_keeping_event_rx().0
+    }
+
+    /// Shuts down background tasks, the embedded server, and checkpoints the database,
+    /// returning a [`ShutdownEventGuard`] that keeps the `stremio-core` event channel
+    /// connected until the caller finishes tearing down the Tokio runtime.
+    pub fn shutdown_keeping_event_rx(self) -> (anyhow::Result<()>, ShutdownEventGuard) {
         // Flush the latest idle-lock activity once (throttled writes may
         // lag up to a minute) so a cold restart measures from actual
         // last activity rather than the last persisted tick. The stored
@@ -1002,7 +1021,31 @@ impl AppSession {
             );
         }
         self.command_task.abort();
-        self.event_loop_task.abort();
+        // Signal the event loop to stop emitting UI updates and return `rx`
+        // rather than aborting it: dropping `rx` while `stremio-core` effects
+        // are still running on `stremio-qt-tokio` causes `Runtime::emit` to
+        // panic on `TrySendError::Disconnected` (aborting release builds).
+        let _ = self.event_loop_shutdown.send(());
+        let mut event_loop_task = self.event_loop_task;
+        let event_rx_guard = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                match tokio::time::timeout(Duration::from_secs(2), &mut event_loop_task).await {
+                    Ok(Ok(mut rx)) => {
+                        while rx.try_recv().is_ok() {}
+                        ShutdownEventGuard { _rx: Some(rx) }
+                    }
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "event loop task ended with error during shutdown");
+                        ShutdownEventGuard::default()
+                    }
+                    Err(_) => {
+                        tracing::warn!("timed out waiting for event loop task during shutdown");
+                        event_loop_task.abort();
+                        ShutdownEventGuard::default()
+                    }
+                }
+            })
+        });
         if let Err(error) = self.server_handle.shutdown() {
             tracing::warn!(%error, "stream-server was already stopped");
         }
@@ -1042,7 +1085,7 @@ impl AppSession {
             })
         });
         core_env::clear_runtime_handle();
-        match (first_error, checkpoint_result) {
+        let result = match (first_error, checkpoint_result) {
             (Some(error), Err(checkpoint_error)) => {
                 tracing::error!(
                     %checkpoint_error,
@@ -1055,7 +1098,8 @@ impl AppSession {
             (Some(error), Ok(())) => Err(error),
             (None, Err(checkpoint_error)) => Err(checkpoint_error),
             (None, Ok(())) => Ok(()),
-        }
+        };
+        (result, event_rx_guard)
     }
 }
 

@@ -8,7 +8,7 @@
 
 namespace stremio::qt {
 
-class SearchSuggestionModel final : public QAbstractListModel {
+class SearchSuggestionModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("SearchSuggestionModel is owned by SearchController")

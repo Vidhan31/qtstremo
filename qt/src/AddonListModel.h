@@ -8,7 +8,7 @@
 
 namespace stremio::qt {
 
-class AddonListModel final : public QAbstractListModel {
+class AddonListModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("AddonListModel is owned by AddonsController")

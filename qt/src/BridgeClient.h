@@ -23,7 +23,7 @@ namespace stremio::qt {
 
 class StremioImageProvider;
 
-class BridgeClient final : public QObject {
+class BridgeClient : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON

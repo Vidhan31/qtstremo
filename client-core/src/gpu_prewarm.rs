@@ -71,6 +71,7 @@ mod windows_impl {
 
     pub(super) fn warm() -> Result<(), String> {
         let mut device: Option<ID3D11Device> = None;
+        let mut feature_level = D3D_FEATURE_LEVEL::default();
         // SAFETY: a standard hardware device creation with default parameters;
         // all output pointers are valid for the call.
         unsafe {
@@ -81,8 +82,8 @@ mod windows_impl {
                 D3D11_CREATE_DEVICE_FLAG(0),
                 None,
                 D3D11_SDK_VERSION,
-                Some(&mut device),
-                Some(&mut D3D_FEATURE_LEVEL::default()),
+                Some(&raw mut device),
+                Some(&raw mut feature_level),
                 None,
             )
         }

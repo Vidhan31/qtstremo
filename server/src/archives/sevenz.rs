@@ -134,7 +134,7 @@ impl ArchiveReader for SevenZHandler {
 
             // Create cache in the configured cache directory
             let cache_dir = self.cache_config.get_dir_or_temp();
-            let (cache, writer) = ProgressiveCache::new_in_dir(&cache_dir, Some(file_size)).await?;
+            let (cache, writer) = ProgressiveCache::new_in_dir(&cache_dir, Some(file_size))?;
 
             // Create both sync writers before spawning so the task can
             // report every failure mode — including archive-open errors

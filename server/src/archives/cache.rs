@@ -1,3 +1,5 @@
+use std::future::Future as _;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -6,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Waker;
 use std::task::{Context, Poll};
 use tempfile::NamedTempFile;
-use tokio::fs::{File, OpenOptions};
+use tokio::fs::File;
 use tokio::io::{self, AsyncRead, AsyncSeek, AsyncWrite};
 use tokio::sync::watch;
 
@@ -58,15 +60,14 @@ pub(crate) struct ProgressiveCache {
 
 impl ProgressiveCache {
     /// Create a new `ProgressiveCache` using system temp directory
-    pub(crate) async fn new(total_size: Option<u64>) -> io::Result<(Self, CacheWriter)> {
-        // We use std NamedTempFile to create the path and handle, but open with tokio
+    pub(crate) fn new(total_size: Option<u64>) -> io::Result<(Self, CacheWriter)> {
         let temp_file = NamedTempFile::new()?;
-        Self::from_temp_file(temp_file, total_size).await
+        Self::from_temp_file(temp_file, total_size)
     }
 
     /// Create a new `ProgressiveCache` in a specific directory
     /// This allows respecting the user's `cache_root` setting
-    pub(crate) async fn new_in_dir(
+    pub(crate) fn new_in_dir(
         dir: &std::path::Path,
         total_size: Option<u64>,
     ) -> io::Result<(Self, CacheWriter)> {
@@ -77,10 +78,10 @@ impl ProgressiveCache {
         let temp_file = tempfile::Builder::new()
             .prefix("archive_extract_")
             .tempfile_in(dir)?;
-        Self::from_temp_file(temp_file, total_size).await
+        Self::from_temp_file(temp_file, total_size)
     }
 
-    async fn from_temp_file(
+    fn from_temp_file(
         temp_file: NamedTempFile,
         total_size: Option<u64>,
     ) -> io::Result<(Self, CacheWriter)> {
@@ -96,16 +97,19 @@ impl ProgressiveCache {
         let (tx, rx) = watch::channel(initial_state);
         let reader_wakers: ReaderWakers = Arc::new(Mutex::new(Vec::new()));
 
-        // Open async file for writer
-        let writer_file = OpenOptions::new()
+        // Open file for writer. Writes are offloaded via `spawn_blocking`
+        // in `CacheWriter` rather than using `tokio::fs::File`, because
+        // `tokio::fs::File::poll_write` returns `Ready(Ok(n))` after
+        // merely buffering bytes internally, which would publish
+        // `written_bytes` before the write actually hits the file.
+        let writer_file = std::fs::OpenOptions::new()
             .write(true)
             .create(false) // Created by NamedTempFile
-            .open(&temp_path)
-            .await?;
+            .open(&temp_path)?;
 
         let writer = CacheWriter {
-            state_tx: tx.clone(),
-            file: writer_file,
+            state_tx: tx,
+            state: WriterState::Idle(writer_file),
             reader_wakers: Arc::clone(&reader_wakers),
             path: temp_path.clone(),
             // Writers keep the temp file alive: sync writers are opened
@@ -149,12 +153,72 @@ impl ProgressiveCache {
     }
 }
 
+enum WriterState {
+    Idle(std::fs::File),
+    Writing(tokio::task::JoinHandle<(std::fs::File, io::Result<usize>)>),
+    Flushing(tokio::task::JoinHandle<(std::fs::File, io::Result<()>)>),
+    Poisoned,
+}
+
 pub(crate) struct CacheWriter {
     state_tx: watch::Sender<StateSnapshot>,
-    file: File,
+    // Managed blocking writes instead of `tokio::fs::File`: `tokio::fs::File`
+    // returns `Ready(Ok(n))` after merely buffering bytes and spawning the
+    // write, so publishing `written_bytes` from that result races the actual
+    // file write and readers can observe a short file and mistake it for EOF.
+    state: WriterState,
     reader_wakers: ReaderWakers,
     path: PathBuf, // kept for sync writer creation
     _temp_file_handle: Arc<NamedTempFile>,
+}
+
+impl CacheWriter {
+    fn publish_written(&self, n: usize) {
+        if n > 0 {
+            self.state_tx.send_modify(|state| {
+                state.written_bytes += u64::try_from(n).unwrap_or(u64::MAX);
+            });
+            wake_readers(&self.reader_wakers);
+        }
+    }
+
+    fn poll_in_flight(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Option<usize>>> {
+        let current = std::mem::replace(&mut self.state, WriterState::Poisoned);
+        match current {
+            WriterState::Idle(file) => {
+                self.state = WriterState::Idle(file);
+                Poll::Ready(Ok(None))
+            }
+            WriterState::Writing(mut handle) => match Pin::new(&mut handle).poll(cx) {
+                Poll::Pending => {
+                    self.state = WriterState::Writing(handle);
+                    Poll::Pending
+                }
+                Poll::Ready(Ok((file, res))) => {
+                    self.state = WriterState::Idle(file);
+                    let n = res?;
+                    self.publish_written(n);
+                    Poll::Ready(Ok(Some(n)))
+                }
+                Poll::Ready(Err(join_err)) => Poll::Ready(Err(io::Error::other(join_err))),
+            },
+            WriterState::Flushing(mut handle) => match Pin::new(&mut handle).poll(cx) {
+                Poll::Pending => {
+                    self.state = WriterState::Flushing(handle);
+                    Poll::Pending
+                }
+                Poll::Ready(Ok((file, res))) => {
+                    self.state = WriterState::Idle(file);
+                    res?;
+                    Poll::Ready(Ok(None))
+                }
+                Poll::Ready(Err(join_err)) => Poll::Ready(Err(io::Error::other(join_err))),
+            },
+            WriterState::Poisoned => {
+                Poll::Ready(Err(io::Error::other("cache writer task is unavailable")))
+            }
+        }
+    }
 }
 
 impl AsyncWrite for CacheWriter {
@@ -163,24 +227,64 @@ impl AsyncWrite for CacheWriter {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let poll = Pin::new(&mut self.file).poll_write(cx, buf);
-        if let Poll::Ready(Ok(n)) = poll
-            && n > 0
-        {
-            self.state_tx.send_modify(|state| {
-                state.written_bytes += u64::try_from(n).unwrap_or(u64::MAX);
-            });
-            wake_readers(&self.reader_wakers);
+        match self.poll_in_flight(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Ok(Some(n))) => return Poll::Ready(Ok(n)),
+            Poll::Ready(Ok(None)) => {}
         }
-        poll
+
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+
+        let WriterState::Idle(mut file) = std::mem::replace(&mut self.state, WriterState::Poisoned)
+        else {
+            return Poll::Ready(Err(io::Error::other("cache writer task is unavailable")));
+        };
+        let data = buf.to_vec();
+        let handle = tokio::task::spawn_blocking(move || {
+            let res = file.write(&data);
+            (file, res)
+        });
+        self.state = WriterState::Writing(handle);
+
+        match self.poll_in_flight(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Ready(Ok(Some(n))) => Poll::Ready(Ok(n)),
+            Poll::Ready(Ok(None)) => Poll::Ready(Err(io::Error::other(
+                "cache writer finished without result",
+            ))),
+        }
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.file).poll_flush(cx)
+        match self.poll_in_flight(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Ok(Some(_) | None)) => {}
+        }
+
+        let WriterState::Idle(mut file) = std::mem::replace(&mut self.state, WriterState::Poisoned)
+        else {
+            return Poll::Ready(Err(io::Error::other("cache writer task is unavailable")));
+        };
+        let handle = tokio::task::spawn_blocking(move || {
+            let res = file.flush();
+            (file, res)
+        });
+        self.state = WriterState::Flushing(handle);
+
+        match self.poll_in_flight(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Ready(Ok(Some(_) | None)) => Poll::Ready(Ok(())),
+        }
     }
 
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.file).poll_shutdown(cx)
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll_flush(cx)
     }
 }
 
@@ -407,7 +511,7 @@ mod tests {
 
     #[tokio::test]
     async fn written_bytes_are_readable_before_finish() {
-        let (cache, mut writer) = ProgressiveCache::new(Some(11)).await.expect("cache");
+        let (cache, mut writer) = ProgressiveCache::new(Some(11)).expect("cache");
         writer.write_all(b"hello").await.expect("write");
 
         let mut reader = cache.reader().await.expect("reader");
@@ -430,7 +534,7 @@ mod tests {
 
     #[tokio::test]
     async fn pending_read_wakes_when_writer_writes() {
-        let (cache, mut writer) = ProgressiveCache::new(Some(5)).await.expect("cache");
+        let (cache, mut writer) = ProgressiveCache::new(Some(5)).expect("cache");
         let mut reader = cache.reader().await.expect("reader");
         let read_task = tokio::spawn(async move {
             let mut buf = [0u8; 5];
@@ -451,7 +555,7 @@ mod tests {
 
     #[tokio::test]
     async fn pending_read_wakes_with_error_when_writer_fails() {
-        let (cache, writer) = ProgressiveCache::new(Some(16)).await.expect("cache");
+        let (cache, writer) = ProgressiveCache::new(Some(16)).expect("cache");
         let mut reader = cache.reader().await.expect("reader");
         let read_task = tokio::spawn(async move {
             let mut buf = [0u8; 4];
@@ -472,7 +576,7 @@ mod tests {
 
     #[tokio::test]
     async fn pending_read_wakes_with_eof_when_writer_finishes_early() {
-        let (cache, mut writer) = ProgressiveCache::new(Some(5)).await.expect("cache");
+        let (cache, mut writer) = ProgressiveCache::new(Some(5)).expect("cache");
         writer.write_all(b"abc").await.expect("write");
         let mut reader = cache.reader().await.expect("reader");
         let read_task = tokio::spawn(async move {
@@ -512,7 +616,7 @@ mod tests {
             }
         }
 
-        let (cache, mut writer) = ProgressiveCache::new(Some(6)).await.expect("cache");
+        let (cache, mut writer) = ProgressiveCache::new(Some(6)).expect("cache");
         let mut reader = cache.reader().await.expect("reader");
         let wake_total = Arc::new(AtomicUsize::new(0));
         let waker = Waker::from(Arc::new(CountingWaker(Arc::clone(&wake_total))));
@@ -558,7 +662,7 @@ mod tests {
 
     #[tokio::test]
     async fn finish_makes_reads_hit_eof() {
-        let (cache, mut writer) = ProgressiveCache::new(Some(3)).await.expect("cache");
+        let (cache, mut writer) = ProgressiveCache::new(Some(3)).expect("cache");
         writer.write_all(b"abc").await.expect("write");
         writer.finish();
 
@@ -574,7 +678,7 @@ mod tests {
 
     #[tokio::test]
     async fn writer_error_propagates_to_reader() {
-        let (cache, writer) = ProgressiveCache::new(Some(16)).await.expect("cache");
+        let (cache, writer) = ProgressiveCache::new(Some(16)).expect("cache");
         writer.set_error("extractor exploded".to_string());
 
         let mut reader = cache.reader().await.expect("reader");
@@ -589,7 +693,7 @@ mod tests {
     async fn sync_writer_bytes_are_readable() {
         use std::io::Write as _;
 
-        let (cache, writer) = ProgressiveCache::new(Some(5)).await.expect("cache");
+        let (cache, writer) = ProgressiveCache::new(Some(5)).expect("cache");
         let mut sync_writer = writer.try_clone_sync().expect("sync writer");
         sync_writer.write_all(b"sync!").expect("sync write");
         writer.finish();
@@ -605,7 +709,7 @@ mod tests {
 
     #[tokio::test]
     async fn seek_end_requires_a_known_total_size() {
-        let (cache, _writer) = ProgressiveCache::new(None).await.expect("cache");
+        let (cache, _writer) = ProgressiveCache::new(None).expect("cache");
         let mut reader = cache.reader().await.expect("reader");
 
         let err = reader
@@ -617,7 +721,7 @@ mod tests {
 
     #[tokio::test]
     async fn seek_bounds_are_checked_and_seek_back_reads_again() {
-        let (cache, mut writer) = ProgressiveCache::new(Some(20)).await.expect("cache");
+        let (cache, mut writer) = ProgressiveCache::new(Some(20)).expect("cache");
         writer.write_all(b"0123456789").await.expect("write");
         writer.finish();
 

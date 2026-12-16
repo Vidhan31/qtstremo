@@ -1,0 +1,724 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      only_windows:
+        description: Run only the Windows job (for iterating on it without the full suite)
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      run_windows:
+        description: Run Windows build, lint, and test job
+        type: boolean
+        default: true
+      only_windows:
+        description: Run only the Windows job (for iterating on it without the full suite)
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  QT_VERSION: '6.12.1'
+  STREMIO_IN_ENV_NATIVE: '1'
+
+# Linux jobs run in Fedora 45 containers on Ubuntu 24.04 hosts (GitHub has
+# no Fedora hosted runners). The first step in each Linux job installs git
+# before checkout because actions/checkout needs a real git repo for
+# submodules/path filtering, which the minimal fedora image lacks.
+# Harden Runner is not used in these jobs: it does not support container jobs.
+jobs:
+  detect-changes:
+    name: Detect Changed Files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      qt: ${{ steps.filter.outputs.qt }}
+      cpp_qml: ${{ steps.filter.outputs.cpp_qml }}
+      workflows_scripts: ${{ steps.filter.outputs.workflows_scripts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Detect file changes
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            rust:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'rustfmt.toml'
+              - 'clippy.toml'
+              - 'deny.toml'
+              - '.cargo/**'
+              - 'vcpkg.json'
+              - 'vcpkg-overlays/**'
+              - 'triplets/**'
+              - 'server/**'
+              - 'enginefs/**'
+              - 'bindings/**'
+              - 'client-core/**'
+              - 'qt-bridge/**'
+              - 'credential-store/**'
+              - 'core-env/**'
+              - 'server-connector/**'
+              - 'stream-ranking/**'
+              - 'Justfile'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+            qt:
+              - 'qt/**'
+              - 'qt-bridge/**'
+              - 'client-core/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'vcpkg.json'
+              - 'vcpkg-overlays/**'
+              - 'triplets/**'
+              - 'Justfile'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+            cpp_qml:
+              - 'qt/**'
+              - 'Justfile'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+            workflows_scripts:
+              - '.github/**'
+              - 'scripts/**'
+              - 'qt/scripts/**'
+              - '.pre-commit-config.yaml'
+              - '.editorconfig'
+              - '.yamllint.yml'
+              - '_typos.toml'
+              - 'Justfile'
+              - '*.toml'
+              - 'qt/.clang-format'
+              - 'qt/.clang-tidy'
+              - 'qt/.qmlformat.ini'
+              - 'qt/.qmllint.ini'
+
+  secrets:
+    name: Secret Scan (Gitleaks)
+    if: toJSON(inputs.only_windows) != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: |
+          version='8.30.1'
+          bin_dir="${RUNNER_TEMP}/gitleaks-bin"
+          mkdir -p "${bin_dir}"
+          curl -fsSL -o "${RUNNER_TEMP}/gitleaks_${version}_linux_x64.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_x64.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/gitleaks_${version}_checksums.txt" "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_checksums.txt"
+          (cd "${RUNNER_TEMP}" && sha256sum -c "gitleaks_${version}_checksums.txt" --ignore-missing)
+          tar xz -f "${RUNNER_TEMP}/gitleaks_${version}_linux_x64.tar.gz" -C "${bin_dir}" gitleaks
+          echo "${bin_dir}" >> "${GITHUB_PATH}"
+      - name: Scan repository for secrets
+        run: gitleaks detect --source . --redact --verbose
+
+  lint-infra:
+    name: Lint Workflows, Configs & Scripts
+    runs-on: ubuntu-24.04
+    container:
+      image: quay.io/fedora/fedora:45
+    defaults:
+      run:
+        shell: bash
+    needs: [detect-changes]
+    if: toJSON(inputs.only_windows) != 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.workflows_scripts == 'true')
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Install Git for checkout
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          # Prefer Fedora's system binaries (tar/zstd) over the runner's
+          # bundled ones, which are built against older library versions
+          # than Fedora 45 ships (breaks zstd cache/CodeQL extraction).
+          echo "/usr/bin" >> "${GITHUB_PATH}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install OS validation tools
+        run: dnf install -y yamllint ShellCheck python3 python3-pip
+      - name: Install lint tools
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: taplo, typos
+      - name: Register actionlint problem matcher
+        run: echo "::add-matcher::.github/actionlint-matcher.json"
+      - name: Install actionlint
+        run: |
+          set -o pipefail
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" | tar xz -C /usr/local/bin actionlint
+      - name: Run actionlint on GitHub Actions workflows
+        run: actionlint -color
+      - name: Run zizmor security audit on GitHub Actions
+        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+        with:
+          advanced-security: false
+          min-severity: medium
+      - name: Lint YAML files
+        run: yamllint -c .yamllint.yml .github/ .pre-commit-config.yaml .yamllint.yml
+      - name: Lint TOML files
+        run: taplo lint --no-schema Cargo.toml ./*/Cargo.toml ./bindings/*/Cargo.toml clippy.toml deny.toml rust-toolchain.toml rustfmt.toml _typos.toml .config/nextest.toml
+      - name: Check spelling (typos)
+        run: typos
+      - name: Run shellcheck on repository scripts
+        run: |
+          shellcheck \
+            scripts/build-mpv-linux.sh \
+            scripts/devbox.sh \
+            scripts/dev-docker.sh \
+            scripts/init-devbox.sh \
+            qt/scripts/check-aot-stats.sh \
+            qt/scripts/check-no-qt-copy-reloc.sh \
+            qt/scripts/check-style.sh
+
+  audit:
+    name: Security & Policy Audit (cargo-deny, cargo-machete)
+    runs-on: ubuntu-24.04
+    container:
+      image: quay.io/fedora/fedora:45
+    defaults:
+      run:
+        shell: bash
+    needs: [detect-changes]
+    if: toJSON(inputs.only_windows) != 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true')
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Install Git for checkout
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          # Prefer Fedora's system binaries (tar/zstd) over the runner's
+          # bundled ones, which are built against older library versions
+          # than Fedora 45 ships (breaks zstd cache/CodeQL extraction).
+          echo "/usr/bin" >> "${GITHUB_PATH}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+      - name: Install cargo-deny and cargo-machete
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny, cargo-machete
+      - name: Check dependency advisories, bans, licenses, and sources (cargo-deny)
+        run: cargo deny --all-features check
+      - name: Check for unused dependencies (cargo-machete)
+        run: cargo machete
+
+  rust-linux:
+    name: Rust Linux (fmt, clippy, nextest, server)
+    runs-on: ubuntu-24.04
+    container:
+      image: quay.io/fedora/fedora:45
+    defaults:
+      run:
+        shell: bash
+    needs: [detect-changes]
+    if: toJSON(inputs.only_windows) != 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true')
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: >-
+        -C link-arg=-fuse-ld=mold
+        -C link-arg=-Wl,-z,relro,-z,now
+        -C link-arg=-Wl,-z,noexecstack
+    steps:
+      - name: Install Git for checkout
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          # Prefer Fedora's system binaries (tar/zstd) over the runner's
+          # bundled ones, which are built against older library versions
+          # than Fedora 45 ships (breaks zstd cache/CodeQL extraction).
+          echo "/usr/bin" >> "${GITHUB_PATH}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          with-qt-mpv: 'false'
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          cache: false
+      - name: Install Rust CI tools
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just, taplo, cargo-nextest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Check formatting (Rust)
+        run: just fmt-check
+      - name: Run Clippy
+        run: just lint
+      - name: Check crate feature combinations
+        run: |
+          cargo check --locked -p enginefs --no-default-features
+          cargo check --locked -p server --no-default-features
+          cargo check --locked -p qt-bridge --no-default-features
+          cargo check --locked -p client-core --features profiling
+      - name: Run workspace tests (nextest)
+        # No Secret Service in the container; use the in-memory store.
+        env:
+          STREMIO_CREDENTIAL_STORE: memory
+        run: cargo nextest run --locked --workspace --profile ci
+      - name: Build server binary
+        run: cargo build --locked --package server
+
+  qt-linux:
+    name: Qt Linux (build, test, qmllint, AOT, style, format)
+    runs-on: ubuntu-24.04
+    container:
+      image: quay.io/fedora/fedora:45
+    defaults:
+      run:
+        shell: bash
+    needs: [detect-changes]
+    if: toJSON(inputs.only_windows) != 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.qt == 'true')
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Install Git for checkout
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          # Prefer Fedora's system binaries (tar/zstd) over the runner's
+          # bundled ones, which are built against older library versions
+          # than Fedora 45 ships (breaks zstd cache/CodeQL extraction).
+          echo "/usr/bin" >> "${GITHUB_PATH}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install Linux Qt & mpv dependencies
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          with-qt-mpv: 'true'
+          extra-packages: clang-tools-extra
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        env:
+          # System Python (from setup-linux-deps) is externally managed;
+          # aqtinstall's pip install needs this override in the container.
+          PIP_BREAK_SYSTEM_PACKAGES: '1'
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: linux_gcc_64
+          modules: qtshadertools qtimageformats qttasktree
+          cache: true
+          setup-python: false
+          # Dependencies come from setup-linux-deps (dnf), not apt-get.
+          install-deps: false
+          aqtversion: '==3.3.0'
+      - name: Setup pinned libmpv
+        uses: ./.github/actions/setup-mpv-linux
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          cache: false
+      - name: Install just
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> qt/build/cargo
+      - name: Cache ccache objects
+        # zizmor: ignore[cache-poisoning]
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-qt-linux-${{ hashFiles('qt/CMakeLists.txt', 'qt/cmake/**', 'qt/CMakePresets.json') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-qt-linux-
+      - name: Export QT_DIR
+        run: echo "QT_DIR=${QT_ROOT_DIR}" >> "${GITHUB_ENV}"
+      - name: Configure Qt CMake project
+        run: just qt-configure linux-qt6-debug
+      - name: Run Qt CI (build, test, qmllint, style, strict AOT, format-check)
+        # No Secret Service in the container; use the in-memory store.
+        env:
+          STREMIO_CREDENTIAL_STORE: memory
+        run: just qt-ci
+      - name: Show ccache stats
+        if: always()
+        run: ccache --show-stats
+      - name: Upload QML AOT stats artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qml-aotstats
+          path: qt/build/.rcc/qmlcache/all_aotstats.txt
+          if-no-files-found: warn
+
+  qt-clang-tidy:
+    name: Qt Static Analysis (clang-tidy)
+    runs-on: ubuntu-24.04
+    container:
+      image: quay.io/fedora/fedora:45
+    defaults:
+      run:
+        shell: bash
+    needs: [detect-changes]
+    if: toJSON(inputs.only_windows) != 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.cpp_qml == 'true')
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Install Git for checkout
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          # Prefer Fedora's system binaries (tar/zstd) over the runner's
+          # bundled ones, which are built against older library versions
+          # than Fedora 45 ships (breaks zstd cache/CodeQL extraction).
+          echo "/usr/bin" >> "${GITHUB_PATH}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install Linux Qt, mpv & clang-tidy dependencies
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          with-qt-mpv: 'true'
+          extra-packages: clang-tools-extra
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        env:
+          # System Python (from setup-linux-deps) is externally managed;
+          # aqtinstall's pip install needs this override in the container.
+          PIP_BREAK_SYSTEM_PACKAGES: '1'
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: linux_gcc_64
+          modules: qtshadertools qtimageformats qttasktree
+          cache: true
+          setup-python: false
+          # Dependencies come from setup-linux-deps (dnf), not apt-get.
+          install-deps: false
+          aqtversion: '==3.3.0'
+      - name: Setup pinned libmpv
+        uses: ./.github/actions/setup-mpv-linux
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> qt/build-tidy/cargo
+      - name: Cache ccache objects
+        # zizmor: ignore[cache-poisoning]
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-clang-tidy-${{ hashFiles('qt/CMakeLists.txt', 'qt/cmake/**', 'qt/CMakePresets.json', 'qt/.clang-tidy') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-clang-tidy-
+      - name: Configure CMake with clang-tidy
+        run: |
+          cmake -B qt/build-tidy -S qt -GNinja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}" \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCLANG_TIDY_EXE=clang-tidy \
+            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DENABLE_CLANG_TIDY=ON
+      - name: Run clang-tidy on first-party C++ targets
+        run: |
+          cmake --build qt/build-tidy --target stremio_qt_ui stremio-qt
+          ccache --show-stats
+
+  qt-sanitizers:
+    name: Qt Sanitizers (ASan + UBSan)
+    runs-on: ubuntu-24.04
+    container:
+      image: quay.io/fedora/fedora:45
+    defaults:
+      run:
+        shell: bash
+    needs: [detect-changes]
+    if: toJSON(inputs.only_windows) != 'true' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.qt == 'true')
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Install Git for checkout
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          # Prefer Fedora's system binaries (tar/zstd) over the runner's
+          # bundled ones, which are built against older library versions
+          # than Fedora 45 ships (breaks zstd cache/CodeQL extraction).
+          echo "/usr/bin" >> "${GITHUB_PATH}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install Linux Qt, mpv & sanitizer runtime dependencies
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          with-qt-mpv: 'true'
+          extra-packages: libasan libubsan
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        env:
+          # System Python (from setup-linux-deps) is externally managed;
+          # aqtinstall's pip install needs this override in the container.
+          PIP_BREAK_SYSTEM_PACKAGES: '1'
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: linux_gcc_64
+          modules: qtshadertools qtimageformats qttasktree
+          cache: true
+          setup-python: false
+          # Dependencies come from setup-linux-deps (dnf), not apt-get.
+          install-deps: false
+          aqtversion: '==3.3.0'
+      - name: Setup pinned libmpv
+        uses: ./.github/actions/setup-mpv-linux
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> qt/build-sanitizer/cargo
+      - name: Cache ccache objects
+        # zizmor: ignore[cache-poisoning]
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-asan-ubsan-${{ hashFiles('qt/CMakeLists.txt', 'qt/cmake/**', 'qt/CMakePresets.json') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-asan-ubsan-
+      - name: Export QT_DIR
+        run: echo "QT_DIR=${QT_ROOT_DIR}" >> "${GITHUB_ENV}"
+      - name: Build and test with ASan + UBSan
+        # No Secret Service in the container; use the in-memory store.
+        # (ASAN_OPTIONS comes from the ci-sanitizer preset.)
+        env:
+          STREMIO_CREDENTIAL_STORE: memory
+        run: |
+          cd qt
+          cmake --preset ci-sanitizer
+          cmake --build --preset build-ci-sanitizer
+          ctest --preset test-ci-sanitizer --output-on-failure
+
+  rust-windows:
+    name: Windows Rust (clippy, nextest, server)
+    runs-on: windows-latest
+    needs: [detect-changes]
+    if: toJSON(inputs.run_windows) != 'false' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true')
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # VS2026's MSVC 14.52 STL headers static-assert Clang 22+ (STL1000)
+      # when parsed by bindgen's libclang (autocxx in async-rar/async-sevenz).
+      # The runner's libclang is older and VS2022 is not installed, so
+      # report Clang 22 to the STL header check. autocxx-build forwards
+      # BINDGEN_EXTRA_CLANG_ARGS to bindgen.
+      BINDGEN_EXTRA_CLANG_ARGS: '-D__clang_major__=22'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-windows-v3-static-md-release
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          components: clippy
+          cache: false
+      - name: Install Windows CI tools
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v2-rust-win
+      # Clippy before nextest so lint failures surface without first
+      # compiling and running the whole workspace test suite.
+      # --keep-going checks every crate that does not depend on a failed
+      # one, so one run reports all independent lint failures at once.
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+      - name: Run Rust workspace tests (nextest)
+        id: nextest
+        run: cargo nextest run --locked --workspace --profile ci
+      # One-off diagnostic (remove once the crash is understood): capture a
+      # stack trace for the libtorrent session-creation access violation.
+      - name: Diagnose libtorrent session crash
+        if: failure() && steps.nextest.outcome == 'failure'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          if (Test-Path $cdb) {
+            $test = Get-ChildItem target -Recurse -Filter 'libtorrent_sys-*.exe' -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            Write-Output "Running $($test.FullName) under cdb"
+            & $cdb -o -c "g; r; u @rip-0x20 @rip+0x20; kb; !analyze -v; q" $test.FullName --exact tests::memory_sessions_do_not_hijack_each_others_pieces --nocapture
+          } else {
+            Write-Output "cdb not found at $cdb; debuggers present:"
+            Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers' -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+          }
+      - name: Build server binary
+        run: cargo build --locked --package server
+
+  qt-windows:
+    name: Windows Qt (build & test)
+    runs-on: windows-latest
+    needs: [detect-changes]
+    if: toJSON(inputs.run_windows) != 'false' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.qt == 'true')
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      BINDGEN_EXTRA_CLANG_ARGS: '-D__clang_major__=22'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: win64_msvc2022_64
+          modules: qtshadertools qtimageformats qttasktree
+          cache: true
+          setup-python: false
+          # aqtinstall 3.3.0 (latest release) cannot resolve the Windows
+          # repository layout Qt 6.11+ introduced (qt6_6121/qt6_6121_<arch>).
+          # Pin the upstream fix commit until a release containing it ships;
+          # then drop `aqtsource` and restore `aqtversion: '==3.3.0'`.
+          aqtsource: https://github.com/miurahr/aqtinstall/archive/4c759852b1108cc801d8e24979136b895b5155d4.tar.gz
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-windows-v3-static-md-release
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+      # taiki-e has no native ninja binary and falls back to cargo-binstall,
+      # which needs `unzip` in the bash PATH (absent on Windows runners).
+      # Download the official zip instead.
+      - name: Install ninja
+        shell: pwsh
+        run: |
+          $version = 'v1.13.2'
+          $dir = Join-Path $env:RUNNER_TEMP 'ninja'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Invoke-WebRequest "https://github.com/ninja-build/ninja/releases/download/$version/ninja-win.zip" -OutFile (Join-Path $dir 'ninja.zip')
+          Expand-Archive (Join-Path $dir 'ninja.zip') -DestinationPath $dir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v2-qt-win-${{ github.event_name == 'pull_request' && 'dev' || 'release' }}
+          workspaces: |
+            . -> qt/build-win-release/cargo
+      - name: Configure Qt frontend
+        shell: pwsh
+        env:
+          IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+        run: |
+          $env:QT_DIR = $env:QT_ROOT_DIR
+          cd qt
+          $cmakeArgs = @('--preset', 'windows-msvc-release')
+          if ($env:IS_PULL_REQUEST -eq 'true') {
+            $cmakeArgs += '-DSTREMIO_CARGO_PROFILE=dev'
+          }
+          cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Qt frontend
+        shell: pwsh
+        run: |
+          $env:QT_DIR = $env:QT_ROOT_DIR
+          cd qt
+          cmake --build --preset build-win-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test Qt frontend
+        shell: pwsh
+        run: |
+          $env:QT_DIR = $env:QT_ROOT_DIR
+          cd qt
+          ctest --preset test-win-release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
