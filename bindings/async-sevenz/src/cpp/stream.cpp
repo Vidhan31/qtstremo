@@ -213,6 +213,27 @@ char* GetArchiveItemName(SevenZArchive* arch, unsigned int index) {
     char* str = (char*)malloc(size_needed);
     if (!str) return nullptr;
     std::memcpy(str, (const char*)utf8Name, size_needed);
+#ifdef _WIN32
+    // On Windows the SDK encodes a literal backslash in a stored item name
+    // as U+F05C (WCHAR_IN_FILE_NAME_BACKSLASH_REPLACEMENT, the "WSL scheme")
+    // so it is not mistaken for a path separator. This binding lists raw
+    // stored names on every platform, so restore the backslash here
+    // (UTF-8 for U+F05C is EF 81 9C).
+    {
+        char* read = str;
+        char* write = str;
+        while (*read != '\0') {
+            if ((unsigned char)read[0] == 0xEF && (unsigned char)read[1] == 0x81 &&
+                (unsigned char)read[2] == 0x9C) {
+                *write++ = '\\';
+                read += 3;
+            } else {
+                *write++ = *read++;
+            }
+        }
+        *write = '\0';
+    }
+#endif
     return str;
 }
 
