@@ -6,7 +6,7 @@
 use moka::sync::Cache;
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tracing::{debug, warn};
@@ -49,6 +49,13 @@ impl PieceCacheConfig {
     }
 }
 
+/// Per-piece serialization state for background disk writes.
+#[derive(Debug, Default)]
+struct PieceWriteSlot {
+    latest_sequence: AtomicU64,
+    io_lock: tokio::sync::Mutex<()>,
+}
+
 /// Manages piece caching with memory-first, optional disk persistence
 #[derive(Debug)]
 pub struct PieceCacheManager {
@@ -66,7 +73,10 @@ pub struct PieceCacheManager {
     /// after the clear, and in-flight pre-clear writes land in the old,
     /// soon-to-be-removed generation directory.
     disk_generation: RwLock<HashMap<String, u64>>,
-    /// Sequence for unique temp-file names used by atomic disk writes.
+    /// Per-piece write serialization so out-of-order background tasks cannot
+    /// overwrite a newer piece payload with an older one.
+    write_slots: RwLock<HashMap<(String, i32), Arc<PieceWriteSlot>>>,
+    /// Sequence for unique temp-file names and write ordering.
     write_sequence: AtomicU64,
 }
 
@@ -113,6 +123,7 @@ impl PieceCacheManager {
             disk_written: Arc::new(RwLock::new(HashSet::new())),
             pending_requests: RwLock::new(HashSet::new()),
             disk_generation: RwLock::new(HashMap::new()),
+            write_slots: RwLock::new(HashMap::new()),
             write_sequence: AtomicU64::new(0),
         }
     }
@@ -121,6 +132,51 @@ impl PieceCacheManager {
     /// reject anything that could escape the cache root.
     fn valid_disk_component(hash: &str) -> bool {
         !hash.is_empty() && hash != "." && hash != ".." && !hash.contains(['/', '\\', '\0'])
+    }
+
+    fn write_slot(&self, key: &(String, i32)) -> Arc<PieceWriteSlot> {
+        if let Some(slot) = self.write_slots.read().get(key) {
+            return Arc::clone(slot);
+        }
+        let mut slots = self.write_slots.write();
+        Arc::clone(
+            slots
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(PieceWriteSlot::default())),
+        )
+    }
+
+    /// Atomically replace `piece_path` with `temp_path`.
+    ///
+    /// On Windows, `MoveFileExW` / `SetFileInformationByHandle` can fail with
+    /// `ERROR_ACCESS_DENIED` (5) or `ERROR_SHARING_VIOLATION` (32) while a
+    /// concurrent reader has `piece_path` open, so retry briefly unless a newer
+    /// write has already superseded `sequence`.
+    async fn rename_piece_file(
+        temp_path: &Path,
+        piece_path: &Path,
+        slot: &PieceWriteSlot,
+        sequence: u64,
+    ) -> std::io::Result<()> {
+        const MAX_WINDOWS_RETRIES: u32 = 25;
+        let mut attempt = 0_u32;
+        loop {
+            match tokio::fs::rename(temp_path, piece_path).await {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if cfg!(windows)
+                        && attempt < MAX_WINDOWS_RETRIES
+                        && slot.latest_sequence.load(Ordering::Acquire) == sequence
+                        && (err.kind() == std::io::ErrorKind::PermissionDenied
+                            || matches!(err.raw_os_error(), Some(5 | 32))) =>
+                {
+                    attempt += 1;
+                    let delay_ms = u64::from(attempt.min(10)) * 2;
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     fn current_generation(&self, hash_lower: &str) -> u64 {
@@ -238,7 +294,10 @@ impl PieceCacheManager {
         if self.config.disk_cache_enabled && self.config.max_memory_bytes > 0 {
             match self.disk_piece_path(&key.0, piece_idx) {
                 Some(piece_path) => {
-                    let sequence = self.write_sequence.fetch_add(1, Ordering::Relaxed);
+                    let sequence = self.write_sequence.fetch_add(1, Ordering::Relaxed) + 1;
+                    let slot = self.write_slot(&key);
+                    slot.latest_sequence.fetch_max(sequence, Ordering::AcqRel);
+
                     // Write to a unique sibling temp file, then rename, so a
                     // concurrent reader only ever sees a complete piece or
                     // the previous complete piece — never a partial write.
@@ -251,6 +310,14 @@ impl PieceCacheManager {
                     let generation = self.current_generation(&key_clone.0);
 
                     tokio::spawn(async move {
+                        if slot.latest_sequence.load(Ordering::Acquire) != sequence {
+                            return;
+                        }
+                        let _io_guard = slot.io_lock.lock().await;
+                        if slot.latest_sequence.load(Ordering::Acquire) != sequence {
+                            return;
+                        }
+
                         if let Some(parent) = piece_path.parent()
                             && let Err(e) = tokio::fs::create_dir_all(parent).await
                         {
@@ -260,7 +327,7 @@ impl PieceCacheManager {
 
                         let write_result = async {
                             tokio::fs::write(&temp_path, &*data_clone).await?;
-                            tokio::fs::rename(&temp_path, &piece_path).await
+                            Self::rename_piece_file(&temp_path, &piece_path, &slot, sequence).await
                         }
                         .await;
 
@@ -395,6 +462,9 @@ impl PieceCacheManager {
         disk_written.retain(|(ih, _, _)| ih != &info_hash_lower);
         let mut pending = self.pending_requests.write();
         pending.retain(|(ih, _)| ih != &info_hash_lower);
+        self.write_slots
+            .write()
+            .retain(|(ih, _), _| ih != &info_hash_lower);
 
         // Bump the disk generation and remove the old generation directory in
         // the background. Pieces written after the clear land in the new
