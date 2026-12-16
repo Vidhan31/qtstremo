@@ -49,6 +49,16 @@ fn main() {
     // Compile
     build.compile("libtorrent_wrapper");
 
+    // The vcpkg triplet builds libtorrent-rasterbar statically, and its
+    // objects reference OpenSSL symbols (ssl/crypto). The vcpkg crate and
+    // the manual-discovery path only emit the rasterbar lib on Linux, so
+    // link OpenSSL explicitly; the linker finds vcpkg's static archives
+    // via the emitted search path, or the system ones from openssl-devel.
+    if libtorrent.using_vcpkg && std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        println!("cargo:rustc-link-lib=ssl");
+        println!("cargo:rustc-link-lib=crypto");
+    }
+
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-changed=cpp/wrapper.cpp");
     println!("cargo:rerun-if-changed=cpp/wrapper.h");

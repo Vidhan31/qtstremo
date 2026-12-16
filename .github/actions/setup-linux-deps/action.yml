@@ -35,6 +35,7 @@ runs:
           git
           mold
           ninja-build
+          openssl-devel
           perl
           pkgconf-pkg-config
           python3
