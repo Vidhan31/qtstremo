@@ -144,7 +144,7 @@ jobs:
     name: Lint Workflows, Configs & Scripts
     runs-on: ubuntu-24.04
     container:
-      image: fedora:45
+      image: quay.io/fedora/fedora:45
     defaults:
       run:
         shell: bash
@@ -205,7 +205,7 @@ jobs:
     name: Security & Policy Audit (cargo-deny, cargo-machete)
     runs-on: ubuntu-24.04
     container:
-      image: fedora:45
+      image: quay.io/fedora/fedora:45
     defaults:
       run:
         shell: bash
@@ -243,7 +243,7 @@ jobs:
     name: Rust Linux (fmt, clippy, nextest, server)
     runs-on: ubuntu-24.04
     container:
-      image: fedora:45
+      image: quay.io/fedora/fedora:45
     defaults:
       run:
         shell: bash
@@ -311,7 +311,7 @@ jobs:
     name: Qt Linux (build, test, qmllint, AOT, style, format)
     runs-on: ubuntu-24.04
     container:
-      image: fedora:45
+      image: quay.io/fedora/fedora:45
     defaults:
       run:
         shell: bash
@@ -404,7 +404,7 @@ jobs:
     name: Qt Static Analysis (clang-tidy)
     runs-on: ubuntu-24.04
     container:
-      image: fedora:45
+      image: quay.io/fedora/fedora:45
     defaults:
       run:
         shell: bash
@@ -488,7 +488,7 @@ jobs:
     name: Qt Sanitizers (ASan + UBSan)
     runs-on: ubuntu-24.04
     container:
-      image: fedora:45
+      image: quay.io/fedora/fedora:45
     defaults:
       run:
         shell: bash
