@@ -235,6 +235,7 @@ fn collect_unrar_cpp_files(os: TargetOs) -> Vec<PathBuf> {
             "win32stm.cpp" |        // Windows-specific, included conditionally
             "win32lnk.cpp" |        // Windows-specific, included conditionally
             "hardlinks.cpp" |       // included by extinfo.cpp
+            "threadmisc.cpp" |      // included by threadpool.cpp under RAR_SMP (Windows)
             "ulinks.cpp" |          // included by extinfo.cpp on Unix, unused on Windows
             "uowners.cpp" // included by extinfo.cpp on Unix, unused on Windows
             ) {
