@@ -107,3 +107,9 @@ runs:
           "${BASE_PKGS[@]}" \
           "${QT_MPV_PKGS[@]}" \
           ${EXTRA_PACKAGES}
+        # Fedora 45's base image ships zstd 1.5.7 linked against libzstd
+        # 1.5.7, but the transaction above upgrades libzstd to 1.6.0 while
+        # leaving the CLI behind ("already installed"), which makes every
+        # `zstd` invocation fail its library-version check. Upgrade both
+        # together so the matched pair comes from the same release.
+        dnf upgrade -y zstd libzstd
