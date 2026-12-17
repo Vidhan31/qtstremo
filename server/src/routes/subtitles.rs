@@ -347,10 +347,6 @@ fn is_non_public_host(url: &url::Url) -> bool {
 /// `from` URL: http(s) scheme and a public host only. This is what stops
 /// a public subtitle URL from bouncing the fetch into loopback/private
 /// space, which a blindly redirect-following client would allow.
-#[expect(
-    clippy::result_large_err,
-    reason = "Err carries the ready-to-send response; boxing would obscure the call sites"
-)]
 fn redirect_target_checked(current: &url::Url, location: &str) -> Result<url::Url, Response> {
     let next = current.join(location).map_err(|e| {
         tracing::warn!(
@@ -383,10 +379,6 @@ fn redirect_target_checked(current: &url::Url, location: &str) -> Result<url::Ur
 
 /// Validate extension and `from` URL before any network activity.
 /// Returns the normalized extension and parsed URL, or the error response.
-#[expect(
-    clippy::result_large_err,
-    reason = "Err carries the ready-to-send response; boxing would obscure the call sites"
-)]
 fn validate_subtitle_proxy_request(
     ext: &str,
     from: Option<String>,
@@ -423,10 +415,6 @@ const MAX_SUBTITLE_REDIRECTS: usize = 5;
 /// Fetch a subtitle URL, following redirects manually (bounded) so each
 /// hop is host-validated; the production client never follows redirects
 /// by itself.
-#[expect(
-    clippy::result_large_err,
-    reason = "Err carries the ready-to-send response; boxing would obscure the call sites"
-)]
 async fn fetch_subtitle_url_validating_redirects(
     client: &reqwest::Client,
     url: url::Url,
