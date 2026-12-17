@@ -122,17 +122,66 @@ Consequences:
 - Release builds compile the assert out. `setIdValue(20)` on a
   too-small vector is an out-of-bounds write.
 
-This is not specific to one id. `SettingsPage.qml` has five more
-field ids in the same pattern (`newServerUrlField`,
+This is not specific to one id, nor to `property alias`. `SettingsPage.qml`
+has six more field ids in the same pattern (`newServerUrlField`,
 `customCacheSizeField`, `btProxyHostField`, `btProxyPortField`,
-`btProxyUsernameField`, `btProxyPasswordField`). Removing one id
-would likely move the assert to the next one.
+`btProxyUsernameField`, `btProxyPasswordField`). Testing on Qt 6.12.1
+showed two deeper problems with the same root cause:
+
+- Switching `SettingsRow.qml` from `default property alias controlData`
+  to a plain `default property list<Item> controlData` (with
+  `Component.onCompleted` reparenting) still hit the exact same
+  `numIdValues()` assert on `tidbApiKeyField`. Any QML wrapper
+  component passes its own `QQmlContext` down to slotted children.
+- Removing all 7 field ids from `SettingsPage.qml` got past the
+  `numIdValues()` assert, `AuthPage`, `BoardPage`, `DiscoverPage`,
+  `LibraryPage`, `AddonsPage`, `CalendarPage`, and `SearchPage`, but
+  `stremio-qt` still segfaulted inside `SettingsPage::QML_setComplexBindings`
+  on the "Clear search history" `AppButton` inside `SettingsRow`:
+  bindings on children inside `SettingsRow` that reference
+  `settingsPageRoot` resolve id `0` against `SettingsRow` instead of
+  `SettingsPage`.
 
 The test suite does not catch this. `test_bridge` loads `Main.qml`
 through `QQmlComponent`, which uses the qmlcachegen-compiled files,
 not the generated types. Only running the real executable exercises
 the generated root. Any future enablement needs a smoke test that
 constructs the generated root type and opens SettingsPage.
+
+## Blocker 3: `T.Popup` (`DialogShell`) crashes in `QML_setComplexBindings`
+
+Testing `Stremio::Main(&engine)` on Qt 6.12.1 also uncovered two
+`T.Popup` (`DialogShell`) runtime crashes during `QML_setComplexBindings`:
+
+1. **`anchors.centerIn: T.Overlay.overlay`** on all 6 `DialogShell`
+   dialogs (`PasswordResetDialog`, `DeleteAccountDialog`,
+   `AddonDetailsDialog`, `ShareDialog`, `CatalogCustomizationDialog`,
+   `SpotlightCatalogsDialog`) emits
+   `QQmlCppBinding::createBindingForNonBindable(..., static_cast<QQuickPopupPrivate*>(QObjectPrivate::get(this))->getAnchors(), ...)`
+   and segfaults in `libQt6Qml.so.6`. Replacing those 6 `anchors.centerIn`
+   lines with `x`/`y` window-centering bindings in `DialogShell.qml`
+   resolved this crash.
+2. **Root `QProperty` bindings referencing deferred `contentItem`
+   children:** `qmltc` defers `Popup.contentItem` via
+   `QQmlData::deferData(...)`, then evaluates root bindings like
+   `firstFocusItem`, `firstTrapItem`, and `lastTrapItem` in
+   `QML_setComplexBindings` before `contentItem` exists, segfaulting.
+   Assigning those properties inside `contentItem`'s
+   `Component.onCompleted` (and `Binding` for dynamic expressions)
+   resolved this crash.
+
+## Blocker 4: Remaining inline `component` issues
+
+- `DetailsPage.qml`'s inline `component PillGroup` with
+  `default property alias content: groupRow.data` generated invalid C++
+  (`listprop_content = this->();`) when `Main.qml` was compiled with
+  `qmltc`.
+- `SettingsPage.qml`'s inline `component SectionHeader` segfaulted in
+  `QML_setComplexBindings`.
+
+Extracting both into standalone files under `qt/src/ui/components/`
+resolved both issues (matching `ShortcutKeyBadge` and
+`SidebarNavButton` below).
 
 ## What already had to change for qmltc to compile the tree
 
@@ -149,6 +198,20 @@ constructs the generated root type and opens SettingsPage.
   class. `Main.qml` itself is skipped today because nothing compiled
   references the root type.
 
+## Qt Bug Tracker references
+
+Checked against `qt-project.atlassian.net` (`QTBUG`) on Qt 6.12.1:
+
+- **`QTBUG-148308`** (Reported, affects 6.12.0): cross-module QML base
+  types (`qmltc: support using QML-defined types from other QML modules`).
+- **`QTBUG-139142`** (Closed/Fixed in 6.10.0 Beta2): `qmltc: Assertion
+  when instantiating a "cross-nested" class` — same `numIdValues()`
+  symptom, but Blocker 2 still reproduces on Qt 6.12.1.
+- **No open `QTBUG` found** for: `QQuickLayoutMirroringAttached`
+  unexported symbols, `T.Popup` `anchors.centerIn: T.Overlay.overlay`
+  crash, `T.Popup` deferred `contentItem` binding crash, or inline
+  `component` `default property alias` generating `this->()`.
+
 ## Switching on generated types later
 
 Check these on a Qt upgrade before flipping the default or using
@@ -158,10 +221,11 @@ Check these on a Qt upgrade before flipping the default or using
    new Qt libs. If `QQuickLayoutMirroringAttached` methods appear,
    the helper module workaround is unnecessary and the two
    `LayoutMirroring` lines can go back into `Main.qml`.
-2. Id-context bug fixed? Build with the helper workaround, run the
-   app offscreen for a few seconds, and grep the log for
-   `numIdValues`. Also open SettingsPage and exercise the API key
-   field, since the assert fired during page construction.
+2. Context & `Popup` bugs fixed? Build with the helper workaround (plus
+   the `DialogShell` and inline-component workarounds if still needed),
+   run the app offscreen and on Wayland, and verify `Stremio::Main(&engine)`
+   boots without `numIdValues` asserts or `QML_setComplexBindings`
+   segfaults, and that `SettingsPage` controls/dialogs work.
 3. Generated API stability. qmltc does not guarantee that generated
    C++ stays source compatible between Qt versions. Our usage is one
    constructor call in `main.cpp` plus the generated header include.

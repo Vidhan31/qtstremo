@@ -29,8 +29,8 @@ T.CheckBox {
     leftPadding: implicitIndicatorWidth + spacing
 
     indicator: Rectangle {
-        implicitWidth: Math.max(18, Math.round(20 * Theme.uiScale))
-        implicitHeight: Math.max(18, Math.round(20 * Theme.uiScale))
+        implicitWidth: Math.max(19, Math.round(21 * Theme.uiScale))
+        implicitHeight: Math.max(19, Math.round(21 * Theme.uiScale))
         y: appCheckBoxRoot.height / 2 - height / 2
         radius: Theme.radiusSm
         color: !appCheckBoxRoot.enabled ? Theme.surface : (appCheckBoxRoot.checked ? Theme.accent :

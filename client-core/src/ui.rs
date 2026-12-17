@@ -180,6 +180,9 @@ pub struct CalendarMediaItemView {
     pub media_type: String,
     pub video_id: String,
     pub title: String,
+    pub episode_title: String,
+    pub season: i32,
+    pub episode: i32,
     pub poster_url: String,
 }
 

@@ -336,7 +336,6 @@ Item {
                             font.weight: Font.DemiBold
                             font.capitalization: Font.AllUppercase
                             font.letterSpacing: Theme.trackingDisplay
-                            font.underline: heroTitle.activeFocus
                             wrapMode: Text.WordWrap
                             focus: true
                             Accessible.role: Accessible.Heading
@@ -450,6 +449,7 @@ Item {
                             visible: DetailsController.hasTrailer
                             enabled: DetailsController.trailerSelectionId.length > 0
                             variant: "secondary"
+                            theatre: true
                             iconName: "trailer"
                             text: qsTr("Trailer")
                             buttonRadius: Theme.radiusPill
@@ -460,8 +460,8 @@ Item {
 
                             AppIconButton {
                                 iconName: DetailsController.isInLibrary ? "remove-from-library" : "add-to-library"
-                                iconSize: Theme.iconMd
-                                buttonSize: Theme.touchTargetMin
+                                iconSize: Theme.iconXl
+                                buttonSize: Theme.controlHeightLg
                                 iconColor: DetailsController.isInLibrary ? Theme.accent : Theme.textPrimary
                                 tooltipText: DetailsController.isInLibrary ? qsTr("Remove from Library") : qsTr(
                                                                                  "Add to Library")
@@ -474,8 +474,8 @@ Item {
 
                             AppIconButton {
                                 iconName: DetailsController.isWatched ? "eye-off" : "eye"
-                                iconSize: Theme.iconMd
-                                buttonSize: Theme.touchTargetMin
+                                iconSize: Theme.iconXl
+                                buttonSize: Theme.controlHeightLg
                                 iconColor: DetailsController.isWatched ? Theme.accent : Theme.textPrimary
                                 tooltipText: DetailsController.isWatched ? qsTr("Mark Unwatched") : qsTr("Mark Watched")
                                 toggleControl: true
@@ -489,8 +489,8 @@ Item {
                                 visible: DetailsController.isSeries && DetailsController.isInLibrary
                                 iconName: DetailsController.notificationsEnabled ? "notifications" :
                                                                                    "notifications-outline"
-                                iconSize: Theme.iconMd
-                                buttonSize: Theme.touchTargetMin
+                                iconSize: Theme.iconXl
+                                buttonSize: Theme.controlHeightLg
                                 iconColor: DetailsController.notificationsEnabled ? Theme.accent : Theme.textPrimary
                                 tooltipText: DetailsController.notificationsEnabled ? qsTr("Disable notifications") :
                                                                                       qsTr("Enable notifications")
@@ -508,8 +508,8 @@ Item {
 
                             AppIconButton {
                                 iconName: DetailsController.userRating === "liked" ? "thumbs-up" : "thumbs-up-outline"
-                                iconSize: Theme.iconMd
-                                buttonSize: Theme.touchTargetMin
+                                iconSize: Theme.iconXl
+                                buttonSize: Theme.controlHeightLg
                                 enabled: !DetailsController.userRatingLoading
                                 iconColor: DetailsController.userRating === "liked" ? Theme.accent : Theme.textPrimary
                                 tooltipText: DetailsController.userRating === "liked" ? qsTr("Remove like") : qsTr(
@@ -523,8 +523,8 @@ Item {
 
                             AppIconButton {
                                 iconName: DetailsController.userRating === "loved" ? "heart" : "heart-outline"
-                                iconSize: Theme.iconMd
-                                buttonSize: Theme.touchTargetMin
+                                iconSize: Theme.iconXl
+                                buttonSize: Theme.controlHeightLg
                                 enabled: !DetailsController.userRatingLoading
                                 iconColor: DetailsController.userRating === "loved" ? Theme.accent : Theme.textPrimary
                                 tooltipText: DetailsController.userRating === "loved" ? qsTr("Remove love") : qsTr(
@@ -540,8 +540,8 @@ Item {
                         AppIconButton {
                             visible: DetailsController.shareUrl.length > 0
                             iconName: "share"
-                            iconSize: Theme.iconMd
-                            buttonSize: Theme.controlHeight
+                            iconSize: Theme.iconXl
+                            buttonSize: Theme.heroIconButtonSize
                             fillColor: Theme.controlBackground
                             tooltipText: qsTr("Share")
                             onClicked: shareDialog.open()
@@ -607,8 +607,9 @@ Item {
                             Layout.fillWidth: true
                             variant: detailsPageRoot.showEpisodesTab ? "primary" : "secondary"
                             iconName: "episodes"
+                            iconSize: Theme.iconLg
                             text: qsTr("Episodes")
-                            implicitHeight: Theme.touchTargetMin
+                            implicitHeight: Theme.controlHeightLg
                             Accessible.role: Accessible.PageTab
                             Accessible.selectable: true
                             Accessible.selected: detailsPageRoot.showEpisodesTab
@@ -624,8 +625,9 @@ Item {
                             Layout.fillWidth: true
                             variant: !detailsPageRoot.showEpisodesTab ? "primary" : "secondary"
                             iconName: "play"
+                            iconSize: Theme.iconLg
                             text: qsTr("Streams")
-                            implicitHeight: Theme.touchTargetMin
+                            implicitHeight: Theme.controlHeightLg
                             Accessible.role: Accessible.PageTab
                             Accessible.selectable: true
                             Accessible.selected: !detailsPageRoot.showEpisodesTab
@@ -882,7 +884,6 @@ Item {
                             text: DetailsController.streamLoadingCount > 0 ? qsTr("Loading %1 addons...").arg(
                                                                                  DetailsController.streamLoadingCount) :
                                                                              qsTr("STREAMS")
-                            font.underline: streamsHeading.activeFocus
                             focus: true
                         }
 
@@ -1187,6 +1188,7 @@ Item {
                                 AppButton {
                                     Layout.alignment: Qt.AlignHCenter
                                     variant: "primary"
+                                    theatre: true
                                     iconName: "play"
                                     text: qsTr("Show streams")
                                     buttonRadius: Theme.radiusPill

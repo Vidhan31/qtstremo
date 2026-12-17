@@ -225,6 +225,9 @@ fn to_calendar_media_item(item: CalendarMediaItemView) -> ffi::CalendarMediaItem
         media_type: item.media_type,
         video_id: item.video_id,
         title: item.title,
+        episode_title: item.episode_title,
+        season: item.season,
+        episode: item.episode,
         poster_url: item.poster_url,
     }
 }
@@ -1713,7 +1716,10 @@ mod tests {
                             meta_id: "tt0944947".to_owned(),
                             media_type: "series".to_owned(),
                             video_id: "tt0944947:1:1".to_owned(),
-                            title: "Winter Is Coming".to_owned(),
+                            title: "Game of Thrones".to_owned(),
+                            episode_title: "Winter Is Coming".to_owned(),
+                            season: 1,
+                            episode: 1,
                             poster_url: "https://example.com/got.jpg".to_owned(),
                         }],
                     },

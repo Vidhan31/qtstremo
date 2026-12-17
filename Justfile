@@ -105,6 +105,10 @@ qt-ci: qt-build qt-test qt-lint
 qt-run build_dir="qt/build" *args="":
     @just _in-env "./{{build_dir}}/stremio-qt {{args}}"
 
+# Launch the Qt QML frontend under qmlpreview for live QML hot reload
+qt-preview:
+    @just _in-env "cd qt && ([ -f build-preview/CMakeCache.txt ] || cmake --preset linux-qt6-preview) && cmake --build --preset build-preview --target stremio-qt_qmlpreview"
+
 # Run dependency security, license, and unused-crate checks
 audit:
     @just _in-env "cargo deny check && cargo machete"

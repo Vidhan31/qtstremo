@@ -37,14 +37,13 @@ Item {
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontH1
-            font.weight: Font.DemiBold
-            font.underline: headingText.activeFocus
+            font.weight: Font.Medium
         }
 
         Text {
             Layout.fillWidth: true
             text: sectionHeaderRoot.subtitle
-            color: Theme.textSecondary
+            color: Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontCaption
             lineHeight: Theme.lineHeightBody
@@ -123,26 +122,24 @@ Item {
         spacing: 0
 
         // Wide-screen left navigation sidebar
-        Rectangle {
+        Item {
             visible: !settingsPageRoot.compactLayout
-            Layout.preferredWidth: Math.round(256 * Theme.uiScale)
+            Layout.preferredWidth: Math.round(284 * Theme.uiScale)
             Layout.fillHeight: true
-            color: Theme.backgroundElevated
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: Theme.spaceLg
-                spacing: Theme.spaceLg
+                anchors.topMargin: Theme.space2xl
+                anchors.bottomMargin: Theme.spaceXl
+                anchors.leftMargin: Theme.spaceXl
+                anchors.rightMargin: Theme.spaceXl
+                spacing: Theme.space2xl
 
-                // Account summary header
-                Rectangle {
+                // Account summary header (borderless, matching official layout)
+                Item {
                     Layout.fillWidth: true
                     visible: AuthController.authenticated || AuthController.guest
-                    implicitHeight: profileRow.implicitHeight + Theme.spaceMd * 2
-                    radius: Theme.radiusLg
-                    color: Theme.surface
-                    border.color: Theme.borderSubtle
-                    border.width: Theme.borderWidth
+                    implicitHeight: profileRow.implicitHeight + Theme.spaceXs * 2
 
                     RowLayout {
                         id: profileRow
@@ -150,19 +147,18 @@ Item {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.margins: Theme.spaceMd
                         spacing: Theme.spaceMd
 
                         AppAvatar {
                             avatarSource: AuthController.avatarSource
                             avatarLetter: AuthController.avatarLetter
                             guest: AuthController.guest
-                            avatarSize: 38
+                            avatarSize: 36
                         }
 
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: Theme.spaceXxs
+                            spacing: 2
 
                             Text {
                                 Layout.fillWidth: true
@@ -184,16 +180,23 @@ Item {
                                 elide: Text.ElideRight
                             }
                         }
+
+                        AppIcon {
+                            iconName: "chevron-forward"
+                            iconSize: Theme.iconSm
+                            tintColor: Theme.textMuted
+                            Layout.alignment: Qt.AlignVCenter
+                        }
                     }
                 }
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.spaceXxs
+                    spacing: Theme.spaceXs
                     Accessible.role: Accessible.PageTabList
 
                     AppEyebrow {
-                        Layout.leftMargin: Theme.spaceMd
+                        Layout.leftMargin: Theme.spaceLg
                         Layout.bottomMargin: Theme.spaceXs
                         text: qsTr("PREFERENCES")
                     }
@@ -233,11 +236,11 @@ Item {
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.spaceXxs
+                    spacing: Theme.spaceXs
                     Accessible.role: Accessible.PageTabList
 
                     AppEyebrow {
-                        Layout.leftMargin: Theme.spaceMd
+                        Layout.leftMargin: Theme.spaceLg
                         Layout.bottomMargin: Theme.spaceXs
                         text: qsTr("THIS DEVICE")
                     }
@@ -278,14 +281,6 @@ Item {
                 Item {
                     Layout.fillHeight: true
                 }
-            }
-
-            Rectangle {
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.right: parent.right
-                width: 1
-                color: Theme.borderSubtle
             }
         }
 
@@ -420,14 +415,14 @@ Item {
                 visible: settingsPageRoot.activeSection === 2
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.margins: Theme.spaceXl
-                spacing: Theme.spaceLg
+                Layout.margins: Theme.space2xl
+                spacing: Theme.spaceXl
 
                 SectionHeader {
                     id: catalogsSectionHeader
 
                     Layout.fillWidth: true
-                    Layout.maximumWidth: Theme.contentMaxWidth
+                    Layout.maximumWidth: Math.round(700 * Theme.uiScale)
                     title: settingsPageRoot.sectionTitle(2)
                     subtitle: settingsPageRoot.sectionSubtitle(2)
                 }
@@ -435,7 +430,7 @@ Item {
                 CatalogCustomizationPane {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.maximumWidth: 780
+                    Layout.maximumWidth: Math.round(700 * Theme.uiScale)
                 }
             }
 
@@ -497,17 +492,20 @@ Item {
                     id: contentWrapper
 
                     width: settingsFlickable.width
-                    implicitHeight: settingsColumn.implicitHeight + Theme.spaceXl * 2
+                    implicitHeight: settingsColumn.implicitHeight + Theme.space2xl * 2
 
                     ColumnLayout {
                         id: settingsColumn
 
                         anchors.top: parent.top
                         anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.margins: Theme.spaceXl
-                        width: Math.min(parent.width - Theme.spaceXl * 2, 760)
-                        spacing: Theme.spaceXl
+                        anchors.topMargin: Theme.space2xl
+                        anchors.leftMargin: Theme.space2xl
+                        anchors.bottomMargin: Theme.space2xl
+                        width: Math.max(200, Math.min(parent.width - Theme.space2xl * 2, Math.round(700
+                                                                                                    * Theme.uiScale)))
+
+                        spacing: Theme.space2xl
 
                         // Section header
                         SectionHeader {
@@ -524,7 +522,7 @@ Item {
                         ColumnLayout {
                             visible: settingsPageRoot.activeSection === 0
                             Layout.fillWidth: true
-                            spacing: Theme.spaceXl
+                            spacing: Theme.space2xl
 
                             SettingsCard {
                                 Layout.fillWidth: true
@@ -540,12 +538,11 @@ Item {
                                         // retranslate the UI. Keep the picker visible but
                                         // disabled until translations are wired up.
                                         enabled: false
-                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
                                         model: SettingsController.interfaceLanguageOptions
                                         currentIndex: Math.max(0, SettingsController.interfaceLanguageOptions.indexOf(
                                                                    SettingsController.interfaceLanguage))
                                         objectName: "settingsInterfaceLanguageCombo"
-                                        prefixText: qsTr("Interface language")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.interfaceLanguageOptions.length) {
                                                 SettingsController.changeInterfaceLanguage(
@@ -560,12 +557,11 @@ Item {
                                     description: qsTr("Default preferred language for subtitles.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
                                         model: SettingsController.interfaceLanguageOptions
                                         currentIndex: Math.max(0, SettingsController.interfaceLanguageOptions.indexOf(
                                                                    SettingsController.subtitlesLanguage))
                                         objectName: "settingsSubtitlesLanguageCombo"
-                                        prefixText: qsTr("Subtitles language")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.interfaceLanguageOptions.length) {
                                                 SettingsController.changeSubtitlesLanguage(
@@ -580,12 +576,11 @@ Item {
                                     description: qsTr("Default preferred audio track language.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
                                         model: SettingsController.interfaceLanguageOptions
                                         currentIndex: Math.max(0, SettingsController.interfaceLanguageOptions.indexOf(
                                                                    SettingsController.audioLanguage))
                                         objectName: "settingsAudioLanguageCombo"
-                                        prefixText: qsTr("Audio language")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.interfaceLanguageOptions.length) {
                                                 SettingsController.changeAudioLanguage(
@@ -600,19 +595,63 @@ Item {
                                     description: qsTr("Scale interface typography and spacing (Ctrl + / - / 0).")
                                     showDivider: false
 
-                                    RowLayout {
-                                        spacing: Theme.spaceXs
+                                    Rectangle {
+                                        radius: Theme.radiusPill
+                                        color: Theme.settingsControlBackground
+                                        implicitWidth: zoomRow.implicitWidth + 8
+                                        implicitHeight: zoomRow.implicitHeight + 6
 
-                                        Repeater {
-                                            model: SettingsController.interfaceScaleOptions
+                                        RowLayout {
+                                            id: zoomRow
 
-                                            delegate: AppChip {
-                                                required property int modelData
+                                            anchors.centerIn: parent
+                                            spacing: 2
 
-                                                text: qsTr("%1%").arg(modelData)
-                                                selectionControl: true
-                                                selected: SettingsController.interfaceScale === modelData
-                                                onClicked: SettingsController.changeInterfaceScale(modelData)
+                                            Repeater {
+                                                model: SettingsController.interfaceScaleOptions
+
+                                                delegate: T.Button {
+                                                    id: zoomChip
+
+                                                    required property int modelData
+                                                    readonly property bool isSelected:
+                                                        SettingsController.interfaceScale === modelData
+
+                                                    implicitWidth: Math.max(40, implicitContentWidth + Theme.spaceMd
+                                                                            * 2)
+                                                    implicitHeight: Math.max(30, Math.round(30 * Theme.uiScale))
+                                                    focusPolicy: Qt.StrongFocus
+                                                    text: qsTr("%1%").arg(modelData)
+                                                    Accessible.role: Accessible.RadioButton
+                                                    Accessible.name: text
+                                                    Accessible.checkable: true
+                                                    Accessible.checked: isSelected
+                                                    onClicked: SettingsController.changeInterfaceScale(modelData)
+
+                                                    background: Rectangle {
+                                                        radius: Theme.radiusPill
+                                                        color: zoomChip.isSelected ? (zoomChip.hovered
+                                                                                      ? Theme.accentFillHover :
+                                                                                        Theme.accent) : (
+                                                                                         zoomChip.hovered
+                                                                                         ? Theme.overlayHover :
+                                                                                           "transparent")
+                                                        border.color: zoomChip.visualFocus ? Theme.focusRingColor :
+                                                                                             "transparent"
+                                                        border.width: zoomChip.visualFocus ? Theme.focusRingWidth : 0
+                                                    }
+
+                                                    contentItem: Text {
+                                                        text: zoomChip.text
+                                                        color: zoomChip.isSelected ? Theme.textOnAccent :
+                                                                                     Theme.textSecondary
+                                                        font.family: Theme.fontFamily
+                                                        font.pixelSize: Theme.fontCaption
+                                                        font.weight: zoomChip.isSelected ? Font.DemiBold : Font.Medium
+                                                        horizontalAlignment: Text.AlignHCenter
+                                                        verticalAlignment: Text.AlignVCenter
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -741,7 +780,7 @@ Item {
                         ColumnLayout {
                             visible: settingsPageRoot.activeSection === 1
                             Layout.fillWidth: true
-                            spacing: Theme.spaceXl
+                            spacing: Theme.space2xl
 
                             SettingsCard {
                                 Layout.fillWidth: true
@@ -1041,7 +1080,7 @@ Item {
                         ColumnLayout {
                             visible: settingsPageRoot.activeSection === 3
                             Layout.fillWidth: true
-                            spacing: Theme.spaceXl
+                            spacing: Theme.space2xl
 
                             SettingsCard {
                                 Layout.fillWidth: true
@@ -1055,6 +1094,27 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.margins: Theme.spaceLg
                                     spacing: Theme.spaceMd
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: Theme.spaceLg
+                                        Layout.rightMargin: Theme.spaceXl
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: qsTr("URL")
+                                            color: Theme.textMuted
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontCaption
+                                        }
+
+                                        Text {
+                                            text: qsTr("Status")
+                                            color: Theme.textMuted
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontCaption
+                                        }
+                                    }
 
                                     Repeater {
                                         model: SettingsController.streamingServerUrls
@@ -1072,12 +1132,15 @@ Item {
                                             Layout.fillWidth: true
                                             implicitHeight: Math.max(Theme.touchTargetMin, Math.round(46
                                                                                                       * Theme.uiScale))
-                                            radius: Theme.radiusMd
-                                            color: isSelected ? Theme.surfaceHover : (serverRowMouseArea.containsMouse
-                                                                                      ? Theme.surfaceHover :
-                                                                                        Theme.controlBackground)
-                                            border.color: isSelected ? Theme.accent : Theme.borderSubtle
-                                            border.width: Theme.borderWidth
+                                            radius: Theme.radiusPill
+                                            color: isSelected ? Theme.settingsControlHover : (
+                                                                    serverRowMouseArea.containsMouse
+                                                                    ? Theme.settingsControlHover :
+                                                                      Theme.settingsControlBackground)
+                                            border.color: Theme.highContrast ? (isSelected ? Theme.accent :
+                                                                                             Theme.borderSubtle) :
+                                                                               "transparent"
+                                            border.width: Theme.highContrast ? Theme.borderWidth : 0
 
                                             Timer {
                                                 id: removeConfirmTimer
@@ -1135,6 +1198,9 @@ Item {
                                                     visible: serverUrlRow.isSelected
                                                              && SettingsController.streamingServerStatus.length > 0
                                                     text: SettingsController.streamingServerStatus
+                                                    fillColor: "transparent"
+                                                    borderColor: Theme.highContrast ? Theme.borderSubtle : "transparent"
+                                                    labelColor: Theme.textPrimary
                                                     dotColor: {
                                                         if (SettingsController.streamingServerStatus === "Online") {
                                                             return Theme.success;
@@ -1210,6 +1276,7 @@ Item {
 
                                         AppButton {
                                             variant: "primary"
+                                            buttonRadius: Theme.radiusPill
                                             text: qsTr("Add URL")
                                             enabled: newServerUrlField.text.length > 0
                                             onClicked: {
@@ -1229,6 +1296,7 @@ Item {
 
                                         AppButton {
                                             variant: "secondary"
+                                            buttonRadius: Theme.radiusPill
                                             text: qsTr("Reload")
                                             onClicked: SettingsController.reloadStreamingServer()
                                         }
@@ -1245,12 +1313,11 @@ Item {
                                     description: qsTr("Balances download speed against network resource usage.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
                                         model: SettingsController.torrentProfileOptions
                                         currentIndex: Math.max(0, SettingsController.torrentProfileOptions.indexOf(
                                                                    SettingsController.torrentProfile))
                                         objectName: "settingsTorrentProfileCombo"
-                                        prefixText: qsTr("Torrent profile")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.torrentProfileOptions.length) {
                                                 SettingsController.changeTorrentProfile(
@@ -1265,13 +1332,12 @@ Item {
                                     description: qsTr("Optional network interface for remote HTTPS access.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
                                         model: SettingsController.streamingHttpsEndpointOptions
                                         currentIndex: Math.max(0,
                                                                SettingsController.streamingHttpsEndpointOptions.indexOf(
                                                                    SettingsController.streamingHttpsEndpoint))
                                         objectName: "settingsHttpsEndpointCombo"
-                                        prefixText: qsTr("Remote HTTPS endpoint")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx
                                                     < SettingsController.streamingHttpsEndpointOptions.length) {
@@ -1287,13 +1353,12 @@ Item {
                                     description: qsTr("Hardware acceleration profile used when transcoding.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
                                         model: SettingsController.streamingTranscodeProfileOptions
                                         currentIndex: Math.max(0,
                                                                SettingsController.streamingTranscodeProfileOptions.indexOf(
                                                                    SettingsController.streamingTranscodeProfile))
                                         objectName: "settingsTranscodeProfileCombo"
-                                        prefixText: qsTr("Transcode profile")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx
                                                     < SettingsController.streamingTranscodeProfileOptions.length) {
@@ -1309,12 +1374,11 @@ Item {
                                     description: qsTr("Maximum disk space reserved for torrent caching.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: Math.round(170 * Theme.uiScale)
+                                        Layout.preferredWidth: Math.round(160 * Theme.uiScale)
                                         model: SettingsController.cacheSizeOptions
                                         currentIndex: Math.max(0, SettingsController.cacheSizeOptions.indexOf(
                                                                    SettingsController.cacheSize))
                                         objectName: "settingsCacheSizeCombo"
-                                        prefixText: qsTr("Cache size")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.cacheSizeOptions.length) {
                                                 SettingsController.changeCacheSize(
@@ -1401,12 +1465,11 @@ Item {
                                     showDivider: false
 
                                     AppComboBox {
-                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
                                         model: SettingsController.logLevelOptions
                                         currentIndex: Math.max(0, SettingsController.logLevelOptions.indexOf(
                                                                    SettingsController.logLevel))
                                         objectName: "settingsLogLevelCombo"
-                                        prefixText: qsTr("Log level")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.logLevelOptions.length) {
                                                 SettingsController.setLogLevel(SettingsController.logLevelOptions[idx]);
@@ -1443,9 +1506,9 @@ Item {
                                     Layout.fillWidth: true
                                     implicitHeight: 200
                                     radius: Theme.radiusMd
-                                    color: Theme.controlBackground
-                                    border.color: Theme.borderSubtle
-                                    border.width: Theme.borderWidth
+                                    color: Theme.settingsControlBackground
+                                    border.color: Theme.settingsCardBorder
+                                    border.width: Theme.highContrast ? Theme.borderWidth : 1
                                     clip: true
 
                                     T.ScrollView {
@@ -1543,12 +1606,11 @@ Item {
                                     description: qsTr("Controls peer connection encryption negotiation.")
 
                                     AppComboBox {
-                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
                                         model: SettingsController.btEncryptionModeOptions
                                         currentIndex: Math.max(0, SettingsController.btEncryptionModeOptions.indexOf(
                                                                    SettingsController.btEncryptionMode))
                                         objectName: "settingsBtEncryptionCombo"
-                                        prefixText: qsTr("Protocol encryption")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.btEncryptionModeOptions.length) {
                                                 SettingsController.changeBtEncryptionMode(
@@ -1614,12 +1676,11 @@ Item {
                                     showDivider: SettingsController.btProxyType !== "None"
 
                                     AppComboBox {
-                                        Layout.preferredWidth: Math.round(200 * Theme.uiScale)
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
                                         model: SettingsController.btProxyTypeOptions
                                         currentIndex: Math.max(0, SettingsController.btProxyTypeOptions.indexOf(
                                                                    SettingsController.btProxyType))
                                         objectName: "settingsBtProxyTypeCombo"
-                                        prefixText: qsTr("BitTorrent proxy")
                                         onActivated: idx => {
                                             if (idx >= 0 && idx < SettingsController.btProxyTypeOptions.length) {
                                                 SettingsController.changeBtProxyType(
@@ -1805,7 +1866,7 @@ Item {
                         ColumnLayout {
                             visible: settingsPageRoot.activeSection === 4
                             Layout.fillWidth: true
-                            spacing: Theme.spaceXl
+                            spacing: Theme.space2xl
 
                             SettingsCard {
                                 Layout.fillWidth: true
@@ -1885,7 +1946,7 @@ Item {
                         ColumnLayout {
                             visible: settingsPageRoot.activeSection === 5
                             Layout.fillWidth: true
-                            spacing: Theme.spaceXl
+                            spacing: Theme.space2xl
 
                             SettingsCard {
                                 Layout.fillWidth: true

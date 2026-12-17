@@ -21,6 +21,15 @@
             }
         },
         {
+            "name": "linux-qt6-preview",
+            "displayName": "Linux Qt 6.12 Debug (QML Hot Reload)",
+            "inherits": "linux-qt6-debug",
+            "binaryDir": "${sourceDir}/build-preview",
+            "cacheVariables": {
+                "STREMIO_ENABLE_QML_DEBUG": "ON"
+            }
+        },
+        {
             "name": "linux-qt6-release",
             "displayName": "Linux Qt 6.12 Release",
             "generator": "Ninja",
@@ -114,6 +123,10 @@
         {
             "name": "build-debug",
             "configurePreset": "linux-qt6-debug"
+        },
+        {
+            "name": "build-preview",
+            "configurePreset": "linux-qt6-preview"
         },
         {
             "name": "build-release",

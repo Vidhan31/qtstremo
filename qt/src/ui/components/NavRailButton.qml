@@ -14,8 +14,8 @@ T.Button {
 
     readonly property bool isCurrent: NavigationState.activeTab === tabIndex
 
-    implicitWidth: Math.max(Theme.touchTargetMin, Math.round(46 * Theme.uiScale))
-    implicitHeight: Math.max(Theme.touchTargetMin, Math.round(46 * Theme.uiScale))
+    implicitWidth: Math.max(Theme.touchTargetMin, Math.round(54 * Theme.uiScale))
+    implicitHeight: Math.max(Theme.touchTargetMin, Math.round(54 * Theme.uiScale))
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.PageTab
     Accessible.name: label
@@ -26,24 +26,19 @@ T.Button {
 
     background: Rectangle {
         radius: Theme.radiusMd
-        color: navRailButtonRoot.isCurrent ? Theme.accentSoft : (navRailButtonRoot.down ? Theme.overlayPressed : (
-                                                                                              navRailButtonRoot.hovered
-                                                                                              ? Theme.overlayHover :
-                                                                                                "transparent"))
-        border.color: navRailButtonRoot.visualFocus ? Theme.focusRingColor : (navRailButtonRoot.isCurrent
-                                                                              ? Theme.accent : "transparent")
-
-        border.width: navRailButtonRoot.visualFocus ? Theme.focusRingWidth : (navRailButtonRoot.isCurrent
-                                                                              ? Theme.borderWidth : 0)
+        color: navRailButtonRoot.down ? Theme.overlayPressed : (navRailButtonRoot.hovered ? Theme.overlayHover :
+                                                                                            "transparent")
+        border.color: navRailButtonRoot.visualFocus ? Theme.focusRingColor : "transparent"
+        border.width: navRailButtonRoot.visualFocus ? Theme.focusRingWidth : 0
     }
 
     contentItem: Item {
         AppIcon {
             anchors.centerIn: parent
             iconName: navRailButtonRoot.isCurrent ? navRailButtonRoot.activeIcon : navRailButtonRoot.inactiveIcon
-            iconSize: Theme.icon2xl
+            iconSize: Theme.icon3xl
             tintColor: navRailButtonRoot.isCurrent ? Theme.accentHover : (navRailButtonRoot.hovered ? Theme.textPrimary :
-                                                                                                      Theme.textSecondary)
+                                                                                                      Theme.textMuted)
         }
     }
 }

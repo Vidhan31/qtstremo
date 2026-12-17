@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Shapes
 import QtQuick.Layouts
 import QtQuick.Templates as T
 import Stremio
@@ -26,6 +27,8 @@ T.Button {
     property bool selected: false
     property bool dismissible: false
     property bool libraryActionsEnabled: false
+    property int cardWidthOverride: 0
+    property int posterHeightOverride: 0
 
     signal activated
     signal playRequested
@@ -33,9 +36,13 @@ T.Button {
     signal toggleWatchedRequested
     signal removeRequested
 
-    readonly property int cardW: landscape ? Theme.cardLandscapeWidth : Theme.cardWidth
-    readonly property int posterH: landscape ? Theme.cardLandscapeHeight : (square ? Theme.cardSquareHeight :
-                                                                                     Theme.cardPosterHeight)
+    readonly property int cardW: cardWidthOverride > 0 ? cardWidthOverride : (landscape ? Theme.cardLandscapeWidth :
+                                                                                          Theme.cardWidth)
+
+    readonly property int posterH: posterHeightOverride > 0 ? posterHeightOverride : (landscape
+                                                                                      ? Theme.cardLandscapeHeight : (
+                                                                                            square ? Theme.cardSquareHeight :
+                                                                                                     Theme.cardPosterHeight))
 
     readonly property bool focusWithin: activeFocus || dismissButton.activeFocus || markWatchedButton.activeFocus
                                         || removeFromLibraryButton.activeFocus || quickPlayButton.activeFocus
@@ -90,7 +97,7 @@ T.Button {
             Layout.preferredWidth: mediaCardRoot.cardW
             Layout.preferredHeight: mediaCardRoot.posterH
             radius: Theme.radiusMd
-            color: Theme.surface
+            color: posterImage.status === Image.Ready ? "transparent" : Theme.surface
 
             AppIcon {
                 anchors.centerIn: parent
@@ -104,7 +111,6 @@ T.Button {
                 id: posterImage
 
                 anchors.fill: parent
-                anchors.margins: 1
                 source: mediaCardRoot.posterSource
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
@@ -113,13 +119,39 @@ T.Button {
                 mipmap: false
                 sourceSize.width: ThemeHelper.cappedLogicalSize(mediaCardRoot.cardW, Screen.devicePixelRatio, 512)
                 sourceSize.height: ThemeHelper.cappedLogicalSize(mediaCardRoot.posterH, Screen.devicePixelRatio, 512)
-                opacity: status === Image.Ready ? 1.0 : 0.0
+                visible: false
+                layer.enabled: true
+                layer.smooth: true
+                Accessible.ignored: true
+            }
+
+            Shape {
+                id: posterShape
+
+                anchors.fill: posterImage
+                preferredRendererType: Shape.CurveRenderer
+                opacity: posterImage.status === Image.Ready ? 1.0 : 0.0
+                visible: opacity > 0.0
                 Accessible.ignored: true
 
                 Behavior on opacity {
                     enabled: !Theme.reducedMotion
                     NumberAnimation {
                         duration: Theme.animFast
+                    }
+                }
+
+                ShapePath {
+                    strokeWidth: -1
+                    strokeColor: "transparent"
+                    fillItem: posterImage
+
+                    PathRectangle {
+                        x: 0
+                        y: 0
+                        width: posterShape.width
+                        height: posterShape.height
+                        radius: Theme.radiusMd
                     }
                 }
             }
@@ -134,9 +166,13 @@ T.Button {
                 border.color: mediaCardRoot.selected ? Theme.focusRingColor : (mediaCardRoot.visualFocus ? Theme.accent :
                                                                                                            (mediaCardRoot.hovered
                                                                                                             ? Theme.borderStrong :
-                                                                                                              Theme.borderSubtle))
-                border.width: (mediaCardRoot.selected || mediaCardRoot.visualFocus) ? Theme.focusRingWidth :
-                                                                                      Theme.borderWidth
+                                                                                                              (Theme.highContrast
+                                                                                                               ? Theme.borderSubtle :
+                                                                                                                 "transparent")))
+                border.width: (mediaCardRoot.selected || mediaCardRoot.visualFocus) ? Theme.focusRingWidth : (
+                                                                                          mediaCardRoot.hovered
+                                                                                          || Theme.highContrast
+                                                                                          ? Theme.borderWidth : 0)
                 Accessible.ignored: true
             }
 
@@ -241,8 +277,8 @@ T.Button {
                 visible: mediaCardRoot.canPlay && (mediaCardRoot.hovered || mediaCardRoot.focusWithin)
                 anchors.centerIn: parent
                 iconName: "play"
-                iconSize: Theme.iconXl
-                buttonSize: 48
+                iconSize: Theme.icon2xl
+                buttonSize: Math.round(58 * Theme.uiScale)
                 fillColor: Theme.scrim
                 hoverColor: Theme.accent
                 pressedColor: Theme.accentPressed
@@ -282,10 +318,10 @@ T.Button {
             text: mediaCardRoot.title
             textFormat: Text.PlainText
             Accessible.ignored: true
-            color: (mediaCardRoot.selected || mediaCardRoot.hovered) ? Theme.textPrimary : Theme.textSecondary
+            color: (mediaCardRoot.selected || mediaCardRoot.hovered) ? Theme.textPrimary : Theme.textCardTitle
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontCaption
-            font.weight: mediaCardRoot.selected ? Font.DemiBold : Font.Medium
+            font.weight: mediaCardRoot.selected ? Font.DemiBold : Font.Normal
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignTop
             maximumLineCount: 2

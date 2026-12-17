@@ -11,7 +11,12 @@ T.ComboBox {
     property string prefixText: ""
     property string accessibleDescription: ""
 
-    implicitWidth: Math.max(150, implicitContentWidth + leftPadding + rightPadding)
+    readonly property int popupPadding: Theme.spaceSm
+    readonly property int popupOuterMargin: Theme.spaceXs
+    readonly property int itemHorizontalPadding: Theme.spaceSm
+    readonly property int popupMinWidth: Math.round(160 * Theme.uiScale)
+
+    implicitWidth: Math.max(popupMinWidth, implicitContentWidth + leftPadding + rightPadding)
     implicitHeight: Theme.controlHeightMin
     leftPadding: Theme.spaceLg
     rightPadding: Theme.spaceMd
@@ -29,17 +34,30 @@ T.ComboBox {
 
     background: Rectangle {
         radius: Theme.radiusPill
-        color: !appComboBoxRoot.enabled ? Theme.overlay : (appComboBoxRoot.down ? Theme.surfacePressed : (
-                                                                                      appComboBoxRoot.hovered
-                                                                                      ? Theme.controlHover :
-                                                                                        Theme.controlBackground))
+        color: {
+            if (!appComboBoxRoot.enabled) {
+                return Theme.overlay;
+            }
+            if (appComboBoxRoot.down || appComboBoxRoot.popup.visible || appComboBoxRoot.hovered) {
+                return Theme.settingsControlHover;
+            }
+            return Theme.settingsControlBackground;
+        }
 
-        border.color: appComboBoxRoot.visualFocus ? Theme.focusRingColor : (!appComboBoxRoot.enabled
-                                                                            ? Theme.borderSubtle : (
-                                                                                  appComboBoxRoot.hovered
-                                                                                  ? Theme.borderStrong : Theme.border))
+        border.color: {
+            if (appComboBoxRoot.visualFocus) {
+                return Theme.focusRingColor;
+            }
+            if (!Theme.highContrast) {
+                return "transparent";
+            }
+            if (!appComboBoxRoot.enabled) {
+                return Theme.borderSubtle;
+            }
+            return appComboBoxRoot.hovered || appComboBoxRoot.popup.visible ? Theme.borderStrong : Theme.border;
+        }
 
-        border.width: appComboBoxRoot.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
+        border.width: appComboBoxRoot.visualFocus ? Theme.focusRingWidth : (!Theme.highContrast ? 0 : Theme.borderWidth)
     }
 
     contentItem: RowLayout {
@@ -54,7 +72,7 @@ T.ComboBox {
             color: appComboBoxRoot.enabled ? Theme.textPrimary : Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody
-            font.weight: Font.Medium
+            font.weight: Font.Normal
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
         }
@@ -62,7 +80,8 @@ T.ComboBox {
         AppIcon {
             iconName: appComboBoxRoot.popup.visible ? "chevron-up" : "chevron-down"
             iconSize: Theme.iconSm
-            tintColor: appComboBoxRoot.enabled ? Theme.textSecondary : Theme.textMuted
+            tintColor: !appComboBoxRoot.enabled ? Theme.textMuted : (appComboBoxRoot.popup.visible ? Theme.textPrimary :
+                                                                                                     Theme.textSecondary)
             Layout.alignment: Qt.AlignVCenter
         }
     }
@@ -72,9 +91,14 @@ T.ComboBox {
 
         required property string modelData
         required property int index
+        readonly property bool selected: appComboBoxRoot.currentIndex === comboDelegate.index
 
         width: ListView.view ? ListView.view.width : 0
-        implicitHeight: Math.max(Theme.touchTargetMin, Math.round(36 * Theme.uiScale))
+        implicitHeight: Theme.controlHeightMin
+        leftPadding: appComboBoxRoot.itemHorizontalPadding
+        rightPadding: appComboBoxRoot.itemHorizontalPadding
+        topPadding: 0
+        bottomPadding: 0
         highlighted: appComboBoxRoot.highlightedIndex === index
         hoverEnabled: true
         Accessible.role: Accessible.ListItem
@@ -90,11 +114,27 @@ T.ComboBox {
         Accessible.onPressAction: comboDelegate.click()
 
         background: Rectangle {
-            radius: Theme.radiusSm
-            color: comboDelegate.highlighted || comboDelegate.hovered ? Theme.surfaceHover : "transparent"
-            // The keyboard cursor needs more than a fill change.
-            border.color: comboDelegate.highlighted ? Theme.accent : "transparent"
-            border.width: comboDelegate.highlighted ? Theme.borderWidth : 0
+            radius: Theme.radiusMd
+            color: {
+                if (comboDelegate.down) {
+                    return Theme.overlayPressed;
+                }
+                if (comboDelegate.selected) {
+                    return Theme.accentSoft;
+                }
+                if (comboDelegate.highlighted || comboDelegate.hovered) {
+                    return Theme.overlayHover;
+                }
+                return "transparent";
+            }
+            // Keep the keyboard cursor visible without drawing a hover
+            // border around mouse-hovered rows.
+            border.color: !comboDelegate.selected && comboDelegate.highlighted && (appComboBoxRoot.visualFocus
+                                                                                   || Theme.highContrast)
+                          ? Theme.popupBorder : "transparent"
+            border.width: !comboDelegate.selected && comboDelegate.highlighted && (appComboBoxRoot.visualFocus
+                                                                                   || Theme.highContrast)
+                          ? Theme.borderWidth : 0
         }
 
         contentItem: RowLayout {
@@ -104,42 +144,106 @@ T.ComboBox {
                 Layout.fillWidth: true
                 text: comboDelegate.modelData
                 textFormat: Text.PlainText
-                color: appComboBoxRoot.currentIndex === comboDelegate.index ? Theme.textPrimary : Theme.textSecondary
+                color: !appComboBoxRoot.enabled ? Theme.textMuted : (comboDelegate.selected || comboDelegate.highlighted
+                                                                     || comboDelegate.hovered ? Theme.textPrimary :
+                                                                                                Theme.textSecondary)
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
-                font.weight: appComboBoxRoot.currentIndex === comboDelegate.index ? Font.DemiBold : Font.Normal
+                font.weight: comboDelegate.selected ? Font.DemiBold : Font.Normal
                 elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter
             }
 
             AppIcon {
-                visible: appComboBoxRoot.currentIndex === comboDelegate.index
+                visible: comboDelegate.selected
                 iconName: "checkmark"
                 iconSize: Theme.iconSm
-                tintColor: Theme.accent
+                tintColor: Theme.accentBright
+                Layout.alignment: Qt.AlignVCenter
             }
         }
     }
 
     popup: T.Popup {
-        y: appComboBoxRoot.height + 6
-        width: Math.max(appComboBoxRoot.width, Math.round(260 * Theme.uiScale))
+        id: comboPopup
+
+        readonly property int windowWidth: contentItem.Window.width
+        readonly property int windowHeight: contentItem.Window.height
+        readonly property int outerMargin: appComboBoxRoot.popupOuterMargin
+        readonly property int verticalGap: Theme.spaceXs
+        readonly property int contentPreferredHeight: contentItem.implicitHeight + appComboBoxRoot.popupPadding * 2
+        // mapToItem() is not reactive, so these read visible/window geometry
+        // explicitly and recompute whenever the popup opens or resizes.
+        readonly property real availableBelow: {
+            if (!comboPopup.visible) {
+                return comboPopup.windowHeight;
+            }
+            const point = appComboBoxRoot.mapToItem(null, 0, 0);
+            return Math.max(0, comboPopup.windowHeight - comboPopup.outerMargin - (point.y + appComboBoxRoot.height
+                                                                                   + comboPopup.verticalGap));
+        }
+        readonly property real availableAbove: {
+            if (!comboPopup.visible) {
+                return comboPopup.windowHeight;
+            }
+            const point = appComboBoxRoot.mapToItem(null, 0, 0);
+            return Math.max(0, point.y - comboPopup.outerMargin - comboPopup.verticalGap);
+        }
+        readonly property bool openAbove: contentPreferredHeight > availableBelow && (contentPreferredHeight
+                                                                                      <= availableAbove
+                                                                                      || availableAbove
+                                                                                      > availableBelow)
+        readonly property real usableHeight: openAbove ? availableAbove : availableBelow
+        readonly property int maxPopupHeight: Math.round(360 * Theme.uiScale)
+
         // Stays an item popup like Qt's own combo style (a window
         // popup breaks click-to-open: the opening click lands
         // outside the popup window and closes it). margins keep it
         // fully inside the window instead of clipped at the edge,
-        // and height is clamped to the window like the Basic style.
-        height: Math.max(2, Math.min(contentItem.implicitHeight + 12, 340, contentItem.Window.height - 12))
-        padding: 6
-        margins: 4
+        // and height/width are clamped to the window.
+        width: Math.max(0, Math.min(Math.max(appComboBoxRoot.width, appComboBoxRoot.popupMinWidth), Math.max(0,
+                                                                                                             windowWidth
+                                                                                                             - outerMargin
+                                                                                                             * 2)))
+        height: Math.max(0, Math.min(contentPreferredHeight, maxPopupHeight, usableHeight))
+        x: {
+            if (!comboPopup.visible) {
+                return 0;
+            }
+            const win = comboPopup.windowWidth;
+            if (win <= 0) {
+                return 0;
+            }
+            const point = appComboBoxRoot.mapToItem(null, 0, 0);
+            let offset = ThemeHelper.systemRightToLeft ? appComboBoxRoot.width - comboPopup.width : 0;
+            let left = point.x + offset;
+            const maxLeft = win - comboPopup.outerMargin - comboPopup.width;
+            if (left > maxLeft) {
+                offset -= left - maxLeft;
+            }
+            left = point.x + offset;
+            if (left < comboPopup.outerMargin) {
+                offset += comboPopup.outerMargin - left;
+            }
+            return offset;
+        }
+        y: openAbove ? -height - verticalGap : appComboBoxRoot.height + verticalGap
+        padding: appComboBoxRoot.popupPadding
+        margins: outerMargin
 
-        background: PopupPanel {}
+        background: Rectangle {
+            radius: Theme.radiusLg
+            color: Theme.surface
+            border.color: Theme.popupBorder
+            border.width: Theme.borderWidth
+        }
 
         contentItem: ListView {
             clip: true
             implicitHeight: contentHeight
             model: appComboBoxRoot.delegateModel
             currentIndex: appComboBoxRoot.highlightedIndex
+            spacing: Theme.spaceXxs
             boundsBehavior: Flickable.StopAtBounds
 
             T.ScrollBar.vertical: AppScrollBar {}

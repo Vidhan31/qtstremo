@@ -2,37 +2,94 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Shapes
 import QtQuick.Templates as T
 import Stremio
 
 Rectangle {
     id: metaPreviewPaneRoot
 
+    property string shownMediaId: ""
+    readonly property int actionControlSize: Math.max(Theme.heroButtonHeight, Math.round(58 * Theme.uiScale))
+    readonly property int innerActionSize: Math.max(Theme.controlHeightLg, Math.round(50 * Theme.uiScale))
+    readonly property int watchedBadgeSize: Math.max(16, Math.round(18 * Theme.uiScale))
+    readonly property int metadataFontSize: Math.round(22 * Theme.uiScale)
+
     implicitWidth: Theme.previewDrawerWidth
     radius: Theme.radiusLg
     color: Theme.surface
-    border.color: Theme.border
+    border.color: previewFlickable.activeFocus ? Theme.focusRing : (Theme.highContrast ? Theme.border : "transparent")
     border.width: Theme.borderWidth
     clip: true
     Accessible.role: Accessible.Grouping
     Accessible.name: !DetailsController.loading && DetailsController.hasContent ? DetailsController.title : ""
 
+    onVisibleChanged: {
+        if (visible) {
+            previewFlickable.contentY = 0;
+        }
+    }
+
+    Connections {
+        target: DetailsController
+
+        function onDetailsChanged(): void {
+            if (DetailsController.mediaId !== metaPreviewPaneRoot.shownMediaId) {
+                metaPreviewPaneRoot.shownMediaId = DetailsController.mediaId;
+                previewFlickable.contentY = 0;
+            }
+        }
+    }
+
     Image {
+        id: backdropImage
+
         anchors.fill: parent
-        source: DetailsController.backgroundSource.length > 0 ? DetailsController.backgroundSource :
-                                                                DetailsController.posterSource
+        source: DetailsController.posterSource.length > 0 ? DetailsController.posterSource :
+                                                            DetailsController.backgroundSource
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         cache: false
-        retainWhileLoading: true
-        sourceSize.width: ThemeHelper.cappedLogicalSize(360, Screen.devicePixelRatio, 720)
-        sourceSize.height: ThemeHelper.cappedLogicalSize(540, Screen.devicePixelRatio, 1080)
-        opacity: (status === Image.Ready || (status === Image.Loading && paintedWidth > 0)) ? 0.24 : 0.0
+        retainWhileLoading: false
+        // Low-resolution decode keeps the backdrop soft behind the card
+        // content without a runtime blur effect.
+        sourceSize.width: 48
+        sourceSize.height: 48
+        smooth: true
+        visible: false
+        layer.enabled: true
+        layer.smooth: true
         Accessible.ignored: true
+    }
+
+    Shape {
+        id: backdropShape
+
+        anchors.fill: backdropImage
+        preferredRendererType: Shape.CurveRenderer
+        opacity: (!DetailsController.loading && DetailsController.hasContent && backdropImage.status === Image.Ready)
+                 ? 0.5 : 0.0
+        visible: opacity > 0.0
+        Accessible.ignored: true
+
+        ShapePath {
+            strokeWidth: -1
+            strokeColor: "transparent"
+            fillItem: backdropImage
+
+            PathRectangle {
+                x: 0
+                y: 0
+                width: backdropShape.width
+                height: backdropShape.height
+                radius: Theme.radiusLg
+            }
+        }
     }
 
     Rectangle {
         anchors.fill: parent
+        radius: Theme.radiusLg
         gradient: Gradient {
             GradientStop {
                 position: 0.0
@@ -74,43 +131,100 @@ Rectangle {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Theme.spaceXl
-        spacing: Theme.spaceLg
+        spacing: Theme.spaceSm
         visible: !DetailsController.loading && DetailsController.hasContent
 
         Flickable {
+            id: previewFlickable
+
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.rightMargin: Theme.spaceXs
             contentWidth: width
-            contentHeight: contentColumn.implicitHeight
+            contentHeight: contentColumn.implicitHeight + Theme.space2xl * 2
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Grouping
+            Accessible.name: DetailsController.title
 
-            T.ScrollBar.vertical: AppScrollBar {}
+            // The overlay bar lives at the pane's outer edge, inside the
+            // content's right margin, so it never covers text or chips.
+            // Hide it entirely when the content fits instead of drawing a
+            // full-height thumb.
+            T.ScrollBar.vertical: AppScrollBar {
+                policy: previewFlickable.contentHeight > previewFlickable.height + 1 ? T.ScrollBar.AsNeeded :
+                                                                                       T.ScrollBar.AlwaysOff
+            }
+
+            // Tabbing to a chip below the fold must scroll it into view
+            // (mirrors the DetailsPage/Settings flickable pattern).
+            function ensureVisible(item: Item): void {
+                if (item === null) {
+                    return;
+                }
+                var offsetY = 0;
+                var current = item;
+                while (current !== null && current !== contentItem) {
+                    offsetY += current.y;
+                    current = current.parent;
+                }
+                if (current !== contentItem) {
+                    return;
+                }
+                if (offsetY < contentY) {
+                    contentY = offsetY;
+                } else if (offsetY + item.height > contentY + height) {
+                    contentY = offsetY + item.height - height;
+                }
+                const maxY = Math.max(0, contentHeight - height);
+                contentY = Math.max(0, Math.min(contentY, maxY));
+            }
+
+            Connections {
+                target: previewFlickable.Window.window
+
+                function onActiveFocusItemChanged(): void {
+                    var current = previewFlickable.Window.window.activeFocusItem;
+                    while (current !== null) {
+                        if (current === previewFlickable.contentItem) {
+                            previewFlickable.ensureVisible(previewFlickable.Window.window.activeFocusItem);
+                            break;
+                        }
+                        current = current.parent;
+                    }
+                }
+            }
 
             ColumnLayout {
                 id: contentColumn
 
-                width: parent.width
-                spacing: Theme.spaceLg
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.topMargin: Theme.space2xl
+                anchors.leftMargin: Theme.space2xl
+                anchors.rightMargin: Theme.space2xl
+                spacing: Theme.spaceXl
 
                 Item {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: logoImg.visible ? 76 : titleLabel.implicitHeight
+                    Layout.preferredHeight: logoImg.visible ? 104 : titleLabel.implicitHeight
 
                     Image {
                         id: logoImg
 
                         anchors.horizontalCenter: parent.horizontalCenter
                         width: parent.width
-                        height: 76
+                        height: 80
                         source: DetailsController.logoSource
                         fillMode: Image.PreserveAspectFit
                         asynchronous: true
                         cache: true
                         retainWhileLoading: false
-                        sourceSize.width: ThemeHelper.cappedLogicalSize(260, Screen.devicePixelRatio, 520)
-                        sourceSize.height: ThemeHelper.cappedLogicalSize(76, Screen.devicePixelRatio, 152)
+                        sourceSize.width: ThemeHelper.cappedLogicalSize(360, Screen.devicePixelRatio, 720)
+                        sourceSize.height: ThemeHelper.cappedLogicalSize(80, Screen.devicePixelRatio, 160)
                         visible: DetailsController.logoSource.length > 0 && status === Image.Ready
                         Accessible.ignored: true
                     }
@@ -143,19 +257,23 @@ Rectangle {
                         visible: DetailsController.year.length > 0
                         text: DetailsController.year
                         textFormat: Text.PlainText
-                        color: Theme.textSecondary
+                        color: Theme.textPrimary
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontBody
+                        font.pixelSize: metaPreviewPaneRoot.metadataFontSize
                         font.weight: Font.Medium
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
                     }
 
                     Text {
                         visible: DetailsController.runtime.length > 0
                         text: DetailsController.runtime
                         textFormat: Text.PlainText
-                        color: Theme.textSecondary
+                        color: Theme.textPrimary
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontBody
+                        font.pixelSize: metaPreviewPaneRoot.metadataFontSize
                         font.weight: Font.Medium
                     }
 
@@ -165,7 +283,7 @@ Rectangle {
 
                     RowLayout {
                         visible: DetailsController.rating.length > 0
-                        spacing: Theme.spaceXs
+                        spacing: Theme.spaceLg
 
                         Text {
                             text: DetailsController.rating
@@ -173,7 +291,7 @@ Rectangle {
                             color: Theme.textPrimary
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontBody
-                            font.weight: Font.DemiBold
+                            font.weight: Font.Medium
                         }
 
                         AppBadge {
@@ -195,8 +313,8 @@ Rectangle {
                     textFormat: Text.PlainText
                     color: Theme.textPrimary
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontCaption
-                    lineHeight: Theme.lineHeightBody
+                    font.pixelSize: Theme.fontBodyLg
+                    lineHeight: 1.55
                     wrapMode: Text.WordWrap
                 }
 
@@ -231,25 +349,34 @@ Rectangle {
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: Theme.spaceSm
+            Layout.leftMargin: Theme.space2xl
+            Layout.rightMargin: Theme.space2xl
+            Layout.bottomMargin: Theme.space2xl
+            spacing: 0
 
             AppIconButton {
                 visible: DetailsController.hasTrailer
                 enabled: DetailsController.trailerSelectionId.length > 0
                 iconName: "trailer"
-                iconSize: Theme.iconLg
-                buttonSize: Theme.controlHeight
-                fillColor: Theme.controlBackground
+                iconSize: Theme.iconXl
+                buttonSize: metaPreviewPaneRoot.actionControlSize
+                fillColor: Theme.overlay
                 tooltipText: qsTr("Watch Trailer")
                 onClicked: DetailsController.playTrailer()
             }
 
+            Item {
+                visible: DetailsController.hasTrailer
+                Layout.preferredWidth: Theme.space2xl
+                Layout.preferredHeight: 1
+            }
+
             Rectangle {
-                implicitHeight: Theme.controlHeight
-                implicitWidth: previewActionRow.implicitWidth + 8
+                implicitHeight: metaPreviewPaneRoot.actionControlSize
+                implicitWidth: previewActionRow.implicitWidth + Theme.spaceLg
                 radius: Theme.radiusPill
-                color: Theme.controlBackground
-                border.color: Theme.border
+                color: Theme.overlay
+                border.color: Theme.highContrast ? Theme.border : "transparent"
                 border.width: Theme.borderWidth
 
                 RowLayout {
@@ -260,9 +387,9 @@ Rectangle {
 
                     AppIconButton {
                         iconName: DetailsController.isInLibrary ? "remove-from-library" : "add-to-library"
-                        iconSize: Theme.iconMd
-                        buttonSize: Theme.touchTargetMin
-                        iconColor: DetailsController.isInLibrary ? Theme.accent : Theme.textPrimary
+                        iconSize: Theme.iconXl
+                        buttonSize: metaPreviewPaneRoot.innerActionSize
+                        iconColor: DetailsController.isInLibrary ? Theme.accentBright : Theme.textPrimary
                         tooltipText: DetailsController.isInLibrary ? qsTr("Remove from Library") : qsTr(
                                                                          "Add to Library")
                         accessibleName: qsTr("Library")
@@ -272,33 +399,68 @@ Rectangle {
                         onClicked: DiscoverController.toggleLibraryPreview(DetailsController.mediaId)
                     }
 
-                    AppIconButton {
-                        iconName: DetailsController.isWatched ? "eye-off" : "eye"
-                        iconSize: Theme.iconMd
-                        buttonSize: Theme.touchTargetMin
-                        iconColor: DetailsController.isWatched ? Theme.accent : Theme.textPrimary
-                        tooltipText: DetailsController.isWatched ? qsTr("Mark Unwatched") : qsTr("Mark Watched")
-                        accessibleName: qsTr("Watched")
-                        toggleControl: true
-                        // Not checkable: the button must not toggle itself
-                        // away from the controller (a title with no saved
-                        // library record cannot become watched), so checked
-                        // stays bound to isWatched.
-                        checked: DetailsController.isWatched
-                        onClicked: DetailsController.toggleWatched()
+                    Item {
+                        implicitWidth: metaPreviewPaneRoot.innerActionSize
+                        implicitHeight: metaPreviewPaneRoot.innerActionSize
+
+                        AppIconButton {
+                            id: watchedButton
+
+                            anchors.fill: parent
+                            iconName: "eye"
+                            iconSize: Theme.iconXl
+                            buttonSize: metaPreviewPaneRoot.innerActionSize
+                            iconColor: Theme.textPrimary
+                            tooltipText: DetailsController.isWatched ? qsTr("Mark Unwatched") : qsTr("Mark Watched")
+                            accessibleName: qsTr("Watched")
+                            toggleControl: true
+                            // Not checkable: the button must not toggle itself
+                            // away from the controller (a title with no saved
+                            // library record cannot become watched), so checked
+                            // stays bound to isWatched.
+                            checked: DetailsController.isWatched
+                            onClicked: DetailsController.toggleWatched()
+                        }
+
+                        Rectangle {
+                            visible: DetailsController.isWatched
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.rightMargin: Theme.spaceXxs
+                            anchors.bottomMargin: Theme.spaceXxs
+                            width: metaPreviewPaneRoot.watchedBadgeSize
+                            height: width
+                            radius: width / 2
+                            color: Theme.warning
+                            Accessible.ignored: true
+
+                            AppIcon {
+                                anchors.centerIn: parent
+                                iconName: "checkmark"
+                                iconSize: Math.round(parent.width * 0.62)
+                                tintColor: Theme.textOnLight
+                            }
+                        }
                     }
                 }
             }
 
             Item {
                 Layout.fillWidth: true
+                Layout.minimumWidth: Theme.spaceSm
+                Layout.preferredHeight: 1
             }
 
             AppButton {
-                variant: "primary"
+                Layout.preferredHeight: metaPreviewPaneRoot.actionControlSize
+                variant: "overlay"
+                theatre: true
                 iconName: "play"
+                horizontalAlignment: Qt.AlignLeft
                 text: qsTr("Show")
                 buttonRadius: Theme.radiusPill
+                leftPadding: Theme.spaceXl
+                rightPadding: Theme.spaceXl
                 onClicked: DiscoverController.playPreview()
             }
         }

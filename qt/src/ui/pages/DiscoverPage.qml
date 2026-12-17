@@ -11,36 +11,17 @@ Item {
     readonly property bool showPreviewPane: DiscoverController.itemsModel.count > 0
                                             && NavigationState.discoverPreviewId.length > 0 && (
                                                 DetailsController.hasContent || DetailsController.loading)
-    property string lastSyncedSearch: ""
-    readonly property Item pageHeading: discoverHeading
+    readonly property Item pageHeading: discoverGrid
 
     onVisibleChanged: {
         if (visible) {
             A11y.say(discoverPageRoot, qsTr("%1 page").arg(qsTr("Discover")), false);
-            discoverHeading.forceActiveFocus();
-        }
-    }
-
-    Timer {
-        id: discoverSearchDebounce
-
-        interval: 350
-        repeat: false
-        onTriggered: {
-            discoverPageRoot.lastSyncedSearch = discoverSearchField.text;
-            DiscoverController.setSearch(discoverSearchField.text);
+            discoverGrid.forceActiveFocus();
         }
     }
 
     Connections {
         target: DiscoverController
-
-        function onDiscoverChanged(): void {
-            if (DiscoverController.activeSearch !== discoverPageRoot.lastSyncedSearch) {
-                discoverPageRoot.lastSyncedSearch = DiscoverController.activeSearch;
-                discoverSearchField.text = DiscoverController.activeSearch;
-            }
-        }
 
         function onResetScrollRequested(): void {
             discoverGrid.positionViewAtBeginning();
@@ -59,19 +40,6 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: Theme.spaceLg
-
-            Text {
-                id: discoverHeading
-
-                text: qsTr("Discover")
-                color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontH1
-                font.weight: Font.DemiBold
-                font.underline: discoverHeading.activeFocus
-                Accessible.role: Accessible.Heading
-                focus: true
-            }
 
             // Filter controls row matching Movie / Popular / Genre pill selectors
             RowLayout {
@@ -128,45 +96,6 @@ Item {
                     iconName: "addons"
                     text: qsTr("Install %1").arg(DiscoverController.selectedAddonName)
                     onClicked: DiscoverController.installSelectedAddon()
-                }
-            }
-
-            // In-catalog search for searchable discover catalogs
-            RowLayout {
-                visible: DiscoverController.supportsSearch
-                Layout.fillWidth: true
-                spacing: Theme.spaceSm
-
-                AppTextField {
-                    id: discoverSearchField
-
-                    Layout.fillWidth: true
-                    Layout.maximumWidth: 380
-                    leadingIcon: "search"
-                    clearable: true
-                    searchEdit: true
-                    placeholderText: DiscoverController.activeCatalog.length > 0 ? qsTr("Search in %1...").arg(
-                                                                                       DiscoverController.activeCatalog) :
-                                                                                   qsTr("Search catalog...")
-                    onTextEditedByUser: val => {
-                        if (val.length === 0) {
-                            discoverSearchDebounce.stop();
-                            discoverPageRoot.lastSyncedSearch = "";
-                            DiscoverController.setSearch("");
-                        } else {
-                            discoverSearchDebounce.restart();
-                        }
-                    }
-                    onSubmitted: {
-                        discoverSearchDebounce.stop();
-                        discoverPageRoot.lastSyncedSearch = discoverSearchField.text;
-                        DiscoverController.setSearch(discoverSearchField.text);
-                    }
-                    onCleared: {
-                        discoverSearchDebounce.stop();
-                        discoverPageRoot.lastSyncedSearch = "";
-                        DiscoverController.setSearch("");
-                    }
                 }
             }
 
@@ -349,9 +278,16 @@ Item {
         }
 
         MetaPreviewPane {
+            id: previewPane
+
+            readonly property real targetWidth: Math.min(Theme.previewDrawerWidth, Math.round(discoverPageRoot.width
+                                                                                              * 0.42))
+
             visible: discoverPageRoot.showPreviewPane
             Layout.fillHeight: true
-            Layout.preferredWidth: Theme.previewDrawerWidth
+            Layout.preferredWidth: previewPane.targetWidth
+            Layout.minimumWidth: previewPane.targetWidth
+            Layout.maximumWidth: previewPane.targetWidth
         }
     }
 }

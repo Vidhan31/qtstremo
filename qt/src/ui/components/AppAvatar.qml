@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Shapes
 import Stremio
 
 Rectangle {
@@ -17,16 +18,18 @@ Rectangle {
     height: avatarSize
     radius: avatarSize / 2
     color: guest ? Theme.surface : Theme.accent
-    border.color: Theme.borderStrong
-    border.width: Theme.borderWidth
+    border.color: Theme.avatarBorder
+    border.width: Theme.highContrast ? Theme.borderWidth : 1
     Accessible.ignored: true
 
     Image {
         id: avatarImage
 
         anchors.fill: parent
-        anchors.margins: 1
-        visible: status === Image.Ready && (appAvatarRoot.avatarSource.length > 0 || appAvatarRoot.guest)
+        anchors.margins: appAvatarRoot.border.width
+        visible: false
+        layer.enabled: true
+        layer.smooth: true
         source: appAvatarRoot.avatarSource.length > 0 ? appAvatarRoot.avatarSource : (appAvatarRoot.guest
                                                                                       ? "qrc:/qt/qml/Stremio/assets/images/anonymous.png" :
                                                                                         "")
@@ -39,9 +42,32 @@ Rectangle {
         Accessible.ignored: true
     }
 
+    Shape {
+        id: avatarShape
+
+        anchors.fill: avatarImage
+        preferredRendererType: Shape.CurveRenderer
+        visible: avatarImage.status === Image.Ready && (appAvatarRoot.avatarSource.length > 0 || appAvatarRoot.guest)
+        Accessible.ignored: true
+
+        ShapePath {
+            strokeWidth: -1
+            strokeColor: "transparent"
+            fillItem: avatarImage
+
+            PathRectangle {
+                x: 0
+                y: 0
+                width: avatarShape.width
+                height: avatarShape.height
+                radius: avatarShape.width / 2
+            }
+        }
+    }
+
     Text {
         anchors.centerIn: parent
-        visible: !avatarImage.visible
+        visible: !avatarShape.visible
         text: appAvatarRoot.avatarLetter.length > 0 ? appAvatarRoot.avatarLetter : "S"
         color: Theme.textOnAccent
         font.family: Theme.fontFamily

@@ -172,6 +172,9 @@ struct CalendarMediaItemEntry {
     QString mediaType;
     QString videoId;
     QString title;
+    QString episodeTitle;
+    int season = -1;
+    int episode = -1;
     QString posterUrl;
     QString posterSource {};
 };

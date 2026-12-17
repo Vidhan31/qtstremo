@@ -9,24 +9,24 @@ Rectangle {
     id: navRailRoot
 
     implicitWidth: Theme.railWidth
-    color: Theme.railBackground
+    color: Theme.highContrast ? Theme.railBackground : "transparent"
     border.color: Theme.borderSubtle
-    border.width: Theme.borderWidth
+    border.width: Theme.highContrast ? Theme.borderWidth : 0
     Accessible.role: Accessible.PageTabList
 
     ColumnLayout {
         anchors.fill: parent
         anchors.topMargin: Theme.spaceMd
         anchors.bottomMargin: Theme.spaceLg
-        spacing: Theme.spaceSm
+        spacing: Theme.spaceXl
 
         T.Button {
             id: logoButton
 
-            implicitWidth: Math.max(Theme.touchTargetMin, Math.round(44 * Theme.uiScale))
-            implicitHeight: Math.max(Theme.touchTargetMin, Math.round(44 * Theme.uiScale))
+            implicitWidth: Math.max(Theme.touchTargetMin, Math.round(54 * Theme.uiScale))
+            implicitHeight: Math.max(Theme.touchTargetMin, Math.round(54 * Theme.uiScale))
             Layout.alignment: Qt.AlignHCenter
-            Layout.bottomMargin: Theme.spaceMd
+            Layout.bottomMargin: Theme.spaceSm
             focusPolicy: Qt.StrongFocus
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Home")
@@ -44,12 +44,12 @@ Rectangle {
             contentItem: Item {
                 Image {
                     anchors.centerIn: parent
-                    width: 28
-                    height: 28
-                    sourceSize.width: 56
-                    sourceSize.height: 56
+                    width: Math.round(33 * Theme.uiScale)
+                    height: Math.round(33 * Theme.uiScale)
+                    sourceSize.width: 64
+                    sourceSize.height: 64
                     fillMode: Image.PreserveAspectFit
-                    source: "qrc:/qt/qml/Stremio/assets/images/app_icon.png"
+                    source: "qrc:/qt/qml/Stremio/assets/images/stremio-logo.svg"
                     Accessible.ignored: true
                 }
             }
@@ -115,10 +115,6 @@ Rectangle {
             KeyNavigation.down: settingsButton
         }
 
-        Item {
-            Layout.fillHeight: true
-        }
-
         NavRailButton {
             id: settingsButton
 
@@ -129,6 +125,10 @@ Rectangle {
             label: qsTr("Settings")
             KeyNavigation.up: addonsButton
             KeyNavigation.down: logoButton
+        }
+
+        Item {
+            Layout.fillHeight: true
         }
     }
 }

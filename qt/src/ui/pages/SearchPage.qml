@@ -8,12 +8,12 @@ import Stremio
 Item {
     id: searchPageRoot
 
-    readonly property Item pageHeading: searchHeading
+    readonly property Item pageHeading: searchResultsList
 
     onVisibleChanged: {
         if (visible) {
             A11y.say(searchPageRoot, qsTr("%1 page").arg(qsTr("Search")), false);
-            searchHeading.forceActiveFocus();
+            searchResultsList.forceActiveFocus();
         }
     }
 
@@ -50,23 +50,22 @@ Item {
         spacing: Theme.spaceLg
 
         RowLayout {
+            visible: SearchController.submittedQuery.length > 0 || SearchController.loading
             Layout.fillWidth: true
             spacing: Theme.spaceMd
 
             Text {
                 id: searchHeading
 
+                visible: SearchController.submittedQuery.length > 0
                 Layout.fillWidth: true
                 elide: Text.ElideRight
-                text: SearchController.submittedQuery.length > 0 ? qsTr("Search results for \"%1\"").arg(
-                                                                       SearchController.submittedQuery) : qsTr("Search")
+                text: qsTr("Search results for \"%1\"").arg(SearchController.submittedQuery)
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontH1
                 font.weight: Font.DemiBold
-                font.underline: searchHeading.activeFocus
                 Accessible.role: Accessible.Heading
-                focus: true
             }
 
             AppBusyIndicator {

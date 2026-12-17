@@ -37,6 +37,7 @@ option(STREMIO_QT_WERROR "Treat compiler warnings as errors for first-party C++ 
 # for using generated types from C++ once Qt exports the missing
 # private symbols.
 option(STREMIO_ENABLE_QMLTC "Compile QML files with qmltc (experimental)" OFF)
+option(STREMIO_ENABLE_QML_DEBUG "Enable QML debugging and hot reload via qmlpreview (dev only; opens a debug port)" OFF)
 option(ENABLE_CLANG_TIDY "Enable clang-tidy static analysis on first-party targets" OFF)
 option(ENABLE_LTO "Enable Link-Time Optimization (LTO) for release executables" OFF)
 option(STREMIO_MIMALLOC "Use mimalloc for Rust allocations in qt-bridge (via its default Cargo features); OFF falls back to the system allocator" ON)
@@ -473,6 +474,11 @@ target_compile_definitions(stremio-qt
         STREMIO_QT_VERSION="${PROJECT_VERSION}"
 )
 
+if(STREMIO_ENABLE_QML_DEBUG)
+    target_compile_definitions(stremio_qt_ui PUBLIC QT_QML_DEBUG)
+    target_compile_definitions(stremio-qt PRIVATE QT_QML_DEBUG)
+endif()
+
 target_link_libraries(stremio-qt
     PRIVATE
         stremio_qt_ui
@@ -579,7 +585,7 @@ if(BUILD_TESTING)
 
     add_test(NAME BridgeSmokeTest COMMAND test_bridge)
     set_tests_properties(BridgeSmokeTest PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;STREMIO_CREDENTIAL_STORE=memory"
         TIMEOUT 60
         RESOURCE_LOCK bridge_session
     )
@@ -590,7 +596,7 @@ if(BUILD_TESTING)
     add_test(NAME BridgeRestartTest
         COMMAND test_bridge sessionRestartAndGarbageInputsSurvive)
     set_tests_properties(BridgeRestartTest PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;STREMIO_CREDENTIAL_STORE=memory"
         TIMEOUT 120
         RESOURCE_LOCK bridge_session
     )

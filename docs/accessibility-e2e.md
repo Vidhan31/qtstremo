@@ -20,6 +20,7 @@ env -u LD_LIBRARY_PATH timeout 900 distrobox enter stremio-dev -- \
   env XDG_DATA_HOME=/tmp/opencode/qt-live/data \
       XDG_CONFIG_HOME=/tmp/opencode/qt-live/config \
       STREMIO_DATA_DIR=/tmp/opencode/qt-live/stremio-data \
+      STREMIO_CREDENTIAL_STORE=memory \
       QT_QPA_PLATFORM=wayland ./qt/build/stremio-qt
 ```
 

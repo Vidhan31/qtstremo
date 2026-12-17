@@ -14,6 +14,9 @@ T.Button {
     property bool selectionControl: false
     property string accessibleName: ""
     property string accessibleDescription: ""
+    property color labelColor: Theme.textSecondary
+    property int labelPixelSize: Theme.fontCaption
+    property bool showBorder: true
 
     implicitWidth: implicitContentWidth + leftPadding + rightPadding
     implicitHeight: Math.max(Theme.touchTargetMin, implicitContentHeight + topPadding + bottomPadding, Math.round(Theme.controlHeight
@@ -40,12 +43,17 @@ T.Button {
         }
         // Selected state is also conveyed by font weight (below) and, in
         // high contrast, by a bright border — never by fill color alone.
-        border.color: appChipRoot.visualFocus ? Theme.focusRingColor : (!appChipRoot.enabled ? Theme.borderSubtle : (
-                                                                                                   appChipRoot.selected
-                                                                                                   ? (Theme.highContrast
-                                                                                                      ? Theme.textPrimary :
-                                                                                                        "transparent") :
-                                                                                                     Theme.borderSubtle))
+        border.color: appChipRoot.visualFocus ? Theme.focusRingColor : (!appChipRoot.showBorder ? (Theme.highContrast
+                                                                                                   && appChipRoot.enabled
+                                                                                                   ? Theme.border :
+                                                                                                     "transparent") : (
+                                                                                                      !appChipRoot.enabled
+                                                                                                      ? Theme.borderSubtle :
+                                                                                                        (appChipRoot.selected
+                                                                                                         ? (Theme.highContrast
+                                                                                                            ? Theme.textPrimary :
+                                                                                                              "transparent") :
+                                                                                                           Theme.borderSubtle)))
 
         border.width: appChipRoot.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
     }
@@ -56,12 +64,13 @@ T.Button {
         text: appChipRoot.text
         textFormat: Text.PlainText
         color: !appChipRoot.enabled ? Theme.textMuted : (appChipRoot.selected ? Theme.textOnAccent :
-                                                                                Theme.textSecondary)
+                                                                                appChipRoot.labelColor)
 
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontCaption
+        font.pixelSize: appChipRoot.labelPixelSize
         font.weight: appChipRoot.selected ? Font.DemiBold : Font.Medium
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideRight
     }
 }

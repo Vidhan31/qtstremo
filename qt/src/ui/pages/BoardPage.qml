@@ -10,6 +10,7 @@ Item {
 
     property real hostHeight: 0
     property bool hostExpanded: false
+    property int railInset: 0
     property Item spotlightActionItem: null
 
     readonly property bool spotlightActive: BoardController.hasSpotlight || (BoardController.spotlightEnabled
@@ -26,18 +27,17 @@ Item {
                                                                                                           * (boardPageRoot.expandedHeroLayout
                                                                                                              ? 0.72 : 0.60)))) :
                                                                                0
-    readonly property bool scrolledPastHero: boardList.contentY > 24
+    readonly property bool scrolledPastHero: boardPageRoot.spotlightActive && (boardList.contentY - boardList.originY)
+                                             >= Math.max(24, boardPageRoot.spotlightHeroHeight - Theme.topBarHeight)
     readonly property bool allBoardHidden: !BoardController.hasContinueWatching && !BoardController.hasSections
                                            && ContentSettingsController.boardCount > 0
                                            && ContentSettingsController.boardVisibleCount === 0
-    readonly property Item pageHeading: boardHeading
+    readonly property Item pageHeading: boardList
 
     onVisibleChanged: {
         if (visible) {
             A11y.say(boardPageRoot, qsTr("%1 page").arg(qsTr("Board")), false);
-            if (boardHeading.visible) {
-                boardHeading.forceActiveFocus();
-            } else if (boardPageRoot.spotlightActionItem !== null) {
+            if (boardPageRoot.spotlightActionItem !== null) {
                 boardPageRoot.spotlightActionItem.forceActiveFocus();
             } else {
                 boardList.forceActiveFocus();
@@ -110,7 +110,7 @@ Item {
 
         AppBanner {
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.spaceXl
+            Layout.leftMargin: boardPageRoot.railInset + Theme.spaceXl
             Layout.rightMargin: Theme.spaceXl
             Layout.topMargin: boardPageRoot.spotlightActive ? Theme.topBarHeight + Theme.spaceSm : 0
             visible: BoardController.showServerWarning
@@ -124,42 +124,6 @@ Item {
                 BoardController.dismissServerWarningOnOpenSettings();
             }
             onDismissed: BoardController.dismissServerWarningOnReload()
-        }
-
-        Text {
-            id: boardHeading
-
-            visible: !boardPageRoot.spotlightActive
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spaceXl
-            Layout.rightMargin: Theme.spaceXl
-            text: qsTr("Board")
-            color: Theme.textPrimary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontH1
-            font.weight: Font.DemiBold
-            font.underline: boardHeading.activeFocus
-            Accessible.role: Accessible.Heading
-            focus: true
-        }
-
-        RowLayout {
-            visible: !boardPageRoot.spotlightActive && ContentSettingsController.canCustomize
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spaceXl
-            Layout.rightMargin: Theme.spaceXl
-
-            Item {
-                Layout.fillWidth: true
-            }
-
-            AppButton {
-                variant: "ghost"
-                iconName: "sort-up-down"
-                text: qsTr("Customize")
-                implicitHeight: Theme.touchTargetMin
-                onClicked: ContentSettingsController.openForGroup("Board")
-            }
         }
 
         Item {
@@ -188,6 +152,7 @@ Item {
 
                         width: parent.width
                         height: boardPageRoot.spotlightHeroHeight
+                        contentLeftInset: boardPageRoot.railInset + Theme.spaceXl
                         visible: boardPageRoot.spotlightActive
                         onActiveSlideActionItemChanged: boardPageRoot.spotlightActionItem = activeSlideActionItem
                         Component.onCompleted: boardPageRoot.spotlightActionItem = activeSlideActionItem
@@ -211,37 +176,6 @@ Item {
 
                     Item {
                         width: parent.width
-                        height: (boardPageRoot.spotlightActive && ContentSettingsController.canCustomize) ? (
-                                                                                                                customizeRowInHero.implicitHeight
-                                                                                                                + Theme.spaceMd) :
-                                                                                                            0
-                        visible: boardPageRoot.spotlightActive && ContentSettingsController.canCustomize
-
-                        RowLayout {
-                            id: customizeRowInHero
-
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.leftMargin: Theme.spaceXl
-                            anchors.rightMargin: Theme.spaceXl
-                            anchors.top: parent.top
-
-                            Item {
-                                Layout.fillWidth: true
-                            }
-
-                            AppButton {
-                                variant: "ghost"
-                                iconName: "sort-up-down"
-                                text: qsTr("Customize")
-                                implicitHeight: Theme.touchTargetMin
-                                onClicked: ContentSettingsController.openForGroup("Board")
-                            }
-                        }
-                    }
-
-                    Item {
-                        width: parent.width
                         height: BoardController.hasContinueWatching ? cwShelf.implicitHeight + Theme.space2xl : 0
                         visible: BoardController.hasContinueWatching
 
@@ -252,7 +186,8 @@ Item {
                             index: -1
                             anchors.left: parent.left
                             anchors.right: parent.right
-                            horizontalInset: Theme.spaceXl
+                            horizontalInset: boardPageRoot.railInset + Theme.spaceXl
+                            rightInset: Theme.spaceXl
                             sectionTitle: qsTr("Continue Watching")
                             catalogIndex: -1
                             loading: false
@@ -290,7 +225,8 @@ Item {
 
                     showRetry: false
                     width: boardList.width
-                    horizontalInset: Theme.spaceXl
+                    horizontalInset: boardPageRoot.railInset + Theme.spaceXl
+                    rightInset: Theme.spaceXl
                     showSeeAll: true
                     onItemFocused: boardList.positionViewAtIndex(boardShelf.index, ListView.Contain)
                     onVisibleTriggered: idx => BoardController.catalogVisible(idx)
@@ -303,6 +239,7 @@ Item {
 
             PageState {
                 anchors.centerIn: parent
+                anchors.horizontalCenterOffset: boardPageRoot.railInset / 2
                 visible: !boardPageRoot.spotlightActive && !BoardController.hasContinueWatching &&
                          !BoardController.hasSections && !boardPageRoot.allBoardHidden &&
                          !BoardController.firstSyncComplete
@@ -313,6 +250,7 @@ Item {
 
             PageState {
                 anchors.centerIn: parent
+                anchors.horizontalCenterOffset: boardPageRoot.railInset / 2
                 visible: !boardPageRoot.spotlightActive && !BoardController.hasContinueWatching &&
                          !BoardController.hasSections && !boardPageRoot.allBoardHidden
                          && BoardController.firstSyncComplete
@@ -322,6 +260,7 @@ Item {
 
             PageState {
                 anchors.centerIn: parent
+                anchors.horizontalCenterOffset: boardPageRoot.railInset / 2
                 visible: !boardPageRoot.spotlightActive && !BoardController.hasContinueWatching &&
                          !BoardController.hasSections && boardPageRoot.allBoardHidden
                 iconName: "home-outline"

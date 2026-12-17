@@ -19,9 +19,9 @@ T.Button {
     signal activated(int sectionIndex)
 
     Layout.fillWidth: true
-    implicitHeight: Math.max(Theme.touchTargetMin, Math.round(42 * Theme.uiScale))
-    leftPadding: Theme.spaceMd
-    rightPadding: Theme.spaceMd
+    implicitHeight: Math.max(Theme.touchTargetMin, Math.round(44 * Theme.uiScale))
+    leftPadding: Theme.spaceLg
+    rightPadding: Theme.spaceLg
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.PageTab
     Accessible.name: text
@@ -33,12 +33,14 @@ T.Button {
         radius: Theme.radiusPill
         color: {
             if (navBtn.isActive) {
-                return navBtn.hovered ? Theme.surfaceHover : Theme.surface;
+                return navBtn.hovered ? Theme.settingsControlHover : Theme.settingsSidebarActive;
             }
             return navBtn.down ? Theme.overlayPressed : (navBtn.hovered ? Theme.overlayHover : "transparent");
         }
-        border.color: navBtn.visualFocus ? Theme.focusRingColor : (navBtn.isActive ? Theme.border : "transparent")
-        border.width: navBtn.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
+        border.color: navBtn.visualFocus ? Theme.focusRingColor : (Theme.highContrast && navBtn.isActive ? Theme.border :
+                                                                                                           "transparent")
+
+        border.width: navBtn.visualFocus ? Theme.focusRingWidth : (Theme.highContrast ? Theme.borderWidth : 0)
 
         Behavior on color {
             enabled: !Theme.reducedMotion
@@ -53,18 +55,18 @@ T.Button {
 
         AppIcon {
             iconName: navBtn.iconName
-            iconSize: Theme.iconLg
-            tintColor: navBtn.isActive ? Theme.textPrimary : Theme.textSecondary
+            iconSize: Theme.iconMd
+            tintColor: navBtn.isActive ? Theme.textPrimary : Theme.textMuted
             Layout.alignment: Qt.AlignVCenter
         }
 
         Text {
             Layout.fillWidth: true
             text: navBtn.text
-            color: navBtn.isActive ? Theme.textPrimary : Theme.textSecondary
+            color: navBtn.isActive ? Theme.textPrimary : Theme.textMuted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody
-            font.weight: navBtn.isActive ? Font.DemiBold : Font.Medium
+            font.weight: navBtn.isActive ? Font.Medium : Font.Normal
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
         }

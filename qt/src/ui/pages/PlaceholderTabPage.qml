@@ -50,7 +50,6 @@ Item {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontH1
             font.weight: Font.DemiBold
-            font.underline: sectionTitleText.activeFocus
             Accessible.role: Accessible.Heading
             focus: true
         }

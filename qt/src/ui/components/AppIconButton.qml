@@ -9,7 +9,7 @@ T.Button {
 
     required property string iconName
     property int iconSize: Theme.iconLg
-    property int buttonSize: 38
+    property int buttonSize: 40
     property color iconColor: Theme.textPrimary
     property color fillColor: "transparent"
     property color hoverColor: Theme.overlayHover

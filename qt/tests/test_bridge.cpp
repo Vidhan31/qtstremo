@@ -87,7 +87,12 @@ class BridgeSmokeTest final : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { std::setlocale(LC_NUMERIC, "C"); }
+    void initTestCase() {
+        std::setlocale(LC_NUMERIC, "C");
+        // Keep the test suite off the developer's OS keyring so booting a
+        // throwaway session never overwrites or deletes real credentials.
+        QVERIFY(qputenv("STREMIO_CREDENTIAL_STORE", QByteArrayLiteral("memory")));
+    }
 
     void themeHelperCappedLogicalSizeCapsPhysicalRequest() {
         stremio::qt::ThemeHelper helper;
@@ -1550,6 +1555,9 @@ private slots:
                             .mediaType = QStringLiteral("series"),
                             .videoId = QStringLiteral("tt0944947:1:1"),
                             .title = QStringLiteral("Game of Thrones"),
+                            .episodeTitle = QStringLiteral("Winter Is Coming"),
+                            .season = 1,
+                            .episode = 1,
                             .posterUrl = QStringLiteral("https://example.com/got.jpg"),
                         },
                     },
@@ -1578,6 +1586,19 @@ private slots:
                      ->data(calendar.selectedDayItemsModel()->index(0), stremio::qt::CalendarItemListModel::TitleRole)
                      .toString(),
                  QStringLiteral("Game of Thrones"));
+        QCOMPARE(
+            calendar.selectedDayItemsModel()
+                ->data(calendar.selectedDayItemsModel()->index(0), stremio::qt::CalendarItemListModel::EpisodeTitleRole)
+                .toString(),
+            QStringLiteral("Winter Is Coming"));
+        QCOMPARE(calendar.selectedDayItemsModel()
+                     ->data(calendar.selectedDayItemsModel()->index(0), stremio::qt::CalendarItemListModel::SeasonRole)
+                     .toInt(),
+                 1);
+        QCOMPARE(calendar.selectedDayItemsModel()
+                     ->data(calendar.selectedDayItemsModel()->index(0), stremio::qt::CalendarItemListModel::EpisodeRole)
+                     .toInt(),
+                 1);
 
         // Selecting day 8 updates selectedDay and clears selectedDayItemsModel
         calendar.selectDay(8);

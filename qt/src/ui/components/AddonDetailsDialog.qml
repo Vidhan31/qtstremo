@@ -10,6 +10,7 @@ DialogShell {
 
     property bool confirmUninstall: false
     property bool detailsWereLoading: false
+    property bool manifestUrlCopied: false
 
     titleText: AddonsController.addMode ? qsTr("Add Addon") : qsTr("Addon Details")
     firstFocusItem: AddonsController.addMode ? manifestUrlField.textInputItem : primaryActionButton
@@ -84,12 +85,22 @@ DialogShell {
         }
     }
 
+    Timer {
+        id: manifestCopiedTimer
+
+        interval: 2000
+        repeat: false
+        onTriggered: addonDetailsDialogRoot.manifestUrlCopied = false
+    }
+
     Connections {
         target: addonDetailsDialogRoot
 
         function onOpened(): void {
             addonDetailsDialogRoot.confirmUninstall = false;
+            addonDetailsDialogRoot.manifestUrlCopied = false;
             uninstallConfirmTimer.stop();
+            manifestCopiedTimer.stop();
             if (AddonsController.addMode) {
                 manifestUrlField.clearInput();
                 addonDetailsDialogRoot.updateManifestInputTab();
@@ -98,7 +109,9 @@ DialogShell {
 
         function onClosed(): void {
             addonDetailsDialogRoot.confirmUninstall = false;
+            addonDetailsDialogRoot.manifestUrlCopied = false;
             uninstallConfirmTimer.stop();
+            manifestCopiedTimer.stop();
             if (AddonsController.detailsOpen) {
                 AddonsController.closeDetails();
             }
@@ -160,11 +173,11 @@ DialogShell {
             }
         }
 
-        // Manifest URL entry when opened via "+ Add addon"
-        RowLayout {
+        // Manifest URL entry when opened via "Add Addon"
+        ColumnLayout {
             visible: AddonsController.addMode
             Layout.fillWidth: true
-            spacing: Theme.spaceSm
+            spacing: Theme.spaceMd
 
             AppTextField {
                 id: manifestUrlField
@@ -178,41 +191,63 @@ DialogShell {
                 onSubmitted: AddonsController.previewManifestUrl(manifestUrlField.text)
             }
 
-            AppButton {
-                id: loadManifestButton
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
 
-                variant: "secondary"
-                text: qsTr("Load")
-                KeyNavigation.backtab: manifestUrlField.text.length > 0 ? manifestUrlField.clearButtonItem :
-                                                                          manifestUrlField.textInputItem
-                KeyNavigation.tab: installManifestButton.enabled ? installManifestButton : closeAddonButton
-                enabled: manifestUrlField.text.length > 0 && !AddonsController.detailsLoading
-                onClicked: AddonsController.previewManifestUrl(manifestUrlField.text)
-            }
+                Item {
+                    Layout.fillWidth: true
+                }
 
-            AppButton {
-                id: installManifestButton
+                AppButton {
+                    id: loadManifestButton
 
-                variant: "primary"
-                text: qsTr("Install")
-                Accessible.defaultButton: true
-                KeyNavigation.tab: closeAddonButton
-                enabled: manifestUrlField.text.length > 0 && AddonsController.canMutateAddons
-                onClicked: {
-                    AddonsController.installAddon(manifestUrlField.text);
-                    addonDetailsDialogRoot.close();
+                    variant: "secondary"
+                    buttonRadius: Theme.radiusPill
+                    text: qsTr("Load")
+                    KeyNavigation.backtab: manifestUrlField.text.length > 0 ? manifestUrlField.clearButtonItem :
+                                                                              manifestUrlField.textInputItem
+                    KeyNavigation.tab: installManifestButton.enabled ? installManifestButton : closeAddonButton
+                    enabled: manifestUrlField.text.length > 0 && !AddonsController.detailsLoading
+                    onClicked: AddonsController.previewManifestUrl(manifestUrlField.text)
+                }
+
+                AppButton {
+                    id: installManifestButton
+
+                    variant: "primary"
+                    buttonRadius: Theme.radiusPill
+                    text: qsTr("Install")
+                    Accessible.defaultButton: true
+                    KeyNavigation.tab: closeAddonButton
+                    enabled: manifestUrlField.text.length > 0 && AddonsController.canMutateAddons
+                    onClicked: {
+                        AddonsController.installAddon(manifestUrlField.text);
+                        addonDetailsDialogRoot.close();
+                    }
                 }
             }
         }
 
         // Loading indicator
-        Text {
+        RowLayout {
             visible: AddonsController.detailsLoading
             Layout.fillWidth: true
-            text: qsTr("Loading addon manifest...")
-            color: Theme.textSecondary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontBody
+            spacing: Theme.spaceMd
+
+            AppBusyIndicator {
+                Layout.preferredWidth: Theme.iconLg
+                Layout.preferredHeight: Theme.iconLg
+                running: AddonsController.detailsLoading
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Loading addon manifest...")
+                color: Theme.textSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+            }
         }
 
         // Error message
@@ -258,11 +293,11 @@ DialogShell {
                     spacing: Theme.spaceLg
 
                     Rectangle {
-                        Layout.preferredWidth: 64
-                        Layout.preferredHeight: 64
-                        radius: Theme.radiusMd
-                        color: Theme.controlBackground
-                        border.color: Theme.border
+                        Layout.preferredWidth: Math.round(64 * Theme.uiScale)
+                        Layout.preferredHeight: Math.round(64 * Theme.uiScale)
+                        radius: Theme.radiusLg
+                        color: Theme.overlay
+                        border.color: Theme.highContrast ? Theme.border : Theme.settingsCardBorder
                         border.width: Theme.borderWidth
                         clip: true
 
@@ -270,7 +305,7 @@ DialogShell {
                             id: detailsLogoImage
 
                             anchors.fill: parent
-                            anchors.margins: 6
+                            anchors.margins: Theme.spaceSm
                             source: AddonsController.detailsLogoSource
                             fillMode: Image.PreserveAspectFit
                             asynchronous: true
@@ -298,6 +333,7 @@ DialogShell {
                             spacing: Theme.spaceSm
 
                             Text {
+                                Layout.fillWidth: true
                                 text: AddonsController.detailsName
                                 textFormat: Text.PlainText
                                 color: Theme.textPrimary
@@ -305,17 +341,27 @@ DialogShell {
                                 font.pixelSize: Theme.fontH2
                                 font.weight: Font.DemiBold
                                 elide: Text.ElideRight
-                                Layout.maximumWidth: Math.round(300 * Theme.uiScale)
+                            }
+
+                            AppBadge {
+                                visible: AddonsController.detailsOfficial
+                                text: qsTr("Official")
+                                fillColor: Theme.accentSoft
+                                labelColor: Theme.accentBright
+                                borderColor: "transparent"
+                                labelWeight: Font.DemiBold
+                                horizontalPadding: Theme.spaceSm
+                                Accessible.ignored: true
                             }
 
                             AppBadge {
                                 visible: AddonsController.detailsVersion.length > 0
                                 text: AddonsController.detailsVersion
-                                fillColor: Theme.controlBackground
-                                labelColor: Theme.textSecondary
-                                borderColor: Theme.border
-                                badgeRadius: Theme.radiusSm
+                                fillColor: Theme.overlay
+                                labelColor: Theme.textMuted
+                                borderColor: Theme.highContrast ? Theme.borderSubtle : "transparent"
                                 horizontalPadding: Theme.spaceSm
+                                Accessible.ignored: true
                             }
                         }
 
@@ -326,6 +372,7 @@ DialogShell {
                             color: Theme.textSecondary
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontCaption
+                            font.weight: Font.Medium
                             elide: Text.ElideRight
                         }
                     }
@@ -336,43 +383,106 @@ DialogShell {
                     visible: AddonsController.detailsDescription.length > 0
                     text: AddonsController.detailsDescription
                     textFormat: Text.PlainText
-                    color: Theme.textMuted
+                    color: Theme.textSecondary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontBody
+                    lineHeight: Theme.lineHeightBody
                     wrapMode: Text.WordWrap
                 }
 
-                Text {
+                Rectangle {
                     visible: AddonsController.detailsTransportUrl.length > 0
                     Layout.fillWidth: true
-                    text: qsTr("Manifest URL: %1").arg(AddonsController.detailsTransportUrl)
-                    textFormat: Text.PlainText
-                    color: Theme.textMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontCaption
-                    wrapMode: Text.WrapAnywhere
-                    Accessible.selectableText: true
+                    implicitHeight: manifestRow.implicitHeight + Theme.spaceMd * 2
+                    radius: Theme.radiusMd
+                    color: Theme.settingsCardBackground
+                    border.color: Theme.highContrast ? Theme.borderSubtle : Theme.settingsCardBorder
+                    border.width: Theme.borderWidth
+
+                    RowLayout {
+                        id: manifestRow
+
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceMd
+                        spacing: Theme.spaceSm
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceXxs
+
+                            Text {
+                                text: qsTr("MANIFEST URL")
+                                color: Theme.textMuted
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontMicro
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: Theme.trackingEyebrow
+                                Accessible.ignored: true
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: AddonsController.detailsTransportUrl
+                                textFormat: Text.PlainText
+                                color: Theme.textSecondary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontCaption
+                                wrapMode: Text.WrapAnywhere
+                                Accessible.selectableText: true
+                                Accessible.name: qsTr("Manifest URL: %1").arg(AddonsController.detailsTransportUrl)
+                            }
+                        }
+
+                        AppIconButton {
+                            iconName: addonDetailsDialogRoot.manifestUrlCopied ? "checkmark" : "link"
+                            iconSize: Theme.iconMd
+                            buttonSize: Theme.touchTargetMin
+                            iconColor: addonDetailsDialogRoot.manifestUrlCopied ? Theme.success : Theme.textSecondary
+                            tooltipText: addonDetailsDialogRoot.manifestUrlCopied ? qsTr("Copied") : qsTr(
+                                                                                        "Copy manifest URL")
+                            accessibleName: addonDetailsDialogRoot.manifestUrlCopied ? qsTr("Copied") : qsTr(
+                                                                                           "Copy manifest URL")
+                            onClicked: {
+                                if (AddonsController.shareAddon(AddonsController.detailsTransportUrl)) {
+                                    addonDetailsDialogRoot.manifestUrlCopied = true;
+                                    manifestCopiedTimer.restart();
+                                    A11y.say(addonDetailsDialogRoot.contentItem, qsTr("Manifest URL copied"), false);
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Rectangle {
                     visible: AddonsController.detailsConfigurationRequired
                     Layout.fillWidth: true
-                    implicitHeight: configNoticeText.implicitHeight + Theme.spaceSm * 2
-                    radius: Theme.radiusSm
-                    color: Theme.surface
+                    implicitHeight: configNoticeRow.implicitHeight + Theme.spaceMd * 2
+                    radius: Theme.radiusMd
+                    color: Theme.overlay
                     border.color: Theme.warning
                     border.width: Theme.borderWidth
 
-                    Text {
-                        id: configNoticeText
+                    RowLayout {
+                        id: configNoticeRow
 
                         anchors.fill: parent
-                        anchors.margins: Theme.spaceSm
-                        text: qsTr("This addon requires configuration before use.")
-                        color: Theme.warning
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontCaption
-                        wrapMode: Text.WordWrap
+                        anchors.margins: Theme.spaceMd
+                        spacing: Theme.spaceSm
+
+                        AppIcon {
+                            iconName: "warning"
+                            iconSize: Theme.iconMd
+                            tintColor: Theme.warning
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("This addon requires configuration before use.")
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontCaption
+                            wrapMode: Text.WordWrap
+                        }
                     }
                 }
             }
@@ -390,6 +500,13 @@ DialogShell {
             wrapMode: Text.WordWrap
         }
 
+        Rectangle {
+            visible: AddonsController.detailsHasAddon
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: Theme.settingsRowDivider
+        }
+
         RowLayout {
             visible: AddonsController.detailsHasAddon
             Layout.fillWidth: true
@@ -399,7 +516,8 @@ DialogShell {
                 id: configureAddonButton
 
                 visible: AddonsController.detailsConfigurable
-                variant: "secondary"
+                variant: "overlay"
+                buttonRadius: Theme.radiusPill
                 iconName: "settings"
                 text: qsTr("Configure")
                 onClicked: AddonsController.configureAddon(AddonsController.detailsConfigurationUrl)
@@ -412,7 +530,10 @@ DialogShell {
             AppButton {
                 id: primaryActionButton
 
-                variant: AddonsController.detailsIsInstalled ? "danger" : "primary"
+                variant: AddonsController.detailsIsInstalled ? (addonDetailsDialogRoot.confirmUninstall ? "danger" :
+                                                                                                          "overlay") :
+                                                               "primary"
+                buttonRadius: Theme.radiusPill
                 Accessible.defaultButton: true
                 KeyNavigation.tab: closeAddonButton
                 enabled: AddonsController.detailsIsInstalled ? (AddonsController.canMutateAddons &&

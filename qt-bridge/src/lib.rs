@@ -292,6 +292,9 @@ mod bridge_impl {
             media_type: String,
             video_id: String,
             title: String,
+            episode_title: String,
+            season: i32,
+            episode: i32,
             poster_url: String,
         }
 

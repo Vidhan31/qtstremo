@@ -11,7 +11,8 @@ bool calendarItemsEqual(const QVector<CalendarMediaItemEntry>& a, const QVector<
         const auto& left = a.at(i);
         const auto& right = b.at(i);
         if (left.metaId != right.metaId || left.mediaType != right.mediaType || left.videoId != right.videoId ||
-            left.title != right.title || left.posterUrl != right.posterUrl) {
+            left.title != right.title || left.episodeTitle != right.episodeTitle || left.season != right.season ||
+            left.episode != right.episode || left.posterUrl != right.posterUrl) {
             return false;
         }
     }

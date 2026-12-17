@@ -37,6 +37,16 @@ bool highContrastFromHints(const QAccessibilityHints* hints) {
 
 namespace {
 
+double platformBaselinePointSize() {
+#if defined(Q_OS_WIN)
+    return 9.0;
+#elif defined(Q_OS_MACOS)
+    return 13.0;
+#else
+    return 10.0;
+#endif
+}
+
 double fontScaleFromAppFont() {
     if (qGuiApp == nullptr) {
         return 1.0;
@@ -45,7 +55,7 @@ double fontScaleFromAppFont() {
     if (pointSize <= 0) {
         return 1.0;
     }
-    return std::clamp(pointSize / 12.0, 0.85, 1.5);
+    return std::clamp(pointSize / platformBaselinePointSize(), 0.85, 1.5);
 }
 
 } // namespace

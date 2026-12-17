@@ -9,11 +9,15 @@ T.Button {
     id: appButtonRoot
 
     property string variant:
-        "secondary" // "primary" | "secondary" | "ghost" | "facebook" | "reddit" | "x" | "apple" | "danger"
+        "secondary" // "primary" | "secondary" | "ghost" | "overlay" | "facebook" | "reddit" | "x" | "apple" | "danger"
     property string iconName: ""
-    property int iconSize: Theme.iconMd
+    property string trailingIconName: ""
+    property bool theatre: false
+    property int iconSize: theatre ? Theme.iconXl : Theme.iconMd
+    property int fontPixelSize: theatre ? Theme.fontBodyLg : Theme.fontBody
     property bool busy: false
     property int buttonRadius: Theme.radiusMd
+    property int horizontalAlignment: Qt.AlignHCenter
     // Optional overrides; default name is `text`, default description
     // is the busy announcement while `busy` is set.
     property string accessibleName: ""
@@ -43,6 +47,9 @@ T.Button {
         if (variant === "ghost") {
             return down ? Theme.overlayPressed : (hovered ? Theme.overlayHover : "transparent");
         }
+        if (variant === "overlay") {
+            return down ? Theme.overlayPressed : (hovered ? Theme.overlayHover : Theme.overlay);
+        }
         return down ? Theme.surfacePressed : (hovered ? Theme.surfaceHover : Theme.controlBackground);
     }
 
@@ -65,17 +72,17 @@ T.Button {
             // white fill; use accent there instead.
             return variant === "apple" ? Theme.accent : Theme.focusRingColor;
         }
-        if (variant === "ghost" || variant === "primary" || variant === "facebook" || variant === "reddit" || variant
-                === "apple" || variant === "danger") {
+        if (variant === "ghost" || variant === "overlay" || variant === "primary" || variant === "facebook" || variant
+                === "reddit" || variant === "apple" || variant === "danger") {
             return "transparent";
         }
         return hovered ? Theme.borderStrong : Theme.border;
     }
 
-    implicitWidth: Math.max(implicitContentWidth + leftPadding + rightPadding, 44)
-    implicitHeight: Theme.controlHeightMin
-    leftPadding: Theme.spaceLg
-    rightPadding: Theme.spaceLg
+    implicitWidth: Math.max(implicitContentWidth + leftPadding + rightPadding, theatre ? 56 : 46)
+    implicitHeight: theatre ? Theme.heroButtonHeight : Theme.controlHeightMin
+    leftPadding: theatre ? Theme.spaceXl : Theme.spaceLg
+    rightPadding: theatre ? Theme.spaceXl : Theme.spaceLg
     topPadding: Theme.spaceSm
     bottomPadding: Theme.spaceSm
     focusPolicy: Qt.StrongFocus
@@ -102,7 +109,10 @@ T.Button {
 
         Item {
             Layout.fillWidth: true
-            visible: appButtonRoot.text.length > 0 || appButtonRoot.iconName.length === 0
+            visible: appButtonRoot.horizontalAlignment !== Qt.AlignLeft && (appButtonRoot.text.length > 0 || (
+                                                                                appButtonRoot.iconName.length === 0
+                                                                                && appButtonRoot.trailingIconName.length
+                                                                                === 0))
         }
 
         AppIcon {
@@ -115,8 +125,8 @@ T.Button {
 
         AppBusyIndicator {
             visible: appButtonRoot.busy
-            implicitWidth: 16
-            implicitHeight: 16
+            implicitWidth: Theme.iconMd
+            implicitHeight: Theme.iconMd
             Layout.alignment: Qt.AlignVCenter
             indicatorColor: appButtonRoot.resolvedTextColor
             accessibleLabel: ""
@@ -127,17 +137,29 @@ T.Button {
             text: appButtonRoot.text
             color: appButtonRoot.resolvedTextColor
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontBody
-            font.weight: appButtonRoot.variant === "primary" ? Font.DemiBold : Font.Medium
+            font.pixelSize: appButtonRoot.fontPixelSize
+            font.weight: (appButtonRoot.variant === "primary" || appButtonRoot.theatre) ? Font.DemiBold : Font.Medium
             elide: Text.ElideRight
-            horizontalAlignment: Text.AlignHCenter
+            horizontalAlignment: appButtonRoot.horizontalAlignment === Qt.AlignLeft ? Text.AlignLeft : Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
+            Layout.fillWidth: appButtonRoot.horizontalAlignment === Qt.AlignLeft
+            Layout.alignment: Qt.AlignVCenter
+        }
+
+        AppIcon {
+            visible: appButtonRoot.trailingIconName.length > 0 && !appButtonRoot.busy
+            iconName: appButtonRoot.trailingIconName
+            iconSize: appButtonRoot.iconSize
+            tintColor: appButtonRoot.resolvedTextColor
             Layout.alignment: Qt.AlignVCenter
         }
 
         Item {
             Layout.fillWidth: true
-            visible: appButtonRoot.text.length > 0 || appButtonRoot.iconName.length === 0
+            visible: appButtonRoot.horizontalAlignment !== Qt.AlignLeft && (appButtonRoot.text.length > 0 || (
+                                                                                appButtonRoot.iconName.length === 0
+                                                                                && appButtonRoot.trailingIconName.length
+                                                                                === 0))
         }
     }
 }

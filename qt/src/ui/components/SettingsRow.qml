@@ -46,16 +46,16 @@ ColumnLayout {
 
     RowLayout {
         Layout.fillWidth: true
-        Layout.leftMargin: Theme.spaceLg
-        Layout.rightMargin: Theme.spaceLg
-        Layout.topMargin: Theme.spaceMd
-        Layout.bottomMargin: Theme.spaceMd
-        spacing: Theme.spaceLg
+        Layout.leftMargin: Theme.spaceXl
+        Layout.rightMargin: Theme.spaceXl
+        Layout.topMargin: Theme.spaceLg
+        Layout.bottomMargin: Theme.spaceLg
+        spacing: Theme.spaceXl
 
         ColumnLayout {
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter
-            spacing: Theme.spaceXxs
+            spacing: Theme.spaceXs
 
             Text {
                 id: titleText
@@ -65,7 +65,7 @@ ColumnLayout {
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
-                font.weight: Font.Medium
+                font.weight: Font.Normal
                 wrapMode: Text.WordWrap
             }
 
@@ -75,7 +75,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 visible: rowRoot.description.length > 0
                 text: rowRoot.description
-                color: Theme.textSecondary
+                color: Theme.textMuted
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontCaption
                 lineHeight: Theme.lineHeightBody
@@ -93,10 +93,10 @@ ColumnLayout {
 
     Rectangle {
         Layout.fillWidth: true
-        Layout.leftMargin: Theme.spaceLg
-        Layout.rightMargin: Theme.spaceLg
+        Layout.leftMargin: Theme.spaceXl
+        Layout.rightMargin: Theme.spaceXl
         visible: rowRoot.showDivider
-        implicitHeight: Theme.borderWidth
-        color: Theme.borderSubtle
+        implicitHeight: Theme.highContrast ? Theme.borderWidth : 1
+        color: Theme.settingsRowDivider
     }
 }

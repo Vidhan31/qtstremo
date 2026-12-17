@@ -10,6 +10,7 @@ namespace {
 
 bool calendarItemFieldsEqual(const CalendarMediaItemEntry& a, const CalendarMediaItemEntry& b) {
     return a.metaId == b.metaId && a.mediaType == b.mediaType && a.videoId == b.videoId && a.title == b.title &&
+           a.episodeTitle == b.episodeTitle && a.season == b.season && a.episode == b.episode &&
            a.posterUrl == b.posterUrl;
 }
 
@@ -26,6 +27,15 @@ QVector<int> calendarItemChangedRoles(const CalendarMediaItemEntry& a, const Cal
     }
     if (a.title != b.title) {
         roles.append(CalendarItemListModel::TitleRole);
+    }
+    if (a.episodeTitle != b.episodeTitle) {
+        roles.append(CalendarItemListModel::EpisodeTitleRole);
+    }
+    if (a.season != b.season) {
+        roles.append(CalendarItemListModel::SeasonRole);
+    }
+    if (a.episode != b.episode) {
+        roles.append(CalendarItemListModel::EpisodeRole);
     }
     if (a.posterUrl != b.posterUrl) {
         roles.append(CalendarItemListModel::PosterUrlRole);
@@ -63,6 +73,12 @@ QVariant CalendarItemListModel::data(const QModelIndex& index, int role) const {
             return item.videoId;
         case TitleRole:
             return item.title;
+        case EpisodeTitleRole:
+            return item.episodeTitle;
+        case SeasonRole:
+            return item.season;
+        case EpisodeRole:
+            return item.episode;
         case PosterUrlRole:
             return item.posterUrl;
         case PosterSourceRole:
@@ -74,8 +90,9 @@ QVariant CalendarItemListModel::data(const QModelIndex& index, int role) const {
 
 QHash<int, QByteArray> CalendarItemListModel::roleNames() const {
     static const QHash<int, QByteArray> kRoleNames = {
-        {MetaIdRole, "metaId"}, {MediaTypeRole, "mediaType"}, {VideoIdRole, "videoId"},
-        {TitleRole, "title"},   {PosterUrlRole, "posterUrl"}, {PosterSourceRole, "posterSource"},
+        {MetaIdRole, "metaId"},   {MediaTypeRole, "mediaType"},       {VideoIdRole, "videoId"},
+        {TitleRole, "title"},     {EpisodeTitleRole, "episodeTitle"}, {SeasonRole, "season"},
+        {EpisodeRole, "episode"}, {PosterUrlRole, "posterUrl"},       {PosterSourceRole, "posterSource"},
     };
     return kRoleNames;
 }

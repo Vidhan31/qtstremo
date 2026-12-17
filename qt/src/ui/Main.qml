@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Layouts
 import QtQuick.Templates as T
 import Stremio
 
@@ -202,109 +201,132 @@ T.ApplicationWindow {
         Accessible.ignored: !visible
     }
 
+    // Subtle deep-indigo gradient backdrop matching official Stremio
+    Rectangle {
+        anchors.fill: parent
+        visible: !window.inPlayerRoute
+        Accessible.ignored: true
+
+        gradient: Gradient {
+            GradientStop {
+                position: 0.0
+                color: Theme.highContrast ? Theme.background : Theme.backgroundGlow
+            }
+            GradientStop {
+                position: 0.45
+                color: Theme.background
+            }
+            GradientStop {
+                position: 1.0
+                color: Theme.background
+            }
+        }
+    }
+
     // Main authenticated shell (Board, Discover, Search, Details, unported tabs)
-    RowLayout {
+    Item {
         objectName: "workspaceRow"
         anchors.fill: parent
-        spacing: 0
         visible: window.workspaceActive && !window.inPlayerRoute
         enabled: !window.profilePickerActive
         Accessible.ignored: !visible
 
         NavRail {
-            Layout.fillHeight: true
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            z: 3
             visible: !window.inDetailsRoute
         }
 
+        BoardPage {
+            id: boardPage
+
+            anchors.fill: parent
+            anchors.topMargin: window.boardSpotlightFullBleed ? 0 : Theme.topBarHeight
+            railInset: window.inDetailsRoute ? 0 : Theme.railWidth
+            hostHeight: window.height
+            hostExpanded: window.visibility === Window.FullScreen || window.visibility === Window.Maximized
+                          || window.height >= 860
+            visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.BoardTab
+            Accessible.ignored: !visible
+        }
+
         Item {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+            anchors.fill: parent
+            anchors.leftMargin: window.inDetailsRoute ? 0 : Theme.railWidth
+            anchors.topMargin: Theme.topBarHeight
 
-            Item {
+            DiscoverPage {
                 anchors.fill: parent
-                anchors.topMargin: window.boardSpotlightFullBleed ? 0 : Theme.topBarHeight
-
-                BoardPage {
-                    id: boardPage
-
-                    anchors.fill: parent
-                    hostHeight: window.height
-                    hostExpanded: window.visibility === Window.FullScreen || window.visibility === Window.Maximized
-                                  || window.height >= 860
-                    visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.BoardTab
-                    Accessible.ignored: !visible
-                }
-
-                DiscoverPage {
-                    anchors.fill: parent
-                    visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.DiscoverTab
-                    Accessible.ignored: !visible
-                }
-
-                LibraryPage {
-                    objectName: "libraryPage"
-                    anchors.fill: parent
-                    visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.LibraryTab
-                    Accessible.ignored: !visible
-                }
-
-                AddonsPage {
-                    objectName: "addonsPage"
-                    anchors.fill: parent
-                    visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.AddonsTab
-                    Accessible.ignored: !visible
-                }
-
-                CalendarPage {
-                    objectName: "calendarPage"
-                    anchors.fill: parent
-                    visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.CalendarTab
-                    Accessible.ignored: !visible
-                }
-
-                SearchPage {
-                    anchors.fill: parent
-                    visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.SearchTab
-                    Accessible.ignored: !visible
-                }
-
-                SettingsPage {
-                    anchors.fill: parent
-                    visible: window.workspaceActive && !window.inDetailsRoute && NavigationState.activeTab
-                             === NavigationState.SettingsTab
-                    Accessible.ignored: !visible
-                }
-
-                PlaceholderTabPage {
-                    anchors.fill: parent
-                    visible: window.inUnportedTab
-                    Accessible.ignored: !visible
-                    sectionTitle: window.unportedTabTitle
-                    iconName: window.unportedTabIcon
-                }
-
-                DetailsPage {
-                    anchors.fill: parent
-                    visible: window.inDetailsRoute
-                    Accessible.ignored: !visible
-                }
+                visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.DiscoverTab
+                Accessible.ignored: !visible
             }
 
-            TopBar {
-                id: topBar
-
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.right: parent.right
-                z: 2
-                showSearchBar: !window.inDetailsRoute
-                isFullscreen: window.visibility === Window.FullScreen
-                scrimActive: window.boardSpotlightFullBleed && boardPage.scrolledPastHero
-                onFullscreenToggleRequested: {
-                    window.visibility = (window.visibility === Window.FullScreen) ? Window.Windowed : Window.FullScreen;
-                }
-                onQuitRequested: window.close()
+            LibraryPage {
+                objectName: "libraryPage"
+                anchors.fill: parent
+                visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.LibraryTab
+                Accessible.ignored: !visible
             }
+
+            AddonsPage {
+                objectName: "addonsPage"
+                anchors.fill: parent
+                visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.AddonsTab
+                Accessible.ignored: !visible
+            }
+
+            CalendarPage {
+                objectName: "calendarPage"
+                anchors.fill: parent
+                visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.CalendarTab
+                Accessible.ignored: !visible
+            }
+
+            SearchPage {
+                anchors.fill: parent
+                visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.SearchTab
+                Accessible.ignored: !visible
+            }
+
+            SettingsPage {
+                anchors.fill: parent
+                visible: window.workspaceActive && !window.inDetailsRoute && NavigationState.activeTab
+                         === NavigationState.SettingsTab
+                Accessible.ignored: !visible
+            }
+
+            PlaceholderTabPage {
+                anchors.fill: parent
+                visible: window.inUnportedTab
+                Accessible.ignored: !visible
+                sectionTitle: window.unportedTabTitle
+                iconName: window.unportedTabIcon
+            }
+
+            DetailsPage {
+                anchors.fill: parent
+                visible: window.inDetailsRoute
+                Accessible.ignored: !visible
+            }
+        }
+
+        TopBar {
+            id: topBar
+
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            leftInset: window.inDetailsRoute ? 0 : Theme.railWidth
+            z: 2
+            showSearchBar: !window.inDetailsRoute
+            isFullscreen: window.visibility === Window.FullScreen
+            scrimActive: window.boardSpotlightFullBleed && boardPage.scrolledPastHero
+            onFullscreenToggleRequested: {
+                window.visibility = (window.visibility === Window.FullScreen) ? Window.Windowed : Window.FullScreen;
+            }
+            onQuitRequested: window.close()
         }
     }
 

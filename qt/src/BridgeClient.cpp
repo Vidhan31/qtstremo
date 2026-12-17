@@ -1705,6 +1705,9 @@ void on_calendar_synced(std::size_t receiver, const CalendarSyncData& data) {
                     .mediaType = stremio::qt::toQString(item.media_type),
                     .videoId = stremio::qt::toQString(item.video_id),
                     .title = stremio::qt::toQString(item.title),
+                    .episodeTitle = stremio::qt::toQString(item.episode_title),
+                    .season = item.season,
+                    .episode = item.episode,
                     .posterUrl = stremio::qt::toQString(item.poster_url),
                 });
             }
