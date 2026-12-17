@@ -20,7 +20,7 @@ path = "src/main.rs"
 [dependencies]
 enginefs = { path = "../enginefs", default-features = false, features = ["libtorrent"] }
 axum.workspace = true
-http-range-header = "0.4.2"
+http-range-header = "1.1.0"
 tokio = { workspace = true, features = ["full"] }
 tower-http = { version = "0.7.1", features = ["cors", "trace", "fs", "limit"] }
 tracing = { workspace = true }
@@ -31,7 +31,7 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 tokio-util = { workspace = true, features = ["io", "compat"] }
 hex = "0.4"
-if-addrs = "0.15.0"
+if-addrs = "0.16.0"
 urlencoding = "2.1"
 regex = { workspace = true }
 parse-torrent-title = "2.0.2"
@@ -39,7 +39,7 @@ reqwest = { workspace = true, features = ["json", "stream", "rustls"] }
 futures-util = { workspace = true }
 async-trait.workspace = true
 async_zip = { version = "0.0.19", features = ["deflate", "tokio"] }
-walkdir = "2.5.0"
+walkdir = "3.1.0"
 url = { workspace = true }
 m3u8-rs = { workspace = true }
 mime_guess = "2.0.5"
@@ -50,7 +50,7 @@ bendy = "0.6.1"
 sha1 = "0.11.0"
 sha2 = "0.11.0"
 semver = "1.0"
-notify = { version = "8.2.2", default-features = false, features = [
+notify = { version = "9.0.0", default-features = false, features = [
     "macos_kqueue",
 ] }
 
@@ -73,7 +73,7 @@ rustls-platform-verifier = "0.7.0"
 jni = "0.22.4"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
