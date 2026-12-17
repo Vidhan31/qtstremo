@@ -168,7 +168,7 @@ jobs:
       - name: Install OS validation tools
         run: dnf install -y yamllint ShellCheck python3 python3-pip
       - name: Install lint tools
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: taplo, typos
       - name: Register actionlint problem matcher
@@ -180,7 +180,7 @@ jobs:
       - name: Run actionlint on GitHub Actions workflows
         run: actionlint -color
       - name: Run zizmor security audit on GitHub Actions
-        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           advanced-security: false
           min-severity: medium
@@ -231,7 +231,7 @@ jobs:
           toolchain: stable
           cache: false
       - name: Install cargo-deny and cargo-machete
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-deny, cargo-machete
       - name: Check dependency advisories, bans, licenses, and sources (cargo-deny)
@@ -285,7 +285,7 @@ jobs:
           components: rustfmt, clippy
           cache: false
       - name: Install Rust CI tools
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: just, taplo, cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -365,7 +365,7 @@ jobs:
           components: rustfmt, clippy
           cache: false
       - name: Install just
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: just
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -599,7 +599,7 @@ jobs:
           components: clippy
           cache: false
       - name: Install Windows CI tools
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
