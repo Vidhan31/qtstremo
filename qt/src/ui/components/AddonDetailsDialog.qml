@@ -297,7 +297,11 @@ DialogShell {
                     KeyNavigation.tab: closeAddonButton
                     enabled: manifestUrlField.text.length > 0 && AddonsController.canMutateAddons
                     onClicked: {
-                        AddonsController.installAddon(manifestUrlField.text);
+                        if (allProfilesCheck.visible && allProfilesCheck.checked) {
+                            AddonsController.installAddonAllProfiles(manifestUrlField.text);
+                        } else {
+                            AddonsController.installAddon(manifestUrlField.text);
+                        }
                         addonDetailsDialogRoot.close();
                     }
                 }

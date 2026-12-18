@@ -537,8 +537,15 @@ impl ProfilesManagerController {
         // so a rejected delete leaves ranking/filter preferences
         // unchanged instead of reverting a still-existing profile to
         // defaults.
+        let owner_uid = self
+            .runtime
+            .model()
+            .ok()
+            .and_then(|model| model.ctx.profile.uid())
+            .map(|uid| uid.0);
         let deleted_scope = crate::profile_scope::scope_for_uid(Some(&profile_id));
-        self.ui_state.note_pending_profile_deletion(deleted_scope);
+        self.ui_state
+            .note_pending_profile_deletion(deleted_scope, owner_uid);
         self.runtime.dispatch(RuntimeAction {
             field: Some(AppModelField::ProfilesManager),
             action: Action::ProfilesManager(ActionProfilesManager::DeleteProfile { profile_id }),
@@ -553,6 +560,22 @@ impl ProfilesManagerController {
             .model()
             .ok()
             .and_then(|model| management_guard(&model.ctx.profile, &self.ui_state, None))
+    }
+
+    /// Master-guard plus active-profile add-on permission pre-flight
+    /// shared by per-profile add-on install/uninstall. Fails closed
+    /// when the model is unavailable.
+    fn addon_mutation_guard_error(&self) -> Option<String> {
+        let Ok(model) = self.runtime.model() else {
+            return Some("This profile cannot manage add-ons.".to_owned());
+        };
+        if let Some(error) = management_guard(&model.ctx.profile, &self.ui_state, None) {
+            return Some(error);
+        }
+        if !can_mutate_addons(&project_snapshot(&model)) {
+            return Some("This profile cannot manage add-ons.".to_owned());
+        }
+        None
     }
 
     /// Installs an add-on for one specific cloud profile (master
@@ -570,7 +593,7 @@ impl ProfilesManagerController {
                 .emit(UiEvent::ProfileManagerError("Invalid profile".to_owned()));
             return;
         };
-        if let Some(error) = self.master_guard_error() {
+        if let Some(error) = self.addon_mutation_guard_error() {
             self.ui.emit(UiEvent::ProfileManagerError(error));
             return;
         }
@@ -595,20 +618,33 @@ impl ProfilesManagerController {
         tokio::spawn(async move {
             match crate::models::addons::fetch_manifest_descriptor(&manifest_url).await {
                 Ok(descriptor) => {
-                    // Fence the dispatch to the master account the
-                    // operation was claimed under: a switch or logout
-                    // during the fetch must not install into the
-                    // incoming account's manager model.
+                    // Fence the dispatch to the master account and
+                    // permission state the operation was claimed under:
+                    // a switch, logout, or permission flip during the
+                    // fetch must not install into the incoming session.
                     let identity_current = rt.model().is_ok_and(|model| {
+                        let snapshot = project_snapshot(&model);
                         model.ctx.profile.uid() == expected_uid
-                            && project_snapshot(&model).is_master_account
+                            && snapshot.is_master_account
+                            && can_mutate_addons(&snapshot)
                     });
                     if !identity_current {
-                        let _ = ui_state.consume_profile_manager_operation_id(operation_id);
-                        ui.emit(UiEvent::ProfileManagerError(
-                            "Your profile changed before the add-on could be installed. Please try again."
-                                .to_owned(),
-                        ));
+                        if ui_state.consume_profile_manager_operation_id(operation_id) {
+                            ui.emit(UiEvent::ProfileManagerError(
+                                "Your profile changed before the add-on could be installed. Please try again."
+                                    .to_owned(),
+                            ));
+                        }
+                        return;
+                    }
+                    // Also prove the original claim still exists: if
+                    // logout retired the claim and the same master
+                    // signed back in before the fetch completed, the
+                    // UID check alone passes, so refuse to submit work
+                    // from the prior session.
+                    if !ui_state
+                        .mark_addon_sync_dispatched(operation_id, descriptor.transport_url.as_str())
+                    {
                         return;
                     }
                     rt.dispatch(RuntimeAction {
@@ -642,7 +678,7 @@ impl ProfilesManagerController {
                 .emit(UiEvent::ProfileManagerError("Invalid profile".to_owned()));
             return;
         };
-        if let Some(error) = self.master_guard_error() {
+        if let Some(error) = self.addon_mutation_guard_error() {
             self.ui.emit(UiEvent::ProfileManagerError(error));
             return;
         }
@@ -692,16 +728,18 @@ impl ProfilesManagerController {
                 return;
             }
         };
-        if self
+        let Some(operation_id) = self
             .ui_state
             .begin_profile_manager_operation_kind(ProfileManagerOperationKind::AddonSync)
-            .is_none()
-        {
+        else {
             self.ui.emit(UiEvent::ProfileManagerError(
                 "Another profile operation is already in progress.".to_owned(),
             ));
             return;
-        }
+        };
+        let _ = self
+            .ui_state
+            .mark_addon_sync_dispatched(operation_id, addon.transport_url.as_str());
         self.ui.emit(UiEvent::ProfileManagerError(String::new()));
         self.runtime.dispatch(RuntimeAction {
             field: Some(AppModelField::ProfilesManager),
@@ -2070,6 +2108,26 @@ mod tests {
         let error = manager_error(&sub.events).expect("active delete refusal");
         assert!(error.contains("Switch to a different profile"), "{error}");
         assert!(!sub.ui_state.profile_manager_operation_in_flight());
+    }
+
+    #[test]
+    fn per_profile_addon_mutation_refused_when_active_profile_addons_locked() {
+        let mut locked_master = lock_test_profile(None, false, false, true);
+        locked_master.addons_locked = true;
+        let fixture = make_profiles_controller(locked_master);
+        fixture
+            .controller
+            .install_addon_for_profile("sub-2", "https://example.com/manifest.json".to_owned());
+        let error = manager_error(&fixture.events).expect("locked install refusal");
+        assert!(error.contains("cannot manage add-ons"), "{error}");
+        assert!(!fixture.ui_state.profile_manager_operation_in_flight());
+
+        fixture
+            .controller
+            .uninstall_addon_for_profile("sub-2", "https://example.com/manifest.json");
+        let error = manager_error(&fixture.events).expect("locked uninstall refusal");
+        assert!(error.contains("cannot manage add-ons"), "{error}");
+        assert!(!fixture.ui_state.profile_manager_operation_in_flight());
     }
 
     #[test]

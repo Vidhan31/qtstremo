@@ -33,10 +33,17 @@ pub enum ProfileManagerOperationKind {
     Import,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingProfileDeletion {
+    pub scope: String,
+    pub owner_uid: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ProfileManagerOperation {
     id: u64,
     kind: ProfileManagerOperationKind,
+    addon_sync_transport_url: Option<String>,
 }
 
 #[derive(Debug)]
@@ -48,10 +55,11 @@ pub struct AppUiState {
     profile_addons_sync: Mutex<ProfileAddonsSyncState>,
     profile_manager_operation: Mutex<Option<ProfileManagerOperation>>,
     next_profile_manager_operation_id: AtomicU64,
-    /// Desktop scope of a profile whose cloud deletion is still
-    /// pending; its local settings are cleaned up only once the
-    /// deletion is confirmed, and discarded when it fails.
-    pending_deleted_profile_scope: Mutex<Option<String>>,
+    /// Desktop scope and owning account UID of a profile whose cloud
+    /// deletion is still pending; its local settings are cleaned up
+    /// only once the deletion is confirmed against an authoritative
+    /// profile list for that account, and discarded on switch/logout.
+    pending_deleted_profile_scope: Mutex<Option<PendingProfileDeletion>>,
     profile_switch_started_ms: AtomicI64,
     /// The in-flight profile switch targets the already-loaded
     /// profile, so upstream may settle it offline (core 0.71) with a
@@ -572,52 +580,106 @@ impl AppUiState {
         } else {
             id
         };
-        *in_flight = Some(ProfileManagerOperation { id, kind });
+        *in_flight = Some(ProfileManagerOperation {
+            id,
+            kind,
+            addon_sync_transport_url: None,
+        });
         Some(id)
     }
 
-    /// Records the desktop scope of a profile deletion just claimed
-    /// with [`Self::begin_profile_manager_operation`], so its local
-    /// settings survive until the cloud deletion settles.
-    pub fn note_pending_profile_deletion(&self, scope: String) {
+    /// Records the transport URL for a claimed `AddonSync` operation
+    /// just before dispatching it to upstream core. Returns `false` if
+    /// the claim with `operation_id` is no longer active (for example
+    /// after logout or a profile switch), preventing a stale deferred
+    /// task from dispatching into a newer session.
+    pub fn mark_addon_sync_dispatched(&self, operation_id: u64, transport_url: &str) -> bool {
+        let mut in_flight = self
+            .profile_manager_operation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(op) = in_flight.as_mut() else {
+            return false;
+        };
+        if op.id != operation_id || op.kind != ProfileManagerOperationKind::AddonSync {
+            return false;
+        }
+        op.addon_sync_transport_url = Some(transport_url.to_owned());
+        true
+    }
+
+    /// Consumes an in-flight `AddonSync` claim only when it has already
+    /// been dispatched and `transport_urls` contains its transport URL.
+    /// Prevents an unrelated own-profile `AddonsPushedToAPI` event from
+    /// settling a picker request while its manifest fetch is still
+    /// pending or for a different add-on.
+    pub fn consume_addon_sync_operation(&self, transport_urls: &[url::Url]) -> bool {
+        let mut in_flight = self
+            .profile_manager_operation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let matches = in_flight.as_ref().is_some_and(|op| {
+            op.kind == ProfileManagerOperationKind::AddonSync
+                && op
+                    .addon_sync_transport_url
+                    .as_deref()
+                    .is_some_and(|expected| {
+                        transport_urls.iter().any(|url| url.as_str() == expected)
+                    })
+        });
+        if matches {
+            let _ = in_flight.take();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Records the desktop scope and owning account UID of a profile
+    /// deletion just claimed with [`Self::begin_profile_manager_operation`],
+    /// so its local settings survive until the cloud deletion settles
+    /// under that account.
+    pub fn note_pending_profile_deletion(&self, scope: String, owner_uid: Option<String>) {
         *self
             .pending_deleted_profile_scope
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scope);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(PendingProfileDeletion { scope, owner_uid });
     }
 
-    /// Takes the pending deleted-profile scope, if any. The confirmed
-    /// success path takes it to run cleanup; failure paths drop the
-    /// taken value so a failed deletion leaves local settings intact.
-    pub fn take_pending_profile_deletion(&self) -> Option<String> {
+    /// Takes the pending deleted-profile entry, if any. The confirmed
+    /// success path takes it to run cleanup; failure paths drop or
+    /// restore it depending on whether reconciliation is still valid.
+    pub fn take_pending_profile_deletion(&self) -> Option<PendingProfileDeletion> {
         self.pending_deleted_profile_scope
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
     }
 
-    /// Puts back a scope previously taken with
+    /// Puts back a deletion previously taken with
     /// [`Self::take_pending_profile_deletion`] when its outcome is
     /// still unresolved (e.g. the deletion's follow-up user fetch
     /// failed after the cloud delete may already have succeeded), so
-    /// the next successful profile list can reconcile it. A scope
-    /// recorded in the meantime (a newer deletion) wins.
-    pub fn restore_pending_profile_deletion(&self, scope: String) {
+    /// the next successful profile list for the owning account can
+    /// reconcile it. A deletion recorded in the meantime (a newer
+    /// deletion) wins.
+    pub fn restore_pending_profile_deletion(&self, pending_deletion: PendingProfileDeletion) {
         let mut pending = self
             .pending_deleted_profile_scope
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pending.is_none() {
-            *pending = Some(scope);
+            *pending = Some(pending_deletion);
         }
     }
 
     /// Consumes the in-flight manager operation claim. Returns whether an
     /// operation was in flight, so the caller can attribute a completion
     /// or failure to that operation exactly once. Consuming also drops
-    /// any pending deleted-profile scope: callers on the confirmed
-    /// success path must take it via
-    /// [`Self::take_pending_profile_deletion`] first.
+    /// any pending deleted-profile scope (even if a prior error already
+    /// released the claim), so a switch or sign-out never leaks a
+    /// deletion scope into another account context.
     pub fn consume_profile_manager_operation(&self) -> bool {
         let consumed = {
             let mut in_flight = self
@@ -626,15 +688,7 @@ impl AppUiState {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             in_flight.take()
         };
-        if matches!(
-            consumed,
-            Some(ProfileManagerOperation {
-                kind: ProfileManagerOperationKind::UserMutation,
-                ..
-            })
-        ) {
-            let _ = self.take_pending_profile_deletion();
-        }
+        let _ = self.take_pending_profile_deletion();
         consumed.is_some()
     }
 
@@ -650,7 +704,7 @@ impl AppUiState {
                 .profile_manager_operation
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if in_flight.is_some_and(|op| op.kind == expected) {
+            if in_flight.as_ref().is_some_and(|op| op.kind == expected) {
                 in_flight.take()
             } else {
                 None
@@ -677,7 +731,7 @@ impl AppUiState {
                 .profile_manager_operation
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if in_flight.is_some_and(|op| op.id == id) {
+            if in_flight.as_ref().is_some_and(|op| op.id == id) {
                 in_flight.take()
             } else {
                 None
@@ -1695,10 +1749,13 @@ mod tests {
         assert_eq!(ui_state.take_pending_profile_deletion(), None);
 
         assert!(ui_state.begin_profile_manager_operation());
-        ui_state.note_pending_profile_deletion("deleted-user".to_owned());
+        ui_state
+            .note_pending_profile_deletion("deleted-user".to_owned(), Some("master-a".to_owned()));
         assert_eq!(
-            ui_state.take_pending_profile_deletion().as_deref(),
-            Some("deleted-user"),
+            ui_state
+                .take_pending_profile_deletion()
+                .map(|d| (d.scope, d.owner_uid)),
+            Some(("deleted-user".to_owned(), Some("master-a".to_owned()))),
             "the confirmed-success path takes the scope for cleanup"
         );
         assert_eq!(ui_state.take_pending_profile_deletion(), None);
@@ -1707,23 +1764,56 @@ mod tests {
         // A failed deletion that is consumed without taking the scope
         // discards it instead of leaking it into the next operation.
         assert!(ui_state.begin_profile_manager_operation());
-        ui_state.note_pending_profile_deletion("deleted-user".to_owned());
+        ui_state
+            .note_pending_profile_deletion("deleted-user".to_owned(), Some("master-a".to_owned()));
         assert!(ui_state.consume_profile_manager_operation());
         assert_eq!(ui_state.take_pending_profile_deletion(), None);
 
         // A scope taken before consuming the operation can be restored
         // when the outcome is unresolved; consuming discards only what
         // is still pending, so the restored scope survives for the next
-        // successful profile list to reconcile.
+        // successful profile list for that account to reconcile.
         assert!(ui_state.begin_profile_manager_operation());
-        ui_state.note_pending_profile_deletion("deleted-user".to_owned());
+        ui_state
+            .note_pending_profile_deletion("deleted-user".to_owned(), Some("master-a".to_owned()));
         let taken = ui_state.take_pending_profile_deletion();
         assert!(ui_state.consume_profile_manager_operation());
         ui_state.restore_pending_profile_deletion(taken.expect("scope was pending"));
-        assert_eq!(
-            ui_state.take_pending_profile_deletion().as_deref(),
-            Some("deleted-user")
-        );
+        // A subsequent switch or sign-out with no claim held must still
+        // drop the retained deletion scope so it cannot leak into another
+        // account.
+        assert!(!ui_state.consume_profile_manager_operation());
+        assert_eq!(ui_state.take_pending_profile_deletion(), None);
+    }
+
+    #[test]
+    fn addon_sync_requires_active_claim_and_matching_dispatched_url() {
+        let ui_state = AppUiState::new();
+        let target_url = url::Url::parse("https://example.com/target/manifest.json").unwrap();
+        let other_url = url::Url::parse("https://example.com/other/manifest.json").unwrap();
+
+        let op_id = ui_state
+            .begin_profile_manager_operation_kind(ProfileManagerOperationKind::AddonSync)
+            .expect("claim should succeed");
+        // Before dispatch (manifest fetch still running), no push event
+        // may settle the claim.
+        assert!(!ui_state.consume_addon_sync_operation(std::slice::from_ref(&target_url)));
+        assert!(ui_state.profile_manager_operation_in_flight());
+
+        // Logout retires the claim; a deferred task holding the old id
+        // must fail to mark it dispatched even if no new claim exists.
+        assert!(ui_state.consume_profile_manager_operation());
+        assert!(!ui_state.mark_addon_sync_dispatched(op_id, target_url.as_str()));
+
+        // A fresh claim marked dispatched settles only for its own URL.
+        let op_id_2 = ui_state
+            .begin_profile_manager_operation_kind(ProfileManagerOperationKind::AddonSync)
+            .expect("second claim should succeed");
+        assert!(ui_state.mark_addon_sync_dispatched(op_id_2, target_url.as_str()));
+        assert!(!ui_state.consume_addon_sync_operation(std::slice::from_ref(&other_url)));
+        assert!(ui_state.profile_manager_operation_in_flight());
+        assert!(ui_state.consume_addon_sync_operation(std::slice::from_ref(&target_url)));
+        assert!(!ui_state.profile_manager_operation_in_flight());
     }
 
     #[test]

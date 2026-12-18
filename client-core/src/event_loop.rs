@@ -147,33 +147,65 @@ pub fn project_stream_selection_views(
 /// delete landed despite the earlier fetch failure, so cleanup may
 /// run), and `None` when no usable profile list is available yet
 /// (the caller keeps the scope pending for a later pull).
+enum PendingDeletionCheck {
+    Present,
+    Absent,
+    WrongAccount,
+    Unavailable,
+}
+
+/// Checks whether a pending deleted profile is still listed for its
+/// owning account: `Present` keeps local settings, `Absent` confirms
+/// deletion and allows cleanup, `WrongAccount` discards the stale
+/// pending deletion without touching local settings, and `Unavailable`
+/// keeps it pending for a later pull.
 fn pending_deletion_profile_present(
     runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
-    scope: &str,
-) -> Option<bool> {
-    let model = runtime.model().ok()?;
+    pending: &crate::ui_state::PendingProfileDeletion,
+) -> PendingDeletionCheck {
+    let Ok(model) = runtime.model() else {
+        return PendingDeletionCheck::Unavailable;
+    };
     if let Some(user) = model.ctx.profile.auth.as_ref().map(|auth| &auth.user) {
-        if user.id.0 == scope {
-            return Some(true);
+        if let Some(owner_uid) = pending.owner_uid.as_deref()
+            && user.id.0 != owner_uid
+        {
+            return PendingDeletionCheck::WrongAccount;
+        }
+        if user.id.0 == pending.scope {
+            return PendingDeletionCheck::Present;
         }
         if let Some(profiles) = user
             .premium_prefs
             .as_ref()
             .and_then(|prefs| prefs.user_profiles.as_ref())
         {
-            return Some(profiles.contains_key(scope));
+            return if profiles.contains_key(&pending.scope) {
+                PendingDeletionCheck::Present
+            } else {
+                PendingDeletionCheck::Absent
+            };
         }
     }
-    if !model.profiles_manager.profiles.is_empty() {
-        return Some(
-            model
-                .profiles_manager
-                .profiles
-                .iter()
-                .any(|profile| profile.id.0 == scope),
-        );
+    if pending.owner_uid.is_some() {
+        // Without a matching signed-in auth record for the owning
+        // account, `profiles_manager.profiles` alone is not
+        // authoritative for this deletion.
+        return PendingDeletionCheck::Unavailable;
     }
-    None
+    if !model.profiles_manager.profiles.is_empty() {
+        return if model
+            .profiles_manager
+            .profiles
+            .iter()
+            .any(|profile| profile.id.0 == pending.scope)
+        {
+            PendingDeletionCheck::Present
+        } else {
+            PendingDeletionCheck::Absent
+        };
+    }
+    PendingDeletionCheck::Unavailable
 }
 
 /// The scope of the identity currently live in the runtime model:
@@ -1465,14 +1497,12 @@ fn handle_core_event(
             // the generic error arm instead).
             ui.emit(UiEvent::Loading(false));
         }
-        Event::AddonsPushedToAPI { .. } => {
-            // Terminal success for a claimed per-profile add-on
-            // operation (install/uninstall for a specific profile);
-            // own-profile pushes never claim `AddonSync` and must not
-            // settle another operation or drop a pending deletion scope.
-            if ui_state
-                .consume_profile_manager_operation_kind(ProfileManagerOperationKind::AddonSync)
-            {
+        Event::AddonsPushedToAPI { transport_urls } => {
+            // Terminal success for a claimed, dispatched per-profile
+            // add-on operation whose transport URL matches; unrelated
+            // own-profile pushes must not settle a pending manifest
+            // fetch, another operation, or drop a pending deletion scope.
+            if ui_state.consume_addon_sync_operation(transport_urls) {
                 ui.emit(UiEvent::ProfileManagerCompleted);
             }
         }
@@ -1501,7 +1531,7 @@ fn handle_core_event(
             {
                 ui.emit(UiEvent::ProfileManagerCompleted);
             }
-            if let Some(scope) = pending_deletion_scope {
+            if let Some(pending_deletion) = pending_deletion_scope {
                 // A pending scope here is either this operation's own
                 // confirmed deletion or one retained unresolved from
                 // an earlier ambiguously failed deletion (its
@@ -1509,17 +1539,21 @@ fn handle_core_event(
                 // already have landed) — the claim alone cannot tell
                 // them apart, and a retained scope must never be
                 // cleaned up on a later unrelated operation's say-so.
-                // Reconcile against the profile list this pull just
-                // installed: only an absent profile drops its local
-                // settings; a still-present profile keeps them.
-                match pending_deletion_profile_present(runtime, &scope) {
-                    Some(true) => {}
-                    Some(false) => {
+                // Reconcile only against an authoritative profile list
+                // for the owning account: only an absent profile drops
+                // its local settings; a still-present profile keeps
+                // them; a different account discards the stale entry.
+                match pending_deletion_profile_present(runtime, &pending_deletion) {
+                    PendingDeletionCheck::Present | PendingDeletionCheck::WrongAccount => {}
+                    PendingDeletionCheck::Absent => {
+                        let scope = pending_deletion.scope;
                         core_env::spawn_on_runtime(async move {
                             crate::profile_scope::cleanup_deleted_profile_scope(&scope).await;
                         });
                     }
-                    None => ui_state.restore_pending_profile_deletion(scope),
+                    PendingDeletionCheck::Unavailable => {
+                        ui_state.restore_pending_profile_deletion(pending_deletion);
+                    }
                 }
             }
             let outcome = ui_state.consume_user_pull_success();
@@ -1924,18 +1958,26 @@ fn handle_core_event(
                     "Could not import account: {message}"
                 )));
             }
-            Event::AddonsPushedToAPI { .. } => {
-                if ui_state
-                    .consume_profile_manager_operation_kind(ProfileManagerOperationKind::AddonSync)
-                {
-                    // A claimed per-profile add-on operation failed to
-                    // reach the API; refresh the manager model from the
-                    // authoritative source so failed installs do not
-                    // stay listed and failed removals stay retryable.
+            Event::AddonsPushedToAPI { transport_urls } => {
+                if ui_state.consume_addon_sync_operation(transport_urls) {
+                    // A claimed, dispatched per-profile add-on operation
+                    // failed to reach the API. Upstream's
+                    // `should_fetch_profiles` skips an already-loaded
+                    // manager model, so unload first to invalidate the
+                    // cached per-profile add-ons, then reload while
+                    // preserving the selected edit target.
+                    let selected = runtime
+                        .model()
+                        .ok()
+                        .and_then(|model| model.profiles_manager.selected.clone());
+                    runtime.dispatch(RuntimeAction {
+                        field: Some(crate::app_model::AppModelField::ProfilesManager),
+                        action: Action::Unload,
+                    });
                     runtime.dispatch(RuntimeAction {
                         field: Some(crate::app_model::AppModelField::ProfilesManager),
                         action: Action::Load(
-                            stremio_core::runtime::msg::ActionLoad::ProfilesManager(None),
+                            stremio_core::runtime::msg::ActionLoad::ProfilesManager(selected),
                         ),
                     });
                     let message = format_ctx_error(error);
@@ -2914,16 +2956,45 @@ mod tests {
             &playback,
             &community,
         );
-        assert!(
-            ui_state
-                .begin_profile_manager_operation_kind(
-                    crate::ui_state::ProfileManagerOperationKind::AddonSync
-                )
-                .is_some()
-        );
+        let target_url = url::Url::parse("https://example.com/addon/manifest.json").unwrap();
+        let other_url = url::Url::parse("https://example.com/other/manifest.json").unwrap();
+        let op_id = ui_state
+            .begin_profile_manager_operation_kind(
+                crate::ui_state::ProfileManagerOperationKind::AddonSync,
+            )
+            .expect("claim should succeed");
+        // An unrelated push before dispatch must not retire the claim.
         handle_core_event(
             &Event::AddonsPushedToAPI {
-                transport_urls: vec![],
+                transport_urls: vec![other_url.clone()],
+            },
+            &runtime,
+            &ui,
+            &ui_state,
+            &navigation,
+            &playback,
+            &community,
+        );
+        assert!(ui_state.profile_manager_operation_in_flight());
+
+        assert!(ui_state.mark_addon_sync_dispatched(op_id, target_url.as_str()));
+        // A push for a different URL still must not retire the claim.
+        handle_core_event(
+            &Event::AddonsPushedToAPI {
+                transport_urls: vec![other_url],
+            },
+            &runtime,
+            &ui,
+            &ui_state,
+            &navigation,
+            &playback,
+            &community,
+        );
+        assert!(ui_state.profile_manager_operation_in_flight());
+
+        handle_core_event(
+            &Event::AddonsPushedToAPI {
+                transport_urls: vec![target_url],
             },
             &runtime,
             &ui,
@@ -2954,7 +3025,8 @@ mod tests {
         let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
         let ui_state = Arc::new(AppUiState::new());
         assert!(ui_state.begin_profile_manager_operation());
-        ui_state.note_pending_profile_deletion("profile-sub-1".to_owned());
+        ui_state
+            .note_pending_profile_deletion("profile-sub-1".to_owned(), Some("master-a".to_owned()));
         handle_core_event(
             &Event::AddonsPushedToAPI {
                 transport_urls: vec![],
@@ -2968,8 +3040,8 @@ mod tests {
         );
         assert!(ui_state.profile_manager_operation_in_flight());
         assert_eq!(
-            ui_state.take_pending_profile_deletion().as_deref(),
-            Some("profile-sub-1")
+            ui_state.take_pending_profile_deletion().map(|d| d.scope),
+            Some("profile-sub-1".to_owned())
         );
         assert!(
             events
