@@ -14,6 +14,10 @@ ColumnLayout {
     property string editingKey: ""
     property string pendingMoveKey: ""
     property string pendingMoveName: ""
+    property string draggingKey: ""
+    property int dragSourceIndex: -1
+    property int dragTargetIndex: -1
+    property real dragOffsetY: 0
     property string lastSyncedSearch: ContentSettingsController.searchQuery
     // DialogShell trap ends for hosts embedding this pane in a modal
     // dialog: the search input is the initial focus target; the last
@@ -142,6 +146,7 @@ ColumnLayout {
             leadingIcon: "search"
             clearable: true
             searchEdit: true
+            pill: true
             placeholderText: qsTr("Search catalogs")
             onTextEditedByUser: value => {
                 paneRoot.lastSyncedSearch = value;
@@ -190,6 +195,7 @@ ColumnLayout {
         Layout.fillHeight: true
         spacing: Theme.spaceSm
         clip: true
+        interactive: paneRoot.draggingKey.length === 0
         boundsBehavior: Flickable.StopAtBounds
         model: ContentSettingsController.itemsModel
         Accessible.name: qsTr("Catalog customization items")
@@ -217,6 +223,13 @@ ColumnLayout {
 
             readonly property bool editing: paneRoot.editingKey === itemRow.key
             readonly property bool isCurrent: ListView.isCurrentItem
+            readonly property bool isDragging: paneRoot.draggingKey === itemRow.key
+            readonly property bool showDropBefore: paneRoot.draggingKey.length > 0 && paneRoot.dragTargetIndex
+                                                   === itemRow.index && paneRoot.dragTargetIndex
+                                                   < paneRoot.dragSourceIndex
+            readonly property bool showDropAfter: paneRoot.draggingKey.length > 0 && paneRoot.dragTargetIndex
+                                                  === itemRow.index && paneRoot.dragTargetIndex
+                                                  > paneRoot.dragSourceIndex
 
             Component.onCompleted: {
                 if (isCurrent) {
@@ -269,11 +282,20 @@ ColumnLayout {
             }
 
             width: customizationList.width
-            implicitHeight: rowLayout.implicitHeight + Theme.spaceMd * 2
+            implicitHeight: rowLayout.implicitHeight + Theme.spaceSm * 2
+            z: itemRow.isDragging ? 10 : 0
             radius: Theme.radiusMd
-            color: itemRow.dimmed ? Theme.controlBackground : Theme.surface
-            border.color: itemRow.activeFocus ? Theme.focusRingColor : Theme.borderSubtle
-            border.width: itemRow.activeFocus ? Theme.focusRingWidth : Theme.borderWidth
+            color: itemRow.isDragging ? Theme.surfaceHover : (itemRow.dimmed ? Theme.backgroundElevated :
+                                                                               Theme.settingsCardBackground)
+
+            border.color: itemRow.isDragging ? Theme.accent : (itemRow.activeFocus ? Theme.focusRingColor : (
+                                                                                         Theme.highContrast
+                                                                                         ? Theme.borderSubtle :
+                                                                                           Theme.settingsCardBorder))
+            border.width: itemRow.isDragging || itemRow.activeFocus ? Theme.focusRingWidth : Theme.borderWidth
+            transform: Translate {
+                y: itemRow.isDragging ? paneRoot.dragOffsetY : 0
+            }
             focusPolicy: ListView.isCurrentItem ? Qt.StrongFocus : Qt.NoFocus
             Accessible.role: Accessible.ListItem
             Accessible.name: itemRow.effectiveTitle
@@ -326,11 +348,94 @@ ColumnLayout {
                 }
             }
 
+            Rectangle {
+                visible: itemRow.showDropBefore
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.topMargin: -Math.round(Theme.spaceSm / 2) - 1
+                height: 2
+                radius: 1
+                color: Theme.accent
+            }
+
+            Rectangle {
+                visible: itemRow.showDropAfter
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: -Math.round(Theme.spaceSm / 2) - 1
+                height: 2
+                radius: 1
+                color: Theme.accent
+            }
+
             MouseArea {
+                id: rowDragArea
+
+                property real pressStartY: 0
+                property bool dragStarted: false
+
                 anchors.fill: parent
+                cursorShape: (ContentSettingsController.canCustomize && !itemRow.editing) ? (dragStarted
+                                                                                             ? Qt.ClosedHandCursor :
+                                                                                               Qt.OpenHandCursor) :
+                                                                                            Qt.ArrowCursor
+                onPressed: mouse => {
+                    rowDragArea.pressStartY = rowDragArea.mapToItem(customizationList, 0, mouse.y).y;
+                    rowDragArea.dragStarted = false;
+                }
+                onPositionChanged: mouse => {
+                    if (!pressed || !ContentSettingsController.canCustomize || itemRow.editing) {
+                        return;
+                    }
+                    const currentY = rowDragArea.mapToItem(customizationList, 0, mouse.y).y;
+                    const delta = currentY - rowDragArea.pressStartY;
+                    if (!rowDragArea.dragStarted && Math.abs(delta) > 6) {
+                        rowDragArea.dragStarted = true;
+                        paneRoot.draggingKey = itemRow.key;
+                        paneRoot.dragSourceIndex = itemRow.index;
+                        paneRoot.dragTargetIndex = itemRow.index;
+                    }
+                    if (rowDragArea.dragStarted) {
+                        paneRoot.dragOffsetY = delta;
+                        const centerY = itemRow.y + itemRow.height * 0.5 + delta;
+                        const clampedY = Math.max(1, Math.min(customizationList.contentHeight - 1, centerY));
+                        const hitIndex = customizationList.indexAt(customizationList.width * 0.5, clampedY);
+                        if (hitIndex >= 0) {
+                            paneRoot.dragTargetIndex = hitIndex;
+                        }
+                    }
+                }
+                onReleased: {
+                    if (rowDragArea.dragStarted) {
+                        const targetIndex = paneRoot.dragTargetIndex;
+                        if (targetIndex >= 0 && targetIndex !== itemRow.index) {
+                            paneRoot.pendingMoveKey = itemRow.key;
+                            paneRoot.pendingMoveName = itemRow.effectiveTitle;
+                            ContentSettingsController.moveItemToRow(itemRow.key, targetIndex);
+                        }
+                        paneRoot.draggingKey = "";
+                        paneRoot.dragSourceIndex = -1;
+                        paneRoot.dragTargetIndex = -1;
+                        paneRoot.dragOffsetY = 0;
+                        rowDragArea.dragStarted = false;
+                    }
+                }
+                onCanceled: {
+                    if (rowDragArea.dragStarted) {
+                        paneRoot.draggingKey = "";
+                        paneRoot.dragSourceIndex = -1;
+                        paneRoot.dragTargetIndex = -1;
+                        paneRoot.dragOffsetY = 0;
+                        rowDragArea.dragStarted = false;
+                    }
+                }
                 onClicked: {
-                    customizationList.currentIndex = itemRow.index;
-                    itemRow.forceActiveFocus();
+                    if (!rowDragArea.dragStarted) {
+                        customizationList.currentIndex = itemRow.index;
+                        itemRow.forceActiveFocus();
+                    }
                 }
             }
 
@@ -338,10 +443,22 @@ ColumnLayout {
                 id: rowLayout
 
                 anchors.fill: parent
-                anchors.margins: Theme.spaceMd
+                anchors.leftMargin: Theme.spaceMd
+                anchors.rightMargin: Theme.spaceMd
+                anchors.topMargin: Theme.spaceSm
+                anchors.bottomMargin: Theme.spaceSm
                 spacing: Theme.spaceMd
 
-                ColumnLayout {
+                AppIcon {
+                    visible: ContentSettingsController.canCustomize && !itemRow.editing
+                    iconName: "sort-up-down"
+                    iconSize: Theme.iconSm
+                    tintColor: itemRow.isDragging ? Theme.accent : Theme.textMuted
+                    Layout.alignment: Qt.AlignVCenter
+                    Accessible.ignored: true
+                }
+
+                RowLayout {
                     spacing: Theme.spaceXxs
                     Layout.alignment: Qt.AlignVCenter
 

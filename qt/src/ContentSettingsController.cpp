@@ -154,6 +154,18 @@ void ContentSettingsController::moveItemTo(const QString& key, int targetPositio
     dispatchMove(key, static_cast<std::uint32_t>(targetPosition));
 }
 
+void ContentSettingsController::moveItemToRow(const QString& key, int targetRow) {
+    if (m_itemsModel == nullptr || targetRow < 0 || targetRow >= m_itemsModel->rowCount()) {
+        return;
+    }
+    const QModelIndex idx = m_itemsModel->index(targetRow, 0);
+    const QVariant posVar = m_itemsModel->data(idx, ContentSettingsModel::PositionRole);
+    if (!posVar.isValid()) {
+        return;
+    }
+    moveItemTo(key, posVar.toInt());
+}
+
 void ContentSettingsController::setItemVisible(const QString& key, bool visible) {
     if (!m_canCustomize || m_bridge.isNull() || key.isEmpty()) {
         return;

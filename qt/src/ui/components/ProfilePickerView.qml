@@ -300,7 +300,7 @@ Rectangle {
 
         radius: Theme.radiusLg
         color: Theme.modalBackground
-        border.color: Theme.borderStrong
+        border.color: Theme.modalBorder
         border.width: Theme.borderWidth
 
         Flickable {
@@ -476,10 +476,12 @@ Rectangle {
 
                             background: Rectangle {
                                 radius: Theme.radiusMd
-                                color: profileTile.hovered ? Theme.surfaceHover : Theme.surface
+                                color: profileTile.hovered ? Theme.surfaceHover : Theme.settingsCardBackground
                                 border.color: profileTile.visualFocus ? Theme.focusRingColor : (profileTile.selected
-                                                                                                ? Theme.accent :
-                                                                                                  Theme.border)
+                                                                                                ? Theme.accent : (
+                                                                                                      Theme.highContrast
+                                                                                                      ? Theme.border :
+                                                                                                        Theme.settingsCardBorder))
                                 border.width: profileTile.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
                             }
 

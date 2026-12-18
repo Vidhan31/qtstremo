@@ -13,9 +13,17 @@ DialogShell {
     property bool manifestUrlCopied: false
 
     titleText: AddonsController.addMode ? qsTr("Add Addon") : qsTr("Addon Details")
-    firstFocusItem: AddonsController.addMode ? manifestUrlField.textInputItem : primaryActionButton
-    firstTrapItem: manifestUrlField.textInputItem
-    lastTrapItem: closeAddonButton
+    firstFocusItem: AddonsController.addMode ? manifestUrlField.textInputItem : (primaryActionButton.enabled
+                                                                                 ? primaryActionButton :
+                                                                                   closeAddonButton)
+    firstTrapItem: closeAddonButton
+    lastTrapItem: AddonsController.detailsHasAddon ? primaryActionButton : (AddonsController.addMode ? (
+                                                                                                           installManifestButton.enabled
+                                                                                                           ? installManifestButton :
+                                                                                                             (loadManifestButton.enabled
+                                                                                                              ? loadManifestButton :
+                                                                                                                manifestUrlField.textInputItem)) :
+                                                                                                       closeAddonButton)
     anchors.centerIn: T.Overlay.overlay
     width: Math.min(Theme.dialogWidthLg, parent ? parent.width - Theme.spaceXl * 2 : Theme.dialogWidthLg)
     height: Math.min(contentItem.implicitHeight + padding * 2, parent ? parent.height - Theme.spaceXl * 2 : contentItem.implicitHeight
@@ -63,12 +71,15 @@ DialogShell {
         detailsPreviewFlickable.KeyNavigation.backtab = AddonsController.addMode ? installManifestButton :
                                                                                    closeAddonButton;
         detailsPreviewFlickable.KeyNavigation.tab = AddonsController.addMode ? closeAddonButton : afterPreview;
+        closeAddonButton.KeyNavigation.tab = AddonsController.addMode ? manifestUrlField.textInputItem : (showPreview
+                                                                                                          ? detailsPreviewFlickable :
+                                                                                                            afterPreview);
         if (AddonsController.addMode) {
             installManifestButton.KeyNavigation.tab = showPreview ? detailsPreviewFlickable : closeAddonButton;
-            closeAddonButton.KeyNavigation.tab = manifestUrlField.textInputItem;
         } else {
-            configureAddonButton.KeyNavigation.tab = primaryActionButton;
-            closeAddonButton.KeyNavigation.tab = showPreview ? detailsPreviewFlickable : afterPreview;
+            configureAddonButton.KeyNavigation.tab = upgradeAddonButton.visible ? upgradeAddonButton :
+                                                                                  primaryActionButton;
+            upgradeAddonButton.KeyNavigation.tab = primaryActionButton;
         }
     }
 
@@ -272,6 +283,7 @@ DialogShell {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             focus: true
+            T.ScrollBar.vertical: AppScrollBar {}
             Keys.onUpPressed: {
                 if (contentHeight > height) {
                     contentY = Math.max(0, contentY - 40);
@@ -460,7 +472,7 @@ DialogShell {
                     implicitHeight: configNoticeRow.implicitHeight + Theme.spaceMd * 2
                     radius: Theme.radiusMd
                     color: Theme.overlay
-                    border.color: Theme.warning
+                    border.color: Theme.warningBorder
                     border.width: Theme.borderWidth
 
                     RowLayout {

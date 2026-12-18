@@ -12,7 +12,7 @@ DialogShell {
 
     titleText: qsTr("Delete Account")
     firstFocusItem: passwordInput.textInputItem
-    firstTrapItem: passwordInput.textInputItem
+    firstTrapItem: closeDeleteButton
     lastTrapItem: deleteButton
     anchors.centerIn: T.Overlay.overlay
     width: Math.min(Theme.dialogWidthMd, parent ? parent.width - Theme.spaceXl * 2 : Theme.dialogWidthMd)
@@ -31,8 +31,9 @@ DialogShell {
     }
 
     Component.onCompleted: {
+        closeDeleteButton.KeyNavigation.tab = passwordInput.textInputItem;
         passwordInput.setInputKeyNavigationTab(cancelButton);
-        passwordInput.setInputKeyNavigationBacktab(deleteButton);
+        passwordInput.setInputKeyNavigationBacktab(closeDeleteButton);
     }
 
     Connections {
@@ -40,6 +41,10 @@ DialogShell {
 
         function onOpened(): void {
             deleteAccountDialogRoot.validationError = "";
+            passwordInput.text = "";
+        }
+
+        function onAboutToHide(): void {
             passwordInput.text = "";
         }
 
@@ -54,13 +59,29 @@ DialogShell {
         Accessible.description: qsTr("This permanently deletes your Stremio account, library, and synced settings.")
         spacing: Theme.spaceLg
 
-        Text {
-            text: qsTr("Delete Account")
-            color: Theme.textPrimary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontH2
-            font.weight: Font.DemiBold
-            Accessible.ignored: true
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceMd
+
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Delete Account")
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontH2
+                font.weight: Font.DemiBold
+                Accessible.ignored: true
+            }
+
+            AppIconButton {
+                id: closeDeleteButton
+
+                iconName: "close"
+                iconSize: Theme.iconMd
+                buttonSize: Theme.touchTargetMin
+                tooltipText: qsTr("Close")
+                onClicked: deleteAccountDialogRoot.close()
+            }
         }
 
         Text {
@@ -70,15 +91,8 @@ DialogShell {
             color: Theme.textSecondary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontCaption
+            lineHeight: Theme.lineHeightBody
             wrapMode: Text.WordWrap
-        }
-
-        AppBanner {
-            Layout.fillWidth: true
-            message: deleteAccountDialogRoot.validationError
-            severity: "error"
-            dismissible: false
-            visible: message.length > 0
         }
 
         AppTextField {

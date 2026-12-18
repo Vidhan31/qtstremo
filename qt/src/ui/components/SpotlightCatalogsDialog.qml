@@ -101,7 +101,7 @@ DialogShell {
             Layout.preferredHeight: 132
             radius: Theme.radiusMd
             color: Theme.surface
-            border.color: Theme.border
+            border.color: Theme.highContrast ? Theme.border : Theme.settingsCardBorder
             border.width: Theme.borderWidth
             clip: true
 
@@ -284,6 +284,8 @@ DialogShell {
                     selected: catalogRow.selected
                     hovered: catalogRow.hovered
                     focused: catalogRow.visualFocus
+                    restFill: Theme.settingsCardBackground
+                    restBorder: Theme.highContrast ? Theme.borderSubtle : Theme.settingsCardBorder
                 }
 
                 contentItem: RowLayout {
@@ -354,7 +356,7 @@ DialogShell {
                                 fillColor: Theme.controlBackground
                                 labelColor: catalogRow.atLimit || catalogRow.lastSelected ? Theme.textMuted :
                                                                                             Theme.textSecondary
-                                borderColor: Theme.border
+                                borderColor: Theme.highContrast ? Theme.border : "transparent"
                                 badgeRadius: Theme.radiusSm
                                 horizontalPadding: Theme.spaceSm
                                 Accessible.ignored: true
@@ -390,7 +392,8 @@ DialogShell {
                         Layout.preferredHeight: 28
                         radius: Theme.radiusPill
                         color: catalogRow.selected ? Theme.accent : "transparent"
-                        border.color: catalogRow.selected ? Theme.accent : Theme.borderStrong
+                        border.color: catalogRow.selected ? Theme.accent : (Theme.highContrast ? Theme.borderStrong :
+                                                                                                 Theme.popupBorder)
                         border.width: Theme.borderWidth
 
                         Text {

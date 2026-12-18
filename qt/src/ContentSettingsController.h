@@ -65,6 +65,7 @@ public:
     Q_INVOKABLE void moveItemUp(const QString& key);
     Q_INVOKABLE void moveItemDown(const QString& key);
     Q_INVOKABLE void moveItemTo(const QString& key, int targetPosition);
+    Q_INVOKABLE void moveItemToRow(const QString& key, int targetRow);
     Q_INVOKABLE void setItemVisible(const QString& key, bool visible);
     Q_INVOKABLE void setItemTitle(const QString& key, const QString& title);
     Q_INVOKABLE void resetItemTitle(const QString& key);

@@ -112,10 +112,7 @@ T.Button {
 
         Item {
             Layout.fillWidth: true
-            visible: appButtonRoot.horizontalAlignment !== Qt.AlignLeft && (appButtonRoot.text.length > 0 || (
-                                                                                appButtonRoot.iconName.length === 0
-                                                                                && appButtonRoot.trailingIconName.length
-                                                                                === 0))
+            visible: appButtonRoot.horizontalAlignment !== Qt.AlignLeft
         }
 
         AppIcon {
@@ -159,10 +156,7 @@ T.Button {
 
         Item {
             Layout.fillWidth: true
-            visible: appButtonRoot.horizontalAlignment !== Qt.AlignLeft && (appButtonRoot.text.length > 0 || (
-                                                                                appButtonRoot.iconName.length === 0
-                                                                                && appButtonRoot.trailingIconName.length
-                                                                                === 0))
+            visible: appButtonRoot.horizontalAlignment !== Qt.AlignLeft
         }
     }
 }
