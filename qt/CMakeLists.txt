@@ -402,6 +402,8 @@ qt_add_qml_module(stremio_qt_ui
         src/StremioImageProvider.h
         src/ThemeHelper.cpp
         src/ThemeHelper.h
+        src/WindowFocusFilter.cpp
+        src/WindowFocusFilter.h
     QML_FILES
         ${STREMIO_QML_FILES}
     RESOURCES

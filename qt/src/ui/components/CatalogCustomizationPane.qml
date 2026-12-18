@@ -437,8 +437,8 @@ ColumnLayout {
 
                         AppButton {
                             variant: "primary"
+                            buttonRadius: Theme.radiusPill
                             text: qsTr("Save")
-                            implicitHeight: Theme.touchTargetMin
                             accessibleName: qsTr("Save custom title for %1").arg(itemRow.accessibleLabel)
                             Accessible.defaultButton: true
                             onClicked: itemRow.saveEdit()
@@ -446,8 +446,8 @@ ColumnLayout {
 
                         AppButton {
                             variant: "ghost"
+                            buttonRadius: Theme.radiusPill
                             text: qsTr("Cancel")
-                            implicitHeight: Theme.touchTargetMin
                             accessibleName: qsTr("Cancel renaming %1").arg(itemRow.accessibleLabel)
                             onClicked: itemRow.cancelEdit()
                         }
@@ -455,8 +455,8 @@ ColumnLayout {
                         AppButton {
                             visible: itemRow.hasCustomTitle
                             variant: "ghost"
+                            buttonRadius: Theme.radiusPill
                             text: qsTr("Reset")
-                            implicitHeight: Theme.touchTargetMin
                             accessibleName: qsTr("Reset custom title for %1").arg(itemRow.accessibleLabel)
                             onClicked: {
                                 ContentSettingsController.resetItemTitle(itemRow.key);
@@ -469,8 +469,8 @@ ColumnLayout {
                 AppButton {
                     visible: !itemRow.editing && ContentSettingsController.canCustomize
                     variant: "ghost"
+                    buttonRadius: Theme.radiusPill
                     text: qsTr("Rename")
-                    implicitHeight: Theme.touchTargetMin
                     accessibleName: qsTr("Rename %1").arg(itemRow.accessibleLabel)
                     Layout.alignment: Qt.AlignVCenter
                     onClicked: paneRoot.editingKey = itemRow.key

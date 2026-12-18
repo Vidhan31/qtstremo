@@ -519,6 +519,8 @@ DialogShell {
                 variant: "overlay"
                 buttonRadius: Theme.radiusPill
                 iconName: "settings"
+                trailingIconName: "external-link"
+                iconSize: Theme.iconSm
                 text: qsTr("Configure")
                 onClicked: AddonsController.configureAddon(AddonsController.detailsConfigurationUrl)
             }
@@ -546,6 +548,9 @@ DialogShell {
                                         && AddonsController.detailsConfigurationUrl.length === 0 ? qsTr(
                                                                                                        "Configuration is required, but this addon's configuration URL is missing or untrusted, so it cannot be configured or installed.") :
                                                                                                    ""
+                trailingIconName: (!AddonsController.detailsIsInstalled
+                                   && AddonsController.detailsConfigurationRequired) ? "external-link" : ""
+                iconSize: Theme.iconSm
                 text: AddonsController.detailsIsInstalled ? (addonDetailsDialogRoot.confirmUninstall ? qsTr(
                                                                                                            "Confirm uninstall?") :
                                                                                                        qsTr("Uninstall")) :

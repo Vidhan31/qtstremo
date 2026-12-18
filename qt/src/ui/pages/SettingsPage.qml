@@ -759,6 +759,7 @@ Item {
                                     AppButton {
                                         objectName: "settingsButtonResetSpotlightCatalogs"
                                         variant: "ghost"
+                                        buttonRadius: Theme.radiusPill
                                         visible: SettingsController.boardSpotlightHasCustomCatalogs
                                         text: qsTr("Reset")
                                         onClicked: SettingsController.resetBoardSpotlightCatalogs()
@@ -767,6 +768,7 @@ Item {
                                     AppButton {
                                         objectName: "settingsButtonChooseSpotlightCatalogs"
                                         variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: qsTr("Choose catalogs")
                                         onClicked: spotlightCatalogsDialog.open()
                                     }
@@ -858,8 +860,12 @@ Item {
 
                                         AppButton {
                                             variant: SettingsController.traktAuthenticated ? "secondary" : "primary"
+                                            buttonRadius: Theme.radiusPill
                                             text: SettingsController.traktAuthenticated ? qsTr("Disconnect Trakt") :
                                                                                           qsTr("Connect Trakt")
+                                            trailingIconName: SettingsController.traktAuthenticated ? "" :
+                                                                                                      "external-link"
+                                            iconSize: Theme.iconSm
                                             onClicked: SettingsController.toggleTrakt()
                                         }
                                     }
@@ -873,7 +879,10 @@ Item {
 
                                     AppButton {
                                         variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: qsTr("Subscribe")
+                                        trailingIconName: "external-link"
+                                        iconSize: Theme.iconSm
                                         enabled: AuthController.authenticated && !AuthController.guest
                                                  && SettingsController.userId.length > 0
                                         onClicked: SettingsController.subscribeCalendar()
@@ -892,7 +901,7 @@ Item {
                                         AppTextField {
                                             id: tidbApiKeyField
 
-                                            Layout.preferredWidth: Math.round(200 * Theme.uiScale)
+                                            Layout.preferredWidth: Math.round(240 * Theme.uiScale)
                                             accessibleName: qsTr("TheIntroDB (TIDB) API key")
                                             isPassword: true
                                             placeholderText: SettingsController.tidbHasApiKey ? "••••••••••••" : qsTr(
@@ -905,6 +914,7 @@ Item {
 
                                         AppButton {
                                             variant: "secondary"
+                                            buttonRadius: Theme.radiusPill
                                             text: qsTr("Save")
                                             accessibleName: qsTr("Save TIDB API key")
                                             onClicked: {
@@ -971,6 +981,7 @@ Item {
 
                                     AppButton {
                                         variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: settingsPageRoot.confirmClearSearchHistory ? qsTr(
                                                                                                "Click again to clear search history") :
                                                                                            qsTr("Clear search history")
@@ -1002,6 +1013,7 @@ Item {
 
                                     AppButton {
                                         variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: qsTr("Export data")
                                         onClicked: SettingsController.exportData()
                                     }
@@ -1018,6 +1030,7 @@ Item {
 
                                     AppButton {
                                         variant: AuthController.guest ? "primary" : "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: AuthController.guest ? qsTr("Sign in") : qsTr("Sign out")
                                         onClicked: AuthController.logout()
                                     }
@@ -1031,7 +1044,10 @@ Item {
 
                                     AppButton {
                                         variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: qsTr("Change password")
+                                        trailingIconName: "external-link"
+                                        iconSize: Theme.iconSm
                                         onClicked: SettingsController.openChangePassword(AuthController.email)
                                     }
                                 }
@@ -1044,6 +1060,7 @@ Item {
 
                                     AppButton {
                                         variant: "danger"
+                                        buttonRadius: Theme.radiusPill
                                         text: qsTr("Delete account")
                                         onClicked: deleteAccountDialog.open()
                                     }
@@ -1390,7 +1407,7 @@ Item {
                                     AppTextField {
                                         id: customCacheSizeField
 
-                                        Layout.preferredWidth: Math.round(100 * Theme.uiScale)
+                                        Layout.preferredWidth: Math.round(130 * Theme.uiScale)
                                         objectName: "settingsCacheSizeCustomField"
                                         accessibleName: qsTr("Custom cache size in gigabytes")
                                         inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhNoPredictiveText
@@ -1406,6 +1423,7 @@ Item {
 
                                     AppButton {
                                         variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: qsTr("Apply")
                                         accessibleName: qsTr("Apply custom cache size")
                                         objectName: "settingsCacheSizeCustomApplyButton"
@@ -1427,6 +1445,7 @@ Item {
 
                                     AppButton {
                                         variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: qsTr("Change...")
                                         onClicked: cacheRootDialog.open()
                                     }
@@ -1439,6 +1458,7 @@ Item {
 
                                     AppButton {
                                         variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: qsTr("Copy URL")
                                         onClicked: {
                                             SettingsController.copyRemoteUrl();
@@ -1489,12 +1509,14 @@ Item {
 
                                         AppButton {
                                             variant: "secondary"
+                                            buttonRadius: Theme.radiusPill
                                             text: qsTr("Refresh logs")
                                             onClicked: SettingsController.refreshLogs()
                                         }
 
                                         AppButton {
                                             variant: "secondary"
+                                            buttonRadius: Theme.radiusPill
                                             text: qsTr("Open logs folder")
                                             onClicked: SettingsController.openLogsFolder()
                                         }
@@ -1676,7 +1698,7 @@ Item {
                                     showDivider: SettingsController.btProxyType !== "None"
 
                                     AppComboBox {
-                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        Layout.preferredWidth: Math.round(215 * Theme.uiScale)
                                         model: SettingsController.btProxyTypeOptions
                                         currentIndex: Math.max(0, SettingsController.btProxyTypeOptions.indexOf(
                                                                    SettingsController.btProxyType))
@@ -1702,7 +1724,7 @@ Item {
                                         AppTextField {
                                             id: btProxyHostField
 
-                                            Layout.preferredWidth: Math.round(160 * Theme.uiScale)
+                                            Layout.preferredWidth: Math.round(200 * Theme.uiScale)
                                             text: SettingsController.btProxyHost
                                             accessibleName: qsTr("Proxy host")
                                             inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
@@ -1716,7 +1738,7 @@ Item {
                                         AppTextField {
                                             id: btProxyPortField
 
-                                            Layout.preferredWidth: Math.round(80 * Theme.uiScale)
+                                            Layout.preferredWidth: Math.round(96 * Theme.uiScale)
                                             text: SettingsController.btProxyPort > 0 ? (""
                                                                                         + SettingsController.btProxyPort) :
                                                                                        ""
@@ -1734,6 +1756,7 @@ Item {
 
                                         AppButton {
                                             variant: "secondary"
+                                            buttonRadius: Theme.radiusPill
                                             text: qsTr("Save")
                                             accessibleName: qsTr("Save proxy host and port")
                                             onClicked: {
@@ -1767,7 +1790,7 @@ Item {
                                         AppTextField {
                                             id: btProxyUsernameField
 
-                                            Layout.preferredWidth: Math.round(120 * Theme.uiScale)
+                                            Layout.preferredWidth: Math.round(150 * Theme.uiScale)
                                             text: SettingsController.btProxyUsername
                                             accessibleName: qsTr("Proxy username")
                                             placeholderText: qsTr("Username")
@@ -1780,7 +1803,7 @@ Item {
                                         AppTextField {
                                             id: btProxyPasswordField
 
-                                            Layout.preferredWidth: Math.round(140 * Theme.uiScale)
+                                            Layout.preferredWidth: Math.round(180 * Theme.uiScale)
                                             isPassword: true
                                             text: SettingsController.btProxyPassword
                                             accessibleName: qsTr("Proxy password")
@@ -1793,6 +1816,7 @@ Item {
 
                                         AppButton {
                                             variant: "secondary"
+                                            buttonRadius: Theme.radiusPill
                                             text: qsTr("Save")
                                             accessibleName: qsTr("Save proxy credentials")
                                             onClicked: {
@@ -1978,6 +2002,7 @@ Item {
 
                                     AppButton {
                                         variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: qsTr("Copy details")
                                         onClicked: {
                                             SettingsController.copyVersionDetails();
@@ -1997,7 +2022,10 @@ Item {
 
                                     AppButton {
                                         variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: qsTr("Open")
+                                        trailingIconName: "external-link"
+                                        iconSize: Theme.iconSm
                                         accessibleName: qsTr("Open Contact support")
                                         onClicked: Qt.openUrlExternally("https://stremio.zendesk.com/hc/en-us")
                                     }
@@ -2009,7 +2037,10 @@ Item {
 
                                     AppButton {
                                         variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: qsTr("Open")
+                                        trailingIconName: "external-link"
+                                        iconSize: Theme.iconSm
                                         accessibleName: qsTr("Open Source code")
                                         onClicked: Qt.openUrlExternally("https://github.com/stremio/stremio-web")
                                     }
@@ -2021,7 +2052,10 @@ Item {
 
                                     AppButton {
                                         variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: qsTr("Open")
+                                        trailingIconName: "external-link"
+                                        iconSize: Theme.iconSm
                                         accessibleName: qsTr("Open Terms of Service")
                                         onClicked: Qt.openUrlExternally("https://www.stremio.com/tos")
                                     }
@@ -2034,7 +2068,10 @@ Item {
 
                                     AppButton {
                                         variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
                                         text: qsTr("Open")
+                                        trailingIconName: "external-link"
+                                        iconSize: Theme.iconSm
                                         accessibleName: qsTr("Open Privacy Policy")
                                         onClicked: Qt.openUrlExternally("https://www.stremio.com/privacy")
                                     }

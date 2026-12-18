@@ -20,6 +20,7 @@
 #include "StremioIconProvider.h"
 #include "StremioImageProvider.h"
 #include "ThemeHelper.h"
+#include "WindowFocusFilter.h"
 #include "qt_bridge_cxx/lib.h"
 
 #include <QAbstractItemModelTester>
@@ -3469,6 +3470,70 @@ private slots:
         auto* resetBtn = dialog->findChild<QQuickItem*>(QStringLiteral("spotlightResetCatalogsButton"));
         QVERIFY(resetBtn != nullptr);
         QVERIFY(resetBtn->isEnabled());
+    }
+
+    void windowFocusFilterClearsFocusOnEmptySpaceClick() {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(600, 400);
+        new stremio::qt::WindowFocusFilter(&window);
+
+        QQmlComponent fieldComp(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/AppTextField.qml")));
+        QVERIFY2(fieldComp.isReady(), qPrintable(fieldComp.errorString()));
+        QScopedPointer<QObject> fieldOwner(fieldComp.create());
+        auto* field = qobject_cast<QQuickItem*>(fieldOwner.data());
+        QVERIFY(field != nullptr);
+        field->setParentItem(window.contentItem());
+        field->setPosition(QPointF(20, 20));
+        field->setWidth(240);
+        field->setProperty("leadingIcon", QStringLiteral("search"));
+
+        QQmlComponent buttonComp(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/AppButton.qml")));
+        QVERIFY2(buttonComp.isReady(), qPrintable(buttonComp.errorString()));
+        QScopedPointer<QObject> buttonOwner(buttonComp.create());
+        auto* button = qobject_cast<QQuickItem*>(buttonOwner.data());
+        QVERIFY(button != nullptr);
+        button->setParentItem(window.contentItem());
+        button->setPosition(QPointF(20, 100));
+        button->setProperty("text", QStringLiteral("Action"));
+
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+
+        auto* input = field->property("textInputItem").value<QQuickItem*>();
+        QVERIFY(input != nullptr);
+
+        // Clicking inside the text input focuses it.
+        const QPoint inputCenter = input->mapToScene(QPointF(input->width() / 2.0, input->height() / 2.0)).toPoint();
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, inputCenter);
+        QTRY_VERIFY(input->hasActiveFocus());
+
+        // Clicking the padded container (e.g. leading icon) keeps focus on the input.
+        const QPoint fieldLeftPadding =
+            field->mapToScene(QPointF(8.0, input->mapToItem(field, QPointF(0, input->height() / 2.0)).y())).toPoint();
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, fieldLeftPadding);
+        QCoreApplication::processEvents();
+        QVERIFY(input->hasActiveFocus());
+
+        // Dragging selection from inside the input to empty space keeps focus.
+        const QPoint emptySpace(500, 350);
+        QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, inputCenter);
+        QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, emptySpace);
+        QCoreApplication::processEvents();
+        QVERIFY(input->hasActiveFocus());
+
+        // Clicking empty space clears activeFocus from the text input.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, emptySpace);
+        QTRY_VERIFY(!input->hasActiveFocus());
+
+        // Keyboard-focused button loses both activeFocus and visualFocus on empty-space click.
+        button->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(button->hasActiveFocus());
+        QVERIFY(button->property("visualFocus").toBool());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, emptySpace);
+        QTRY_VERIFY(!button->hasActiveFocus());
+        QVERIFY(!button->property("visualFocus").toBool());
     }
 };
 

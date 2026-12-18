@@ -415,6 +415,7 @@ DialogShell {
             AppButton {
                 objectName: "spotlightResetCatalogsButton"
                 variant: "ghost"
+                buttonRadius: Theme.radiusPill
                 enabled: SettingsController.boardSpotlightHasCustomCatalogs
                 text: qsTr("Reset to default")
                 onClicked: SettingsController.resetBoardSpotlightCatalogs()
@@ -428,6 +429,7 @@ DialogShell {
                 id: doneButton
 
                 variant: "primary"
+                buttonRadius: Theme.radiusPill
                 text: qsTr("Done")
                 onClicked: spotlightDialogRoot.close()
             }

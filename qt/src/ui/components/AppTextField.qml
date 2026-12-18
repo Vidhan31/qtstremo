@@ -78,6 +78,8 @@ ColumnLayout {
     }
 
     Rectangle {
+        readonly property bool keepFocusOnClick: true
+
         Layout.fillWidth: true
         implicitHeight: appTextFieldRoot.pill ? Theme.controlHeightMin : Theme.controlHeightLgMin
         radius: appTextFieldRoot.pill ? Theme.radiusPill : Theme.radiusMd

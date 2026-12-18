@@ -109,6 +109,7 @@ DialogShell {
                 objectName: "deleteAccountCancelButton"
 
                 variant: "secondary"
+                buttonRadius: Theme.radiusPill
                 text: qsTr("Cancel")
                 KeyNavigation.tab: deleteButton
                 KeyNavigation.backtab: passwordInput.textInputItem
@@ -120,6 +121,7 @@ DialogShell {
                 objectName: "deleteAccountDeleteButton"
 
                 variant: "danger"
+                buttonRadius: Theme.radiusPill
                 text: qsTr("Delete Account")
                 KeyNavigation.backtab: cancelButton
                 onClicked: deleteAccountDialogRoot.submitDelete()

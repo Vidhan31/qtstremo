@@ -44,13 +44,21 @@ ColumnLayout {
     onDescriptionChanged: wireControl()
     onLabelledControlChanged: wireControl()
 
-    RowLayout {
+    GridLayout {
+        id: rowLayout
+
+        readonly property bool stackControls: controlSlot.children.length > 0 && rowLayout.width > 0 && (
+                                                  rowLayout.width - Theme.spaceXl * 2 - Theme.spaceXl
+                                                  - controlSlot.implicitWidth) < Math.round(200 * Theme.uiScale)
+
         Layout.fillWidth: true
         Layout.leftMargin: Theme.spaceXl
         Layout.rightMargin: Theme.spaceXl
         Layout.topMargin: Theme.spaceLg
         Layout.bottomMargin: Theme.spaceLg
-        spacing: Theme.spaceXl
+        columns: rowLayout.stackControls ? 1 : 2
+        columnSpacing: Theme.spaceXl
+        rowSpacing: Theme.spaceMd
 
         ColumnLayout {
             Layout.fillWidth: true
@@ -86,7 +94,9 @@ ColumnLayout {
         RowLayout {
             id: controlSlot
 
-            Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
+            visible: controlSlot.children.length > 0
+            Layout.alignment: rowLayout.stackControls ? (Qt.AlignLeft | Qt.AlignVCenter) : (Qt.AlignRight
+                                                                                            | Qt.AlignVCenter)
             spacing: Theme.spaceSm
         }
     }

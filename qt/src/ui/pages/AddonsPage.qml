@@ -269,6 +269,8 @@ Item {
                 AppButton {
                     variant: "secondary"
                     text: qsTr("Open Directory")
+                    trailingIconName: "external-link"
+                    iconSize: Theme.iconSm
                     onClicked: AddonsController.openCommunityDirectory()
                 }
             }
@@ -627,6 +629,9 @@ Item {
                                                                                                                    addonCell.name) :
                                                                                                                qsTr("Install %1").arg(
                                                                                                                    addonCell.name))
+                                    trailingIconName: (!addonCell.isInstalled && addonCell.configurationRequired)
+                                                      ? "external-link" : ""
+                                    iconSize: Theme.iconSm
                                     text: {
                                         if (addonCell.isInstalled) {
                                             return addonCard.confirmUninstallPending ? qsTr("Confirm uninstall?") : qsTr(

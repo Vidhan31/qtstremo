@@ -25,9 +25,9 @@ T.Button {
 
     readonly property color resolvedFillColor: {
         if (!enabled) {
-            // Overlay tint + muted text reads as unavailable against
-            // every enabled fill (including secondary's own surface).
-            return variant === "ghost" ? "transparent" : Theme.overlay;
+            // Dimmer glass tint + muted text reads as unavailable against
+            // every enabled fill.
+            return variant === "ghost" ? "transparent" : Theme.settingsCardBackground;
         }
         if (variant === "primary") {
             return down ? Theme.accentPressed : (hovered ? Theme.accentFillHover : Theme.accent);
@@ -50,7 +50,7 @@ T.Button {
         if (variant === "overlay") {
             return down ? Theme.overlayPressed : (hovered ? Theme.overlayHover : Theme.overlay);
         }
-        return down ? Theme.surfacePressed : (hovered ? Theme.surfaceHover : Theme.controlBackground);
+        return down ? Theme.overlayPressed : (hovered ? Theme.settingsControlHover : Theme.settingsControlBackground);
     }
 
     readonly property color resolvedTextColor: {
@@ -74,6 +74,9 @@ T.Button {
         }
         if (variant === "ghost" || variant === "overlay" || variant === "primary" || variant === "facebook" || variant
                 === "reddit" || variant === "apple" || variant === "danger") {
+            return "transparent";
+        }
+        if (!Theme.highContrast) {
             return "transparent";
         }
         return hovered ? Theme.borderStrong : Theme.border;

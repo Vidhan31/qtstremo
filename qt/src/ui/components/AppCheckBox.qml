@@ -82,12 +82,24 @@ T.CheckBox {
                 border.width: linkBtn.visualFocus ? Theme.focusRingWidth : 0
             }
 
-            contentItem: Text {
-                text: linkBtn.text
-                color: Theme.accentHover
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontCaption
-                font.underline: true
+            contentItem: RowLayout {
+                spacing: Theme.spaceXxs
+
+                Text {
+                    text: linkBtn.text
+                    color: Theme.accentHover
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontCaption
+                    font.underline: true
+                    verticalAlignment: Text.AlignVCenter
+                }
+
+                AppIcon {
+                    iconName: "external-link"
+                    iconSize: Theme.iconXs
+                    tintColor: Theme.accentHover
+                    Layout.alignment: Qt.AlignVCenter
+                }
             }
         }
     }

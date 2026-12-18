@@ -109,6 +109,7 @@ Rectangle {
         Rectangle {
             id: searchPill
 
+            readonly property bool keepFocusOnClick: true
             readonly property real sideReserve: Math.max(navButtons.visible ? topBarRoot.leftInset + navButtons.width : 0,
                                                          trailingActions.width) + Theme.spaceXl * 2
 
