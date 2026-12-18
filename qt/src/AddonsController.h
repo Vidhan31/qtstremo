@@ -36,6 +36,7 @@ class AddonsController : public QObject {
     Q_PROPERTY(bool addonsLocked READ addonsLocked NOTIFY addonsChanged FINAL)
     Q_PROPERTY(bool canManageAddons READ canManageAddons NOTIFY addonsChanged FINAL)
     Q_PROPERTY(bool canMutateAddons READ canMutateAddons NOTIFY addonsChanged FINAL)
+    Q_PROPERTY(bool isMasterAccount READ isMasterAccount NOTIFY addonsChanged FINAL)
     Q_PROPERTY(bool communityLoading READ communityLoading NOTIFY communityStateChanged FINAL)
     Q_PROPERTY(bool communityRequestPending READ communityRequestPending NOTIFY communityStateChanged FINAL)
     Q_PROPERTY(bool communityAvailable READ communityAvailable NOTIFY communityStateChanged FINAL)
@@ -76,6 +77,7 @@ public:
     bool addonsLocked() const;
     bool canManageAddons() const;
     bool canMutateAddons() const;
+    bool isMasterAccount() const;
     bool communityLoading() const;
     bool communityRequestPending() const;
     bool communityAvailable() const;
@@ -108,6 +110,9 @@ public:
     Q_INVOKABLE void loadNextPage();
     Q_INVOKABLE void installAddon(const QString& manifestUrl);
     Q_INVOKABLE void uninstallAddon(const QString& transportUrl);
+    Q_INVOKABLE void upgradeAddon(const QString& transportUrl);
+    Q_INVOKABLE void installAddonAllProfiles(const QString& manifestUrl);
+    Q_INVOKABLE void uninstallAddonAllProfiles(const QString& transportUrl);
     Q_INVOKABLE void configureAddon(const QString& configurationUrl);
     Q_INVOKABLE bool shareAddon(const QString& transportUrl);
     Q_INVOKABLE void shareSocial(const QString& platform, const QString& transportUrl);
@@ -137,6 +142,7 @@ private:
     void handleProfileSwitchedCleanup();
     void handleLoggedOut();
     void handleAddonPermissionsUpdated(bool addonsLocked, bool canManageAddons);
+    void handleCloudProfilesUpdated(const CloudProfilesState& state);
 
     void rebuildVisibleItems();
     void triggerCommunityFetch();
@@ -154,6 +160,7 @@ private:
 
     bool m_addonsLocked = false;
     bool m_canManageAddons = true;
+    bool m_isMasterAccount = false;
 
     QVector<AddonItemEntry> m_syncedItems;
     QSet<QString> m_installedTransportUrls;

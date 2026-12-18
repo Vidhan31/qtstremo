@@ -263,6 +263,15 @@ struct CallbackAccess {
         postToReceiver(receiver, [](BridgeClient* client) { client->handleRustProfileManagerCompleted(); });
     }
 
+    static void onAccountImported(std::size_t receiver, std::uint64_t libraryItemsImported,
+                                  std::uint64_t addonsImported, std::uint64_t libraryItemsSkipped,
+                                  std::uint64_t addonsSkipped) {
+        postToReceiver(receiver, [libraryItemsImported, addonsImported, libraryItemsSkipped,
+                                  addonsSkipped](BridgeClient* client) {
+            client->handleRustAccountImported(libraryItemsImported, addonsImported, libraryItemsSkipped, addonsSkipped);
+        });
+    }
+
     static void onAuthUpdated(std::size_t receiver, const AuthState& state) {
         postToReceiver(receiver, [state](BridgeClient* client) { client->handleRustAuthUpdated(state); });
     }
@@ -1148,6 +1157,11 @@ void BridgeClient::handleRustProfileManagerCompleted() {
     emit profileManagerOperationCompleted();
 }
 
+void BridgeClient::handleRustAccountImported(std::uint64_t libraryItemsImported, std::uint64_t addonsImported,
+                                             std::uint64_t libraryItemsSkipped, std::uint64_t addonsSkipped) {
+    emit accountImported(libraryItemsImported, addonsImported, libraryItemsSkipped, addonsSkipped);
+}
+
 void BridgeClient::handleRustAuthUpdated(const AuthState& state) {
     m_impl->lastAuth = state;
     emit authUpdated(state);
@@ -1488,7 +1502,7 @@ void on_cloud_profiles_updated(std::size_t receiver, const CloudProfilesData& da
     stremio::qt::CloudProfilesState state;
     state.profiles.reserve(static_cast<qsizetype>(data.profiles.size()));
     for (const auto& item : data.profiles) {
-        state.profiles.append(stremio::qt::ProfileEntry {
+        stremio::qt::ProfileEntry entry {
             .id = stremio::qt::toQString(item.id),
             .name = stremio::qt::toQString(item.name),
             .hasPin = item.has_pin,
@@ -1499,7 +1513,19 @@ void on_cloud_profiles_updated(std::size_t receiver, const CloudProfilesData& da
             .isMaster = item.is_master,
             .selected = item.selected,
             .avatarSource = {},
-        });
+            .addons = {},
+        };
+        entry.addons.reserve(static_cast<qsizetype>(item.addons.size()));
+        for (const auto& addon : item.addons) {
+            entry.addons.append(stremio::qt::ProfileAddonEntry {
+                .id = stremio::qt::toQString(addon.id),
+                .name = stremio::qt::toQString(addon.name),
+                .version = stremio::qt::toQString(addon.version),
+                .transportUrl = stremio::qt::toQString(addon.transport_url),
+                .logoUrl = stremio::qt::toQString(addon.logo_url),
+            });
+        }
+        state.profiles.append(entry);
     }
     state.isMasterAccount = data.is_master_account;
     state.canManageProfiles = data.can_manage_profiles;
@@ -1528,6 +1554,12 @@ void on_profile_manager_message(std::size_t receiver, rust::Str message) {
 
 void on_profile_manager_completed(std::size_t receiver) {
     stremio::qt::CallbackAccess::onProfileManagerCompleted(receiver);
+}
+
+void on_account_imported(std::size_t receiver, std::uint64_t library_items_imported, std::uint64_t addons_imported,
+                         std::uint64_t library_items_skipped, std::uint64_t addons_skipped) {
+    stremio::qt::CallbackAccess::onAccountImported(receiver, library_items_imported, addons_imported,
+                                                   library_items_skipped, addons_skipped);
 }
 
 void on_auth_updated(std::size_t receiver, const AuthStateData& state) {

@@ -26,7 +26,8 @@ namespace stremio::qt {
 ProfilePickerController::ProfilePickerController(BridgeClient* bridge, QObject* parent)
     : QObject(parent)
     , m_bridge(bridge)
-    , m_profilesModel(new ProfileListModel(this)) {
+    , m_profilesModel(new ProfileListModel(this))
+    , m_selectedAddonsModel(new AddonListModel(this)) {
     if (m_bridge != nullptr) {
         connect(m_bridge, &BridgeClient::cloudProfilesUpdated, this, &ProfilePickerController::handleProfilesUpdated);
         connect(m_bridge, &BridgeClient::profilePickerStateUpdated, this, &ProfilePickerController::handlePickerState);
@@ -34,6 +35,7 @@ ProfilePickerController::ProfilePickerController(BridgeClient* bridge, QObject* 
                 &ProfilePickerController::handleManagerMessage);
         connect(m_bridge, &BridgeClient::profileManagerOperationCompleted, this,
                 &ProfilePickerController::handleManagerCompleted);
+        connect(m_bridge, &BridgeClient::accountImported, this, &ProfilePickerController::handleAccountImported);
         connect(m_bridge, &BridgeClient::loggedOut, this, &ProfilePickerController::handleLoggedOut);
         m_bridge->replayProfilesState();
     }
@@ -176,6 +178,10 @@ ProfileListModel* ProfilePickerController::profiles() const {
     return m_profilesModel;
 }
 
+AddonListModel* ProfilePickerController::selectedProfileAddons() const {
+    return m_selectedAddonsModel;
+}
+
 void ProfilePickerController::openPicker() {
     if (m_bridge.isNull()) {
         return;
@@ -228,6 +234,8 @@ void ProfilePickerController::selectProfile(const QString& profileId, const QStr
 }
 
 void ProfilePickerController::selectProfileForEdit(const QString& profileId) {
+    m_editProfileId = profileId;
+    refreshSelectedProfileAddons();
     if (m_bridge.isNull()) {
         return;
     }
@@ -286,6 +294,61 @@ void ProfilePickerController::deleteProfile(const QString& profileId) {
     setLoading(true);
     const QByteArray idUtf8 = profileId.toUtf8();
     if (!m_bridge->withActiveSession([&](const auto& session) { session.delete_profile(toRustStr(idUtf8)); })) {
+        clearPendingManagerOperation();
+        setLoading(false);
+    }
+}
+
+void ProfilePickerController::installAddonForProfile(const QString& profileId, const QString& manifestUrl) {
+    const quint64 operationId = beginManagerOperation();
+    if (operationId == 0) {
+        return;
+    }
+    clearManagerMessage();
+    setLoading(true);
+    const QByteArray idUtf8 = profileId.toUtf8();
+    const QByteArray urlUtf8 = manifestUrl.toUtf8();
+    if (!m_bridge->withActiveSession(
+            [&](const auto& session) { session.profile_install_addon(toRustStr(idUtf8), toRustStr(urlUtf8)); })) {
+        clearPendingManagerOperation();
+        setLoading(false);
+    }
+}
+
+void ProfilePickerController::uninstallAddonForProfile(const QString& profileId, const QString& transportUrl) {
+    const quint64 operationId = beginManagerOperation();
+    if (operationId == 0) {
+        return;
+    }
+    clearManagerMessage();
+    setLoading(true);
+    const QByteArray idUtf8 = profileId.toUtf8();
+    const QByteArray urlUtf8 = transportUrl.toUtf8();
+    if (!m_bridge->withActiveSession(
+            [&](const auto& session) { session.profile_uninstall_addon(toRustStr(idUtf8), toRustStr(urlUtf8)); })) {
+        clearPendingManagerOperation();
+        setLoading(false);
+    }
+}
+
+void ProfilePickerController::importAccount(const QString& email, const QString& password,
+                                            const QString& targetProfileId, const QString& newName, const QString& pin,
+                                            int avatar, bool canManageAddons) {
+    const quint64 operationId = beginManagerOperation();
+    if (operationId == 0) {
+        return;
+    }
+    clearManagerMessage();
+    setLoading(true);
+    const QByteArray emailUtf8 = email.toUtf8();
+    const QByteArray passwordUtf8 = password.toUtf8();
+    const QByteArray targetUtf8 = targetProfileId.toUtf8();
+    const QByteArray nameUtf8 = newName.toUtf8();
+    const QByteArray pinUtf8 = pin.toUtf8();
+    if (!m_bridge->withActiveSession([&](const auto& session) {
+            session.profile_import_account(toRustStr(emailUtf8), toRustStr(passwordUtf8), toRustStr(targetUtf8),
+                                           toRustStr(nameUtf8), toRustStr(pinUtf8), avatar, canManageAddons);
+        })) {
         clearPendingManagerOperation();
         setLoading(false);
     }
@@ -437,7 +500,9 @@ void ProfilePickerController::clearPendingManagerOperation() {
 }
 
 void ProfilePickerController::handleProfilesUpdated(const CloudProfilesState& state) {
+    m_lastProfiles = state.profiles;
     m_profilesModel->setProfiles(state.profiles);
+    refreshSelectedProfileAddons();
     m_isMasterAccount = state.isMasterAccount;
     m_canManageProfiles = state.canManageProfiles;
     m_maxProfiles = state.maxProfiles;
@@ -501,6 +566,9 @@ void ProfilePickerController::handleLoggedOut() {
     // and the selected-profile labels cannot report stale profiles
     // while signed out (a later snapshot is Rust-gated the same way).
     m_profilesModel->setProfiles({});
+    m_lastProfiles.clear();
+    m_editProfileId.clear();
+    m_selectedAddonsModel->clear();
     m_profileCount = 0;
     m_anyProfileHasPin = false;
     m_selectedProfileId.clear();
@@ -571,6 +639,53 @@ void ProfilePickerController::handleManagerMessage(const QString& message) {
     m_managerIsWarning = isWarning;
     m_managerMessageOperationId = operationId;
     emit managerMessageChanged();
+}
+
+void ProfilePickerController::handleAccountImported(std::uint64_t libraryItemsImported, std::uint64_t addonsImported,
+                                                    std::uint64_t libraryItemsSkipped, std::uint64_t addonsSkipped) {
+    const quint64 completedOperationId = m_pendingManagerOperationId;
+    handleManagerCompleted();
+
+    QString summary = tr("Imported %1 library items and %2 addons.").arg(libraryItemsImported).arg(addonsImported);
+    if (libraryItemsSkipped > 0 || addonsSkipped > 0) {
+        summary = tr("Imported %1 library items and %2 addons (%3 library items and %4 addons skipped).")
+                      .arg(libraryItemsImported)
+                      .arg(addonsImported)
+                      .arg(libraryItemsSkipped)
+                      .arg(addonsSkipped);
+    }
+
+    m_managerMessage = summary;
+    m_managerIsSuccess = true;
+    m_managerIsWarning = false;
+    m_managerMessageOperationId = completedOperationId;
+    emit managerMessageChanged();
+}
+
+void ProfilePickerController::refreshSelectedProfileAddons() {
+    if (m_editProfileId.isEmpty()) {
+        m_selectedAddonsModel->clear();
+        return;
+    }
+    for (const auto& profile : m_lastProfiles) {
+        if (profile.id == m_editProfileId) {
+            QVector<AddonItemEntry> items;
+            items.reserve(profile.addons.size());
+            for (const auto& addon : profile.addons) {
+                AddonItemEntry entry;
+                entry.id = addon.id;
+                entry.name = addon.name;
+                entry.version = addon.version;
+                entry.transportUrl = addon.transportUrl;
+                entry.logoUrl = addon.logoUrl;
+                entry.isInstalled = true;
+                items.push_back(std::move(entry));
+            }
+            m_selectedAddonsModel->setItems(std::move(items));
+            return;
+        }
+    }
+    m_selectedAddonsModel->clear();
 }
 
 } // namespace stremio::qt

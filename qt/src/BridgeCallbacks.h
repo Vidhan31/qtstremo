@@ -47,6 +47,8 @@ void on_addon_permissions_changed(std::size_t receiver, bool addons_locked, bool
 void on_profile_picker_state(std::size_t receiver, bool open, bool locked, rust::Str error);
 void on_profile_manager_message(std::size_t receiver, rust::Str message);
 void on_profile_manager_completed(std::size_t receiver);
+void on_account_imported(std::size_t receiver, std::uint64_t library_items_imported, std::uint64_t addons_imported,
+                         std::uint64_t library_items_skipped, std::uint64_t addons_skipped);
 
 void on_auth_updated(std::size_t receiver, const AuthStateData& state);
 void on_auth_loading(std::size_t receiver, bool loading);

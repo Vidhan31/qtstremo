@@ -670,6 +670,20 @@ Item {
                                 }
 
                                 AppIconButton {
+                                    visible: addonCell.isInstalled && AddonsController.canMutateAddons
+                                    iconName: "download"
+                                    iconSize: Theme.iconLg
+                                    buttonSize: Theme.touchTargetMin
+                                    tooltipText: qsTr("Upgrade addon")
+                                    activeFocusOnTab: addonCard.currentCard
+                                    accessibleName: qsTr("Upgrade %1").arg(addonCell.name)
+                                    onClicked: {
+                                        AddonsController.upgradeAddon(addonCell.transportUrl);
+                                        A11y.say(addonCard, qsTr("Upgrading %1").arg(addonCell.name), false);
+                                    }
+                                }
+
+                                AppIconButton {
                                     visible: addonCell.configurable
                                     iconName: "settings"
                                     iconSize: Theme.iconLg

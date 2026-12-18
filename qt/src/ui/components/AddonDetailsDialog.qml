@@ -98,6 +98,7 @@ DialogShell {
 
         function onOpened(): void {
             addonDetailsDialogRoot.confirmUninstall = false;
+            allProfilesCheck.checked = false;
             addonDetailsDialogRoot.manifestUrlCopied = false;
             uninstallConfirmTimer.stop();
             manifestCopiedTimer.stop();
@@ -507,6 +508,17 @@ DialogShell {
             color: Theme.settingsRowDivider
         }
 
+        AppCheckBox {
+            id: allProfilesCheck
+
+            visible: AddonsController.detailsHasAddon && AddonsController.isMasterAccount
+                     && AddonsController.canMutateAddons && (!AddonsController.detailsIsInstalled ||
+                                                             !AddonsController.detailsProtectedAddon) && (
+                         !AddonsController.detailsConfigurationRequired || AddonsController.detailsIsInstalled)
+            Layout.fillWidth: true
+            text: qsTr("Apply to all profiles")
+        }
+
         RowLayout {
             visible: AddonsController.detailsHasAddon
             Layout.fillWidth: true
@@ -523,6 +535,18 @@ DialogShell {
                 iconSize: Theme.iconSm
                 text: qsTr("Configure")
                 onClicked: AddonsController.configureAddon(AddonsController.detailsConfigurationUrl)
+            }
+
+            AppButton {
+                id: upgradeAddonButton
+
+                visible: AddonsController.detailsIsInstalled && AddonsController.canMutateAddons
+                variant: "overlay"
+                buttonRadius: Theme.radiusPill
+                iconName: "download"
+                iconSize: Theme.iconSm
+                text: qsTr("Upgrade")
+                onClicked: AddonsController.upgradeAddon(AddonsController.detailsTransportUrl)
             }
 
             Item {
@@ -572,12 +596,20 @@ DialogShell {
                             uninstallConfirmTimer.stop();
                             addonDetailsDialogRoot.confirmUninstall = false;
                             A11y.reset(addonDetailsDialogRoot.uninstallConfirmMessage());
-                            AddonsController.uninstallAddon(AddonsController.detailsTransportUrl);
+                            if (allProfilesCheck.visible && allProfilesCheck.checked) {
+                                AddonsController.uninstallAddonAllProfiles(AddonsController.detailsTransportUrl);
+                            } else {
+                                AddonsController.uninstallAddon(AddonsController.detailsTransportUrl);
+                            }
                         }
                     } else if (AddonsController.detailsConfigurationRequired) {
                         AddonsController.configureAddon(AddonsController.detailsConfigurationUrl);
                     } else {
-                        AddonsController.installAddon(AddonsController.detailsTransportUrl);
+                        if (allProfilesCheck.visible && allProfilesCheck.checked) {
+                            AddonsController.installAddonAllProfiles(AddonsController.detailsTransportUrl);
+                        } else {
+                            AddonsController.installAddon(AddonsController.detailsTransportUrl);
+                        }
                     }
                 }
             }

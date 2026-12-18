@@ -98,6 +98,7 @@ mod bridge_impl {
             gravatar: String,
             is_master: bool,
             selected: bool,
+            addons: Vec<AddonItemData>,
         }
 
         /// Cloud profile directory plus account capability flags payload.
@@ -630,6 +631,13 @@ mod bridge_impl {
             fn on_profile_picker_state(receiver: usize, open: bool, locked: bool, error: &str);
             fn on_profile_manager_message(receiver: usize, message: &str);
             fn on_profile_manager_completed(receiver: usize);
+            fn on_account_imported(
+                receiver: usize,
+                library_items_imported: u64,
+                addons_imported: u64,
+                library_items_skipped: u64,
+                addons_skipped: u64,
+            );
 
             fn on_auth_updated(receiver: usize, state: &AuthStateData);
             fn on_auth_loading(receiver: usize, loading: bool);
@@ -778,6 +786,18 @@ mod bridge_impl {
                 remove_gravatar: bool,
             ) -> Result<()>;
             fn delete_profile(&self, profile_id: &str) -> Result<()>;
+            fn profile_install_addon(&self, profile_id: &str, manifest_url: &str) -> Result<()>;
+            fn profile_uninstall_addon(&self, profile_id: &str, transport_url: &str) -> Result<()>;
+            fn profile_import_account(
+                &self,
+                email: &str,
+                password: &str,
+                target_profile_id: &str,
+                new_name: &str,
+                new_pin: &str,
+                avatar: i32,
+                can_manage_addons: bool,
+            ) -> Result<()>;
 
             /// Fetches an image asynchronously through `client-core`'s image cache.
             ///
@@ -1000,6 +1020,9 @@ mod bridge_impl {
             fn addons_load_next_page(&self) -> Result<()>;
             fn addons_install(&self, manifest_url: &str) -> Result<()>;
             fn addons_uninstall(&self, transport_url: &str) -> Result<()>;
+            fn addons_upgrade(&self, transport_url: &str) -> Result<()>;
+            fn addons_install_all_profiles(&self, manifest_url: &str) -> Result<()>;
+            fn addons_uninstall_all_profiles(&self, transport_url: &str) -> Result<()>;
             fn addons_open_details(&self, transport_url: &str) -> Result<()>;
             fn addons_close_details(&self) -> Result<()>;
             fn addons_configure(&self, configuration_url: &str) -> Result<()>;
@@ -1273,6 +1296,51 @@ mod bridge_impl {
 
         fn delete_profile(&self, profile_id: &str) -> Result<(), String> {
             self.with_controllers(|c| c.profiles.delete_profile(profile_id))
+        }
+
+        fn profile_install_addon(
+            &self,
+            profile_id: &str,
+            manifest_url: &str,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.profiles
+                    .install_addon_for_profile(profile_id, manifest_url.to_owned());
+            })
+        }
+
+        fn profile_uninstall_addon(
+            &self,
+            profile_id: &str,
+            transport_url: &str,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.profiles
+                    .uninstall_addon_for_profile(profile_id, transport_url);
+            })
+        }
+
+        fn profile_import_account(
+            &self,
+            email: &str,
+            password: &str,
+            target_profile_id: &str,
+            new_name: &str,
+            new_pin: &str,
+            avatar: i32,
+            can_manage_addons: bool,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.profiles.import_account(
+                    email,
+                    password,
+                    target_profile_id,
+                    new_name,
+                    new_pin,
+                    avatar,
+                    can_manage_addons,
+                );
+            })
         }
 
         fn fetch_image(
@@ -1976,6 +2044,23 @@ mod bridge_impl {
 
         fn addons_uninstall(&self, transport_url: &str) -> Result<(), String> {
             self.with_controllers(|c| c.addons.uninstall_addon(transport_url.to_owned()))
+        }
+
+        fn addons_upgrade(&self, transport_url: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.addons.upgrade_addon(transport_url.to_owned()))
+        }
+
+        fn addons_install_all_profiles(&self, manifest_url: &str) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.addons.install_addon_all_profiles(manifest_url.to_owned());
+            })
+        }
+
+        fn addons_uninstall_all_profiles(&self, transport_url: &str) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.addons
+                    .uninstall_addon_all_profiles(transport_url.to_owned());
+            })
         }
 
         fn addons_open_details(&self, transport_url: &str) -> Result<(), String> {

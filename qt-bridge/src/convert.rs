@@ -1073,6 +1073,7 @@ pub(crate) fn dispatch_ui_event(
                         gravatar: profile.gravatar,
                         is_master: profile.is_master,
                         selected: profile.selected,
+                        addons: profile.addons.into_iter().map(to_addon_item).collect(),
                     })
                     .collect();
                 ffi::on_cloud_profiles_updated(
@@ -1110,6 +1111,20 @@ pub(crate) fn dispatch_ui_event(
             }
             UiEvent::ProfileManagerCompleted => {
                 ffi::on_profile_manager_completed(receiver);
+            }
+            UiEvent::AccountImported {
+                library_items_imported,
+                addons_imported,
+                library_items_skipped,
+                addons_skipped,
+            } => {
+                ffi::on_account_imported(
+                    receiver,
+                    library_items_imported,
+                    addons_imported,
+                    library_items_skipped,
+                    addons_skipped,
+                );
             }
             UiEvent::DataExportSynced(view) => {
                 ffi::on_data_export_synced(
