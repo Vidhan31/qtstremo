@@ -454,11 +454,14 @@ private slots:
             auto* workspaceRow = window->findChild<QQuickItem*>(QStringLiteral("workspaceRow"));
             // The splash is Loader-managed: once startup completes
             // it is unloaded entirely rather than merely hidden.
+            auto* titleBar = window->findChild<QQuickItem*>(QStringLiteral("customTitleBar"));
+            QVERIFY(titleBar != nullptr);
+            QVERIFY(titleBar->isVisible());
             QVERIFY(splashPage == nullptr);
             QVERIFY(authPage != nullptr);
             QVERIFY(workspaceRow != nullptr);
             QVERIFY(authPage->isVisible());
-            QCOMPARE(authPage->size(), QSizeF(1320, 800));
+            QCOMPARE(authPage->size(), QSizeF(1320, 800 - titleBar->height()));
             QVERIFY(!workspaceRow->isVisible());
 
             // Guest login -> workspace shell -> details route & dropdowns -> sign out/in returns cleanly to AuthPage.
@@ -2962,6 +2965,7 @@ private slots:
             {"settingsSwitchPlayInBackground", &stremio::qt::SettingsController::playInBackground, 0},
             {"settingsSwitchPauseOnMinimize", &stremio::qt::SettingsController::pauseOnMinimize, 0},
             {"settingsSwitchEscExitFullscreen", &stremio::qt::SettingsController::escExitFullscreen, 0},
+            {"settingsSwitchCustomTitlebar", &stremio::qt::SettingsController::customTitlebar, 0},
             {"settingsSwitchBoardSpotlightEnabled", &stremio::qt::SettingsController::boardSpotlightEnabled, 0},
             {"settingsSwitchBoardSpotlightShowCatalogRows",
              &stremio::qt::SettingsController::boardSpotlightShowCatalogRows, 0},
@@ -2988,11 +2992,20 @@ private slots:
             {"settingsSwitchBtProxySendHostInConnect", &stremio::qt::SettingsController::btProxySendHostInConnect, 3},
         };
 
+        auto* flickable = page->findChild<QQuickItem*>(QStringLiteral("settingsFlickable"));
         for (const SwitchCase& switchCase : switchCases) {
             page->setProperty("activeSection", switchCase.section);
             auto* item = findSwitch(switchCase.objectName);
             QVERIFY2(item != nullptr, switchCase.objectName);
             QTRY_VERIFY_WITH_TIMEOUT(item->width() > 0 && item->height() > 0, 5000);
+            if (flickable != nullptr) {
+                const QPointF inFlick = item->mapToItem(flickable, QPointF(0, 0));
+                const qreal currentY = flickable->property("contentY").toReal();
+                const qreal itemTop = inFlick.y() + currentY;
+                const qreal maxY =
+                    std::max(qreal(0), flickable->property("contentHeight").toReal() - flickable->height());
+                flickable->setProperty("contentY", std::clamp(itemTop - flickable->height() / 2.0, qreal(0), maxY));
+            }
             const bool before = (settings->*switchCase.getter)();
             clickItem(item);
             QTRY_VERIFY_WITH_TIMEOUT((settings->*switchCase.getter)() == !before, 5000);

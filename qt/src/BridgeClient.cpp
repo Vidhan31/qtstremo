@@ -2047,6 +2047,7 @@ void on_settings_bootstrapped(std::size_t receiver, const SettingsBootstrapData&
                       .tidbShowRecap = data.tidb_show_recap,
                       .tidbShowCredits = data.tidb_show_credits,
                       .tidbShowPreview = data.tidb_show_preview,
+                      .customTitlebar = data.custom_titlebar,
                       .appVersion = stremio::qt::toQString(data.app_version),
                       .buildVersion = stremio::qt::toQString(data.build_version),
                   });

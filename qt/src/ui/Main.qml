@@ -95,8 +95,40 @@ T.ApplicationWindow {
     minimumWidth: 920
     minimumHeight: 620
     visible: true
+    flags: SettingsController.customTitlebar ? (Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint
+                                                | Qt.WindowMaximizeButtonHint | Qt.WindowSystemMenuHint) : Qt.Window
     color: Theme.background
     title: qsTr("Stremio")
+
+    header: CustomTitleBar {
+        objectName: "customTitleBar"
+        targetWindow: window
+        showBrand: !window.workspaceActive || window.inDetailsRoute || window.inPlayerRoute
+        visible: SettingsController.customTitlebar && window.visibility !== Window.FullScreen
+        height: visible ? Theme.titleBarHeight : 0
+    }
+
+    // Subtle deep-indigo gradient backdrop matching official Stremio; lives on
+    // ApplicationWindow.background so it flows seamlessly behind the titlebar.
+    background: Rectangle {
+        visible: !window.inPlayerRoute
+        Accessible.ignored: true
+
+        gradient: Gradient {
+            GradientStop {
+                position: 0.0
+                color: Theme.highContrast ? Theme.background : Theme.backgroundGlow
+            }
+            GradientStop {
+                position: 0.45
+                color: Theme.background
+            }
+            GradientStop {
+                position: 1.0
+                color: Theme.background
+            }
+        }
+    }
 
     // RTL mirroring for the whole shell (no-op under LTR)
     contentItem.LayoutMirroring.enabled: ThemeHelper.systemRightToLeft
@@ -177,28 +209,6 @@ T.ApplicationWindow {
         }
     }
 
-    // Subtle deep-indigo gradient backdrop matching official Stremio
-    Rectangle {
-        anchors.fill: parent
-        visible: !window.inPlayerRoute
-        Accessible.ignored: true
-
-        gradient: Gradient {
-            GradientStop {
-                position: 0.0
-                color: Theme.highContrast ? Theme.background : Theme.backgroundGlow
-            }
-            GradientStop {
-                position: 0.45
-                color: Theme.background
-            }
-            GradientStop {
-                position: 1.0
-                color: Theme.background
-            }
-        }
-    }
-
     // Instantiated only while startup is pending so its bindings and
     // connections cost nothing once the session is up.
     Loader {
@@ -249,6 +259,12 @@ T.ApplicationWindow {
             hostExpanded: window.visibility === Window.FullScreen || window.visibility === Window.Maximized
                           || window.height >= 860
             visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.BoardTab
+            Accessible.ignored: !visible
+        }
+
+        DetailsPage {
+            anchors.fill: parent
+            visible: window.inDetailsRoute
             Accessible.ignored: !visible
         }
 
@@ -303,12 +319,6 @@ T.ApplicationWindow {
                 Accessible.ignored: !visible
                 sectionTitle: window.unportedTabTitle
                 iconName: window.unportedTabIcon
-            }
-
-            DetailsPage {
-                anchors.fill: parent
-                visible: window.inDetailsRoute
-                Accessible.ignored: !visible
             }
         }
 
@@ -381,5 +391,12 @@ T.ApplicationWindow {
                 }
             }
         }
+    }
+
+    WindowResizeHandles {
+        anchors.fill: parent
+        targetWindow: window
+        visible: SettingsController.customTitlebar && window.visibility === Window.Windowed
+        z: 200
     }
 }

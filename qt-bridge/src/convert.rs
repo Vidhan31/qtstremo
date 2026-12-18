@@ -521,6 +521,7 @@ pub(crate) fn to_settings_bootstrap(
         tidb_show_recap: view.tidb_show_recap,
         tidb_show_credits: view.tidb_show_credits,
         tidb_show_preview: view.tidb_show_preview,
+        custom_titlebar: view.custom_titlebar,
         app_version: view.app_version,
         build_version: view.build_version,
     }
@@ -1369,6 +1370,7 @@ mod tests {
                 tidb_show_recap: false,
                 tidb_show_credits: true,
                 tidb_show_preview: false,
+                custom_titlebar: true,
                 app_version: "0.1.0".to_owned(),
                 build_version: "abc123def456".to_owned(),
             });
@@ -1377,6 +1379,7 @@ mod tests {
         assert!(!bootstrap.tidb_show_recap);
         assert!(bootstrap.tidb_show_credits);
         assert!(!bootstrap.tidb_show_preview);
+        assert!(bootstrap.custom_titlebar);
         assert_eq!(bootstrap.app_version, "0.1.0");
         assert_eq!(bootstrap.build_version, "abc123def456");
     }

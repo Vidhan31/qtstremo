@@ -98,6 +98,10 @@ bool SettingsController::escExitFullscreen() const {
     return m_escExitFullscreen;
 }
 
+bool SettingsController::customTitlebar() const {
+    return m_customTitlebar;
+}
+
 bool SettingsController::boardSpotlightEnabled() const {
     return m_boardSpotlightEnabled;
 }
@@ -484,6 +488,15 @@ void SettingsController::setEscExitFullscreen(bool enabled) {
         m_escExitFullscreen != enabled) {
         m_escExitFullscreen = enabled;
         emit settingsChanged();
+    }
+}
+
+void SettingsController::setCustomTitlebar(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_custom_titlebar(val); }) &&
+        m_customTitlebar != enabled) {
+        m_customTitlebar = enabled;
+        emit customTitlebarChanged();
     }
 }
 
@@ -1108,10 +1121,15 @@ void SettingsController::handleSettingsBootstrapped(const SettingsBootstrapState
     m_tidbShowRecap = state.tidbShowRecap;
     m_tidbShowCredits = state.tidbShowCredits;
     m_tidbShowPreview = state.tidbShowPreview;
+    const bool titlebarChanged = m_customTitlebar != state.customTitlebar;
+    m_customTitlebar = state.customTitlebar;
     m_appVersion = state.appVersion;
     m_buildVersion = state.buildVersion;
     emit bootstrapChanged();
     emit tidbChanged();
+    if (titlebarChanged) {
+        emit customTitlebarChanged();
+    }
 }
 
 void SettingsController::handleStreamingServerConfigUpdated(const StreamingServerConfigState& state) {

@@ -438,6 +438,8 @@ Item {
             Flickable {
                 id: settingsFlickable
 
+                objectName: "settingsFlickable"
+
                 visible: settingsPageRoot.activeSection !== 2
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -709,12 +711,24 @@ Item {
                                 SettingsRow {
                                     title: qsTr("Escape key exits full screen")
                                     description: qsTr("Pressing Escape while in full screen returns to windowed mode.")
-                                    showDivider: false
 
                                     AppSwitch {
                                         objectName: "settingsSwitchEscExitFullscreen"
                                         checked: SettingsController.escExitFullscreen
                                         onToggled: SettingsController.setEscExitFullscreen(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Custom title bar")
+                                    description: qsTr(
+                                                     "Use the integrated frameless window title bar instead of the system frame.")
+                                    showDivider: false
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchCustomTitlebar"
+                                        checked: SettingsController.customTitlebar
+                                        onToggled: SettingsController.setCustomTitlebar(checked)
                                     }
                                 }
 

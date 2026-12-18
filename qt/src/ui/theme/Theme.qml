@@ -185,6 +185,8 @@ QtObject {
     readonly property int dialogHeightXl: Math.round(680 * uiScale)
     readonly property int contentMaxWidth: Math.round(780 * uiScale)
     readonly property int railWidth: Math.round(82 * uiScale)
+    readonly property int titleBarHeight: Math.max(touchTargetMin, Math.round(38 * uiScale))
+    readonly property int titleBarButtonWidth: Math.max(touchTargetMin, Math.round(46 * uiScale))
     readonly property int topBarHeight: Math.round(66 * uiScale)
     readonly property int controlHeight: Math.round(42 * uiScale)
     readonly property int controlHeightLg: Math.round(48 * uiScale)

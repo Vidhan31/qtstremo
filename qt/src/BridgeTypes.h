@@ -347,6 +347,7 @@ struct SettingsBootstrapState {
     bool tidbShowRecap = true;
     bool tidbShowCredits = true;
     bool tidbShowPreview = true;
+    bool customTitlebar = true;
     QString appVersion;
     QString buildVersion;
 };

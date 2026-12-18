@@ -478,6 +478,7 @@ mod bridge_impl {
             tidb_show_recap: bool,
             tidb_show_credits: bool,
             tidb_show_preview: bool,
+            custom_titlebar: bool,
             app_version: String,
             build_version: String,
         }
@@ -872,6 +873,7 @@ mod bridge_impl {
             fn settings_change_tidb_show_recap(&self, enabled: bool) -> Result<()>;
             fn settings_change_tidb_show_credits(&self, enabled: bool) -> Result<()>;
             fn settings_change_tidb_show_preview(&self, enabled: bool) -> Result<()>;
+            fn settings_change_custom_titlebar(&self, enabled: bool) -> Result<()>;
             fn settings_change_proxy_streams_enabled(&self, enabled: bool) -> Result<()>;
             fn settings_change_bt_encryption_mode(&self, mode: &str) -> Result<()>;
             fn settings_change_bt_anonymous_mode(&self, enabled: bool) -> Result<()>;
@@ -1639,6 +1641,10 @@ mod bridge_impl {
 
         fn settings_change_tidb_show_preview(&self, enabled: bool) -> Result<(), String> {
             self.with_controllers(|c| c.settings.change_tidb_show_preview(enabled))
+        }
+
+        fn settings_change_custom_titlebar(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_custom_titlebar(enabled))
         }
 
         fn settings_change_proxy_streams_enabled(&self, enabled: bool) -> Result<(), String> {
