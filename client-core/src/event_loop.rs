@@ -1458,6 +1458,34 @@ fn handle_core_event(
                 }
             }
         }
+        Event::AddonUpgraded { .. } => {
+            // The in-place replacement is already projected through
+            // the profile change; settle the spinner the upgrade
+            // dispatch raised (a core-side rejection reports through
+            // the generic error arm instead).
+            ui.emit(UiEvent::Loading(false));
+        }
+        Event::AddonsPushedToAPI { .. } => {
+            // Terminal success for a claimed per-profile add-on
+            // operation (install/uninstall for a specific profile);
+            // own-profile pushes never claim a manager operation.
+            if ui_state.consume_profile_manager_operation() {
+                ui.emit(UiEvent::ProfileManagerCompleted);
+            }
+        }
+        Event::AccountImported {
+            imported, skipped, ..
+        } => {
+            // Terminal acknowledgment for a claimed import operation;
+            // the frontend shows the counts from this event.
+            let _ = ui_state.consume_profile_manager_operation();
+            ui.emit(UiEvent::AccountImported {
+                library_items_imported: imported.library_items,
+                addons_imported: imported.addons,
+                library_items_skipped: skipped.library_items,
+                addons_skipped: skipped.addons,
+            });
+        }
         Event::UserPulledFromAPI { .. } => {
             // A profile modification refreshes the user through this same
             // success event; settle any in-flight manager operation with it
@@ -1543,11 +1571,28 @@ fn handle_core_event(
                 .model()
                 .ok()
                 .and_then(|model| model.ctx.profile.auth_key().cloned());
-            // Upstream already dispatched its own `pull_addons_from_api`
-            // for the new profile alongside this event (the
-            // `Internal::ProfileSwitched` effect), so only track that pull
-            // as this sync's in-flight pull instead of dispatching a second.
-            let _ = ui_state.replace_inflight_addon_pull_with_profile(auth_key);
+            if ui_state.take_profile_switch_to_loaded_profile() {
+                // Switch to the already-loaded profile: upstream may
+                // have settled it online (its own pull is in flight,
+                // untracked) or offline (core 0.71 emits this event
+                // directly with no pull at all). Arm and dispatch our
+                // own pull: offline it fails and settles the sync as
+                // failed (the stored add-ons stay in place); online
+                // the duplicate completion settles nothing extra.
+                if ui_state.arm_profile_addons_pull(auth_key) {
+                    runtime.dispatch(RuntimeAction {
+                        field: Some(AppModelField::Ctx),
+                        action: Action::Ctx(ActionCtx::PullAddonsFromAPI),
+                    });
+                }
+            } else {
+                // Upstream already dispatched its own
+                // `pull_addons_from_api` for the new profile alongside
+                // this event (the `Internal::ProfileSwitched` effect),
+                // so only track that pull as this sync's in-flight
+                // pull instead of dispatching a second.
+                let _ = ui_state.replace_inflight_addon_pull_with_profile(auth_key);
+            }
             for action in [ActionCtx::SyncLibraryWithAPI, ActionCtx::PullNotifications] {
                 runtime.dispatch(RuntimeAction {
                     field: Some(AppModelField::Ctx),
@@ -1778,6 +1823,7 @@ fn handle_core_event(
                 // until its timeout; it stays set while a switch is
                 // actually pending.
                 ui_state.clear_profile_switch_in_flight();
+                let _ = ui_state.take_profile_switch_to_loaded_profile();
                 let _ = ui_state.consume_profile_manager_operation();
                 let message = format_ctx_error(error);
                 tracing::warn!(%message, "profile switch failed");
@@ -1855,6 +1901,29 @@ fn handle_core_event(
                 // the URL query.
                 tracing::warn!("rating update failed");
             }
+            Event::AccountImportFailed => {
+                // Settle the claimed import operation in the picker
+                // rather than on the global error surface.
+                let _ = ui_state.consume_profile_manager_operation();
+                let message = format_ctx_error(error);
+                tracing::warn!(%message, "account import failed");
+                ui.emit(UiEvent::ProfileManagerError(format!(
+                    "Could not import account: {message}"
+                )));
+            }
+            Event::AddonsPushedToAPI { .. } => {
+                if ui_state.consume_profile_manager_operation() {
+                    // A claimed per-profile add-on operation failed to
+                    // reach the API; attribute it to the operation.
+                    let message = format_ctx_error(error);
+                    tracing::warn!(%message, "profile add-on sync failed");
+                    ui.emit(UiEvent::ProfileManagerError(message));
+                } else {
+                    let message = format_ctx_error(error);
+                    tracing::warn!(%message, "core error event received");
+                    ui.emit(UiEvent::CoreError(message));
+                }
+            }
             _ => {
                 let message = format_ctx_error(error);
                 tracing::warn!(%message, "core error event received");
@@ -1904,8 +1973,8 @@ mod tests {
         models::ctx::{CtxError, OtherError},
         runtime::{EnvError, Runtime, msg::Event},
         types::{
-            api::{APIError, AuthRequest},
-            profile::AuthKey,
+            api::{APIError, AuthRequest, ImportAccountCounts},
+            profile::{AuthKey, UserId},
         },
     };
 
@@ -2703,6 +2772,131 @@ mod tests {
                 &recorded[0],
                 UiEvent::ProfileManagerError(message) if message == "Profile name is too short"
             ));
+        }
+    }
+
+    #[test]
+    fn account_import_and_profile_addon_completions_settle_manager_operations() {
+        let runtime = test_runtime();
+        let navigation = crate::navigation::NavigationController::new(0);
+        let playback = Arc::new(crate::playback::PlaybackSelections::default());
+        let community = crate::community_addons::CommunityAddonsController::new();
+
+        // AccountImported is the terminal acknowledgment for a claimed
+        // import: counts surface and the claim is consumed.
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let ui_state = Arc::new(AppUiState::new());
+        assert!(ui_state.begin_profile_manager_operation());
+        handle_core_event(
+            &Event::AccountImported {
+                profile_id: UserId("sub-2".to_owned()),
+                imported: ImportAccountCounts {
+                    library_items: 7,
+                    addons: 3,
+                },
+                skipped: ImportAccountCounts {
+                    library_items: 1,
+                    addons: 2,
+                },
+            },
+            &runtime,
+            &ui,
+            &ui_state,
+            &navigation,
+            &playback,
+            &community,
+        );
+        assert!(!ui_state.profile_manager_operation_in_flight());
+        {
+            let recorded = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(matches!(
+                &recorded[..],
+                [UiEvent::AccountImported {
+                    library_items_imported: 7,
+                    addons_imported: 3,
+                    library_items_skipped: 1,
+                    addons_skipped: 2,
+                }]
+            ));
+        }
+
+        // A failed import settles the claim as a picker error.
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let ui_state = Arc::new(AppUiState::new());
+        assert!(ui_state.begin_profile_manager_operation());
+        handle_core_event(
+            &Event::Error {
+                error: CtxError::API(APIError {
+                    code: 2,
+                    message: "Invalid password".to_owned(),
+                }),
+                source: Box::new(Event::AccountImportFailed),
+            },
+            &runtime,
+            &ui,
+            &ui_state,
+            &navigation,
+            &playback,
+            &community,
+        );
+        assert!(!ui_state.profile_manager_operation_in_flight());
+        {
+            let recorded = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(matches!(
+                &recorded[..],
+                [UiEvent::ProfileManagerError(message)]
+                    if message == "Could not import account: Invalid password"
+            ));
+        }
+    }
+
+    #[test]
+    fn addons_pushed_completes_only_claimed_profile_addon_operations() {
+        let runtime = test_runtime();
+        let navigation = crate::navigation::NavigationController::new(0);
+        let playback = Arc::new(crate::playback::PlaybackSelections::default());
+        let community = crate::community_addons::CommunityAddonsController::new();
+
+        // AddonsPushedToAPI completes a claimed per-profile add-on
+        // operation; unclaimed (own-profile) pushes stay silent.
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let ui_state = Arc::new(AppUiState::new());
+        handle_core_event(
+            &Event::AddonsPushedToAPI {
+                transport_urls: vec![],
+            },
+            &runtime,
+            &ui,
+            &ui_state,
+            &navigation,
+            &playback,
+            &community,
+        );
+        assert!(ui_state.begin_profile_manager_operation());
+        handle_core_event(
+            &Event::AddonsPushedToAPI {
+                transport_urls: vec![],
+            },
+            &runtime,
+            &ui,
+            &ui_state,
+            &navigation,
+            &playback,
+            &community,
+        );
+        assert!(!ui_state.profile_manager_operation_in_flight());
+        {
+            let recorded = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(matches!(&recorded[..], [UiEvent::ProfileManagerCompleted]));
         }
     }
 

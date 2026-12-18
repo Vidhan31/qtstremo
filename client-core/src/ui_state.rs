@@ -35,6 +35,11 @@ pub struct AppUiState {
     /// deletion is confirmed, and discarded when it fails.
     pending_deleted_profile_scope: Mutex<Option<String>>,
     profile_switch_started_ms: AtomicI64,
+    /// The in-flight profile switch targets the already-loaded
+    /// profile, so upstream may settle it offline (core 0.71) with a
+    /// bare `ProfileSwitched` event and no add-on pull. Set at switch
+    /// dispatch, taken by the switch handler.
+    profile_switch_to_loaded_profile: AtomicBool,
     profile_picker_open: AtomicBool,
     profile_picker_locked: AtomicBool,
     /// Latest user-activity timestamp (epoch ms) for the idle lock,
@@ -321,6 +326,7 @@ impl AppUiState {
             profile_manager_operation: Mutex::new(false),
             pending_deleted_profile_scope: Mutex::new(None),
             profile_switch_started_ms: AtomicI64::new(0),
+            profile_switch_to_loaded_profile: AtomicBool::new(false),
             profile_picker_open: AtomicBool::new(false),
             profile_picker_locked: AtomicBool::new(false),
             profile_lock_last_activity_ms: Mutex::new(0),
@@ -608,6 +614,24 @@ impl AppUiState {
 
     pub fn clear_profile_switch_in_flight(&self) {
         self.profile_switch_started_ms.store(0, Ordering::Release);
+    }
+
+    /// Records whether the switch being dispatched targets the
+    /// already-loaded profile (the only shape upstream can settle
+    /// offline in core 0.71).
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "this stores the binary loaded-profile switch shape recorded at dispatch"
+    )]
+    pub fn note_profile_switch_to_loaded_profile(&self, to_loaded_profile: bool) {
+        self.profile_switch_to_loaded_profile
+            .store(to_loaded_profile, Ordering::Release);
+    }
+
+    /// Takes the loaded-profile marker recorded at switch dispatch.
+    pub fn take_profile_switch_to_loaded_profile(&self) -> bool {
+        self.profile_switch_to_loaded_profile
+            .swap(false, Ordering::AcqRel)
     }
 
     #[must_use]

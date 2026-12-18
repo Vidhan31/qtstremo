@@ -15,7 +15,7 @@ use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
 
 use stremio_core::{
-    constants::PROFILE_STORAGE_KEY,
+    constants::{PROFILE_PIN_STORAGE_KEY, PROFILE_STORAGE_KEY},
     models::{ctx::Ctx, streaming_server::StreamingServer},
     runtime::{Env, EnvError, EnvFuture, TryEnvFuture},
     types::remote_config::ClientInfo,
@@ -533,6 +533,10 @@ pub const AUTH_VAULT_SENTINEL: &str = "__STREMIO_NATIVE_OS_VAULT__";
 /// Placeholder stored in the `profile` row instead of the master
 /// key; see [`AUTH_VAULT_SENTINEL`].
 pub const MASTER_KEY_VAULT_SENTINEL: &str = "__STREMIO_NATIVE_OS_VAULT_MASTER__";
+/// Replacement for the profile-PIN hash (`SHA-256("{uid}:{pin}")`,
+/// core 0.71 offline unlock) in quarantined backup rows: the hash is
+/// a credential-equivalent verifier, so backups never keep it.
+pub const PROFILE_PIN_HASH_SENTINEL: &str = "__STREMIO_NATIVE_PROFILE_PIN_HASH_REDACTED__";
 
 /// Installs the OS credential store implementation used for profile auth secrets.
 pub fn install_credential_store(store: Arc<dyn credential_store::CredentialStore>) {
@@ -608,7 +612,13 @@ async fn quarantine_corrupt_value(key: &str, raw: &str) {
 /// the *hydrated* form (plaintext auth/master keys), and the backup copy
 /// must never write those secrets back to disk in plaintext.
 fn value_for_quarantine(key: &str, value: &serde_json::Value) -> String {
-    if key == PROFILE_STORAGE_KEY {
+    if key == PROFILE_PIN_STORAGE_KEY {
+        let mut redacted = value.clone();
+        if let Some(slot) = redacted.get_mut("hash") {
+            *slot = serde_json::Value::String(PROFILE_PIN_HASH_SENTINEL.to_owned());
+        }
+        serde_json::to_string(&redacted).unwrap_or_default()
+    } else if key == PROFILE_STORAGE_KEY {
         let mut redacted = value.clone();
         if let Some(slot) = profile_auth_key(&mut redacted) {
             *slot = serde_json::Value::String(AUTH_VAULT_SENTINEL.to_owned());
@@ -624,6 +634,18 @@ fn value_for_quarantine(key: &str, value: &serde_json::Value) -> String {
 
 async fn quarantine_corrupt_json_value(key: &str, value: &serde_json::Value) {
     quarantine_corrupt_value(key, &value_for_quarantine(key, value)).await;
+}
+
+/// Quarantines an unparsable raw row. The profile-PIN row is never
+/// copied verbatim (its hash is a PIN verifier); a fixed redacted
+/// placeholder stands in for it.
+async fn quarantine_corrupt_raw_value(key: &str, raw: &str) {
+    if key == PROFILE_PIN_STORAGE_KEY {
+        let placeholder = format!("{{\"hash\":\"{PROFILE_PIN_HASH_SENTINEL}\"}}");
+        quarantine_corrupt_value(key, &placeholder).await;
+    } else {
+        quarantine_corrupt_value(key, raw).await;
+    }
 }
 
 /// Deserializes a stored JSON value as `T`. On failure the raw value is
@@ -677,7 +699,7 @@ async fn read_profile_storage_json_with(
         return match serde_json::from_str(&value) {
             Ok(parsed) => Ok(Some(parsed)),
             Err(error) => {
-                quarantine_corrupt_value(key, &value).await;
+                quarantine_corrupt_raw_value(key, &value).await;
                 Err(EnvError::Serde(error.to_string()))
             }
         };
@@ -809,7 +831,7 @@ pub async fn get_profile_storage<T: for<'de> Deserialize<'de> + Send + 'static>(
     match serde_json::from_str(&raw) {
         Ok(value) => Ok(Some(value)),
         Err(error) => {
-            quarantine_corrupt_value(key, &raw).await;
+            quarantine_corrupt_raw_value(key, &raw).await;
             Err(EnvError::Serde(error.to_string()))
         }
     }
@@ -3809,6 +3831,48 @@ mod tests {
             .as_deref(),
             Some(raw),
             "the corrupt value must be preserved verbatim before any default overwrite"
+        );
+
+        super::shutdown_database().await;
+    }
+
+    #[tokio::test]
+    async fn corrupt_profile_pin_is_quarantined_without_its_hash() {
+        use credential_store::MemoryCredentialStore;
+
+        let _test_guard = DATABASE_TEST_LOCK.lock().await;
+        install_empty_core_storage().await;
+        // Truncated JSON carrying the offline-unlock PIN hash: the
+        // backup row must carry the redaction sentinel, never the hash.
+        let raw = "{\"uid\":\"u1\",\"hash\":\"deadbeefcafe\"";
+        seed_storage_rows(&[(
+            stremio_core::constants::PROFILE_PIN_STORAGE_KEY,
+            raw.to_owned(),
+        )])
+        .await;
+
+        let store = MemoryCredentialStore::default();
+        let error = super::read_profile_storage_json_with(
+            stremio_core::constants::PROFILE_PIN_STORAGE_KEY,
+            &store,
+        )
+        .await
+        .expect_err("invalid JSON syntax must error");
+        assert!(matches!(error, super::EnvError::Serde(_)));
+
+        let backup = super::query_storage_value(&super::corrupt_backup_key(
+            stremio_core::constants::PROFILE_PIN_STORAGE_KEY,
+        ))
+        .await
+        .expect("read backup row")
+        .expect("corrupt pin row must be quarantined");
+        assert!(
+            backup.contains(super::PROFILE_PIN_HASH_SENTINEL),
+            "backup must carry the redaction sentinel: {backup}"
+        );
+        assert!(
+            !backup.contains("deadbeefcafe"),
+            "backup must never contain the PIN hash: {backup}"
         );
 
         super::shutdown_database().await;
