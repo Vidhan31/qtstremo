@@ -245,7 +245,6 @@ ColumnLayout {
             cardWidthOverride: catalogShelfRoot.resolvedCardW
             posterHeightOverride: catalogShelfRoot.resolvedPosterH
             focusPolicy: shelfList.currentIndex === index ? Qt.StrongFocus : Qt.NoFocus
-            selected: shelfList.currentIndex === index
             onActiveFocusChanged: {
                 if (activeFocus) {
                     shelfList.currentIndex = index;

@@ -25,6 +25,7 @@ Item {
     property bool focusWithin: false
 
     readonly property bool controlsHovered: carouselHoverHandler.hovered
+    readonly property bool heroHovered: heroHoverHandler.hovered
     readonly property bool autoAdvanceAllowed: spotlightHeroRoot.inViewport && !spotlightHeroRoot.paused &&
                                                !spotlightHeroRoot.focusWithin && !spotlightHeroRoot.controlsHovered &&
                                                !Theme.reducedMotion && spotlightHeroRoot.slideCount > 1
@@ -72,7 +73,13 @@ Item {
         spotlightHeroRoot.restartAutoAdvanceIfAllowed();
     }
 
+    clip: true
+
     onSlideCountChanged: clampIndex()
+
+    HoverHandler {
+        id: heroHoverHandler
+    }
 
     Timer {
         id: rotateTimer
@@ -196,7 +203,16 @@ Item {
                 retainWhileLoading: true
                 sourceSize.width: ThemeHelper.cappedLogicalSize(1920, Screen.devicePixelRatio, 1920)
                 sourceSize.height: ThemeHelper.cappedLogicalSize(1080, Screen.devicePixelRatio, 1080)
+                scale: (spotlightHeroRoot.heroHovered && !Theme.reducedMotion) ? 1.04 : 1.0
                 Accessible.ignored: true
+
+                Behavior on scale {
+                    enabled: !Theme.reducedMotion
+                    ScaleAnimator {
+                        duration: Theme.animSlow
+                        easing.type: Easing.OutCubic
+                    }
+                }
             }
 
             // Left-to-right readability scrim (mirrored under RTL so it

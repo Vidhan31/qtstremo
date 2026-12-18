@@ -75,6 +75,10 @@ T.Button {
     Accessible.selectable: true
     Accessible.selected: mediaCardRoot.selected
 
+    HoverHandler {
+        cursorShape: Qt.PointingHandCursor
+    }
+
     onDoubleClicked: mediaCardRoot.activated()
     Keys.onReturnPressed: event => {
         mediaCardRoot.activated();
@@ -107,28 +111,45 @@ T.Button {
                 tintColor: Theme.textMuted
             }
 
-            Image {
-                id: posterImage
+            Item {
+                id: posterTextureContainer
 
                 anchors.fill: parent
-                source: mediaCardRoot.posterSource
-                fillMode: Image.PreserveAspectCrop
-                asynchronous: true
-                cache: true
-                retainWhileLoading: false
-                mipmap: false
-                sourceSize.width: ThemeHelper.cappedLogicalSize(mediaCardRoot.cardW, Screen.devicePixelRatio, 512)
-                sourceSize.height: ThemeHelper.cappedLogicalSize(mediaCardRoot.posterH, Screen.devicePixelRatio, 512)
                 visible: false
                 layer.enabled: true
                 layer.smooth: true
                 Accessible.ignored: true
+
+                Image {
+                    id: posterImage
+
+                    anchors.fill: parent
+                    source: mediaCardRoot.posterSource
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    cache: true
+                    retainWhileLoading: false
+                    mipmap: false
+                    sourceSize.width: ThemeHelper.cappedLogicalSize(mediaCardRoot.cardW, Screen.devicePixelRatio, 512)
+                    sourceSize.height: ThemeHelper.cappedLogicalSize(mediaCardRoot.posterH, Screen.devicePixelRatio,
+                                                                     512)
+                    scale: ((mediaCardRoot.hovered || mediaCardRoot.visualFocus) && !Theme.reducedMotion) ? 1.06 : 1.0
+                    Accessible.ignored: true
+
+                    Behavior on scale {
+                        enabled: !Theme.reducedMotion
+                        ScaleAnimator {
+                            duration: Theme.animNormal
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+                }
             }
 
             Shape {
                 id: posterShape
 
-                anchors.fill: posterImage
+                anchors.fill: posterTextureContainer
                 preferredRendererType: Shape.CurveRenderer
                 opacity: posterImage.status === Image.Ready ? 1.0 : 0.0
                 visible: opacity > 0.0
@@ -144,7 +165,7 @@ T.Button {
                 ShapePath {
                     strokeWidth: -1
                     strokeColor: "transparent"
-                    fillItem: posterImage
+                    fillItem: posterTextureContainer
 
                     PathRectangle {
                         x: 0
@@ -156,23 +177,17 @@ T.Button {
                 }
             }
 
-            // Crisp selection / hover / keyboard-focus border frame
+            // Selection / high-contrast border frame (hover and keyboard focus
+            // use poster zoom + title emphasis instead of a web-style border)
             Rectangle {
                 anchors.fill: parent
                 radius: Theme.radiusMd
                 color: "transparent"
-                // Focused-only gets the accent ring (visible on both
-                // bright and dark poster art); selected keeps white.
-                border.color: mediaCardRoot.selected ? Theme.focusRingColor : (mediaCardRoot.visualFocus ? Theme.accent :
-                                                                                                           (mediaCardRoot.hovered
-                                                                                                            ? Theme.borderStrong :
-                                                                                                              (Theme.highContrast
-                                                                                                               ? Theme.borderSubtle :
-                                                                                                                 "transparent")))
-                border.width: (mediaCardRoot.selected || mediaCardRoot.visualFocus) ? Theme.focusRingWidth : (
-                                                                                          mediaCardRoot.hovered
-                                                                                          || Theme.highContrast
-                                                                                          ? Theme.borderWidth : 0)
+                border.color: mediaCardRoot.selected ? Theme.focusRingColor : (Theme.highContrast ? Theme.borderSubtle :
+                                                                                                    "transparent")
+                border.width: mediaCardRoot.selected ? Theme.focusRingWidth : (Theme.highContrast ? Theme.borderWidth :
+                                                                                                    0)
+
                 Accessible.ignored: true
             }
 
@@ -318,7 +333,8 @@ T.Button {
             text: mediaCardRoot.title
             textFormat: Text.PlainText
             Accessible.ignored: true
-            color: (mediaCardRoot.selected || mediaCardRoot.hovered) ? Theme.textPrimary : Theme.textCardTitle
+            color: (mediaCardRoot.selected || mediaCardRoot.hovered || mediaCardRoot.visualFocus) ? Theme.textPrimary :
+                                                                                                    Theme.textCardTitle
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontCaption
             font.weight: mediaCardRoot.selected ? Font.DemiBold : Font.Normal
