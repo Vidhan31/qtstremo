@@ -8,7 +8,11 @@ T.ScrollBar {
     id: appScrollBarRoot
 
     property string accessibleLabel: qsTr("Scroll bar")
+    readonly property bool needed: appScrollBarRoot.policy === T.ScrollBar.AlwaysOn || (appScrollBarRoot.policy
+                                                                                        !== T.ScrollBar.AlwaysOff
+                                                                                        && appScrollBarRoot.size < 1.0)
 
+    visible: appScrollBarRoot.needed
     implicitWidth: 8
     implicitHeight: 8
     padding: 1
@@ -22,7 +26,8 @@ T.ScrollBar {
                                                                                                      appScrollBarRoot.hovered
                                                                                                      ? Theme.textMuted :
                                                                                                        Theme.overlayHover))
-        opacity: appScrollBarRoot.policy === T.ScrollBar.AlwaysOn || appScrollBarRoot.active ? 0.85 : 0.2
+        opacity: appScrollBarRoot.policy === T.ScrollBar.AlwaysOn || appScrollBarRoot.active
+                 || appScrollBarRoot.visualFocus ? 0.85 : 0.0
 
         Behavior on opacity {
             enabled: !Theme.reducedMotion

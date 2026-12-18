@@ -151,12 +151,7 @@ Rectangle {
 
             // The overlay bar lives at the pane's outer edge, inside the
             // content's right margin, so it never covers text or chips.
-            // Hide it entirely when the content fits instead of drawing a
-            // full-height thumb.
-            T.ScrollBar.vertical: AppScrollBar {
-                policy: previewFlickable.contentHeight > previewFlickable.height + 1 ? T.ScrollBar.AsNeeded :
-                                                                                       T.ScrollBar.AlwaysOff
-            }
+            T.ScrollBar.vertical: AppScrollBar {}
 
             // Tabbing to a chip below the fold must scroll it into view
             // (mirrors the DetailsPage/Settings flickable pattern).
