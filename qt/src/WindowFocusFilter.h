@@ -23,7 +23,7 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    QPointer<QQuickWindow> m_window;
+    QPointer<QObject> m_window;
     QPointer<QQuickItem> m_pressFocusItem;
     QPointF m_pressScenePos;
     bool m_hasPress = false;

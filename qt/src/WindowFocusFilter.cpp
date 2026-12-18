@@ -31,22 +31,28 @@ bool isInsideFocusedControl(const QQuickItem* focusedItem, const QPointF& sceneP
 WindowFocusFilter::WindowFocusFilter(QQuickWindow* window)
     : QObject(window)
     , m_window(window) {
-    if (m_window != nullptr) {
-        m_window->installEventFilter(this);
+    if (window != nullptr) {
+        window->installEventFilter(this);
     }
 }
 
 bool WindowFocusFilter::eventFilter(QObject* watched, QEvent* event) {
-    if (watched != m_window || m_window == nullptr) {
+    const QEvent::Type type = event->type();
+    if (type != QEvent::MouseButtonPress && type != QEvent::MouseButtonRelease) {
         return QObject::eventFilter(watched, event);
     }
 
-    if (event->type() == QEvent::MouseButtonPress) {
+    auto* window = qobject_cast<QQuickWindow*>(m_window.data());
+    if (watched != window || window == nullptr) {
+        return QObject::eventFilter(watched, event);
+    }
+
+    if (type == QEvent::MouseButtonPress) {
         const auto* mouseEvent = static_cast<const QMouseEvent*>(event);
-        m_pressFocusItem = m_window->activeFocusItem();
+        m_pressFocusItem = window->activeFocusItem();
         m_pressScenePos = mouseEvent->scenePosition();
         m_hasPress = true;
-    } else if (event->type() == QEvent::MouseButtonRelease && m_hasPress) {
+    } else if (type == QEvent::MouseButtonRelease && m_hasPress) {
         m_hasPress = false;
         const auto* mouseEvent = static_cast<const QMouseEvent*>(event);
         const QPointer<QQuickItem> pressFocus = m_pressFocusItem;
@@ -54,17 +60,18 @@ bool WindowFocusFilter::eventFilter(QObject* watched, QEvent* event) {
         const QPointF releaseScenePos = mouseEvent->scenePosition();
         m_pressFocusItem.clear();
 
-        if (pressFocus != nullptr && pressFocus != m_window->contentItem()) {
+        if (pressFocus != nullptr && pressFocus != window->contentItem()) {
             // Defer until QQuickWindow finishes delivering the release so
             // clicked controls, popups, and focus-restoring buttons run first.
             QMetaObject::invokeMethod(
                 this,
                 [this, pressFocus, pressScenePos, releaseScenePos]() {
-                    if (m_window == nullptr || pressFocus == nullptr) {
+                    auto* quickWindow = qobject_cast<QQuickWindow*>(m_window.data());
+                    if (quickWindow == nullptr || pressFocus == nullptr) {
                         return;
                     }
-                    QQuickItem* currentFocus = m_window->activeFocusItem();
-                    if (currentFocus != pressFocus || currentFocus == m_window->contentItem() ||
+                    QQuickItem* currentFocus = quickWindow->activeFocusItem();
+                    if (currentFocus != pressFocus || currentFocus == quickWindow->contentItem() ||
                         currentFocus->inherits("QQuickPopupItem")) {
                         return;
                     }
