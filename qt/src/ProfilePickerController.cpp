@@ -655,7 +655,7 @@ void ProfilePickerController::handleAccountImported(std::uint64_t libraryItemsIm
                       .arg(addonsSkipped);
     }
 
-    m_managerMessage = summary;
+    m_managerMessage = std::move(summary);
     m_managerIsSuccess = true;
     m_managerIsWarning = false;
     m_managerMessageOperationId = completedOperationId;

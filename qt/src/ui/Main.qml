@@ -177,6 +177,28 @@ T.ApplicationWindow {
         }
     }
 
+    // Subtle deep-indigo gradient backdrop matching official Stremio
+    Rectangle {
+        anchors.fill: parent
+        visible: !window.inPlayerRoute
+        Accessible.ignored: true
+
+        gradient: Gradient {
+            GradientStop {
+                position: 0.0
+                color: Theme.highContrast ? Theme.background : Theme.backgroundGlow
+            }
+            GradientStop {
+                position: 0.45
+                color: Theme.background
+            }
+            GradientStop {
+                position: 1.0
+                color: Theme.background
+            }
+        }
+    }
+
     // Instantiated only while startup is pending so its bindings and
     // connections cost nothing once the session is up.
     Loader {
@@ -199,28 +221,6 @@ T.ApplicationWindow {
         visible: !window.startupPending && !AuthController.authenticated && !AuthController.guest
         enabled: !window.profilePickerActive
         Accessible.ignored: !visible
-    }
-
-    // Subtle deep-indigo gradient backdrop matching official Stremio
-    Rectangle {
-        anchors.fill: parent
-        visible: !window.inPlayerRoute
-        Accessible.ignored: true
-
-        gradient: Gradient {
-            GradientStop {
-                position: 0.0
-                color: Theme.highContrast ? Theme.background : Theme.backgroundGlow
-            }
-            GradientStop {
-                position: 0.45
-                color: Theme.background
-            }
-            GradientStop {
-                position: 1.0
-                color: Theme.background
-            }
-        }
     }
 
     // Main authenticated shell (Board, Discover, Search, Details, unported tabs)
