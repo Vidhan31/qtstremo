@@ -177,16 +177,18 @@ T.Button {
                 }
             }
 
-            // Selection / high-contrast border frame (hover and keyboard focus
-            // use poster zoom + title emphasis instead of a web-style border)
+            // Selection / focus / high-contrast border frame
             Rectangle {
                 anchors.fill: parent
                 radius: Theme.radiusMd
                 color: "transparent"
-                border.color: mediaCardRoot.selected ? Theme.focusRingColor : (Theme.highContrast ? Theme.borderSubtle :
-                                                                                                    "transparent")
-                border.width: mediaCardRoot.selected ? Theme.focusRingWidth : (Theme.highContrast ? Theme.borderWidth :
-                                                                                                    0)
+                border.color: (mediaCardRoot.selected || mediaCardRoot.visualFocus) ? Theme.focusRingColor : (
+                                                                                          Theme.highContrast
+                                                                                          ? Theme.borderSubtle :
+                                                                                            "transparent")
+                border.width: (mediaCardRoot.selected || mediaCardRoot.visualFocus) ? Theme.focusRingWidth : (
+                                                                                          Theme.highContrast
+                                                                                          ? Theme.borderWidth : 0)
 
                 Accessible.ignored: true
             }

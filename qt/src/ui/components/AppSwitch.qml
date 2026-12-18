@@ -33,7 +33,7 @@ T.Switch {
                 return Theme.surface;
             }
             if (appSwitchRoot.checked) {
-                return appSwitchRoot.hovered ? Theme.successFillHover : Theme.success;
+                return appSwitchRoot.hovered ? Theme.successFillHover : Theme.successFill;
             }
             return appSwitchRoot.hovered ? Theme.settingsControlHover : Theme.settingsControlBackground;
         }

@@ -304,12 +304,55 @@ Rectangle {
         border.width: Theme.borderWidth
 
         Flickable {
+            id: pickerDialogFlickable
+
             anchors.fill: parent
             anchors.margins: Theme.space2xl
             contentWidth: width
             contentHeight: dialogCol.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+
+            function ensureVisible(item: Item): void {
+                if (item === null) {
+                    return;
+                }
+                var offsetY = 0;
+                var current = item;
+                while (current !== null && current !== contentItem) {
+                    offsetY += current.y;
+                    current = current.parent;
+                }
+                if (current !== contentItem) {
+                    return;
+                }
+                if (offsetY < contentY) {
+                    contentY = offsetY;
+                } else if (offsetY + item.height > contentY + height) {
+                    contentY = offsetY + item.height - height;
+                }
+                const maxY = Math.max(0, contentHeight - height);
+                contentY = Math.max(0, Math.min(contentY, maxY));
+            }
+
+            Connections {
+                target: pickerDialogFlickable.Window.window
+
+                function onActiveFocusItemChanged(): void {
+                    const win = pickerDialogFlickable.Window.window;
+                    if (win === null) {
+                        return;
+                    }
+                    var current = win.activeFocusItem;
+                    while (current !== null) {
+                        if (current === dialogCol) {
+                            pickerDialogFlickable.ensureVisible(win.activeFocusItem);
+                            break;
+                        }
+                        current = current.parent;
+                    }
+                }
+            }
 
             ColumnLayout {
                 id: dialogCol
@@ -1068,10 +1111,12 @@ Rectangle {
                                 Layout.fillWidth: true
                                 placeholderText: qsTr("Manifest URL (https://.../manifest.json)")
                                 onSubmitted: {
-                                    if (editAddonUrlInput.text.length > 0) {
+                                    if (editAddonUrlInput.text.length > 0 && !ProfilePickerController.loading) {
                                         ProfilePickerController.installAddonForProfile(
                                                     profilePickerViewRoot.pendingProfileId, editAddonUrlInput.text);
-                                        editAddonUrlInput.clearInput();
+                                        if (ProfilePickerController.lastSubmittedOperationId !== 0) {
+                                            editAddonUrlInput.clearInput();
+                                        }
                                     }
                                 }
                             }
@@ -1083,7 +1128,9 @@ Rectangle {
                                 onClicked: {
                                     ProfilePickerController.installAddonForProfile(
                                                 profilePickerViewRoot.pendingProfileId, editAddonUrlInput.text);
-                                    editAddonUrlInput.clearInput();
+                                    if (ProfilePickerController.lastSubmittedOperationId !== 0) {
+                                        editAddonUrlInput.clearInput();
+                                    }
                                 }
                             }
                         }
@@ -1127,6 +1174,7 @@ Rectangle {
                                         Text {
                                             Layout.fillWidth: true
                                             text: profileAddonRow.name
+                                            textFormat: Text.PlainText
                                             color: Theme.textPrimary
                                             font.family: Theme.fontFamily
                                             font.pixelSize: Theme.fontBody

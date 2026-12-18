@@ -13,6 +13,12 @@ Item {
     property bool addonCountAnnounceReady: false
     property string pendingInstallTransportUrl: ""
 
+    onVisibleChanged: {
+        if (visible) {
+            addonsGridView.checkPagination();
+        }
+    }
+
     function addonFilterKey(): string {
         return AddonsController.activeSource + "|" + AddonsController.activeType + "|"
                 + AddonsController.activeCommunitySort + "|" + AddonsController.searchQuery;
@@ -291,7 +297,7 @@ Item {
                                                                                                        + Theme.spaceMd)))
 
                 function checkPagination(): void {
-                    if (!AddonsController.hasNextPage || AddonsController.communityLoading) {
+                    if (!addonsPageRoot.visible || !AddonsController.hasNextPage || AddonsController.communityLoading) {
                         return;
                     }
                     if (contentHeight <= height || contentY + height >= contentHeight - 360) {

@@ -8,6 +8,7 @@ import Stremio
 Item {
     id: libraryPageRoot
 
+    property string lastSyncedSearch: ""
     readonly property Item pageHeading: libraryGrid
 
     onVisibleChanged: {
@@ -17,8 +18,27 @@ Item {
         }
     }
 
+    Timer {
+        id: librarySearchDebounce
+
+        interval: 250
+        repeat: false
+        onTriggered: {
+            libraryPageRoot.lastSyncedSearch = librarySearchField.text;
+            LibraryController.setSearch(librarySearchField.text);
+        }
+    }
+
     Connections {
         target: LibraryController
+
+        function onSearchQueryChanged(): void {
+            if (LibraryController.searchQuery !== libraryPageRoot.lastSyncedSearch) {
+                libraryPageRoot.lastSyncedSearch = LibraryController.searchQuery;
+                librarySearchField.text = LibraryController.searchQuery;
+            }
+            libraryGrid.checkPagination();
+        }
 
         function onLibraryChanged(): void {
             libraryGrid.checkPagination();
@@ -103,6 +123,38 @@ Item {
                 visible: LibraryController.continueWatchingMode
                 Layout.fillWidth: true
             }
+
+            // In-library search
+            AppTextField {
+                id: librarySearchField
+
+                Layout.preferredWidth: 260
+                Layout.maximumWidth: 320
+                leadingIcon: "search"
+                clearable: true
+                searchEdit: true
+                placeholderText: LibraryController.continueWatchingMode ? qsTr("Search continue watching...") : qsTr(
+                                                                              "Search library...")
+                onTextEditedByUser: val => {
+                    if (val.length === 0) {
+                        librarySearchDebounce.stop();
+                        libraryPageRoot.lastSyncedSearch = "";
+                        LibraryController.setSearch("");
+                    } else {
+                        librarySearchDebounce.restart();
+                    }
+                }
+                onSubmitted: {
+                    librarySearchDebounce.stop();
+                    libraryPageRoot.lastSyncedSearch = librarySearchField.text;
+                    LibraryController.setSearch(librarySearchField.text);
+                }
+                onCleared: {
+                    librarySearchDebounce.stop();
+                    libraryPageRoot.lastSyncedSearch = "";
+                    LibraryController.setSearch("");
+                }
+            }
         }
 
         // Grid + empty states
@@ -178,6 +230,10 @@ Item {
                         if (!LibraryController.authenticated) {
                             return qsTr("Sign in to sync your library");
                         }
+                        if (LibraryController.searchQuery.length > 0) {
+                            return qsTr("No matching items for \"%1\" in your library").arg(
+                                        LibraryController.searchQuery);
+                        }
                         if (LibraryController.continueWatchingMode) {
                             return qsTr("Nothing in Continue Watching");
                         }
@@ -186,6 +242,9 @@ Item {
                     description: {
                         if (!LibraryController.authenticated) {
                             return qsTr("Your movies, series, and watch progress will appear here once you sign in.");
+                        }
+                        if (LibraryController.searchQuery.length > 0) {
+                            return qsTr("Try clearing or adjusting your search query.");
                         }
                         if (LibraryController.continueWatchingMode) {
                             return qsTr("Start watching something from your library or discover catalogs.");
@@ -206,7 +265,20 @@ Item {
                     }
 
                     AppButton {
+                        visible: LibraryController.authenticated && LibraryController.searchQuery.length > 0
+                        variant: "secondary"
+                        text: qsTr("Clear search")
+                        onClicked: {
+                            librarySearchDebounce.stop();
+                            librarySearchField.text = "";
+                            libraryPageRoot.lastSyncedSearch = "";
+                            LibraryController.setSearch("");
+                        }
+                    }
+
+                    AppButton {
                         visible: LibraryController.authenticated && LibraryController.continueWatchingMode
+                                 && LibraryController.searchQuery.length === 0
                         variant: "secondary"
                         text: qsTr("All Library")
                         onClicked: LibraryController.exitContinueWatchingMode()
@@ -214,6 +286,7 @@ Item {
 
                     AppButton {
                         visible: LibraryController.authenticated && !LibraryController.continueWatchingMode
+                                 && LibraryController.searchQuery.length === 0
                         variant: "primary"
                         text: qsTr("Discover")
                         onClicked: NavigationState.selectTab(NavigationState.DiscoverTab)

@@ -17,6 +17,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #elif defined(STREMIO_HAS_WAYLAND_WINDOW_MENU)
 #include <QtGui/qguiapplication_platform.h>
@@ -244,12 +247,13 @@ bool ThemeHelper::showWindowSystemMenu(QWindow* window, const QPointF& localPos)
     EnableMenuItem(menu, SC_SIZE, MF_BYCOMMAND | (maximized ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(menu, SC_MINIMIZE, MF_BYCOMMAND | MF_ENABLED);
     EnableMenuItem(menu, SC_MAXIMIZE, MF_BYCOMMAND | (maximized ? MF_GRAYED : MF_ENABLED));
-    const QPoint globalPt = window->mapToGlobal(localPos).toPoint();
     const qreal dpr = window->devicePixelRatio();
-    const int screenX = qRound(globalPt.x() * dpr);
-    const int screenY = qRound(globalPt.y() * dpr);
+    POINT screenPt {qRound(localPos.x() * dpr), qRound(localPos.y() * dpr)};
+    if (!ClientToScreen(hwnd, &screenPt)) {
+        return false;
+    }
     const UINT cmd =
-        TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, screenX, screenY, 0, hwnd, nullptr);
+        TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, screenPt.x, screenPt.y, 0, hwnd, nullptr);
     if (cmd != 0) {
         PostMessage(hwnd, WM_SYSCOMMAND, static_cast<WPARAM>(cmd), 0);
     }

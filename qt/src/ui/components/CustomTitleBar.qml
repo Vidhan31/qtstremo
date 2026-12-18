@@ -25,6 +25,22 @@ Rectangle {
         }
     }
 
+    function handleRightPress(mouseX: real, mouseY: real): void {
+        const winPos = dragMouseArea.mapToItem(null, mouseX, mouseY);
+        if (!ThemeHelper.showWindowSystemMenu(titleBarRoot.targetWindow, winPos)) {
+            const localPos = dragMouseArea.mapToItem(titleBarRoot, mouseX, mouseY);
+            titleBarRoot.openFallbackSystemMenu(localPos.x, localPos.y);
+        }
+    }
+
+    function openFallbackSystemMenu(localX: real, localY: real): void {
+        fallbackSystemMenu.x = Math.min(Math.max(Theme.spaceXs, localX), Math.max(Theme.spaceXs, titleBarRoot.width
+                                                                                  - fallbackSystemMenu.width
+                                                                                  - Theme.spaceXs));
+        fallbackSystemMenu.y = Math.max(Theme.spaceXs, localY);
+        fallbackSystemMenu.open();
+    }
+
     implicitHeight: Theme.titleBarHeight
     color: Theme.highContrast ? Theme.railBackground : "transparent"
     LayoutMirroring.enabled: ThemeHelper.systemRightToLeft
@@ -52,20 +68,13 @@ Rectangle {
             }
 
             MouseArea {
+                id: dragMouseArea
+
                 anchors.fill: parent
                 acceptedButtons: Qt.RightButton
                 onPressed: mouse => {
-                    if (titleBarRoot.targetWindow === null) {
-                        return;
-                    }
-                    const winPos = titleBarRoot.mapToItem(null, mouse.x, mouse.y);
-                    if (!ThemeHelper.showWindowSystemMenu(titleBarRoot.targetWindow, winPos)) {
-                        fallbackSystemMenu.x = Math.min(Math.max(Theme.spaceXs, mouse.x), Math.max(Theme.spaceXs,
-                                                                                                   titleBarRoot.width
-                                                                                                   - fallbackSystemMenu.width
-                                                                                                   - Theme.spaceXs));
-                        fallbackSystemMenu.y = Math.max(Theme.spaceXs, mouse.y);
-                        fallbackSystemMenu.open();
+                    if (titleBarRoot.targetWindow !== null) {
+                        titleBarRoot.handleRightPress(mouse.x, mouse.y);
                     }
                 }
             }
@@ -206,6 +215,7 @@ Rectangle {
         width: Math.round(180 * Theme.uiScale)
         padding: Theme.spaceXs
         modal: true
+        focus: true
         closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
 
         background: PopupPanel {}

@@ -9,7 +9,7 @@ use std::{
     hash::{Hash, Hasher},
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -22,6 +22,23 @@ pub(crate) fn switch_in_flight_at(now_ms: i64, started_ms: i64) -> bool {
     started_ms > 0 && now_ms.saturating_sub(started_ms) < PROFILE_SWITCH_TIMEOUT_MS
 }
 
+/// Distinguishes which cloud-profile manager operation currently holds the
+/// single in-flight claim so unrelated upstream events cannot settle it or
+/// drop another operation's pending cleanup scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileManagerOperationKind {
+    UserMutation,
+    Switch,
+    AddonSync,
+    Import,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProfileManagerOperation {
+    id: u64,
+    kind: ProfileManagerOperationKind,
+}
+
 #[derive(Debug)]
 pub struct AppUiState {
     continue_watching_mode: AtomicBool,
@@ -29,7 +46,8 @@ pub struct AppUiState {
     addon_details_open: AtomicBool,
     guest_mode: AtomicBool,
     profile_addons_sync: Mutex<ProfileAddonsSyncState>,
-    profile_manager_operation: Mutex<bool>,
+    profile_manager_operation: Mutex<Option<ProfileManagerOperation>>,
+    next_profile_manager_operation_id: AtomicU64,
     /// Desktop scope of a profile whose cloud deletion is still
     /// pending; its local settings are cleaned up only once the
     /// deletion is confirmed, and discarded when it fails.
@@ -323,7 +341,8 @@ impl AppUiState {
             addon_details_open: AtomicBool::new(false),
             guest_mode: AtomicBool::new(false),
             profile_addons_sync: Mutex::new(ProfileAddonsSyncState::default()),
-            profile_manager_operation: Mutex::new(false),
+            profile_manager_operation: Mutex::new(None),
+            next_profile_manager_operation_id: AtomicU64::new(1),
             pending_deleted_profile_scope: Mutex::new(None),
             profile_switch_started_ms: AtomicI64::new(0),
             profile_switch_to_loaded_profile: AtomicBool::new(false),
@@ -526,15 +545,35 @@ impl AppUiState {
     /// (create/update/delete). Returns `false` when one is already in
     /// flight, mirroring the frontend's pending-operation guard.
     pub fn begin_profile_manager_operation(&self) -> bool {
+        self.begin_profile_manager_operation_kind(ProfileManagerOperationKind::UserMutation)
+            .is_some()
+    }
+
+    /// Claims the single in-flight cloud-profile manager operation with an
+    /// explicit operation kind and returns its unique non-zero ID, or `None`
+    /// when another operation is already in flight.
+    pub fn begin_profile_manager_operation_kind(
+        &self,
+        kind: ProfileManagerOperationKind,
+    ) -> Option<u64> {
         let mut in_flight = self
             .profile_manager_operation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *in_flight {
-            return false;
+        if in_flight.is_some() {
+            return None;
         }
-        *in_flight = true;
-        true
+        let id = self
+            .next_profile_manager_operation_id
+            .fetch_add(1, Ordering::Relaxed);
+        let id = if id == 0 {
+            self.next_profile_manager_operation_id
+                .fetch_add(1, Ordering::Relaxed)
+        } else {
+            id
+        };
+        *in_flight = Some(ProfileManagerOperation { id, kind });
+        Some(id)
     }
 
     /// Records the desktop scope of a profile deletion just claimed
@@ -580,25 +619,88 @@ impl AppUiState {
     /// success path must take it via
     /// [`Self::take_pending_profile_deletion`] first.
     pub fn consume_profile_manager_operation(&self) -> bool {
-        let in_flight = {
+        let consumed = {
             let mut in_flight = self
                 .profile_manager_operation
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *in_flight)
+            in_flight.take()
         };
-        if in_flight {
+        if matches!(
+            consumed,
+            Some(ProfileManagerOperation {
+                kind: ProfileManagerOperationKind::UserMutation,
+                ..
+            })
+        ) {
             let _ = self.take_pending_profile_deletion();
         }
-        in_flight
+        consumed.is_some()
+    }
+
+    /// Consumes the in-flight manager operation claim only if its kind
+    /// matches `expected`. Leaves unrelated operations and any pending
+    /// deleted-profile scope untouched.
+    pub fn consume_profile_manager_operation_kind(
+        &self,
+        expected: ProfileManagerOperationKind,
+    ) -> bool {
+        let consumed = {
+            let mut in_flight = self
+                .profile_manager_operation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if in_flight.is_some_and(|op| op.kind == expected) {
+                in_flight.take()
+            } else {
+                None
+            }
+        };
+        if matches!(
+            consumed,
+            Some(ProfileManagerOperation {
+                kind: ProfileManagerOperationKind::UserMutation,
+                ..
+            })
+        ) {
+            let _ = self.take_pending_profile_deletion();
+        }
+        consumed.is_some()
+    }
+
+    /// Consumes the in-flight manager operation claim only if its ID matches
+    /// `id`, preventing a stale async failure from clearing a successor's
+    /// claim.
+    pub fn consume_profile_manager_operation_id(&self, id: u64) -> bool {
+        let consumed = {
+            let mut in_flight = self
+                .profile_manager_operation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if in_flight.is_some_and(|op| op.id == id) {
+                in_flight.take()
+            } else {
+                None
+            }
+        };
+        if matches!(
+            consumed,
+            Some(ProfileManagerOperation {
+                kind: ProfileManagerOperationKind::UserMutation,
+                ..
+            })
+        ) {
+            let _ = self.take_pending_profile_deletion();
+        }
+        consumed.is_some()
     }
 
     #[must_use]
     pub fn profile_manager_operation_in_flight(&self) -> bool {
-        *self
-            .profile_manager_operation
+        self.profile_manager_operation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 
     pub fn mark_profile_switch_started(&self) {

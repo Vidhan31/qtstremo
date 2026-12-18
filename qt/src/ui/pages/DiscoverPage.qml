@@ -11,6 +11,7 @@ Item {
     readonly property bool showPreviewPane: DiscoverController.itemsModel.count > 0
                                             && NavigationState.discoverPreviewId.length > 0 && (
                                                 DetailsController.hasContent || DetailsController.loading)
+    property string lastSyncedSearch: ""
     readonly property Item pageHeading: discoverGrid
 
     onVisibleChanged: {
@@ -20,8 +21,26 @@ Item {
         }
     }
 
+    Timer {
+        id: discoverSearchDebounce
+
+        interval: 350
+        repeat: false
+        onTriggered: {
+            discoverPageRoot.lastSyncedSearch = discoverSearchField.text;
+            DiscoverController.setSearch(discoverSearchField.text);
+        }
+    }
+
     Connections {
         target: DiscoverController
+
+        function onDiscoverChanged(): void {
+            if (DiscoverController.activeSearch !== discoverPageRoot.lastSyncedSearch) {
+                discoverPageRoot.lastSyncedSearch = DiscoverController.activeSearch;
+                discoverSearchField.text = DiscoverController.activeSearch;
+            }
+        }
 
         function onResetScrollRequested(): void {
             discoverGrid.positionViewAtBeginning();
@@ -96,6 +115,45 @@ Item {
                     iconName: "addons"
                     text: qsTr("Install %1").arg(DiscoverController.selectedAddonName)
                     onClicked: DiscoverController.installSelectedAddon()
+                }
+            }
+
+            // In-catalog search for searchable discover catalogs
+            RowLayout {
+                visible: DiscoverController.supportsSearch
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                AppTextField {
+                    id: discoverSearchField
+
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 380
+                    leadingIcon: "search"
+                    clearable: true
+                    searchEdit: true
+                    placeholderText: DiscoverController.activeCatalog.length > 0 ? qsTr("Search in %1...").arg(
+                                                                                       DiscoverController.activeCatalog) :
+                                                                                   qsTr("Search catalog...")
+                    onTextEditedByUser: val => {
+                        if (val.length === 0) {
+                            discoverSearchDebounce.stop();
+                            discoverPageRoot.lastSyncedSearch = "";
+                            DiscoverController.setSearch("");
+                        } else {
+                            discoverSearchDebounce.restart();
+                        }
+                    }
+                    onSubmitted: {
+                        discoverSearchDebounce.stop();
+                        discoverPageRoot.lastSyncedSearch = discoverSearchField.text;
+                        DiscoverController.setSearch(discoverSearchField.text);
+                    }
+                    onCleared: {
+                        discoverSearchDebounce.stop();
+                        discoverPageRoot.lastSyncedSearch = "";
+                        DiscoverController.setSearch("");
+                    }
                 }
             }
 

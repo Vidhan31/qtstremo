@@ -28,7 +28,7 @@ use crate::{
         CastDeviceView, CloudProfilesSnapshot, EventModalView, RecentSearchView, StreamLinkView,
         StreamingStatsView, UiEvent, UiHandle,
     },
-    ui_state::{AppUiState, AuthCompletion},
+    ui_state::{AppUiState, AuthCompletion, ProfileManagerOperationKind},
 };
 
 #[expect(
@@ -1468,8 +1468,11 @@ fn handle_core_event(
         Event::AddonsPushedToAPI { .. } => {
             // Terminal success for a claimed per-profile add-on
             // operation (install/uninstall for a specific profile);
-            // own-profile pushes never claim a manager operation.
-            if ui_state.consume_profile_manager_operation() {
+            // own-profile pushes never claim `AddonSync` and must not
+            // settle another operation or drop a pending deletion scope.
+            if ui_state
+                .consume_profile_manager_operation_kind(ProfileManagerOperationKind::AddonSync)
+            {
                 ui.emit(UiEvent::ProfileManagerCompleted);
             }
         }
@@ -1478,7 +1481,8 @@ fn handle_core_event(
         } => {
             // Terminal acknowledgment for a claimed import operation;
             // the frontend shows the counts from this event.
-            let _ = ui_state.consume_profile_manager_operation();
+            let _ = ui_state
+                .consume_profile_manager_operation_kind(ProfileManagerOperationKind::Import);
             ui.emit(UiEvent::AccountImported {
                 library_items_imported: imported.library_items,
                 addons_imported: imported.addons,
@@ -1488,10 +1492,13 @@ fn handle_core_event(
         }
         Event::UserPulledFromAPI { .. } => {
             // A profile modification refreshes the user through this same
-            // success event; settle any in-flight manager operation with it
-            // and acknowledge the completion to its submitter.
+            // success event; settle only a `UserMutation` claim so an
+            // unrelated refresh cannot prematurely complete a pending
+            // import or add-on sync.
             let pending_deletion_scope = ui_state.take_pending_profile_deletion();
-            if ui_state.consume_profile_manager_operation() {
+            if ui_state
+                .consume_profile_manager_operation_kind(ProfileManagerOperationKind::UserMutation)
+            {
                 ui.emit(UiEvent::ProfileManagerCompleted);
             }
             if let Some(scope) = pending_deletion_scope {
@@ -1792,7 +1799,9 @@ fn handle_core_event(
                 // settings, and a landed delete still gets cleaned up
                 // once a later pull proves the profile gone.
                 let pending_deletion_scope = ui_state.take_pending_profile_deletion();
-                let manager_operation = ui_state.consume_profile_manager_operation();
+                let manager_operation = ui_state.consume_profile_manager_operation_kind(
+                    ProfileManagerOperationKind::UserMutation,
+                );
                 if let Some(scope) = pending_deletion_scope {
                     ui_state.restore_pending_profile_deletion(scope);
                 }
@@ -1824,7 +1833,8 @@ fn handle_core_event(
                 // actually pending.
                 ui_state.clear_profile_switch_in_flight();
                 let _ = ui_state.take_profile_switch_to_loaded_profile();
-                let _ = ui_state.consume_profile_manager_operation();
+                let _ = ui_state
+                    .consume_profile_manager_operation_kind(ProfileManagerOperationKind::Switch);
                 let message = format_ctx_error(error);
                 tracing::warn!(%message, "profile switch failed");
                 ui.emit(UiEvent::ProfileManagerError(format!(
@@ -1842,7 +1852,9 @@ fn handle_core_event(
                 // reconcile (an initial rejection reads as still
                 // present there and keeps its local settings).
                 let pending_deletion_scope = ui_state.take_pending_profile_deletion();
-                let manager_operation = ui_state.consume_profile_manager_operation();
+                let manager_operation = ui_state.consume_profile_manager_operation_kind(
+                    ProfileManagerOperationKind::UserMutation,
+                );
                 if let Some(scope) = pending_deletion_scope {
                     ui_state.restore_pending_profile_deletion(scope);
                 }
@@ -1904,7 +1916,8 @@ fn handle_core_event(
             Event::AccountImportFailed => {
                 // Settle the claimed import operation in the picker
                 // rather than on the global error surface.
-                let _ = ui_state.consume_profile_manager_operation();
+                let _ = ui_state
+                    .consume_profile_manager_operation_kind(ProfileManagerOperationKind::Import);
                 let message = format_ctx_error(error);
                 tracing::warn!(%message, "account import failed");
                 ui.emit(UiEvent::ProfileManagerError(format!(
@@ -1912,9 +1925,19 @@ fn handle_core_event(
                 )));
             }
             Event::AddonsPushedToAPI { .. } => {
-                if ui_state.consume_profile_manager_operation() {
+                if ui_state
+                    .consume_profile_manager_operation_kind(ProfileManagerOperationKind::AddonSync)
+                {
                     // A claimed per-profile add-on operation failed to
-                    // reach the API; attribute it to the operation.
+                    // reach the API; refresh the manager model from the
+                    // authoritative source so failed installs do not
+                    // stay listed and failed removals stay retryable.
+                    runtime.dispatch(RuntimeAction {
+                        field: Some(crate::app_model::AppModelField::ProfilesManager),
+                        action: Action::Load(
+                            stremio_core::runtime::msg::ActionLoad::ProfilesManager(None),
+                        ),
+                    });
                     let message = format_ctx_error(error);
                     tracing::warn!(%message, "profile add-on sync failed");
                     ui.emit(UiEvent::ProfileManagerError(message));
@@ -2787,7 +2810,13 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
         let ui_state = Arc::new(AppUiState::new());
-        assert!(ui_state.begin_profile_manager_operation());
+        assert!(
+            ui_state
+                .begin_profile_manager_operation_kind(
+                    crate::ui_state::ProfileManagerOperationKind::Import
+                )
+                .is_some()
+        );
         handle_core_event(
             &Event::AccountImported {
                 profile_id: UserId("sub-2".to_owned()),
@@ -2827,7 +2856,13 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
         let ui_state = Arc::new(AppUiState::new());
-        assert!(ui_state.begin_profile_manager_operation());
+        assert!(
+            ui_state
+                .begin_profile_manager_operation_kind(
+                    crate::ui_state::ProfileManagerOperationKind::Import
+                )
+                .is_some()
+        );
         handle_core_event(
             &Event::Error {
                 error: CtxError::API(APIError {
@@ -2879,7 +2914,13 @@ mod tests {
             &playback,
             &community,
         );
-        assert!(ui_state.begin_profile_manager_operation());
+        assert!(
+            ui_state
+                .begin_profile_manager_operation_kind(
+                    crate::ui_state::ProfileManagerOperationKind::AddonSync
+                )
+                .is_some()
+        );
         handle_core_event(
             &Event::AddonsPushedToAPI {
                 transport_urls: vec![],
@@ -2898,6 +2939,73 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             assert!(matches!(&recorded[..], [UiEvent::ProfileManagerCompleted]));
         }
+    }
+
+    #[test]
+    fn unrelated_addon_push_preserves_pending_deletion_and_refresh_preserves_import() {
+        let runtime = test_runtime();
+        let navigation = crate::navigation::NavigationController::new(0);
+        let playback = Arc::new(crate::playback::PlaybackSelections::default());
+        let community = crate::community_addons::CommunityAddonsController::new();
+
+        // Own-profile AddonsPushedToAPI during a pending profile deletion must
+        // neither consume the deletion claim nor drop its cleanup scope.
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let ui_state = Arc::new(AppUiState::new());
+        assert!(ui_state.begin_profile_manager_operation());
+        ui_state.note_pending_profile_deletion("profile-sub-1".to_owned());
+        handle_core_event(
+            &Event::AddonsPushedToAPI {
+                transport_urls: vec![],
+            },
+            &runtime,
+            &ui,
+            &ui_state,
+            &navigation,
+            &playback,
+            &community,
+        );
+        assert!(ui_state.profile_manager_operation_in_flight());
+        assert_eq!(
+            ui_state.take_pending_profile_deletion().as_deref(),
+            Some("profile-sub-1")
+        );
+        assert!(
+            events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        );
+
+        // A UserPulledFromAPI completing during an account import must not
+        // settle the import claim or emit ProfileManagerCompleted.
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let ui_state = Arc::new(AppUiState::new());
+        assert!(
+            ui_state
+                .begin_profile_manager_operation_kind(
+                    crate::ui_state::ProfileManagerOperationKind::Import
+                )
+                .is_some()
+        );
+        handle_core_event(
+            &Event::UserPulledFromAPI { uid: None },
+            &runtime,
+            &ui,
+            &ui_state,
+            &navigation,
+            &playback,
+            &community,
+        );
+        assert!(ui_state.profile_manager_operation_in_flight());
+        assert!(
+            events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        );
     }
 
     #[test]

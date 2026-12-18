@@ -29,7 +29,7 @@ use stremio_core::{
 use crate::{
     app_model::{AppModel, AppModelField},
     ui::{CloudProfileView, CloudProfilesSnapshot, UiEvent, UiHandle},
-    ui_state::AppUiState,
+    ui_state::{AppUiState, ProfileManagerOperationKind},
 };
 
 /// How long a dispatched profile switch is treated as in flight for the
@@ -311,7 +311,11 @@ impl ProfilesManagerController {
         // loop settles it on `ProfileSwitched` / its error, and claiming it
         // here is what makes concurrent create/update/delete (which now
         // honor a refused claim) and concurrent switches impossible.
-        if !self.ui_state.begin_profile_manager_operation() {
+        if self
+            .ui_state
+            .begin_profile_manager_operation_kind(ProfileManagerOperationKind::Switch)
+            .is_none()
+        {
             self.ui.emit(UiEvent::ProfileManagerError(
                 "Another profile operation is already in progress.".to_owned(),
             ));
@@ -570,12 +574,15 @@ impl ProfilesManagerController {
             self.ui.emit(UiEvent::ProfileManagerError(error));
             return;
         }
-        if !self.ui_state.begin_profile_manager_operation() {
+        let Some(operation_id) = self
+            .ui_state
+            .begin_profile_manager_operation_kind(ProfileManagerOperationKind::AddonSync)
+        else {
             self.ui.emit(UiEvent::ProfileManagerError(
                 "Another profile operation is already in progress.".to_owned(),
             ));
             return;
-        }
+        };
         self.ui.emit(UiEvent::ProfileManagerError(String::new()));
         let expected_uid = self
             .runtime
@@ -597,7 +604,7 @@ impl ProfilesManagerController {
                             && project_snapshot(&model).is_master_account
                     });
                     if !identity_current {
-                        let _ = ui_state.consume_profile_manager_operation();
+                        let _ = ui_state.consume_profile_manager_operation_id(operation_id);
                         ui.emit(UiEvent::ProfileManagerError(
                             "Your profile changed before the add-on could be installed. Please try again."
                                 .to_owned(),
@@ -615,7 +622,7 @@ impl ProfilesManagerController {
                     });
                 }
                 Err(error) => {
-                    let _ = ui_state.consume_profile_manager_operation();
+                    let _ = ui_state.consume_profile_manager_operation_id(operation_id);
                     ui.emit(UiEvent::ProfileManagerError(error.to_string()));
                 }
             }
@@ -685,7 +692,11 @@ impl ProfilesManagerController {
                 return;
             }
         };
-        if !self.ui_state.begin_profile_manager_operation() {
+        if self
+            .ui_state
+            .begin_profile_manager_operation_kind(ProfileManagerOperationKind::AddonSync)
+            .is_none()
+        {
             self.ui.emit(UiEvent::ProfileManagerError(
                 "Another profile operation is already in progress.".to_owned(),
             ));
@@ -738,7 +749,11 @@ impl ProfilesManagerController {
             self.ui.emit(UiEvent::ProfileManagerError(error));
             return;
         }
-        if !self.ui_state.begin_profile_manager_operation() {
+        if self
+            .ui_state
+            .begin_profile_manager_operation_kind(ProfileManagerOperationKind::Import)
+            .is_none()
+        {
             self.ui.emit(UiEvent::ProfileManagerError(
                 "Another profile operation is already in progress.".to_owned(),
             ));

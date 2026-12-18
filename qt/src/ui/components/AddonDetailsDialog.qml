@@ -9,6 +9,7 @@ DialogShell {
     id: addonDetailsDialogRoot
 
     property bool confirmUninstall: false
+    property bool confirmUninstallAllProfiles: false
     property bool detailsWereLoading: false
     property bool manifestUrlCopied: false
 
@@ -17,13 +18,24 @@ DialogShell {
                                                                                  ? primaryActionButton :
                                                                                    closeAddonButton)
     firstTrapItem: closeAddonButton
-    lastTrapItem: AddonsController.detailsHasAddon ? primaryActionButton : (AddonsController.addMode ? (
-                                                                                                           installManifestButton.enabled
-                                                                                                           ? installManifestButton :
-                                                                                                             (loadManifestButton.enabled
-                                                                                                              ? loadManifestButton :
-                                                                                                                manifestUrlField.textInputItem)) :
-                                                                                                       closeAddonButton)
+    lastTrapItem: AddonsController.detailsHasAddon ? (primaryActionButton.enabled ? primaryActionButton : (
+                                                                                        upgradeAddonButton.visible
+                                                                                        ? upgradeAddonButton : (
+                                                                                              configureAddonButton.visible
+                                                                                              ? configureAddonButton : (
+                                                                                                    allProfilesCheck.visible
+                                                                                                    ? allProfilesCheck :
+                                                                                                      (copyManifestUrlButton.visible
+                                                                                                       ? copyManifestUrlButton :
+                                                                                                         detailsPreviewFlickable))))) :
+                                                     (AddonsController.addMode ? (installManifestButton.enabled
+                                                                                  ? installManifestButton : (
+                                                                                        loadManifestButton.enabled
+                                                                                        ? loadManifestButton : (
+                                                                                              manifestUrlField.text.length
+                                                                                              > 0 ? manifestUrlField.clearButtonItem :
+                                                                                                    manifestUrlField.textInputItem))) :
+                                                                                 closeAddonButton)
     anchors.centerIn: T.Overlay.overlay
     width: Math.min(Theme.dialogWidthLg, parent ? parent.width - Theme.spaceXl * 2 : Theme.dialogWidthLg)
     height: Math.min(contentItem.implicitHeight + padding * 2, parent ? parent.height - Theme.spaceXl * 2 : contentItem.implicitHeight
@@ -35,8 +47,22 @@ DialogShell {
     // (Load, then Install), or Close when both are disabled, instead of
     // relying on the implicit focus chain. An empty field goes straight
     // to Close, since Clear is not visible then.
-    function uninstallConfirmMessage(): string {
+    function uninstallConfirmMessage(allProfiles: bool): string {
+        if (allProfiles) {
+            return qsTr("Press again to uninstall %1 from all profiles").arg(AddonsController.detailsName);
+        }
         return qsTr("Press again to uninstall %1").arg(AddonsController.detailsName);
+    }
+
+    function resetUninstallConfirmation(): void {
+        uninstallConfirmTimer.stop();
+        if (addonDetailsDialogRoot.confirmUninstall) {
+            const previousMessage = addonDetailsDialogRoot.uninstallConfirmMessage(
+                      addonDetailsDialogRoot.confirmUninstallAllProfiles);
+            addonDetailsDialogRoot.confirmUninstall = false;
+            addonDetailsDialogRoot.confirmUninstallAllProfiles = false;
+            A11y.reset(previousMessage);
+        }
     }
 
     // The preview texts carry no accessible names of their own, so the
@@ -58,29 +84,69 @@ DialogShell {
         return summary;
     }
 
-    function updateManifestInputTab(): void {
-        const nextAction = loadManifestButton.enabled ? loadManifestButton : (installManifestButton.enabled
-                                                                              ? installManifestButton :
-                                                                                closeAddonButton);
-        manifestUrlField.setInputKeyNavigationTab(manifestUrlField.text.length > 0 ? manifestUrlField.clearButtonItem :
-                                                                                     nextAction);
-        manifestUrlField.clearButtonItem.KeyNavigation.tab = nextAction;
-        manifestUrlField.clearButtonItem.KeyNavigation.backtab = manifestUrlField.textInputItem;
-        const showPreview = AddonsController.detailsHasAddon;
-        const afterPreview = configureAddonButton.visible ? configureAddonButton : primaryActionButton;
-        detailsPreviewFlickable.KeyNavigation.backtab = AddonsController.addMode ? installManifestButton :
-                                                                                   closeAddonButton;
-        detailsPreviewFlickable.KeyNavigation.tab = AddonsController.addMode ? closeAddonButton : afterPreview;
-        closeAddonButton.KeyNavigation.tab = AddonsController.addMode ? manifestUrlField.textInputItem : (showPreview
-                                                                                                          ? detailsPreviewFlickable :
-                                                                                                            afterPreview);
-        if (AddonsController.addMode) {
-            installManifestButton.KeyNavigation.tab = showPreview ? detailsPreviewFlickable : closeAddonButton;
+    function linkFocusItem(prev: Item, next: Item): void {
+        if (prev === manifestUrlField.textInputItem) {
+            manifestUrlField.setInputKeyNavigationTab(next);
         } else {
-            configureAddonButton.KeyNavigation.tab = upgradeAddonButton.visible ? upgradeAddonButton :
-                                                                                  primaryActionButton;
-            upgradeAddonButton.KeyNavigation.tab = primaryActionButton;
+            prev.KeyNavigation.tab = next;
         }
+        if (next === manifestUrlField.textInputItem) {
+            manifestUrlField.setInputKeyNavigationBacktab(prev);
+        } else {
+            next.KeyNavigation.backtab = prev;
+        }
+    }
+
+    function updateManifestInputTab(): void {
+        const showPreview = AddonsController.detailsHasAddon;
+        const hasCopy = showPreview && AddonsController.detailsTransportUrl.length > 0 && copyManifestUrlButton.enabled;
+        const hasAllProfiles = showPreview && allProfilesCheck.visible && allProfilesCheck.enabled;
+        const hasConfigure = showPreview && configureAddonButton.visible && configureAddonButton.enabled;
+        const hasUpgrade = showPreview && upgradeAddonButton.visible && upgradeAddonButton.enabled;
+        const hasPrimary = showPreview && primaryActionButton.visible && primaryActionButton.enabled;
+
+        let last = closeAddonButton;
+        if (AddonsController.addMode) {
+            addonDetailsDialogRoot.linkFocusItem(last, manifestUrlField.textInputItem);
+            last = manifestUrlField.textInputItem;
+            if (manifestUrlField.text.length > 0) {
+                addonDetailsDialogRoot.linkFocusItem(last, manifestUrlField.clearButtonItem);
+                last = manifestUrlField.clearButtonItem;
+            }
+            if (loadManifestButton.enabled) {
+                addonDetailsDialogRoot.linkFocusItem(last, loadManifestButton);
+                last = loadManifestButton;
+            }
+            if (installManifestButton.enabled) {
+                addonDetailsDialogRoot.linkFocusItem(last, installManifestButton);
+                last = installManifestButton;
+            }
+        }
+        if (showPreview) {
+            addonDetailsDialogRoot.linkFocusItem(last, detailsPreviewFlickable);
+            last = detailsPreviewFlickable;
+            if (hasCopy) {
+                addonDetailsDialogRoot.linkFocusItem(last, copyManifestUrlButton);
+                last = copyManifestUrlButton;
+            }
+            if (hasAllProfiles) {
+                addonDetailsDialogRoot.linkFocusItem(last, allProfilesCheck);
+                last = allProfilesCheck;
+            }
+            if (hasConfigure) {
+                addonDetailsDialogRoot.linkFocusItem(last, configureAddonButton);
+                last = configureAddonButton;
+            }
+            if (hasUpgrade) {
+                addonDetailsDialogRoot.linkFocusItem(last, upgradeAddonButton);
+                last = upgradeAddonButton;
+            }
+            if (hasPrimary) {
+                addonDetailsDialogRoot.linkFocusItem(last, primaryActionButton);
+                last = primaryActionButton;
+            }
+        }
+        addonDetailsDialogRoot.linkFocusItem(last, closeAddonButton);
     }
 
     Component.onCompleted: addonDetailsDialogRoot.updateManifestInputTab()
@@ -90,10 +156,7 @@ DialogShell {
 
         interval: 5000
         repeat: false
-        onTriggered: {
-            addonDetailsDialogRoot.confirmUninstall = false;
-            A11y.reset(addonDetailsDialogRoot.uninstallConfirmMessage());
-        }
+        onTriggered: addonDetailsDialogRoot.resetUninstallConfirmation()
     }
 
     Timer {
@@ -250,7 +313,6 @@ DialogShell {
             AppBusyIndicator {
                 Layout.preferredWidth: Theme.iconLg
                 Layout.preferredHeight: Theme.iconLg
-                running: AddonsController.detailsLoading
             }
 
             Text {
@@ -447,6 +509,8 @@ DialogShell {
                         }
 
                         AppIconButton {
+                            id: copyManifestUrlButton
+
                             iconName: addonDetailsDialogRoot.manifestUrlCopied ? "checkmark" : "link"
                             iconSize: Theme.iconMd
                             buttonSize: Theme.touchTargetMin
@@ -529,6 +593,7 @@ DialogShell {
                          !AddonsController.detailsConfigurationRequired || AddonsController.detailsIsInstalled)
             Layout.fillWidth: true
             text: qsTr("Apply to all profiles")
+            onCheckedChanged: addonDetailsDialogRoot.resetUninstallConfirmation()
         }
 
         RowLayout {
@@ -587,28 +652,33 @@ DialogShell {
                 trailingIconName: (!AddonsController.detailsIsInstalled
                                    && AddonsController.detailsConfigurationRequired) ? "external-link" : ""
                 iconSize: Theme.iconSm
-                text: AddonsController.detailsIsInstalled ? (addonDetailsDialogRoot.confirmUninstall ? qsTr(
-                                                                                                           "Confirm uninstall?") :
+                text: AddonsController.detailsIsInstalled ? (addonDetailsDialogRoot.confirmUninstall ? (
+                                                                                                           addonDetailsDialogRoot.confirmUninstallAllProfiles
+                                                                                                           ? qsTr("Confirm uninstall from all profiles?") :
+                                                                                                             qsTr("Confirm uninstall?")) :
                                                                                                        qsTr("Uninstall")) :
                                                             (AddonsController.detailsConfigurationRequired ? qsTr(
                                                                                                                  "Configure") :
                                                                                                              qsTr("Install"))
-                accessibleName: AddonsController.detailsIsInstalled ? (addonDetailsDialogRoot.confirmUninstall ? qsTr(
-                                                                                                                     "Confirm uninstall?") :
+                accessibleName: AddonsController.detailsIsInstalled ? (addonDetailsDialogRoot.confirmUninstall ? (
+                                                                                                                     addonDetailsDialogRoot.confirmUninstallAllProfiles
+                                                                                                                     ? qsTr("Confirm uninstall from all profiles?") :
+                                                                                                                       qsTr("Confirm uninstall?")) :
                                                                                                                  qsTr("Uninstall")) :
                                                                       ""
                 onClicked: {
                     if (AddonsController.detailsIsInstalled) {
-                        if (!addonDetailsDialogRoot.confirmUninstall) {
+                        const applyAll = allProfilesCheck.visible && allProfilesCheck.checked;
+                        if (!addonDetailsDialogRoot.confirmUninstall
+                                || addonDetailsDialogRoot.confirmUninstallAllProfiles !== applyAll) {
                             addonDetailsDialogRoot.confirmUninstall = true;
+                            addonDetailsDialogRoot.confirmUninstallAllProfiles = applyAll;
                             uninstallConfirmTimer.restart();
                             A11y.say(addonDetailsDialogRoot.contentItem, addonDetailsDialogRoot.uninstallConfirmMessage(
-                                         ), false);
+                                         applyAll), false);
                         } else {
-                            uninstallConfirmTimer.stop();
-                            addonDetailsDialogRoot.confirmUninstall = false;
-                            A11y.reset(addonDetailsDialogRoot.uninstallConfirmMessage());
-                            if (allProfilesCheck.visible && allProfilesCheck.checked) {
+                            addonDetailsDialogRoot.resetUninstallConfirmation();
+                            if (applyAll) {
                                 AddonsController.uninstallAddonAllProfiles(AddonsController.detailsTransportUrl);
                             } else {
                                 AddonsController.uninstallAddon(AddonsController.detailsTransportUrl);

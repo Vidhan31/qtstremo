@@ -274,7 +274,7 @@ Item {
                                         }
 
                                         Behavior on color {
-                                            enabled: !Theme.reducedMotion
+                                            enabled: dayCellRoot.visible && !Theme.reducedMotion
                                             ColorAnimation {
                                                 duration: Theme.animFast
                                             }

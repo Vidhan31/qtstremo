@@ -116,8 +116,7 @@ Rectangle {
             visible: topBarRoot.showSearchBar
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.max(Math.round(220 * Theme.uiScale), Math.min(Theme.searchBarWidth, parent.width - sideReserve
-                                                                      * 2))
+            width: Math.max(0, Math.min(Theme.searchBarWidth, parent.width - sideReserve * 2))
             height: Theme.searchBarHeight
             radius: Theme.radiusPill
             color: searchField.activeFocus ? Theme.searchBarFocused : (searchPillHover.hovered ? Theme.overlayHover :
