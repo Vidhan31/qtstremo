@@ -47,7 +47,7 @@ reqwest = { version = "0.13.5", default-features = false }
 regex = "1.13.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-stremio-core = { git = "https://github.com/Stremio/stremio-core.git", rev = "d3bb18ea5808e15cd8abf397817c5f32d31ef3f1", features = ["derive", "analytics", "env-future-send"] }
+stremio-core = { git = "https://github.com/Stremio/stremio-core.git", rev = "5cddc90aa0a4ad28184422963a2aad42b63fe72c", features = ["derive", "analytics", "env-future-send"] }
 stream-server = { path = "server", package = "server", default-features = false }
 thiserror = "2.0.21"
 tokio = "1.54.1"

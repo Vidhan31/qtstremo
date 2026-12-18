@@ -12,12 +12,12 @@ Item {
                                             && NavigationState.discoverPreviewId.length > 0 && (
                                                 DetailsController.hasContent || DetailsController.loading)
     property string lastSyncedSearch: ""
-    readonly property Item pageHeading: discoverHeading
+    readonly property Item pageHeading: discoverGrid
 
     onVisibleChanged: {
         if (visible) {
             A11y.say(discoverPageRoot, qsTr("%1 page").arg(qsTr("Discover")), false);
-            discoverHeading.forceActiveFocus();
+            discoverGrid.forceActiveFocus();
         }
     }
 
@@ -59,19 +59,6 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: Theme.spaceLg
-
-            Text {
-                id: discoverHeading
-
-                text: qsTr("Discover")
-                color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontH1
-                font.weight: Font.DemiBold
-                font.underline: discoverHeading.activeFocus
-                Accessible.role: Accessible.Heading
-                focus: true
-            }
 
             // Filter controls row matching Movie / Popular / Genre pill selectors
             RowLayout {
@@ -349,9 +336,16 @@ Item {
         }
 
         MetaPreviewPane {
+            id: previewPane
+
+            readonly property real targetWidth: Math.min(Theme.previewDrawerWidth, Math.round(discoverPageRoot.width
+                                                                                              * 0.42))
+
             visible: discoverPageRoot.showPreviewPane
             Layout.fillHeight: true
-            Layout.preferredWidth: Theme.previewDrawerWidth
+            Layout.preferredWidth: previewPane.targetWidth
+            Layout.minimumWidth: previewPane.targetWidth
+            Layout.maximumWidth: previewPane.targetWidth
         }
     }
 }

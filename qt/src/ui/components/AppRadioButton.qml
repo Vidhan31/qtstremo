@@ -24,8 +24,8 @@ T.RadioButton {
     implicitWidth: implicitIndicatorWidth + (text.length > 0 ? spacing + implicitContentWidth : 0)
 
     indicator: Rectangle {
-        implicitWidth: Math.max(18, Math.round(20 * Theme.uiScale))
-        implicitHeight: Math.max(18, Math.round(20 * Theme.uiScale))
+        implicitWidth: Math.max(19, Math.round(21 * Theme.uiScale))
+        implicitHeight: Math.max(19, Math.round(21 * Theme.uiScale))
         y: appRadioButtonRoot.height / 2 - height / 2
         radius: implicitHeight / 2
         color: !appRadioButtonRoot.enabled ? Theme.surface : (appRadioButtonRoot.hovered ? Theme.controlHover :
@@ -38,7 +38,7 @@ T.RadioButton {
         Rectangle {
             anchors.centerIn: parent
             visible: appRadioButtonRoot.checked
-            width: Math.max(6, Math.round(8 * Theme.uiScale))
+            width: Math.max(7, Math.round(9 * Theme.uiScale))
             height: width
             radius: width / 2
             color: Theme.accent

@@ -12,7 +12,7 @@ ColumnLayout {
     property string badgeText: ""
     default property alias cardContent: innerColumn.data
 
-    spacing: Theme.spaceSm
+    spacing: Theme.spaceMd
 
     Accessible.role: Accessible.Grouping
     Accessible.name: title
@@ -32,7 +32,7 @@ ColumnLayout {
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
-                font.weight: Font.DemiBold
+                font.weight: Font.Medium
                 Accessible.role: Accessible.Heading
             }
 
@@ -40,7 +40,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 visible: cardRoot.subtitle.length > 0
                 text: cardRoot.subtitle
-                color: Theme.textSecondary
+                color: Theme.textMuted
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontCaption
                 lineHeight: Theme.lineHeightBody
@@ -58,9 +58,9 @@ ColumnLayout {
         Layout.fillWidth: true
         implicitHeight: innerColumn.implicitHeight
         radius: Theme.radiusLg
-        color: Theme.surface
-        border.color: Theme.borderSubtle
-        border.width: Theme.borderWidth
+        color: Theme.settingsCardBackground
+        border.color: Theme.settingsCardBorder
+        border.width: Theme.highContrast ? Theme.borderWidth : 1
 
         ColumnLayout {
             id: innerColumn

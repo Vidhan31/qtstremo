@@ -3,8 +3,10 @@
 #include <QColor>
 #include <QEvent>
 #include <QObject>
+#include <QPointF>
 #include <QString>
 #include <QUrl>
+#include <QWindow>
 #include <QtQml/qqmlregistration.h>
 
 namespace stremio::qt {
@@ -59,6 +61,12 @@ public:
     /// resulting physical request (logical * clamped dpr) never exceeds
     /// the cap. Returns at least 1.
     Q_INVOKABLE int cappedLogicalSize(int logicalSize, qreal dpr, int maxPhysicalPixels = 0) const;
+
+    /// Opens the OS native window system menu (Move, Resize, Minimize,
+    /// Maximize, Close, etc.) at `localPos` inside `window` when supported
+    /// by the platform (Wayland xdg_toplevel, Windows GetSystemMenu).
+    /// Returns false if the platform does not support it.
+    Q_INVOKABLE bool showWindowSystemMenu(QWindow* window, const QPointF& localPos) const;
 
 signals:
     void systemReducedMotionChanged();

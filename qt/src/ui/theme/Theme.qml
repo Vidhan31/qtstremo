@@ -12,15 +12,32 @@ QtObject {
     readonly property bool reducedMotion: ThemeHelper.systemReducedMotion
 
     // Surface palette (single dark theme aligned with Stremio identity)
-    readonly property color background: "#0c0b11"
-    readonly property color backgroundElevated: "#13111c"
-    readonly property color surface: "#181625"
-    readonly property color surfaceHover: "#221f34"
-    readonly property color surfacePressed: "#2c2844"
-    readonly property color modalBackground: "#121020"
-    readonly property color railBackground: "#0e0c18"
-    readonly property color controlBackground: "#1b182a"
-    readonly property color controlHover: "#25213a"
+    readonly property color background: "#0b0a18"
+    readonly property color backgroundGlow: "#161333"
+    readonly property color backgroundElevated: "#121024"
+    readonly property color surface: "#18152c"
+    readonly property color surfaceHover: "#221e3b"
+    readonly property color surfacePressed: "#2b274a"
+    readonly property color modalBackground: "#110f22"
+    readonly property color modalBorder: theme.highContrast ? "#ffa2a7bd" : "#1affffff"
+    readonly property color railBackground: "#0b0a18"
+    readonly property color controlBackground: "#201e36"
+    readonly property color controlHover: "#2a2745"
+    readonly property color searchBarBackground: theme.highContrast ? "#ff18152c" : "#1affffff"
+    readonly property color searchBarFocused: theme.highContrast ? "#ff221e3b" : "#26ffffff"
+    readonly property color settingsCardBackground: theme.highContrast ? "#ff18152c" : "#0effffff"
+    readonly property color settingsCardBorder: theme.highContrast ? "#ff6e728c" : "#0dffffff"
+    readonly property color settingsRowDivider: theme.highContrast ? "#ff6e728c" : "#12ffffff"
+    readonly property color settingsControlBackground: theme.highContrast ? "#ff201e36" : "#16ffffff"
+    readonly property color settingsControlHover: theme.highContrast ? "#ff2a2745" : "#22ffffff"
+    readonly property color settingsSidebarActive: theme.highContrast ? "#ff18152c" : "#14ffffff"
+    // Popup/menu glass: translucent tinted panels that sit over app content
+    // like the settings cards/controls (opaque in high contrast). Text tokens
+    // keep >= 4.5:1 against the composited fill over background/backgroundGlow.
+    readonly property color popupBackgroundTop: theme.highContrast ? "#ff18152c" : "#f21c1838"
+    readonly property color popupBackgroundBottom: theme.highContrast ? "#ff18152c" : "#f2141228"
+    readonly property color popupBorder: theme.highContrast ? "#ffa2a7bd" : "#33ffffff"
+    readonly property color popupDivider: theme.highContrast ? "#ff6e728c" : "#1affffff"
 
     // Control boundaries meet the WCAG 1.4.11 3:1 minimum against every
     // surface they sit on, in both modes (measured, see contrast check).
@@ -34,6 +51,7 @@ QtObject {
     // >= 3.2:1 on surfaceHover, the lightest surface it sits on).
     readonly property color borderSubtle: theme.highContrast ? "#ff6e728c" : "#6a6f88"
     readonly property color borderStrong: theme.highContrast ? "#ffa2a7bd" : "#66ffffff"
+    readonly property color avatarBorder: theme.highContrast ? "#ffa2a7bd" : "#26ffffff"
     readonly property int borderWidth: theme.highContrast ? 2 : 1
 
     // Image scrims: Theme.background at fixed alphas, used as gradient
@@ -45,10 +63,11 @@ QtObject {
     readonly property color imageScrimMedium: theme.highContrast ? "#e6000000" : "#800c0b11"
     readonly property color imageScrimStrong: theme.highContrast ? "#ff000000" : "#b30c0b11"
     readonly property color imageScrimVeryStrong: theme.highContrast ? "#ff000000" : "#eb0c0b11"
-    // MetaPreviewPane's vertical drawer gradient stops.
-    readonly property color previewScrimTop: theme.highContrast ? "#ff000000" : "#cc151322"
-    readonly property color previewScrimMiddle: theme.highContrast ? "#ff000000" : "#e613111c"
-    readonly property color previewScrimBottom: theme.highContrast ? "#ff000000" : "#f50e0c18"
+    // MetaPreviewPane's vertical drawer gradient stops. Keep the artwork
+    // readable behind the card while preserving text contrast.
+    readonly property color previewScrimTop: theme.highContrast ? "#ff000000" : "#80151322"
+    readonly property color previewScrimMiddle: theme.highContrast ? "#ff000000" : "#9913111c"
+    readonly property color previewScrimBottom: theme.highContrast ? "#ff000000" : "#b30e0c18"
 
     // Brand & interactive colors. accentHover stays bright for text/icons
     // on dark surfaces; accentFillHover is the darker hover *fill* so
@@ -71,6 +90,7 @@ QtObject {
 
     // Text colors (muted tokens boosted to high contrast against surfaces)
     readonly property color textPrimary: "#f4f5f8"
+    readonly property color textCardTitle: theme.highContrast ? "#f4f5f8" : "#dcdbe8"
     readonly property color textSecondary: theme.highContrast ? "#d9dce8" : "#a8abbe"
     readonly property color textMuted: theme.highContrast ? "#b6bacd" : "#9398ad"
     readonly property color textOnAccent: "#ffffff"
@@ -91,6 +111,7 @@ QtObject {
     readonly property color successFillHover: "#1d9956"
     readonly property color successFillPressed: "#157347"
     readonly property color warning: "#f6c700"
+    readonly property color warningBorder: theme.highContrast ? "#fff6c700" : "#4df6c700"
     readonly property color danger: "#e5484d"
     readonly property color dangerFill: "#c92f36"
     readonly property color dangerFillHover: "#d13438"
@@ -104,15 +125,18 @@ QtObject {
     readonly property real uiScale: Math.max(0.75, Math.min(1.75, SettingsController.interfaceScale / 100.0))
                                     * ThemeHelper.systemFontScale
     readonly property string fontFamily: "Plus Jakarta Sans"
-    readonly property int fontDisplay: Math.round(30 * uiScale)
-    readonly property int fontH1: Math.round(24 * uiScale)
-    readonly property int fontH2: Math.round(18 * uiScale)
+    readonly property int fontDisplay: Math.round(32 * uiScale)
+    readonly property int fontH1: Math.round(26 * uiScale)
+    readonly property int fontH2: Math.round(20 * uiScale)
     // Floors keep the ordering body >= caption >= micro at the composite
     // minimum scale (0.75 interface x 0.85 OS), where unfloored caption
     // would drop below micro.
-    readonly property int fontBody: Math.max(11, Math.round(14 * uiScale))
-    readonly property int fontCaption: Math.max(10, Math.round(12 * uiScale))
-    readonly property int fontMicro: Math.max(10, Math.round(11 * uiScale))
+    readonly property int fontBody: Math.max(11, Math.round(15 * uiScale))
+    // Slightly larger body size for the preview pane's reading column
+    // and taxonomy pills.
+    readonly property int fontBodyLg: Math.max(12, Math.round(16 * uiScale))
+    readonly property int fontCaption: Math.max(10, Math.round(13 * uiScale))
+    readonly property int fontMicro: Math.max(10, Math.round(12 * uiScale))
     readonly property string fontMono: "monospace"
     // Letter tracking for eyebrow/section labels and display titles.
     readonly property real trackingEyebrow: 1.0
@@ -122,39 +146,36 @@ QtObject {
 
     // Icon size scale (unscaled device-independent steps; button hit
     // areas are governed by touchTargetMin/control heights, not icons).
-    readonly property int iconXs: 12
-    readonly property int iconSm: 14
-    readonly property int iconMd: 16
-    readonly property int iconLg: 18
-    readonly property int iconXl: 20
-    readonly property int icon2xl: 24
-    readonly property int icon3xl: 28
-    readonly property int icon4xl: 36
-    readonly property int icon5xl: 40
+    readonly property int iconXs: 13
+    readonly property int iconSm: 15
+    readonly property int iconMd: 17
+    readonly property int iconLg: 19
+    readonly property int iconXl: 22
+    readonly property int icon2xl: 26
+    readonly property int icon3xl: 30
+    readonly property int icon4xl: 38
+    readonly property int icon5xl: 42
 
     // Spacing
     readonly property int spaceXxs: Math.round(4 * uiScale)
-    readonly property int spaceXs: Math.round(6 * uiScale)
-    readonly property int spaceSm: Math.round(8 * uiScale)
-    readonly property int spaceMd: Math.round(12 * uiScale)
-    readonly property int spaceLg: Math.round(16 * uiScale)
-    readonly property int spaceXl: Math.round(24 * uiScale)
-    readonly property int space2xl: Math.round(32 * uiScale)
+    readonly property int spaceXs: Math.round(7 * uiScale)
+    readonly property int spaceSm: Math.round(9 * uiScale)
+    readonly property int spaceMd: Math.round(13 * uiScale)
+    readonly property int spaceLg: Math.round(18 * uiScale)
+    readonly property int spaceXl: Math.round(26 * uiScale)
+    readonly property int space2xl: Math.round(34 * uiScale)
 
     // Radii
     readonly property int radiusXs: 3
     readonly property int radiusSm: 6
-    readonly property int radiusMd: 10
+    readonly property int radiusMd: 8
     readonly property int radiusLg: 14
     readonly property int radiusPill: 999
 
-    // Layout metrics. Heights keep a 36px floor at the smallest offered
+    // Layout metrics. Heights keep a 38px floor at the smallest offered
     // scale; card/drawer widths scale with the text they contain.
-    // touchTargetMin is the interactive floor: 36px passes WCAG 2.2
-    // AA target-size (2.5.8, 24px) with headroom for this dense desktop
-    // UI; 44px (AAA) is deliberately not adopted as the floor.
-    readonly property int touchTargetMin: 36
-    readonly property int badgeHeight: Math.max(22, Math.round(22 * uiScale))
+    readonly property int touchTargetMin: 38
+    readonly property int badgeHeight: Math.max(23, Math.round(23 * uiScale))
     readonly property int dialogWidthSm: Math.round(400 * uiScale)
     readonly property int dialogWidthMd: Math.round(420 * uiScale)
     readonly property int dialogWidthLg: Math.round(540 * uiScale)
@@ -163,23 +184,30 @@ QtObject {
     readonly property int dialogHeightLg: Math.round(640 * uiScale)
     readonly property int dialogHeightXl: Math.round(680 * uiScale)
     readonly property int contentMaxWidth: Math.round(780 * uiScale)
-    readonly property int railWidth: Math.round(68 * uiScale)
-    readonly property int topBarHeight: Math.round(64 * uiScale)
-    readonly property int controlHeight: Math.round(40 * uiScale)
-    readonly property int controlHeightLg: Math.round(46 * uiScale)
-    readonly property int controlHeightMin: Math.max(36, controlHeight)
-    readonly property int controlHeightLgMin: Math.max(36, controlHeightLg)
-    readonly property int cardWidth: Math.round(160 * uiScale)
-    readonly property int cardPosterHeight: Math.round(236 * uiScale)
-    readonly property int cardLandscapeWidth: Math.round(256 * uiScale)
-    readonly property int cardLandscapeHeight: Math.round(152 * uiScale)
-    readonly property int cardSquareHeight: Math.round(160 * uiScale)
-    readonly property int previewDrawerWidth: Math.round(340 * uiScale)
+    readonly property int railWidth: Math.round(82 * uiScale)
+    readonly property int titleBarHeight: Math.max(touchTargetMin, Math.round(38 * uiScale))
+    readonly property int titleBarButtonWidth: Math.max(touchTargetMin, Math.round(46 * uiScale))
+    readonly property int topBarHeight: Math.round(66 * uiScale)
+    readonly property int controlHeight: Math.round(42 * uiScale)
+    readonly property int controlHeightLg: Math.round(48 * uiScale)
+    readonly property int heroButtonHeight: Math.max(touchTargetMin, Math.round(54 * uiScale))
+    readonly property int heroIconButtonSize: Math.max(touchTargetMin, Math.round(54 * uiScale))
+    readonly property int searchBarHeight: Math.max(touchTargetMin, Math.round(44 * uiScale))
+    readonly property int searchBarWidth: Math.round(495 * uiScale)
+    readonly property int controlHeightMin: Math.max(touchTargetMin, controlHeight)
+    readonly property int controlHeightLgMin: Math.max(touchTargetMin, controlHeightLg)
+    readonly property int cardWidth: Math.round(168 * uiScale)
+    readonly property int cardPosterHeight: Math.round(248 * uiScale)
+    readonly property int cardLandscapeWidth: Math.round(286 * uiScale)
+    readonly property int cardLandscapeHeight: Math.round(170 * uiScale)
+    readonly property int cardSquareHeight: Math.round(178 * uiScale)
+    readonly property int previewDrawerWidth: Math.round(480 * uiScale)
     readonly property int detailsStreamsWidth: Math.round(380 * uiScale)
 
     // Motion (durations collapse to 0 when the OS requests reduced motion)
     readonly property int animFast: theme.reducedMotion ? 0 : 120
     readonly property int animNormal: theme.reducedMotion ? 0 : 200
+    readonly property int animSlow: theme.reducedMotion ? 0 : 450
     // Busy-indicator rotation; still gated by Theme.reducedMotion (the
     // indicator stops rather than rotating at 0ms loops).
     readonly property int animBusy: theme.reducedMotion ? 0 : 900

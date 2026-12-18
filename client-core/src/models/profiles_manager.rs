@@ -18,15 +18,18 @@ use stremio_core::{
     models::ctx::Ctx,
     runtime::{
         Runtime, RuntimeAction,
-        msg::{Action, ActionCtx, ActionLoad, ActionProfilesManager},
+        msg::{Action, ActionCtx, ActionLoad, ActionProfilesManager, ImportAccountTarget},
     },
-    types::profile::{Profile, Settings, User, UserId, UserProfile},
+    types::{
+        api::AuthRequest,
+        profile::{Profile, Settings, User, UserId, UserProfile},
+    },
 };
 
 use crate::{
     app_model::{AppModel, AppModelField},
     ui::{CloudProfileView, CloudProfilesSnapshot, UiEvent, UiHandle},
-    ui_state::AppUiState,
+    ui_state::{AppUiState, ProfileManagerOperationKind},
 };
 
 /// How long a dispatched profile switch is treated as in flight for the
@@ -308,13 +311,27 @@ impl ProfilesManagerController {
         // loop settles it on `ProfileSwitched` / its error, and claiming it
         // here is what makes concurrent create/update/delete (which now
         // honor a refused claim) and concurrent switches impossible.
-        if !self.ui_state.begin_profile_manager_operation() {
+        if self
+            .ui_state
+            .begin_profile_manager_operation_kind(ProfileManagerOperationKind::Switch)
+            .is_none()
+        {
             self.ui.emit(UiEvent::ProfileManagerError(
                 "Another profile operation is already in progress.".to_owned(),
             ));
             return;
         }
         self.ui_state.mark_profile_switch_started();
+        // Upstream can settle a switch to the already-loaded profile
+        // offline (core 0.71) with no add-on pull; flag that shape so
+        // the switch handler arms and dispatches its own pull instead
+        // of tracking one upstream never sent.
+        let to_loaded_profile = self
+            .runtime
+            .model()
+            .is_ok_and(|model| profile_id.is_some() && profile_id == model.ctx.profile.uid());
+        self.ui_state
+            .note_profile_switch_to_loaded_profile(to_loaded_profile);
         // Account-bound link/export state must not survive into the next
         // profile: the link model has no upstream profile-change arm, and
         // an export URL minted for the outgoing account would otherwise be
@@ -520,11 +537,287 @@ impl ProfilesManagerController {
         // so a rejected delete leaves ranking/filter preferences
         // unchanged instead of reverting a still-existing profile to
         // defaults.
+        let owner_uid = self
+            .runtime
+            .model()
+            .ok()
+            .and_then(|model| model.ctx.profile.uid())
+            .map(|uid| uid.0);
         let deleted_scope = crate::profile_scope::scope_for_uid(Some(&profile_id));
-        self.ui_state.note_pending_profile_deletion(deleted_scope);
+        self.ui_state
+            .note_pending_profile_deletion(deleted_scope, owner_uid);
         self.runtime.dispatch(RuntimeAction {
             field: Some(AppModelField::ProfilesManager),
             action: Action::ProfilesManager(ActionProfilesManager::DeleteProfile { profile_id }),
+        });
+    }
+
+    /// Master-guard pre-flight shared by the master-only manager
+    /// operations below (per-profile add-ons, account import). Returns
+    /// the error to show, or `None` when the profile may dispatch.
+    fn master_guard_error(&self) -> Option<String> {
+        self.runtime
+            .model()
+            .ok()
+            .and_then(|model| management_guard(&model.ctx.profile, &self.ui_state, None))
+    }
+
+    /// Master-guard plus active-profile add-on permission pre-flight
+    /// shared by per-profile add-on install/uninstall. Fails closed
+    /// when the model is unavailable.
+    fn addon_mutation_guard_error(&self) -> Option<String> {
+        let Ok(model) = self.runtime.model() else {
+            return Some("This profile cannot manage add-ons.".to_owned());
+        };
+        if let Some(error) = management_guard(&model.ctx.profile, &self.ui_state, None) {
+            return Some(error);
+        }
+        if !can_mutate_addons(&project_snapshot(&model)) {
+            return Some("This profile cannot manage add-ons.".to_owned());
+        }
+        None
+    }
+
+    /// Installs an add-on for one specific cloud profile (master
+    /// account only). The manifest is fetched first (same URL rules
+    /// as a normal install); upstream applies the change locally in
+    /// the manager model and syncs it to the API, reporting
+    /// completion as `AddonsPushedToAPI`, which the event loop uses
+    /// to settle the claimed manager operation.
+    pub fn install_addon_for_profile(&self, profile_id: &str, manifest_url: String) {
+        if self.ui_state.profile_picker_locked() {
+            return;
+        }
+        let Some(profile_id) = parse_user_id(profile_id) else {
+            self.ui
+                .emit(UiEvent::ProfileManagerError("Invalid profile".to_owned()));
+            return;
+        };
+        if let Some(error) = self.addon_mutation_guard_error() {
+            self.ui.emit(UiEvent::ProfileManagerError(error));
+            return;
+        }
+        let Some(operation_id) = self
+            .ui_state
+            .begin_profile_manager_operation_kind(ProfileManagerOperationKind::AddonSync)
+        else {
+            self.ui.emit(UiEvent::ProfileManagerError(
+                "Another profile operation is already in progress.".to_owned(),
+            ));
+            return;
+        };
+        self.ui.emit(UiEvent::ProfileManagerError(String::new()));
+        let expected_uid = self
+            .runtime
+            .model()
+            .ok()
+            .and_then(|model| model.ctx.profile.uid());
+        let rt = Arc::clone(&self.runtime);
+        let ui = self.ui.clone();
+        let ui_state = Arc::clone(&self.ui_state);
+        tokio::spawn(async move {
+            match crate::models::addons::fetch_manifest_descriptor(&manifest_url).await {
+                Ok(descriptor) => {
+                    // Fence the dispatch to the master account and
+                    // permission state the operation was claimed under:
+                    // a switch, logout, or permission flip during the
+                    // fetch must not install into the incoming session.
+                    let identity_current = rt.model().is_ok_and(|model| {
+                        let snapshot = project_snapshot(&model);
+                        model.ctx.profile.uid() == expected_uid
+                            && snapshot.is_master_account
+                            && can_mutate_addons(&snapshot)
+                    });
+                    if !identity_current {
+                        if ui_state.consume_profile_manager_operation_id(operation_id) {
+                            ui.emit(UiEvent::ProfileManagerError(
+                                "Your profile changed before the add-on could be installed. Please try again."
+                                    .to_owned(),
+                            ));
+                        }
+                        return;
+                    }
+                    // Also prove the original claim still exists: if
+                    // logout retired the claim and the same master
+                    // signed back in before the fetch completed, the
+                    // UID check alone passes, so refuse to submit work
+                    // from the prior session.
+                    if !ui_state
+                        .mark_addon_sync_dispatched(operation_id, descriptor.transport_url.as_str())
+                    {
+                        return;
+                    }
+                    rt.dispatch(RuntimeAction {
+                        field: Some(AppModelField::ProfilesManager),
+                        action: Action::ProfilesManager(
+                            ActionProfilesManager::InstallAddonForProfile {
+                                profile_id,
+                                addon: descriptor,
+                            },
+                        ),
+                    });
+                }
+                Err(error) => {
+                    let _ = ui_state.consume_profile_manager_operation_id(operation_id);
+                    ui.emit(UiEvent::ProfileManagerError(error.to_string()));
+                }
+            }
+        });
+    }
+
+    /// Removes an add-on from one specific cloud profile (master
+    /// account only). The descriptor is taken from the manager
+    /// model's per-profile add-on list, which is also where the
+    /// projected snapshot reads it from.
+    pub fn uninstall_addon_for_profile(&self, profile_id: &str, transport_url: &str) {
+        if self.ui_state.profile_picker_locked() {
+            return;
+        }
+        let Some(profile_id) = parse_user_id(profile_id) else {
+            self.ui
+                .emit(UiEvent::ProfileManagerError("Invalid profile".to_owned()));
+            return;
+        };
+        if let Some(error) = self.addon_mutation_guard_error() {
+            self.ui.emit(UiEvent::ProfileManagerError(error));
+            return;
+        }
+        let addon = match self.runtime.model() {
+            Ok(model) => {
+                let target = model
+                    .profiles_manager
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == profile_id);
+                let lookup = target.and_then(|target| {
+                    target.addons.as_ref().map(|addons| {
+                        let found = url::Url::parse(transport_url).ok().and_then(|url| {
+                            addons
+                                .iter()
+                                .find(|addon| addon.transport_url == url)
+                                .cloned()
+                        });
+                        (found, target)
+                    })
+                });
+                match lookup {
+                    Some((Some(addon), _)) => addon,
+                    Some((None, _)) => {
+                        self.ui.emit(UiEvent::ProfileManagerError(
+                            "Add-on not found for this profile.".to_owned(),
+                        ));
+                        return;
+                    }
+                    None => {
+                        let message = if target.is_some() {
+                            "This profile's add-ons are not loaded yet."
+                        } else {
+                            "Profile not found."
+                        };
+                        self.ui
+                            .emit(UiEvent::ProfileManagerError(message.to_owned()));
+                        return;
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "profile model unavailable; cannot uninstall profile add-on");
+                self.ui.emit(UiEvent::ProfileManagerError(
+                    "Profile not found.".to_owned(),
+                ));
+                return;
+            }
+        };
+        let Some(operation_id) = self
+            .ui_state
+            .begin_profile_manager_operation_kind(ProfileManagerOperationKind::AddonSync)
+        else {
+            self.ui.emit(UiEvent::ProfileManagerError(
+                "Another profile operation is already in progress.".to_owned(),
+            ));
+            return;
+        };
+        let _ = self
+            .ui_state
+            .mark_addon_sync_dispatched(operation_id, addon.transport_url.as_str());
+        self.ui.emit(UiEvent::ProfileManagerError(String::new()));
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::ProfilesManager),
+            action: Action::ProfilesManager(ActionProfilesManager::UninstallAddonForProfile {
+                profile_id,
+                addon,
+            }),
+        });
+    }
+
+    /// Imports another account's library and add-ons into an existing
+    /// profile, or into a new profile when `target_profile_id` is
+    /// empty (master account only). Completion arrives as
+    /// `Event::AccountImported` (or an `AccountImportFailed` error);
+    /// the event loop settles the claimed manager operation from it.
+    /// The source password is never logged.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the upstream ImportAccount target fields plus the source credentials"
+    )]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "can_manage_addons is the new-profile creation option mirrored from upstream"
+    )]
+    pub fn import_account(
+        &self,
+        email: &str,
+        password: &str,
+        target_profile_id: &str,
+        new_name: &str,
+        new_pin: &str,
+        avatar: i32,
+        can_manage_addons: bool,
+    ) {
+        if self.ui_state.profile_picker_locked() {
+            return;
+        }
+        if email.trim().is_empty() || password.is_empty() {
+            self.ui.emit(UiEvent::ProfileManagerError(
+                "Enter the source account's email and password.".to_owned(),
+            ));
+            return;
+        }
+        if let Some(error) = self.master_guard_error() {
+            self.ui.emit(UiEvent::ProfileManagerError(error));
+            return;
+        }
+        if self
+            .ui_state
+            .begin_profile_manager_operation_kind(ProfileManagerOperationKind::Import)
+            .is_none()
+        {
+            self.ui.emit(UiEvent::ProfileManagerError(
+                "Another profile operation is already in progress.".to_owned(),
+            ));
+            return;
+        }
+        self.ui.emit(UiEvent::ProfileManagerError(String::new()));
+        let target = match parse_user_id(target_profile_id) {
+            Some(profile_id) => ImportAccountTarget::Existing { profile_id },
+            None => ImportAccountTarget::New {
+                name: optional_text(new_name),
+                pin: optional_text(new_pin),
+                avatar: Some(avatar),
+                gravatar_hash: None,
+                can_manage_addons: Some(can_manage_addons),
+            },
+        };
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::ProfilesManager),
+            action: Action::ProfilesManager(ActionProfilesManager::ImportAccount {
+                source: AuthRequest::Login {
+                    email: email.trim().to_owned(),
+                    password: password.to_owned(),
+                    facebook: false,
+                },
+                target,
+            }),
         });
     }
 }
@@ -706,6 +999,7 @@ pub fn derive_user_profiles(profile: &Profile) -> Vec<CloudProfileView> {
                 gravatar: data.gravatar.clone().unwrap_or_default(),
                 is_master: &profile_id == master_id,
                 selected: &profile_id == current_id,
+                addons: Vec::new(),
             }
         })
         .collect();
@@ -724,6 +1018,18 @@ fn view_from_user_profile(profile: &UserProfile, active_id: Option<&UserId>) -> 
         gravatar: profile.gravatar.clone().unwrap_or_default(),
         is_master: profile.is_master.unwrap_or(false),
         selected: active_id.is_some_and(|active| active == &profile.id),
+        addons: profile
+            .addons
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|descriptor| {
+                crate::models::addons::project_addon(
+                    descriptor,
+                    crate::models::addons::AddonInstallation::Installed,
+                )
+            })
+            .collect(),
     }
 }
 
@@ -1028,7 +1334,7 @@ pub fn project_snapshot(model: &AppModel) -> CloudProfilesSnapshot {
     // The manager-model fallback only applies while signed in: after
     // sign-out it would resurrect the previous account's stale profile
     // list from the still-loaded manager model.
-    let profiles = if profiles.is_empty() && ctx.profile.auth.is_some() {
+    let mut profiles = if profiles.is_empty() && ctx.profile.auth.is_some() {
         model
             .profiles_manager
             .profiles
@@ -1038,6 +1344,31 @@ pub fn project_snapshot(model: &AppModel) -> CloudProfilesSnapshot {
     } else {
         profiles
     };
+    // Per-profile add-ons live only on the upstream profiles-manager
+    // model, so graft them onto the derived quick-switch views by id.
+    // Views from the manager fallback above already carry them.
+    for view in &mut profiles {
+        if view.addons.is_empty()
+            && let Some(manager_profile) = model
+                .profiles_manager
+                .profiles
+                .iter()
+                .find(|profile| profile.id.0 == view.id)
+        {
+            view.addons = manager_profile
+                .addons
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|descriptor| {
+                    crate::models::addons::project_addon(
+                        descriptor,
+                        crate::models::addons::AddonInstallation::Installed,
+                    )
+                })
+                .collect();
+        }
+    }
 
     let active_can_manage = profiles
         .iter()
@@ -1777,6 +2108,26 @@ mod tests {
         let error = manager_error(&sub.events).expect("active delete refusal");
         assert!(error.contains("Switch to a different profile"), "{error}");
         assert!(!sub.ui_state.profile_manager_operation_in_flight());
+    }
+
+    #[test]
+    fn per_profile_addon_mutation_refused_when_active_profile_addons_locked() {
+        let mut locked_master = lock_test_profile(None, false, false, true);
+        locked_master.addons_locked = true;
+        let fixture = make_profiles_controller(locked_master);
+        fixture
+            .controller
+            .install_addon_for_profile("sub-2", "https://example.com/manifest.json".to_owned());
+        let error = manager_error(&fixture.events).expect("locked install refusal");
+        assert!(error.contains("cannot manage add-ons"), "{error}");
+        assert!(!fixture.ui_state.profile_manager_operation_in_flight());
+
+        fixture
+            .controller
+            .uninstall_addon_for_profile("sub-2", "https://example.com/manifest.json");
+        let error = manager_error(&fixture.events).expect("locked uninstall refusal");
+        assert!(error.contains("cannot manage add-ons"), "{error}");
+        assert!(!fixture.ui_state.profile_manager_operation_in_flight());
     }
 
     #[test]

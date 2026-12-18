@@ -11,6 +11,7 @@ Rectangle {
     property bool showSearchBar: true
     property bool isFullscreen: false
     property bool scrimActive: false
+    property int leftInset: 0
     property string highlightedSuggestionMediaId: ""
     property string highlightedSuggestionMediaType: ""
 
@@ -34,6 +35,7 @@ Rectangle {
     function focusSearch(): void {
         if (topBarRoot.showSearchBar) {
             searchField.forceActiveFocus();
+            searchField.selectAll();
         }
     }
 
@@ -49,13 +51,17 @@ Rectangle {
             suggestionPopup.close();
             SearchController.submitSearch(recentQuery);
         } else {
+            const query = searchField.text;
+            if (query.length === 0) {
+                return;
+            }
             suggestionPopup.close();
-            SearchController.submitSearch(searchField.text);
+            SearchController.submitSearch(query);
         }
     }
 
     implicitHeight: Theme.topBarHeight
-    color: topBarRoot.scrimActive ? Theme.panelScrim : "transparent"
+    color: topBarRoot.scrimActive ? (Theme.highContrast ? Theme.background : Theme.backgroundGlow) : "transparent"
 
     Behavior on color {
         enabled: !Theme.reducedMotion
@@ -64,13 +70,15 @@ Rectangle {
         }
     }
 
-    RowLayout {
+    Item {
         anchors.fill: parent
-        anchors.leftMargin: Theme.spaceXl
-        anchors.rightMargin: Theme.spaceXl
-        spacing: Theme.spaceMd
 
         RowLayout {
+            id: navButtons
+
+            anchors.left: parent.left
+            anchors.leftMargin: topBarRoot.leftInset + Theme.spaceXl
+            anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.spaceXs
             visible: NavigationState.canGoBack || NavigationState.canGoForward
 
@@ -95,27 +103,50 @@ Rectangle {
             }
         }
 
-        Item {
-            Layout.fillWidth: true
-        }
-
+        // Centered on the window, independent of the side action groups, so
+        // the search pill never shifts when back/forward appear or the
+        // account button changes width. Shrinks before it can overlap them.
         Rectangle {
             id: searchPill
 
+            readonly property bool keepFocusOnClick: true
+            readonly property real sideReserve: Math.max(navButtons.visible ? topBarRoot.leftInset + navButtons.width : 0,
+                                                         trailingActions.width) + Theme.spaceXl * 2
+
             visible: topBarRoot.showSearchBar
-            Layout.preferredWidth: 380
-            Layout.maximumWidth: 460
-            Layout.fillWidth: true
-            implicitHeight: Theme.controlHeight
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(0, Math.min(Theme.searchBarWidth, parent.width - sideReserve * 2))
+            height: Theme.searchBarHeight
             radius: Theme.radiusPill
-            color: searchField.activeFocus ? Theme.surface : Theme.controlBackground
-            border.color: searchField.activeFocus ? Theme.focusRing : Theme.borderSubtle
-            border.width: searchField.activeFocus ? Theme.focusRingWidth : Theme.borderWidth
+            color: searchField.activeFocus ? Theme.searchBarFocused : (searchPillHover.hovered ? Theme.overlayHover :
+                                                                                                 Theme.searchBarBackground)
+
+            border.color: searchField.activeFocus ? Theme.focusRing : (Theme.highContrast ? Theme.borderSubtle :
+                                                                                            "transparent")
+            border.width: searchField.activeFocus ? Theme.focusRingWidth : (Theme.highContrast ? Theme.borderWidth : 0)
+
+            Behavior on color {
+                enabled: !Theme.reducedMotion
+                ColorAnimation {
+                    duration: Theme.animFast
+                }
+            }
+
+            HoverHandler {
+                id: searchPillHover
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.IBeamCursor
+                onClicked: searchField.forceActiveFocus()
+            }
 
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: Theme.spaceLg
-                anchors.rightMargin: Theme.spaceMd
+                anchors.rightMargin: Theme.spaceXxs
                 spacing: Theme.spaceSm
 
                 // Plain TextInput (not T.TextField) so the field exposes
@@ -125,6 +156,7 @@ Rectangle {
 
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    clip: true
                     text: SearchController.query
                     color: Theme.textPrimary
                     selectionColor: Theme.accentSoft
@@ -145,7 +177,7 @@ Rectangle {
                         visible: searchField.text.length === 0 && searchField.preeditText.length === 0
                         enabled: false
                         text: qsTr("Search or paste link")
-                        color: Theme.textMuted
+                        color: Theme.textSecondary
                         font: searchField.font
                         verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideRight
@@ -192,9 +224,19 @@ Rectangle {
                         topBarRoot.submitSearchOrOpenSuggestion();
                         event.accepted = true;
                     }
-                    Keys.onEscapePressed: {
-                        suggestionPopup.close();
-                        searchField.forceActiveFocus();
+                    Keys.onEscapePressed: event => {
+                        if (suggestionPopup.visible) {
+                            suggestionPopup.close();
+                        } else if (searchField.text.length > 0) {
+                            searchField.clear();
+                            suggestionList.currentIndex = -1;
+                            recentList.currentIndex = -1;
+                            SearchController.editQuery("");
+                            SearchController.clearSuggestions();
+                        } else {
+                            searchField.focus = false;
+                        }
+                        event.accepted = true;
                     }
                 }
 
@@ -208,8 +250,12 @@ Rectangle {
                     onClicked: {
                         searchField.clear();
                         suggestionList.currentIndex = -1;
+                        recentList.currentIndex = -1;
                         SearchController.editQuery("");
                         SearchController.clearSuggestions();
+                        // The button hides itself once empty; keep typing
+                        // focus in the field instead of dropping it.
+                        searchField.forceActiveFocus();
                     }
                 }
 
@@ -217,11 +263,16 @@ Rectangle {
                     iconName: "search"
                     iconSize: Theme.iconMd
                     buttonSize: Theme.touchTargetMin
-                    iconColor: Theme.textSecondary
-                    tooltipText: qsTr("Submit search")
+                    iconColor: searchField.text.length > 0 ? Theme.textSecondary : Theme.textMuted
+                    tooltipText: searchField.text.length > 0 ? qsTr("Submit search") : qsTr("Focus search")
                     onClicked: {
-                        suggestionPopup.close();
-                        SearchController.submitSearch(searchField.text);
+                        if (searchField.text.length === 0) {
+                            searchField.forceActiveFocus();
+                        } else {
+                            suggestionPopup.close();
+                            SearchController.submitSearch(searchField.text);
+                            searchField.forceActiveFocus();
+                        }
                     }
                 }
             }
@@ -231,13 +282,16 @@ Rectangle {
 
                 parent: searchPill
                 x: 0
-                y: searchPill.height + 6
+                y: searchPill.height + Theme.spaceXs
                 width: searchPill.width
-                height: SearchController.hasSuggestions ? Math.min(260, SearchController.suggestionsModel.count * 58
-                                                                   + 16) : Math.min(260,
-                                                                                    SearchController.recentSearches.length
-                                                                                    * 42 + 44)
-                padding: 8
+                height: SearchController.hasSuggestions ? Math.min(Math.round(260 * Theme.uiScale),
+                                                                   SearchController.suggestionsModel.count * 58
+                                                                   + Theme.spaceSm * 2) : Math.min(Math.round(260
+                                                                                                              * Theme.uiScale),
+                                                                                                   SearchController.recentSearches.length
+                                                                                                   * 42 + Theme.spaceLg
+                                                                                                   * 2 + Theme.spaceMd)
+                padding: Theme.spaceSm
                 visible: topBarRoot.showSearchBar && searchField.activeFocus && (SearchController.hasSuggestions
                                                                                  || topBarRoot.showRecentSearches)
                 closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutsideParent
@@ -260,12 +314,15 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.leftMargin: Theme.spaceSm
                         Layout.rightMargin: Theme.spaceSm
-                        text: qsTr("Recent searches")
+                        Layout.topMargin: Theme.spaceXs
+                        Layout.bottomMargin: Theme.spaceXxs
+                        text: qsTr("RECENT SEARCHES")
                         textFormat: Text.PlainText
                         color: Theme.textMuted
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontCaption
-                        font.weight: Font.Medium
+                        font.pixelSize: Theme.fontMicro
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: Theme.trackingEyebrow
                     }
 
                     ListView {
@@ -320,15 +377,20 @@ Rectangle {
                             }
 
                             background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: suggestionItem.hovered || suggestionItem.visualFocus
-                                       || suggestionItem.isHighlighted ? Theme.surfaceHover : "transparent"
-                                border.color: suggestionItem.visualFocus ? Theme.focusRingColor : (
-                                                                               suggestionItem.isHighlighted
-                                                                               ? Theme.accent : "transparent")
-                                border.width: suggestionItem.visualFocus ? Theme.focusRingWidth : (
-                                                                               suggestionItem.isHighlighted
-                                                                               ? Theme.borderWidth : 0)
+                                radius: Theme.radiusMd
+                                color: suggestionItem.down ? Theme.overlayPressed : (suggestionItem.hovered
+                                                                                     || suggestionItem.visualFocus
+                                                                                     || suggestionItem.isHighlighted
+                                                                                     ? Theme.overlayHover :
+                                                                                       "transparent")
+                                border.color: suggestionItem.visualFocus ? Theme.focusRingColor : (Theme.highContrast
+                                                                                                   && suggestionItem.isHighlighted
+                                                                                                   ? Theme.popupBorder :
+                                                                                                     "transparent")
+                                border.width: suggestionItem.visualFocus ? Theme.focusRingWidth : (Theme.highContrast
+                                                                                                   && suggestionItem.isHighlighted
+                                                                                                   ? Theme.borderWidth :
+                                                                                                     0)
                             }
 
                             contentItem: RowLayout {
@@ -337,10 +399,13 @@ Rectangle {
                                 Rectangle {
                                     Layout.preferredWidth: 32
                                     Layout.preferredHeight: 44
-                                    radius: 4
-                                    color: Theme.surface
+                                    radius: Theme.radiusSm
+                                    color: Theme.overlay
+                                    clip: true
 
                                     Image {
+                                        id: suggestionPosterImage
+
                                         anchors.fill: parent
                                         source: suggestionItem.posterSource
                                         fillMode: Image.PreserveAspectCrop
@@ -353,6 +418,14 @@ Rectangle {
                                                                                          128)
                                         visible: status === Image.Ready
                                         Accessible.ignored: true
+                                    }
+
+                                    AppIcon {
+                                        anchors.centerIn: parent
+                                        iconName: "movies"
+                                        iconSize: Theme.iconSm
+                                        tintColor: Theme.textMuted
+                                        visible: suggestionPosterImage.status !== Image.Ready
                                     }
                                 }
 
@@ -430,14 +503,19 @@ Rectangle {
                             }
 
                             background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: recentItem.hovered || recentItem.visualFocus || recentList.currentIndex
-                                       === recentItem.index ? Theme.surfaceHover : "transparent"
-                                border.color: recentItem.visualFocus ? Theme.focusRingColor : (recentList.currentIndex
+                                radius: Theme.radiusMd
+                                color: recentItem.down ? Theme.overlayPressed : (recentItem.hovered
+                                                                                 || recentItem.visualFocus
+                                                                                 || recentList.currentIndex
+                                                                                 === recentItem.index
+                                                                                 ? Theme.overlayHover : "transparent")
+                                border.color: recentItem.visualFocus ? Theme.focusRingColor : (Theme.highContrast
+                                                                                               && recentList.currentIndex
                                                                                                === recentItem.index
-                                                                                               ? Theme.accent :
+                                                                                               ? Theme.popupBorder :
                                                                                                  "transparent")
-                                border.width: recentItem.visualFocus ? Theme.focusRingWidth : (recentList.currentIndex
+                                border.width: recentItem.visualFocus ? Theme.focusRingWidth : (Theme.highContrast
+                                                                                               && recentList.currentIndex
                                                                                                === recentItem.index
                                                                                                ? Theme.borderWidth : 0)
                             }
@@ -468,11 +546,12 @@ Rectangle {
             }
         }
 
-        Item {
-            Layout.fillWidth: true
-        }
-
         RowLayout {
+            id: trailingActions
+
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.spaceXl
+            anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.spaceSm
 
             AppIconButton {
@@ -499,8 +578,12 @@ Rectangle {
                 id: accountButton
 
                 implicitWidth: implicitContentWidth + leftPadding + rightPadding
-                implicitHeight: 40
-                padding: 4
+                implicitHeight: Theme.controlHeightMin
+                topPadding: Theme.spaceXxs
+                bottomPadding: Theme.spaceXxs
+                leftPadding: Theme.spaceXxs
+                rightPadding: Theme.spaceSm
+                hoverEnabled: true
                 focusPolicy: Qt.StrongFocus
                 Accessible.role: Accessible.Button
                 Accessible.name: AuthController.authenticated ? qsTr("Account menu for %1").arg(AuthController.email) :
@@ -511,7 +594,8 @@ Rectangle {
 
                 background: Rectangle {
                     radius: Theme.radiusPill
-                    color: accountButton.hovered ? Theme.overlayHover : "transparent"
+                    color: accountButton.down || accountMenu.opened ? Theme.overlayPressed : (accountButton.hovered ? Theme.overlayHover :
+                                                                                                                      "transparent")
                     border.color: accountButton.visualFocus ? Theme.focusRingColor : "transparent"
                     border.width: accountButton.visualFocus ? Theme.focusRingWidth : 0
                 }
@@ -527,155 +611,206 @@ Rectangle {
                         avatarLetter: ProfilePickerController.activeProfileAvatarLetter.length > 0
                                       ? ProfilePickerController.activeProfileAvatarLetter : AuthController.avatarLetter
                         guest: AuthController.guest
-                        avatarSize: 32
+                        avatarSize: 34
                     }
 
                     AppIcon {
-                        iconName: "chevron-down"
+                        iconName: accountMenu.opened ? "chevron-up" : "chevron-down"
                         iconSize: Theme.iconXs
-                        tintColor: Theme.textSecondary
+                        tintColor: accountMenu.opened || accountButton.hovered ? Theme.textPrimary : Theme.textSecondary
                     }
                 }
 
                 T.Popup {
                     id: accountMenu
 
+                    readonly property int outerMargin: Theme.spaceXs
+                    readonly property real appWindowWidth: contentItem.Window.width
+                    readonly property real appWindowHeight: contentItem.Window.height
+                    // Right edge of the popup tracks the account button, which
+                    // sits Theme.spaceXl from the window's right edge; top edge
+                    // starts at or below the top bar.
+                    readonly property real menuMaxWidth: Math.max(0, appWindowWidth - Theme.spaceXl - outerMargin)
+                    readonly property real menuMaxHeight: Math.max(0, appWindowHeight - Theme.topBarHeight
+                                                                   - Theme.spaceSm - outerMargin)
+
                     parent: accountButton
                     x: accountButton.width - width
-                    y: accountButton.height + 8
-                    width: 240
+                    y: accountButton.height + Theme.spaceSm
+                    width: Math.max(0, Math.min(Math.round(260 * Theme.uiScale), accountMenu.menuMaxWidth))
+                    height: Math.max(0, Math.min(accountMenuContent.implicitHeight + topPadding + bottomPadding,
+                                                 accountMenu.menuMaxHeight))
                     padding: Theme.spaceSm
+                    margins: outerMargin
                     modal: true
                     closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
 
                     background: PopupPanel {}
 
-                    contentItem: ColumnLayout {
-                        spacing: Theme.spaceXs
+                    contentItem: Flickable {
+                        id: accountMenuFlickable
+
+                        contentWidth: width
+                        contentHeight: accountMenuContent.implicitHeight
+                        boundsBehavior: Flickable.StopAtBounds
+                        clip: true
+
+                        T.ScrollBar.vertical: AppScrollBar {}
 
                         ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.margins: Theme.spaceSm
+                            id: accountMenuContent
+
+                            width: accountMenuFlickable.width
                             spacing: Theme.spaceXxs
 
-                            Text {
+                            RowLayout {
                                 Layout.fillWidth: true
-                                text: AuthController.authenticated ? AuthController.email : qsTr("Guest Session")
-                                color: Theme.textPrimary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontBody
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                            }
+                                Layout.margins: Theme.spaceSm
+                                spacing: Theme.spaceMd
 
-                            Text {
-                                text: {
-                                    const accountText = AuthController.authenticated ? qsTr("Signed in") : qsTr(
-                                                                                           "Limited guest browsing");
-                                    if (ProfilePickerController.activeProfileName.length > 0) {
-                                        return qsTr("%1, %2").arg(ProfilePickerController.activeProfileName).arg(
-                                                    accountText);
-                                    }
-                                    return accountText;
+                                AppAvatar {
+                                    avatarSource: ProfilePickerController.activeProfileAvatarSource.length > 0
+                                                  ? ProfilePickerController.activeProfileAvatarSource :
+                                                    AuthController.avatarSource
+                                    avatarLetter: ProfilePickerController.activeProfileAvatarLetter.length > 0
+                                                  ? ProfilePickerController.activeProfileAvatarLetter :
+                                                    AuthController.avatarLetter
+                                    guest: AuthController.guest
+                                    avatarSize: 38
                                 }
-                                color: Theme.textMuted
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontCaption
-                                elide: Text.ElideRight
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spaceXxs
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: AuthController.authenticated ? AuthController.email : qsTr(
+                                                                                 "Guest Session")
+                                        color: Theme.textPrimary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontBody
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        text: {
+                                            const accountText = AuthController.authenticated ? qsTr("Signed in") : qsTr(
+                                                                                                   "Limited guest browsing");
+                                            if (ProfilePickerController.activeProfileName.length > 0) {
+                                                return qsTr("%1, %2").arg(ProfilePickerController.activeProfileName).arg(
+                                                            accountText);
+                                            }
+                                            return accountText;
+                                        }
+                                        color: Theme.textMuted
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontCaption
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                }
+                            }
+
+                            Rectangle {
                                 Layout.fillWidth: true
+                                Layout.preferredHeight: Theme.borderWidth
+                                color: Theme.popupDivider
                             }
-                        }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: Theme.borderSubtle
-                        }
-
-                        AppButton {
-                            visible: AuthController.authenticated
-                            Layout.fillWidth: true
-                            variant: "ghost"
-                            iconName: "home-outline"
-                            text: qsTr("Switch / Manage Profiles")
-                            onClicked: {
-                                accountMenu.close();
-                                ProfilePickerController.openPicker();
+                            AccountMenuItem {
+                                visible: AuthController.authenticated
+                                iconName: "home-outline"
+                                text: qsTr("Switch / Manage Profiles")
+                                onClicked: {
+                                    accountMenu.close();
+                                    ProfilePickerController.openPicker();
+                                }
                             }
-                        }
 
-                        AppButton {
-                            visible: AuthController.authenticated && ProfilePickerController.canLockProfile
-                            Layout.fillWidth: true
-                            variant: "ghost"
-                            iconName: "lock"
-                            text: qsTr("Lock Profile")
-                            onClicked: {
-                                accountMenu.close();
-                                ProfilePickerController.lockProfile();
+                            AccountMenuItem {
+                                visible: AuthController.authenticated && ProfilePickerController.canLockProfile
+                                iconName: "lock"
+                                text: qsTr("Lock Profile")
+                                onClicked: {
+                                    accountMenu.close();
+                                    ProfilePickerController.lockProfile();
+                                }
                             }
-                        }
 
-                        AppButton {
-                            Layout.fillWidth: true
-                            variant: "ghost"
-                            iconName: "sort-up-down"
-                            text: qsTr("Sync Now")
-                            onClicked: {
-                                accountMenu.close();
-                                BridgeClient.syncNow();
+                            AccountMenuItem {
+                                iconName: "sort-up-down"
+                                text: qsTr("Sync Now")
+                                onClicked: {
+                                    accountMenu.close();
+                                    BridgeClient.syncNow();
+                                }
                             }
-                        }
 
-                        AppButton {
-                            visible: AuthController.authenticated
-                            Layout.fillWidth: true
-                            variant: "ghost"
-                            iconName: "download"
-                            text: AuthController.dataExportLoading ? qsTr("Exporting Data…") : qsTr(
-                                                                         "Export Account Data")
-                            enabled: !AuthController.dataExportLoading
-                            onClicked: {
-                                accountMenu.close();
-                                AuthController.exportAccountData();
+                            AccountMenuItem {
+                                visible: AuthController.authenticated
+                                iconName: "download"
+                                text: AuthController.dataExportLoading ? qsTr("Exporting Data…") : qsTr(
+                                                                             "Export Account Data")
+                                enabled: !AuthController.dataExportLoading
+                                onClicked: {
+                                    accountMenu.close();
+                                    AuthController.exportAccountData();
+                                }
                             }
-                        }
 
-                        AppButton {
-                            Layout.fillWidth: true
-                            variant: "ghost"
-                            iconName: "settings-outline"
-                            text: qsTr("Settings")
-                            onClicked: {
-                                accountMenu.close();
-                                NavigationState.selectTab(NavigationState.SettingsTab);
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Theme.borderWidth
+                                color: Theme.popupDivider
                             }
-                        }
 
-                        AppButton {
-                            Layout.fillWidth: true
-                            variant: "ghost"
-                            iconName: "exit"
-                            text: AuthController.authenticated ? qsTr("Sign out") : qsTr("Sign in")
-                            onClicked: {
-                                accountMenu.close();
-                                AuthController.logout();
+                            AccountMenuItem {
+                                iconName: "settings-outline"
+                                text: qsTr("Settings")
+                                onClicked: {
+                                    accountMenu.close();
+                                    NavigationState.selectTab(NavigationState.SettingsTab);
+                                }
                             }
-                        }
 
-                        AppButton {
-                            Layout.fillWidth: true
-                            variant: "ghost"
-                            iconName: "close"
-                            text: qsTr("Quit Stremio")
-                            onClicked: {
-                                accountMenu.close();
-                                topBarRoot.quitRequested();
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Theme.borderWidth
+                                color: Theme.popupDivider
+                            }
+
+                            AccountMenuItem {
+                                iconName: "exit"
+                                text: AuthController.authenticated ? qsTr("Sign out") : qsTr("Sign in")
+                                onClicked: {
+                                    accountMenu.close();
+                                    AuthController.logout();
+                                }
+                            }
+
+                            AccountMenuItem {
+                                iconName: "close"
+                                text: qsTr("Quit Stremio")
+                                onClicked: {
+                                    accountMenu.close();
+                                    topBarRoot.quitRequested();
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    component AccountMenuItem: AppButton {
+        Layout.fillWidth: true
+        variant: "ghost"
+        horizontalAlignment: Qt.AlignLeft
+        leftPadding: Theme.spaceSm
+        rightPadding: Theme.spaceSm
+        buttonRadius: Theme.radiusMd
     }
 }

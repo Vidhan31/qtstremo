@@ -21,6 +21,9 @@ public:
         MediaTypeRole,
         VideoIdRole,
         TitleRole,
+        EpisodeTitleRole,
+        SeasonRole,
+        EpisodeRole,
         PosterUrlRole,
         PosterSourceRole,
     };

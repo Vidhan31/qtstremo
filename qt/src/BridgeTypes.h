@@ -9,6 +9,16 @@
 
 namespace stremio::qt {
 
+/// One installed add-on on a cloud profile, as known to the upstream
+/// profiles-manager model (shown in the picker edit view).
+struct ProfileAddonEntry {
+    QString id;
+    QString name;
+    QString version;
+    QString transportUrl;
+    QString logoUrl;
+};
+
 struct ProfileEntry {
     QString id;
     QString name;
@@ -22,6 +32,7 @@ struct ProfileEntry {
     // Encoded avatar source, precomputed by ProfileListModel from
     // `gravatar`/`avatar` at ingestion (see there).
     QString avatarSource;
+    QVector<ProfileAddonEntry> addons;
 };
 
 struct CloudProfilesState {
@@ -172,6 +183,9 @@ struct CalendarMediaItemEntry {
     QString mediaType;
     QString videoId;
     QString title;
+    QString episodeTitle;
+    int season = -1;
+    int episode = -1;
     QString posterUrl;
     QString posterSource {};
 };
@@ -333,6 +347,7 @@ struct SettingsBootstrapState {
     bool tidbShowRecap = true;
     bool tidbShowCredits = true;
     bool tidbShowPreview = true;
+    bool customTitlebar = true;
     QString appVersion;
     QString buildVersion;
 };

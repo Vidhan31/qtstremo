@@ -29,8 +29,8 @@ T.CheckBox {
     leftPadding: implicitIndicatorWidth + spacing
 
     indicator: Rectangle {
-        implicitWidth: Math.max(18, Math.round(20 * Theme.uiScale))
-        implicitHeight: Math.max(18, Math.round(20 * Theme.uiScale))
+        implicitWidth: Math.max(19, Math.round(21 * Theme.uiScale))
+        implicitHeight: Math.max(19, Math.round(21 * Theme.uiScale))
         y: appCheckBoxRoot.height / 2 - height / 2
         radius: Theme.radiusSm
         color: !appCheckBoxRoot.enabled ? Theme.surface : (appCheckBoxRoot.checked ? Theme.accent :
@@ -82,12 +82,24 @@ T.CheckBox {
                 border.width: linkBtn.visualFocus ? Theme.focusRingWidth : 0
             }
 
-            contentItem: Text {
-                text: linkBtn.text
-                color: Theme.accentHover
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontCaption
-                font.underline: true
+            contentItem: RowLayout {
+                spacing: Theme.spaceXxs
+
+                Text {
+                    text: linkBtn.text
+                    color: Theme.accentHover
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontCaption
+                    font.underline: true
+                    verticalAlignment: Text.AlignVCenter
+                }
+
+                AppIcon {
+                    iconName: "external-link"
+                    iconSize: Theme.iconXs
+                    tintColor: Theme.accentHover
+                    Layout.alignment: Qt.AlignVCenter
+                }
             }
         }
     }

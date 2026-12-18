@@ -44,18 +44,26 @@ ColumnLayout {
     onDescriptionChanged: wireControl()
     onLabelledControlChanged: wireControl()
 
-    RowLayout {
+    GridLayout {
+        id: rowLayout
+
+        readonly property bool stackControls: controlSlot.children.length > 0 && rowLayout.width > 0 && (
+                                                  rowLayout.width - Theme.spaceXl * 2 - Theme.spaceXl
+                                                  - controlSlot.implicitWidth) < Math.round(200 * Theme.uiScale)
+
         Layout.fillWidth: true
-        Layout.leftMargin: Theme.spaceLg
-        Layout.rightMargin: Theme.spaceLg
-        Layout.topMargin: Theme.spaceMd
-        Layout.bottomMargin: Theme.spaceMd
-        spacing: Theme.spaceLg
+        Layout.leftMargin: Theme.spaceXl
+        Layout.rightMargin: Theme.spaceXl
+        Layout.topMargin: Theme.spaceLg
+        Layout.bottomMargin: Theme.spaceLg
+        columns: rowLayout.stackControls ? 1 : 2
+        columnSpacing: Theme.spaceXl
+        rowSpacing: Theme.spaceMd
 
         ColumnLayout {
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter
-            spacing: Theme.spaceXxs
+            spacing: Theme.spaceXs
 
             Text {
                 id: titleText
@@ -65,7 +73,7 @@ ColumnLayout {
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
-                font.weight: Font.Medium
+                font.weight: Font.Normal
                 wrapMode: Text.WordWrap
             }
 
@@ -75,7 +83,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 visible: rowRoot.description.length > 0
                 text: rowRoot.description
-                color: Theme.textSecondary
+                color: Theme.textMuted
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontCaption
                 lineHeight: Theme.lineHeightBody
@@ -86,17 +94,19 @@ ColumnLayout {
         RowLayout {
             id: controlSlot
 
-            Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
+            visible: controlSlot.children.length > 0
+            Layout.alignment: rowLayout.stackControls ? (Qt.AlignLeft | Qt.AlignVCenter) : (Qt.AlignRight
+                                                                                            | Qt.AlignVCenter)
             spacing: Theme.spaceSm
         }
     }
 
     Rectangle {
         Layout.fillWidth: true
-        Layout.leftMargin: Theme.spaceLg
-        Layout.rightMargin: Theme.spaceLg
+        Layout.leftMargin: Theme.spaceXl
+        Layout.rightMargin: Theme.spaceXl
         visible: rowRoot.showDivider
-        implicitHeight: Theme.borderWidth
-        color: Theme.borderSubtle
+        implicitHeight: Theme.highContrast ? Theme.borderWidth : 1
+        color: Theme.settingsRowDivider
     }
 }

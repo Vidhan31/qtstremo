@@ -8,9 +8,24 @@
 #include <QGuiApplication>
 #include <QStyleHints>
 #include <QUrlQuery>
+#include <QWindow>
 #include <QtMath>
 
 #include <algorithm>
+
+#if defined(Q_OS_WIN)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(STREMIO_HAS_WAYLAND_WINDOW_MENU)
+#include <QtGui/qguiapplication_platform.h>
+#include <QtGui/qpa/qplatformwindow_p.h>
+#include <QtWaylandClient/private/wayland-xdg-shell-client-protocol.h>
+#endif
 
 using namespace Qt::StringLiterals;
 
@@ -37,6 +52,16 @@ bool highContrastFromHints(const QAccessibilityHints* hints) {
 
 namespace {
 
+double platformBaselinePointSize() {
+#if defined(Q_OS_WIN)
+    return 9.0;
+#elif defined(Q_OS_MACOS)
+    return 13.0;
+#else
+    return 10.0;
+#endif
+}
+
 double fontScaleFromAppFont() {
     if (qGuiApp == nullptr) {
         return 1.0;
@@ -45,7 +70,7 @@ double fontScaleFromAppFont() {
     if (pointSize <= 0) {
         return 1.0;
     }
-    return std::clamp(pointSize / 12.0, 0.85, 1.5);
+    return std::clamp(pointSize / platformBaselinePointSize(), 0.85, 1.5);
 }
 
 } // namespace
@@ -201,6 +226,57 @@ int ThemeHelper::cappedLogicalSize(int logicalSize, qreal dpr, int maxPhysicalPi
         logical = std::min(logical, maxPhysicalPixels / std::clamp(dpr, qreal(1.0), qreal(3.0)));
     }
     return std::max(1, qFloor(logical));
+}
+
+bool ThemeHelper::showWindowSystemMenu(QWindow* window, const QPointF& localPos) const {
+    if (window == nullptr) {
+        return false;
+    }
+#if defined(Q_OS_WIN)
+    const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    if (hwnd == nullptr) {
+        return false;
+    }
+    HMENU menu = GetSystemMenu(hwnd, FALSE);
+    if (menu == nullptr) {
+        return false;
+    }
+    const bool maximized = window->visibility() == QWindow::Maximized;
+    EnableMenuItem(menu, SC_RESTORE, MF_BYCOMMAND | (maximized ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(menu, SC_MOVE, MF_BYCOMMAND | (maximized ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(menu, SC_SIZE, MF_BYCOMMAND | (maximized ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(menu, SC_MINIMIZE, MF_BYCOMMAND | MF_ENABLED);
+    EnableMenuItem(menu, SC_MAXIMIZE, MF_BYCOMMAND | (maximized ? MF_GRAYED : MF_ENABLED));
+    const qreal dpr = window->devicePixelRatio();
+    POINT screenPt {qRound(localPos.x() * dpr), qRound(localPos.y() * dpr)};
+    if (!ClientToScreen(hwnd, &screenPt)) {
+        return false;
+    }
+    const UINT cmd =
+        TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, screenPt.x, screenPt.y, 0, hwnd, nullptr);
+    if (cmd != 0) {
+        PostMessage(hwnd, WM_SYSCOMMAND, static_cast<WPARAM>(cmd), 0);
+    }
+    return true;
+#elif defined(STREMIO_HAS_WAYLAND_WINDOW_MENU)
+    if (qGuiApp != nullptr) {
+        if (auto* waylandApp = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>()) {
+            if (auto* waylandWin = window->nativeInterface<QNativeInterface::Private::QWaylandWindow>()) {
+                auto* toplevel = waylandWin->surfaceRole<xdg_toplevel>();
+                auto* seat = waylandApp->lastInputSeat();
+                const uint32_t serial = waylandApp->lastInputSerial();
+                if (toplevel != nullptr && seat != nullptr && serial != 0) {
+                    xdg_toplevel_show_window_menu(toplevel, seat, serial, qRound(localPos.x()), qRound(localPos.y()));
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+#else
+    Q_UNUSED(localPos)
+    return false;
+#endif
 }
 
 } // namespace stremio::qt

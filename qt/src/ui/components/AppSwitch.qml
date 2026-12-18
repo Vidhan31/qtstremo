@@ -23,8 +23,8 @@ T.Switch {
     indicator: Rectangle {
         id: track
 
-        implicitWidth: Math.round(44 * Theme.uiScale)
-        implicitHeight: Math.max(24, Math.round(24 * Theme.uiScale))
+        implicitWidth: Math.round(42 * Theme.uiScale)
+        implicitHeight: Math.max(23, Math.round(23 * Theme.uiScale))
         x: appSwitchRoot.text.length > 0 ? 0 : (appSwitchRoot.width - width) / 2
         y: (appSwitchRoot.height - height) / 2
         radius: implicitHeight / 2
@@ -35,12 +35,12 @@ T.Switch {
             if (appSwitchRoot.checked) {
                 return appSwitchRoot.hovered ? Theme.successFillHover : Theme.successFill;
             }
-            return appSwitchRoot.hovered ? Theme.controlHover : Theme.controlBackground;
+            return appSwitchRoot.hovered ? Theme.settingsControlHover : Theme.settingsControlBackground;
         }
-        border.color: appSwitchRoot.visualFocus ? Theme.focusRingColor : (appSwitchRoot.checked ? "transparent" :
-                                                                                                  Theme.borderStrong)
+        border.color: appSwitchRoot.visualFocus ? Theme.focusRingColor : (Theme.highContrast && !appSwitchRoot.checked
+                                                                          ? Theme.borderStrong : "transparent")
 
-        border.width: appSwitchRoot.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
+        border.width: appSwitchRoot.visualFocus ? Theme.focusRingWidth : (Theme.highContrast ? Theme.borderWidth : 0)
 
         Behavior on color {
             enabled: !Theme.reducedMotion
@@ -54,7 +54,7 @@ T.Switch {
 
             readonly property int thumbMargin: Math.max(2, Math.round(3 * Theme.uiScale))
 
-            width: Math.max(14, Math.round(18 * Theme.uiScale))
+            width: Math.max(15, Math.round(17 * Theme.uiScale))
             height: width
             radius: width / 2
             y: (parent.height - height) / 2

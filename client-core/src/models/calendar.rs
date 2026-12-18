@@ -183,6 +183,58 @@ impl CalendarController {
     }
 }
 
+fn blank_cell() -> CalendarCellView {
+    CalendarCellView {
+        blank: true,
+        day: 0,
+        today: false,
+        items: Vec::new(),
+    }
+}
+
+fn items_for_day(
+    calendar: &Calendar,
+    year: i32,
+    month: u32,
+    day_number: u32,
+) -> Vec<CalendarMediaItemView> {
+    calendar
+        .items
+        .iter()
+        .find(|day| day.date.year == year && day.date.month == month && day.date.day == day_number)
+        .map(|day| {
+            day.items
+                .iter()
+                .map(|content| {
+                    let (season, episode) =
+                        content.video.series_info.as_ref().map_or((-1, -1), |info| {
+                            (
+                                i32::try_from(info.season).unwrap_or(-1),
+                                i32::try_from(info.episode).unwrap_or(-1),
+                            )
+                        });
+                    CalendarMediaItemView {
+                        meta_id: content.meta_item.preview.id.clone(),
+                        media_type: content.meta_item.preview.r#type.clone(),
+                        video_id: content.video.id.clone(),
+                        title: content.meta_item.preview.name.clone(),
+                        episode_title: content.video.title.clone(),
+                        season,
+                        episode,
+                        poster_url: content
+                            .meta_item
+                            .preview
+                            .poster
+                            .as_ref()
+                            .map(url::Url::to_string)
+                            .unwrap_or_default(),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[tracing::instrument(skip_all)]
 pub fn build_sync(calendar: &Calendar) -> Option<CalendarSyncView> {
     if !sync_fingerprint_changed(&LAST_SYNC_STATE, state_fingerprint(calendar)) {
@@ -218,14 +270,7 @@ pub fn build_sync(calendar: &Calendar) -> Option<CalendarSyncView> {
     let cell_count = (offset + day_count).div_ceil(7) * 7;
     let mut cells = Vec::with_capacity(cell_count);
 
-    for _ in 0..offset {
-        cells.push(CalendarCellView {
-            blank: true,
-            day: 0,
-            today: false,
-            items: Vec::new(),
-        });
-    }
+    cells.resize_with(offset, blank_cell);
 
     // Place each day by its actual date, not by iteration order:
     // upstream emits one entry per day of the selected month, but a
@@ -234,50 +279,15 @@ pub fn build_sync(calendar: &Calendar) -> Option<CalendarSyncView> {
     // must never appear.
     for day_number in 1..=day_count {
         let day_number_u32 = u32::try_from(day_number).unwrap_or_default();
-        let media = calendar
-            .items
-            .iter()
-            .find(|day| {
-                day.date.year == selected.year
-                    && day.date.month == selected.month
-                    && day.date.day == day_number_u32
-            })
-            .map(|day| {
-                day.items
-                    .iter()
-                    .map(|content| CalendarMediaItemView {
-                        meta_id: content.meta_item.preview.id.clone(),
-                        media_type: content.meta_item.preview.r#type.clone(),
-                        video_id: content.video.id.clone(),
-                        title: content.meta_item.preview.name.clone(),
-                        poster_url: content
-                            .meta_item
-                            .preview
-                            .poster
-                            .as_ref()
-                            .map(url::Url::to_string)
-                            .unwrap_or_default(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
         cells.push(CalendarCellView {
             blank: false,
             day: i32::try_from(day_number).unwrap_or_default(),
             today: calendar.month_info.today == Some(day_number_u32),
-            items: media,
+            items: items_for_day(calendar, selected.year, selected.month, day_number_u32),
         });
     }
 
-    while cells.len() < cell_count {
-        cells.push(CalendarCellView {
-            blank: true,
-            day: 0,
-            today: false,
-            items: Vec::new(),
-        });
-    }
+    cells.resize_with(cell_count, blank_cell);
 
     let rows = cells
         .chunks(7)
@@ -321,6 +331,14 @@ pub fn state_fingerprint(calendar: &Calendar) -> SyncFingerprint {
             fingerprint.str(&preview.r#type);
             fingerprint.str(&content.video.id);
             fingerprint.str(&preview.name);
+            fingerprint.str(&content.video.title);
+            if let Some(info) = &content.video.series_info {
+                fingerprint.bool(true);
+                fingerprint.u64(u64::from(info.season));
+                fingerprint.u64(u64::from(info.episode));
+            } else {
+                fingerprint.bool(false);
+            }
             fingerprint.optional_str(preview.poster.as_ref().map(url::Url::as_str));
         }
     }
@@ -418,7 +436,7 @@ mod tests {
             }))
             .expect("meta fixture"),
             video: serde_json::from_value(serde_json::json!({
-                "id": video_id, "title": video_id
+                "id": video_id, "title": "Episode Title", "season": 2, "episode": 5
             }))
             .expect("video fixture"),
         };
@@ -480,6 +498,9 @@ mod tests {
         assert!(day15.today, "day 15 is today");
         assert_eq!(day15.items.len(), 1);
         assert_eq!(day15.items[0].video_id, "ep15");
+        assert_eq!(day15.items[0].episode_title, "Episode Title");
+        assert_eq!(day15.items[0].season, 2);
+        assert_eq!(day15.items[0].episode, 5);
         assert!(
             cells
                 .iter()

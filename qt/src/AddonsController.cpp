@@ -53,7 +53,9 @@ AddonsController::AddonsController(BridgeClient* bridge, QObject* parent)
         connect(m_bridge, &BridgeClient::loggedOut, this, &AddonsController::handleLoggedOut);
         connect(m_bridge, &BridgeClient::addonPermissionsUpdated, this,
                 &AddonsController::handleAddonPermissionsUpdated);
+        connect(m_bridge, &BridgeClient::cloudProfilesUpdated, this, &AddonsController::handleCloudProfilesUpdated);
         m_bridge->replayAddonsState();
+        m_bridge->replayProfilesState();
     }
 }
 
@@ -123,6 +125,10 @@ bool AddonsController::canManageAddons() const {
 
 bool AddonsController::canMutateAddons() const {
     return !m_addonsLocked && m_canManageAddons;
+}
+
+bool AddonsController::isMasterAccount() const {
+    return m_isMasterAccount;
 }
 
 bool AddonsController::communityLoading() const {
@@ -321,6 +327,36 @@ void AddonsController::uninstallAddon(const QString& transportUrl) {
     const QByteArray urlUtf8 = transportUrl.trimmed().toUtf8();
     m_bridge->withActiveSession([&urlUtf8](const auto& session) {
         session.addons_uninstall(rust::Str(urlUtf8.constData(), static_cast<size_t>(urlUtf8.size())));
+    });
+}
+
+void AddonsController::upgradeAddon(const QString& transportUrl) {
+    if (m_bridge.isNull() || transportUrl.trimmed().isEmpty()) {
+        return;
+    }
+    const QByteArray urlUtf8 = transportUrl.trimmed().toUtf8();
+    m_bridge->withActiveSession([&urlUtf8](const auto& session) {
+        session.addons_upgrade(rust::Str(urlUtf8.constData(), static_cast<size_t>(urlUtf8.size())));
+    });
+}
+
+void AddonsController::installAddonAllProfiles(const QString& manifestUrl) {
+    if (m_bridge.isNull() || manifestUrl.trimmed().isEmpty()) {
+        return;
+    }
+    const QByteArray urlUtf8 = manifestUrl.trimmed().toUtf8();
+    m_bridge->withActiveSession([&urlUtf8](const auto& session) {
+        session.addons_install_all_profiles(rust::Str(urlUtf8.constData(), static_cast<size_t>(urlUtf8.size())));
+    });
+}
+
+void AddonsController::uninstallAddonAllProfiles(const QString& transportUrl) {
+    if (m_bridge.isNull() || transportUrl.trimmed().isEmpty()) {
+        return;
+    }
+    const QByteArray urlUtf8 = transportUrl.trimmed().toUtf8();
+    m_bridge->withActiveSession([&urlUtf8](const auto& session) {
+        session.addons_uninstall_all_profiles(rust::Str(urlUtf8.constData(), static_cast<size_t>(urlUtf8.size())));
     });
 }
 
@@ -551,6 +587,14 @@ void AddonsController::handleCommunityAdultUnlocked() {
     emit communityStateChanged();
 }
 
+void AddonsController::handleCloudProfilesUpdated(const CloudProfilesState& state) {
+    if (m_isMasterAccount == state.isMasterAccount) {
+        return;
+    }
+    m_isMasterAccount = state.isMasterAccount;
+    emit addonsChanged();
+}
+
 void AddonsController::handleAddonPermissionsUpdated(bool addonsLocked, bool canManageAddons) {
     if (m_addonsLocked == addonsLocked && m_canManageAddons == canManageAddons) {
         return;
@@ -594,6 +638,11 @@ void AddonsController::handleProfileSwitchedCleanup() {
 }
 
 void AddonsController::handleLoggedOut() {
+    const bool wasMasterAccount = m_isMasterAccount;
+    m_isMasterAccount = false;
+    if (wasMasterAccount) {
+        emit addonsChanged();
+    }
     // The session that unlocked adult listings has ended: drop its
     // items, pending fetches, and visibility flag so the next user
     // does not inherit them.

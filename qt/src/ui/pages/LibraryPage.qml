@@ -9,26 +9,13 @@ Item {
     id: libraryPageRoot
 
     property string lastSyncedSearch: ""
-    readonly property Item pageHeading: libraryHeading
+    readonly property Item pageHeading: libraryGrid
 
     onVisibleChanged: {
         if (visible) {
             A11y.say(libraryPageRoot, qsTr("%1 page").arg(qsTr("Library")), false);
-            libraryHeading.forceActiveFocus();
+            libraryGrid.forceActiveFocus();
         }
-    }
-
-    function announceSearchResults(): void {
-        if (LibraryController.searchQuery.length === 0) {
-            return;
-        }
-        const count = LibraryController.itemsModel.count;
-        if (count === 0) {
-            // The empty PageState announces the zero case itself.
-            return;
-        }
-        const message = count === 1 ? qsTr("%1 item").arg(count) : qsTr("%1 items").arg(count);
-        A11y.say(libraryPageRoot, message, false);
     }
 
     Timer {
@@ -55,7 +42,6 @@ Item {
 
         function onLibraryChanged(): void {
             libraryGrid.checkPagination();
-            libraryPageRoot.announceSearchResults();
         }
 
         function onResetScrollRequested(): void {
@@ -71,21 +57,7 @@ Item {
         anchors.bottomMargin: Theme.spaceLg
         spacing: Theme.spaceLg
 
-        Text {
-            id: libraryHeading
-
-            Layout.fillWidth: true
-            text: LibraryController.continueWatchingMode ? qsTr("Continue Watching") : qsTr("Library")
-            color: Theme.textPrimary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontH1
-            font.weight: Font.DemiBold
-            font.underline: libraryHeading.activeFocus
-            Accessible.role: Accessible.Heading
-            focus: true
-        }
-
-        // Top filter / sort / search toolbar
+        // Top filter / sort toolbar
         RowLayout {
             visible: LibraryController.authenticated || LibraryController.continueWatchingMode
                      || LibraryController.itemsModel.count > 0

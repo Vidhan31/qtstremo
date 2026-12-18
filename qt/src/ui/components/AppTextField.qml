@@ -29,6 +29,7 @@ ColumnLayout {
     property alias clearButtonItem: clearButton
     property alias labelItem: fieldLabel
     property bool searchEdit: false
+    property bool pill: false
 
     signal submitted
     signal cleared
@@ -77,18 +78,41 @@ ColumnLayout {
     }
 
     Rectangle {
+        readonly property bool keepFocusOnClick: true
+
         Layout.fillWidth: true
-        implicitHeight: Theme.controlHeightLgMin
-        radius: Theme.radiusMd
-        color: input.enabled ? Theme.controlBackground : Theme.overlay
-        border.color: input.activeFocus ? Theme.focusRing : (!input.enabled ? Theme.borderSubtle : (appTextFieldRoot.hasError
-                                                                                                    ? Theme.danger :
-                                                                                                      Theme.border))
-        border.width: input.activeFocus ? Theme.focusRingWidth : Theme.borderWidth
+        implicitHeight: appTextFieldRoot.pill ? Theme.controlHeightMin : Theme.controlHeightLgMin
+        radius: appTextFieldRoot.pill ? Theme.radiusPill : Theme.radiusMd
+        color: {
+            if (!input.enabled) {
+                return Theme.overlay;
+            }
+            if (appTextFieldRoot.pill) {
+                return input.activeFocus ? Theme.searchBarFocused : Theme.searchBarBackground;
+            }
+            return Theme.controlBackground;
+        }
+        border.color: {
+            if (input.activeFocus) {
+                return Theme.focusRing;
+            }
+            if (!input.enabled) {
+                return Theme.borderSubtle;
+            }
+            if (appTextFieldRoot.hasError) {
+                return Theme.danger;
+            }
+            if (appTextFieldRoot.pill) {
+                return Theme.highContrast ? Theme.borderSubtle : "transparent";
+            }
+            return Theme.border;
+        }
+        border.width: input.activeFocus ? Theme.focusRingWidth : (appTextFieldRoot.pill && !appTextFieldRoot.hasError &&
+                                                                  !Theme.highContrast ? 0 : Theme.borderWidth)
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: Theme.spaceMd
+            anchors.leftMargin: appTextFieldRoot.pill ? Theme.spaceLg : Theme.spaceMd
             anchors.rightMargin: Theme.spaceSm
             spacing: Theme.spaceSm
 
@@ -112,6 +136,7 @@ ColumnLayout {
 
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                clip: true
                 color: input.enabled ? Theme.textPrimary : Theme.textMuted
                 selectionColor: Theme.accentSoft
                 selectedTextColor: Theme.textPrimary

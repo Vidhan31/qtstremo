@@ -30,6 +30,7 @@ DialogShell {
 
         function onOpened(): void {
             shareDialogRoot.copied = false;
+            shareUrlField.cursorPosition = 0;
         }
     }
 
@@ -80,17 +81,20 @@ DialogShell {
         }
 
         RowLayout {
-            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignHCenter
             spacing: Theme.spaceMd
 
             AppButton {
                 id: facebookShareButton
 
-                Layout.fillWidth: true
                 variant: "facebook"
+                buttonRadius: Theme.radiusPill
                 iconName: "facebook"
                 iconSize: Theme.iconLg
+                implicitWidth: Theme.controlHeightLg
                 implicitHeight: Theme.controlHeightLg
+                leftPadding: 0
+                rightPadding: 0
                 accessibleName: qsTr("Share on Facebook")
                 onClicked: {
                     if (shareDialogRoot.useCustomHandlers) {
@@ -104,11 +108,14 @@ DialogShell {
             AppButton {
                 id: xShareButton
 
-                Layout.fillWidth: true
                 variant: "x"
+                buttonRadius: Theme.radiusPill
                 iconName: "x"
                 iconSize: Theme.iconLg
+                implicitWidth: Theme.controlHeightLg
                 implicitHeight: Theme.controlHeightLg
+                leftPadding: 0
+                rightPadding: 0
                 accessibleName: qsTr("Share on X")
                 onClicked: {
                     if (shareDialogRoot.useCustomHandlers) {
@@ -122,11 +129,14 @@ DialogShell {
             AppButton {
                 id: redditShareButton
 
-                Layout.fillWidth: true
                 variant: "reddit"
+                buttonRadius: Theme.radiusPill
                 iconName: "reddit"
                 iconSize: Theme.iconLg
+                implicitWidth: Theme.controlHeightLg
                 implicitHeight: Theme.controlHeightLg
+                leftPadding: 0
+                rightPadding: 0
                 accessibleName: qsTr("Share on Reddit")
                 onClicked: {
                     if (shareDialogRoot.useCustomHandlers) {
@@ -141,14 +151,15 @@ DialogShell {
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: Theme.controlHeightLg
-            radius: Theme.radiusMd
-            color: Theme.controlBackground
-            border.color: Theme.border
-            border.width: Theme.borderWidth
+            radius: Theme.radiusPill
+            color: Theme.settingsCardBackground
+            border.color: shareUrlField.activeFocus ? Theme.focusRing : (Theme.highContrast ? Theme.border :
+                                                                                              Theme.settingsCardBorder)
+            border.width: shareUrlField.activeFocus ? Theme.focusRingWidth : Theme.borderWidth
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: Theme.spaceMd
+                anchors.leftMargin: Theme.spaceLg
                 anchors.rightMargin: Theme.spaceXs
                 spacing: Theme.spaceSm
 
@@ -159,6 +170,7 @@ DialogShell {
 
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    clip: true
                     text: shareDialogRoot.shareUrl
                     readOnly: true
                     selectByMouse: true
@@ -179,6 +191,7 @@ DialogShell {
                     id: copyShareButton
 
                     variant: "primary"
+                    buttonRadius: Theme.radiusPill
                     iconName: shareDialogRoot.copied ? "checkmark" : "link"
                     text: shareDialogRoot.copied ? qsTr("Copied") : qsTr("Copy")
                     implicitHeight: Theme.touchTargetMin

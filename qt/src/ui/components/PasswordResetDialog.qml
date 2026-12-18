@@ -13,16 +13,17 @@ DialogShell {
 
     titleText: qsTr("Reset Password")
     firstFocusItem: emailInput.textInputItem
-    firstTrapItem: emailInput.textInputItem
+    firstTrapItem: closeResetButton
     lastTrapItem: continueResetButton
     anchors.centerIn: T.Overlay.overlay
-    width: Math.min(Theme.dialogWidthSm, parent ? parent.width - Theme.spaceXl * 2 : Theme.dialogWidthSm)
+    width: Math.min(Theme.dialogWidthMd, parent ? parent.width - Theme.spaceXl * 2 : Theme.dialogWidthMd)
     implicitHeight: implicitContentHeight + topPadding + bottomPadding
     padding: Theme.spaceXl
 
     Component.onCompleted: {
+        closeResetButton.KeyNavigation.tab = emailInput.textInputItem;
         emailInput.setInputKeyNavigationTab(cancelResetButton);
-        emailInput.setInputKeyNavigationBacktab(continueResetButton);
+        emailInput.setInputKeyNavigationBacktab(closeResetButton);
     }
 
     function submitReset(): void {
@@ -48,13 +49,29 @@ DialogShell {
         Accessible.name: passwordResetDialogRoot.titleText
         spacing: Theme.spaceLg
 
-        Text {
-            text: qsTr("Reset Password")
-            color: Theme.textPrimary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontH2
-            font.weight: Font.DemiBold
-            Accessible.ignored: true
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceMd
+
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Reset Password")
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontH2
+                font.weight: Font.DemiBold
+                Accessible.ignored: true
+            }
+
+            AppIconButton {
+                id: closeResetButton
+
+                iconName: "close"
+                iconSize: Theme.iconMd
+                buttonSize: Theme.touchTargetMin
+                tooltipText: qsTr("Close")
+                onClicked: passwordResetDialogRoot.close()
+            }
         }
 
         Text {
@@ -63,17 +80,8 @@ DialogShell {
             color: Theme.textSecondary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontCaption
+            lineHeight: Theme.lineHeightBody
             wrapMode: Text.WordWrap
-        }
-
-        AppBanner {
-            Layout.fillWidth: true
-            message: passwordResetDialogRoot.validationError
-            severity: "error"
-            // No dismiss button: it would sit inside the dialog focus trap
-            // and break the loop. The error clears as soon as the user edits.
-            dismissible: false
-            onDismissed: passwordResetDialogRoot.validationError = ""
         }
 
         AppTextField {
@@ -91,13 +99,17 @@ DialogShell {
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: Theme.spaceMd
+            spacing: Theme.spaceSm
+
+            Item {
+                Layout.fillWidth: true
+            }
 
             AppButton {
                 id: cancelResetButton
 
-                Layout.fillWidth: true
                 variant: "secondary"
+                buttonRadius: Theme.radiusPill
                 text: qsTr("Cancel")
                 KeyNavigation.tab: continueResetButton
                 KeyNavigation.backtab: emailInput.textInputItem
@@ -107,10 +119,11 @@ DialogShell {
             AppButton {
                 id: continueResetButton
 
-                Layout.fillWidth: true
                 variant: "primary"
+                buttonRadius: Theme.radiusPill
                 text: qsTr("Continue")
                 Accessible.defaultButton: true
+                KeyNavigation.backtab: cancelResetButton
                 onClicked: passwordResetDialogRoot.submitReset()
             }
         }

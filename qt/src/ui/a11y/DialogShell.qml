@@ -86,10 +86,30 @@ T.Popup {
     }
     onClosed: restorePreviousFocus()
 
+    enter: Transition {
+        NumberAnimation {
+            property: "opacity"
+            from: 0.0
+            to: 1.0
+            duration: Theme.animFast
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    exit: Transition {
+        NumberAnimation {
+            property: "opacity"
+            from: 1.0
+            to: 0.0
+            duration: Theme.animFast
+            easing.type: Easing.InCubic
+        }
+    }
+
     background: Rectangle {
         radius: Theme.radiusLg
         color: Theme.modalBackground
-        border.color: Theme.borderStrong
+        border.color: Theme.modalBorder
         border.width: Theme.borderWidth
     }
 }

@@ -180,6 +180,9 @@ pub struct CalendarMediaItemView {
     pub media_type: String,
     pub video_id: String,
     pub title: String,
+    pub episode_title: String,
+    pub season: i32,
+    pub episode: i32,
     pub poster_url: String,
 }
 
@@ -235,7 +238,7 @@ pub struct SearchResultsSyncView {
 }
 
 /// UI-agnostic addon catalog/installed item view model.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "addon capabilities and statuses are independent frontend protocol flags"
@@ -550,6 +553,10 @@ pub struct CloudProfileView {
     pub gravatar: String,
     pub is_master: bool,
     pub selected: bool,
+    /// The profile's installed add-ons as known to the upstream
+    /// profiles-manager model (empty until that model has loaded
+    /// per-profile data). Projected with `is_installed` set.
+    pub addons: Vec<AddonItemView>,
 }
 
 /// Snapshot of upstream cloud-profile state for the active account.
@@ -1015,6 +1022,15 @@ pub enum UiEvent {
     /// A submitted profile create/update/delete operation completed
     /// successfully (terminal acknowledgment for its submitter).
     ProfileManagerCompleted,
+    /// Another account's data was imported into a profile (upstream
+    /// `Event::AccountImported`), with the imported/skipped counts.
+    /// Also the terminal acknowledgment for the import operation.
+    AccountImported {
+        library_items_imported: u64,
+        addons_imported: u64,
+        library_items_skipped: u64,
+        addons_skipped: u64,
+    },
     /// Clears transient UI dialogs and caches immediately on profile switch.
     ProfileSwitchedCleanup,
 }

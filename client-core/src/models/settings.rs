@@ -66,6 +66,7 @@ pub struct SettingsBootstrapView {
     pub tidb_show_recap: bool,
     pub tidb_show_credits: bool,
     pub tidb_show_preview: bool,
+    pub custom_titlebar: bool,
     pub app_version: String,
     pub build_version: String,
 }
@@ -806,6 +807,7 @@ impl SettingsController {
             tidb_show_recap: config.tidb_show_recap,
             tidb_show_credits: config.tidb_show_credits,
             tidb_show_preview: config.tidb_show_preview,
+            custom_titlebar: config.custom_titlebar,
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             build_version: env!("STREMIO_BUILD_VERSION").to_owned(),
         };
@@ -1247,6 +1249,16 @@ impl SettingsController {
                 show_preview: cfg.tidb_show_preview,
             });
         });
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_custom_titlebar(&self, value: bool) {
+        let mut cfg = crate::config::load_config();
+        cfg.custom_titlebar = value;
+        crate::config::save_config(&cfg);
     }
 
     #[expect(

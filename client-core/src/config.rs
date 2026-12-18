@@ -25,6 +25,7 @@ pub struct AppConfig {
     pub shaders_enabled: bool,
     pub active_shader_preset: u8,
     pub home_row_order: Vec<String>,
+    pub custom_titlebar: bool,
 }
 
 impl std::fmt::Debug for AppConfig {
@@ -50,6 +51,7 @@ impl Default for AppConfig {
             shaders_enabled: true,
             active_shader_preset: 0,
             home_row_order: Vec::new(),
+            custom_titlebar: true,
         }
     }
 }

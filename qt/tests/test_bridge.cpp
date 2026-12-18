@@ -20,6 +20,7 @@
 #include "StremioIconProvider.h"
 #include "StremioImageProvider.h"
 #include "ThemeHelper.h"
+#include "WindowFocusFilter.h"
 #include "qt_bridge_cxx/lib.h"
 
 #include <QAbstractItemModelTester>
@@ -87,7 +88,12 @@ class BridgeSmokeTest final : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { std::setlocale(LC_NUMERIC, "C"); }
+    void initTestCase() {
+        std::setlocale(LC_NUMERIC, "C");
+        // Keep the test suite off the developer's OS keyring so booting a
+        // throwaway session never overwrites or deletes real credentials.
+        QVERIFY(qputenv("STREMIO_CREDENTIAL_STORE", QByteArrayLiteral("memory")));
+    }
 
     void themeHelperCappedLogicalSizeCapsPhysicalRequest() {
         stremio::qt::ThemeHelper helper;
@@ -448,11 +454,14 @@ private slots:
             auto* workspaceRow = window->findChild<QQuickItem*>(QStringLiteral("workspaceRow"));
             // The splash is Loader-managed: once startup completes
             // it is unloaded entirely rather than merely hidden.
+            auto* titleBar = window->findChild<QQuickItem*>(QStringLiteral("customTitleBar"));
+            QVERIFY(titleBar != nullptr);
+            QVERIFY(titleBar->isVisible());
             QVERIFY(splashPage == nullptr);
             QVERIFY(authPage != nullptr);
             QVERIFY(workspaceRow != nullptr);
             QVERIFY(authPage->isVisible());
-            QCOMPARE(authPage->size(), QSizeF(1320, 800));
+            QCOMPARE(authPage->size(), QSizeF(1320, 800 - titleBar->height()));
             QVERIFY(!workspaceRow->isVisible());
 
             // Guest login -> workspace shell -> details route & dropdowns -> sign out/in returns cleanly to AuthPage.
@@ -1550,6 +1559,9 @@ private slots:
                             .mediaType = QStringLiteral("series"),
                             .videoId = QStringLiteral("tt0944947:1:1"),
                             .title = QStringLiteral("Game of Thrones"),
+                            .episodeTitle = QStringLiteral("Winter Is Coming"),
+                            .season = 1,
+                            .episode = 1,
                             .posterUrl = QStringLiteral("https://example.com/got.jpg"),
                         },
                     },
@@ -1578,6 +1590,19 @@ private slots:
                      ->data(calendar.selectedDayItemsModel()->index(0), stremio::qt::CalendarItemListModel::TitleRole)
                      .toString(),
                  QStringLiteral("Game of Thrones"));
+        QCOMPARE(
+            calendar.selectedDayItemsModel()
+                ->data(calendar.selectedDayItemsModel()->index(0), stremio::qt::CalendarItemListModel::EpisodeTitleRole)
+                .toString(),
+            QStringLiteral("Winter Is Coming"));
+        QCOMPARE(calendar.selectedDayItemsModel()
+                     ->data(calendar.selectedDayItemsModel()->index(0), stremio::qt::CalendarItemListModel::SeasonRole)
+                     .toInt(),
+                 1);
+        QCOMPARE(calendar.selectedDayItemsModel()
+                     ->data(calendar.selectedDayItemsModel()->index(0), stremio::qt::CalendarItemListModel::EpisodeRole)
+                     .toInt(),
+                 1);
 
         // Selecting day 8 updates selectedDay and clears selectedDayItemsModel
         calendar.selectDay(8);
@@ -2940,6 +2965,7 @@ private slots:
             {"settingsSwitchPlayInBackground", &stremio::qt::SettingsController::playInBackground, 0},
             {"settingsSwitchPauseOnMinimize", &stremio::qt::SettingsController::pauseOnMinimize, 0},
             {"settingsSwitchEscExitFullscreen", &stremio::qt::SettingsController::escExitFullscreen, 0},
+            {"settingsSwitchCustomTitlebar", &stremio::qt::SettingsController::customTitlebar, 0},
             {"settingsSwitchBoardSpotlightEnabled", &stremio::qt::SettingsController::boardSpotlightEnabled, 0},
             {"settingsSwitchBoardSpotlightShowCatalogRows",
              &stremio::qt::SettingsController::boardSpotlightShowCatalogRows, 0},
@@ -2966,11 +2992,20 @@ private slots:
             {"settingsSwitchBtProxySendHostInConnect", &stremio::qt::SettingsController::btProxySendHostInConnect, 3},
         };
 
+        auto* flickable = page->findChild<QQuickItem*>(QStringLiteral("settingsFlickable"));
         for (const SwitchCase& switchCase : switchCases) {
             page->setProperty("activeSection", switchCase.section);
             auto* item = findSwitch(switchCase.objectName);
             QVERIFY2(item != nullptr, switchCase.objectName);
             QTRY_VERIFY_WITH_TIMEOUT(item->width() > 0 && item->height() > 0, 5000);
+            if (flickable != nullptr) {
+                const QPointF inFlick = item->mapToItem(flickable, QPointF(0, 0));
+                const qreal currentY = flickable->property("contentY").toReal();
+                const qreal itemTop = inFlick.y() + currentY;
+                const qreal maxY =
+                    std::max(qreal(0), flickable->property("contentHeight").toReal() - flickable->height());
+                flickable->setProperty("contentY", std::clamp(itemTop - flickable->height() / 2.0, qreal(0), maxY));
+            }
             const bool before = (settings->*switchCase.getter)();
             clickItem(item);
             QTRY_VERIFY_WITH_TIMEOUT((settings->*switchCase.getter)() == !before, 5000);
@@ -3448,6 +3483,70 @@ private slots:
         auto* resetBtn = dialog->findChild<QQuickItem*>(QStringLiteral("spotlightResetCatalogsButton"));
         QVERIFY(resetBtn != nullptr);
         QVERIFY(resetBtn->isEnabled());
+    }
+
+    void windowFocusFilterClearsFocusOnEmptySpaceClick() {
+        QQmlEngine engine;
+        QQuickWindow window;
+        window.resize(600, 400);
+        new stremio::qt::WindowFocusFilter(&window);
+
+        QQmlComponent fieldComp(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/AppTextField.qml")));
+        QVERIFY2(fieldComp.isReady(), qPrintable(fieldComp.errorString()));
+        QScopedPointer<QObject> fieldOwner(fieldComp.create());
+        auto* field = qobject_cast<QQuickItem*>(fieldOwner.data());
+        QVERIFY(field != nullptr);
+        field->setParentItem(window.contentItem());
+        field->setPosition(QPointF(20, 20));
+        field->setWidth(240);
+        field->setProperty("leadingIcon", QStringLiteral("search"));
+
+        QQmlComponent buttonComp(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/AppButton.qml")));
+        QVERIFY2(buttonComp.isReady(), qPrintable(buttonComp.errorString()));
+        QScopedPointer<QObject> buttonOwner(buttonComp.create());
+        auto* button = qobject_cast<QQuickItem*>(buttonOwner.data());
+        QVERIFY(button != nullptr);
+        button->setParentItem(window.contentItem());
+        button->setPosition(QPointF(20, 100));
+        button->setProperty("text", QStringLiteral("Action"));
+
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+
+        auto* input = field->property("textInputItem").value<QQuickItem*>();
+        QVERIFY(input != nullptr);
+
+        // Clicking inside the text input focuses it.
+        const QPoint inputCenter = input->mapToScene(QPointF(input->width() / 2.0, input->height() / 2.0)).toPoint();
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, inputCenter);
+        QTRY_VERIFY(input->hasActiveFocus());
+
+        // Clicking the padded container (e.g. leading icon) keeps focus on the input.
+        const QPoint fieldLeftPadding =
+            field->mapToScene(QPointF(8.0, input->mapToItem(field, QPointF(0, input->height() / 2.0)).y())).toPoint();
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, fieldLeftPadding);
+        QCoreApplication::processEvents();
+        QVERIFY(input->hasActiveFocus());
+
+        // Dragging selection from inside the input to empty space keeps focus.
+        const QPoint emptySpace(500, 350);
+        QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, inputCenter);
+        QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, emptySpace);
+        QCoreApplication::processEvents();
+        QVERIFY(input->hasActiveFocus());
+
+        // Clicking empty space clears activeFocus from the text input.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, emptySpace);
+        QTRY_VERIFY(!input->hasActiveFocus());
+
+        // Keyboard-focused button loses both activeFocus and visualFocus on empty-space click.
+        button->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(button->hasActiveFocus());
+        QVERIFY(button->property("visualFocus").toBool());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, emptySpace);
+        QTRY_VERIFY(!button->hasActiveFocus());
+        QVERIFY(!button->property("visualFocus").toBool());
     }
 };
 

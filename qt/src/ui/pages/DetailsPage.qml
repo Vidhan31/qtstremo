@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Layouts
 import QtQuick.Templates as T
 import Stremio
@@ -23,11 +24,12 @@ Item {
     component PillGroup: Rectangle {
         default property alias content: groupRow.data
 
-        implicitHeight: Theme.controlHeight
-        implicitWidth: groupRow.implicitWidth + Theme.spaceMd
+        Accessible.role: Accessible.Grouping
+        implicitHeight: Theme.heroButtonHeight
+        implicitWidth: groupRow.implicitWidth + Theme.spaceLg
         radius: Theme.radiusPill
-        color: Theme.controlBackground
-        border.color: Theme.border
+        color: Theme.overlay
+        border.color: Theme.highContrast ? Theme.border : "transparent"
         border.width: Theme.borderWidth
 
         RowLayout {
@@ -144,71 +146,78 @@ Item {
     }
 
     // Full-bleed atmospheric backdrop matching screenshot 3
-    Image {
+    Item {
+        id: detailsBackdrop
+
+        anchors.fill: parent
         Accessible.ignored: true
 
-        anchors.fill: parent
-        source: DetailsController.backgroundSource.length > 0 ? DetailsController.backgroundSource :
-                                                                DetailsController.posterSource
-        fillMode: Image.PreserveAspectCrop
-        asynchronous: true
-        cache: false
-        retainWhileLoading: true
-        sourceSize.width: ThemeHelper.cappedLogicalSize(1920, Screen.devicePixelRatio, 1920)
-        sourceSize.height: ThemeHelper.cappedLogicalSize(1080, Screen.devicePixelRatio, 1080)
-        opacity: (status === Image.Ready || (status === Image.Loading && paintedWidth > 0)) ? 0.62 : 0.0
+        Image {
+            anchors.fill: parent
+            source: DetailsController.backgroundSource.length > 0 ? DetailsController.backgroundSource :
+                                                                    DetailsController.posterSource
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            cache: false
+            retainWhileLoading: true
+            sourceSize.width: ThemeHelper.cappedLogicalSize(1920, Screen.devicePixelRatio, 1920)
+            sourceSize.height: ThemeHelper.cappedLogicalSize(1080, Screen.devicePixelRatio, 1080)
+            opacity: (status === Image.Ready || (status === Image.Loading && paintedWidth > 0)) ? 0.62 : 0.0
 
-        Behavior on opacity {
-            enabled: !Theme.reducedMotion
-            NumberAnimation {
-                duration: Theme.animNormal
+            Behavior on opacity {
+                enabled: !Theme.reducedMotion
+                NumberAnimation {
+                    duration: Theme.animNormal
+                }
             }
         }
-    }
 
-    // Left-to-right & bottom scrim guaranteeing readable text contrast >= 4.5:1
-    Rectangle {
-        anchors.fill: parent
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop {
-                position: ThemeHelper.systemRightToLeft ? 1.0 : 0.0
-                color: Theme.imageScrimVeryStrong
-            }
-            GradientStop {
-                position: ThemeHelper.systemRightToLeft ? 0.55 : 0.45
-                color: Theme.imageScrimStrong
-            }
-            GradientStop {
-                position: ThemeHelper.systemRightToLeft ? 0.0 : 1.0
-                color: Theme.imageScrimSoft
+        // Left-to-right & bottom scrim guaranteeing readable text contrast >= 4.5:1
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop {
+                    position: ThemeHelper.systemRightToLeft ? 1.0 : 0.0
+                    color: Theme.imageScrimVeryStrong
+                }
+                GradientStop {
+                    position: ThemeHelper.systemRightToLeft ? 0.55 : 0.45
+                    color: Theme.imageScrimStrong
+                }
+                GradientStop {
+                    position: ThemeHelper.systemRightToLeft ? 0.0 : 1.0
+                    color: Theme.imageScrimSoft
+                }
             }
         }
-    }
 
-    Rectangle {
-        anchors.fill: parent
-        gradient: Gradient {
-            GradientStop {
-                position: 0.0
-                color: Theme.imageScrimMedium
-            }
-            GradientStop {
-                position: 0.4
-                color: "transparent"
-            }
-            GradientStop {
-                position: 1.0
-                color: Theme.imageScrimVeryStrong
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+                GradientStop {
+                    position: 0.0
+                    color: Theme.imageScrimMedium
+                }
+                GradientStop {
+                    position: 0.4
+                    color: "transparent"
+                }
+                GradientStop {
+                    position: 1.0
+                    color: Theme.imageScrimVeryStrong
+                }
             }
         }
     }
 
     RowLayout {
+        id: mainRow
+
         anchors.fill: parent
         anchors.leftMargin: Theme.space2xl
         anchors.rightMargin: Theme.space2xl
-        anchors.topMargin: Theme.spaceMd
+        anchors.topMargin: Theme.topBarHeight + Theme.spaceMd
         anchors.bottomMargin: Theme.space2xl
         spacing: Theme.space2xl
 
@@ -226,6 +235,9 @@ Item {
                 contentHeight: leftMetaCol.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Grouping
+                Accessible.name: DetailsController.title
 
                 T.ScrollBar.vertical: AppScrollBar {}
 
@@ -273,15 +285,6 @@ Item {
                     width: Math.min(parent.width, 540)
                     spacing: Theme.spaceXl
 
-                    AppButton {
-                        Layout.alignment: Qt.AlignLeft
-                        variant: "secondary"
-                        iconName: "chevron-back"
-                        text: qsTr("Back")
-                        buttonRadius: Theme.radiusPill
-                        onClicked: NavigationState.back()
-                    }
-
                     Item {
                         Layout.fillWidth: true
                         Layout.preferredHeight: heroLogo.visible ? 120 : heroTitle.implicitHeight
@@ -302,8 +305,9 @@ Item {
                             sourceSize.height: ThemeHelper.cappedLogicalSize(120, Screen.devicePixelRatio, 240)
                             visible: DetailsController.logoSource.length > 0 && status === Image.Ready
                             focus: true
-                            Accessible.role: Accessible.Graphic
+                            Accessible.role: Accessible.Heading
                             Accessible.name: DetailsController.title
+                            Accessible.ignored: !visible
                             onStatusChanged: {
                                 if (status === Image.Ready && heroTitle.activeFocus) {
                                     heroLogo.forceActiveFocus();
@@ -311,14 +315,15 @@ Item {
                             }
                         }
 
-                        // Visible focus ring for the logo (an Image has no
-                        // border of its own; the title underlines instead).
+                        // Visible focus ring for the title/logo heading.
                         Rectangle {
                             anchors.fill: parent
                             radius: Theme.radiusSm
                             color: "transparent"
-                            border.color: heroLogo.activeFocus ? Theme.focusRingColor : "transparent"
-                            border.width: heroLogo.activeFocus ? Theme.focusRingWidth : Theme.borderWidth
+                            border.color: (heroLogo.activeFocus || heroTitle.activeFocus) ? Theme.focusRingColor :
+                                                                                            "transparent"
+                            border.width: (heroLogo.activeFocus || heroTitle.activeFocus) ? Theme.focusRingWidth :
+                                                                                            Theme.borderWidth
                             Accessible.ignored: true
                         }
 
@@ -336,15 +341,11 @@ Item {
                             font.weight: Font.DemiBold
                             font.capitalization: Font.AllUppercase
                             font.letterSpacing: Theme.trackingDisplay
-                            font.underline: heroTitle.activeFocus
                             wrapMode: Text.WordWrap
                             focus: true
                             Accessible.role: Accessible.Heading
+                            Accessible.ignored: !visible
                         }
-                    }
-
-                    Item {
-                        Layout.preferredHeight: Theme.spaceLg
                     }
 
                     // Meta info line: year, runtime, IMDb
@@ -449,7 +450,8 @@ Item {
                         AppButton {
                             visible: DetailsController.hasTrailer
                             enabled: DetailsController.trailerSelectionId.length > 0
-                            variant: "secondary"
+                            variant: "overlay"
+                            theatre: true
                             iconName: "trailer"
                             text: qsTr("Trailer")
                             buttonRadius: Theme.radiusPill
@@ -460,13 +462,12 @@ Item {
 
                             AppIconButton {
                                 iconName: DetailsController.isInLibrary ? "remove-from-library" : "add-to-library"
-                                iconSize: Theme.iconMd
-                                buttonSize: Theme.touchTargetMin
-                                iconColor: DetailsController.isInLibrary ? Theme.accent : Theme.textPrimary
+                                iconSize: Theme.iconXl
+                                buttonSize: Theme.controlHeightLg
+                                iconColor: DetailsController.isInLibrary ? Theme.accentBright : Theme.textPrimary
                                 tooltipText: DetailsController.isInLibrary ? qsTr("Remove from Library") : qsTr(
                                                                                  "Add to Library")
                                 toggleControl: true
-                                checkable: true
                                 checked: DetailsController.isInLibrary
                                 accessibleName: qsTr("Library")
                                 onClicked: DetailsController.toggleLibrary()
@@ -474,12 +475,11 @@ Item {
 
                             AppIconButton {
                                 iconName: DetailsController.isWatched ? "eye-off" : "eye"
-                                iconSize: Theme.iconMd
-                                buttonSize: Theme.touchTargetMin
-                                iconColor: DetailsController.isWatched ? Theme.accent : Theme.textPrimary
+                                iconSize: Theme.iconXl
+                                buttonSize: Theme.controlHeightLg
+                                iconColor: DetailsController.isWatched ? Theme.accentBright : Theme.textPrimary
                                 tooltipText: DetailsController.isWatched ? qsTr("Mark Unwatched") : qsTr("Mark Watched")
                                 toggleControl: true
-                                checkable: true
                                 checked: DetailsController.isWatched
                                 accessibleName: qsTr("Watched")
                                 onClicked: DetailsController.toggleWatched()
@@ -489,13 +489,13 @@ Item {
                                 visible: DetailsController.isSeries && DetailsController.isInLibrary
                                 iconName: DetailsController.notificationsEnabled ? "notifications" :
                                                                                    "notifications-outline"
-                                iconSize: Theme.iconMd
-                                buttonSize: Theme.touchTargetMin
-                                iconColor: DetailsController.notificationsEnabled ? Theme.accent : Theme.textPrimary
+                                iconSize: Theme.iconXl
+                                buttonSize: Theme.controlHeightLg
+                                iconColor: DetailsController.notificationsEnabled ? Theme.accentBright :
+                                                                                    Theme.textPrimary
                                 tooltipText: DetailsController.notificationsEnabled ? qsTr("Disable notifications") :
                                                                                       qsTr("Enable notifications")
                                 toggleControl: true
-                                checkable: true
                                 checked: DetailsController.notificationsEnabled
                                 accessibleName: qsTr("Notifications")
                                 onClicked: DetailsController.setNotificationsEnabled(
@@ -508,14 +508,14 @@ Item {
 
                             AppIconButton {
                                 iconName: DetailsController.userRating === "liked" ? "thumbs-up" : "thumbs-up-outline"
-                                iconSize: Theme.iconMd
-                                buttonSize: Theme.touchTargetMin
+                                iconSize: Theme.iconXl
+                                buttonSize: Theme.controlHeightLg
                                 enabled: !DetailsController.userRatingLoading
-                                iconColor: DetailsController.userRating === "liked" ? Theme.accent : Theme.textPrimary
+                                iconColor: DetailsController.userRating === "liked" ? Theme.accentBright :
+                                                                                      Theme.textPrimary
                                 tooltipText: DetailsController.userRating === "liked" ? qsTr("Remove like") : qsTr(
                                                                                             "Like")
                                 toggleControl: true
-                                checkable: true
                                 checked: DetailsController.userRating === "liked"
                                 accessibleName: qsTr("Like")
                                 onClicked: DetailsController.toggleUserRating("liked")
@@ -523,14 +523,14 @@ Item {
 
                             AppIconButton {
                                 iconName: DetailsController.userRating === "loved" ? "heart" : "heart-outline"
-                                iconSize: Theme.iconMd
-                                buttonSize: Theme.touchTargetMin
+                                iconSize: Theme.iconXl
+                                buttonSize: Theme.controlHeightLg
                                 enabled: !DetailsController.userRatingLoading
-                                iconColor: DetailsController.userRating === "loved" ? Theme.accent : Theme.textPrimary
+                                iconColor: DetailsController.userRating === "loved" ? Theme.accentBright :
+                                                                                      Theme.textPrimary
                                 tooltipText: DetailsController.userRating === "loved" ? qsTr("Remove love") : qsTr(
                                                                                             "Love")
                                 toggleControl: true
-                                checkable: true
                                 checked: DetailsController.userRating === "loved"
                                 accessibleName: qsTr("Love")
                                 onClicked: DetailsController.toggleUserRating("loved")
@@ -540,9 +540,9 @@ Item {
                         AppIconButton {
                             visible: DetailsController.shareUrl.length > 0
                             iconName: "share"
-                            iconSize: Theme.iconMd
-                            buttonSize: Theme.controlHeight
-                            fillColor: Theme.controlBackground
+                            iconSize: Theme.iconXl
+                            buttonSize: Theme.heroIconButtonSize
+                            fillColor: Theme.overlay
                             tooltipText: qsTr("Share")
                             onClicked: shareDialog.open()
                         }
@@ -572,26 +572,86 @@ Item {
             }
         }
 
-        // Right-side streams / episodes drawer matching screenshot 3
+        // Right-side streams / episodes drawer with blurred details backdrop
         Rectangle {
+            id: shelfContainer
+
             Layout.fillHeight: true
-            Layout.preferredWidth: Theme.detailsStreamsWidth
+            Layout.preferredWidth: Theme.previewDrawerWidth
             radius: Theme.radiusLg
-            color: Theme.panelScrim
-            border.color: Theme.border
+            color: Theme.highContrast ? Theme.surface : "transparent"
+            border.color: Theme.highContrast ? Theme.border : "transparent"
             border.width: Theme.borderWidth
             clip: true
+
+            ShaderEffectSource {
+                id: shelfBackdropSource
+
+                anchors.fill: parent
+                sourceItem: detailsBackdrop
+                sourceRect: Qt.rect(mainRow.x + shelfContainer.x, mainRow.y + shelfContainer.y, shelfContainer.width,
+                                    shelfContainer.height)
+                live: detailsPageRoot.visible && !Theme.highContrast
+                visible: false
+            }
+
+            Rectangle {
+                id: shelfMask
+
+                anchors.fill: parent
+                radius: Theme.radiusLg
+                visible: false
+                layer.enabled: true
+                Accessible.ignored: true
+            }
+
+            MultiEffect {
+                anchors.fill: parent
+                visible: detailsPageRoot.visible && !Theme.highContrast
+                source: shelfBackdropSource
+                blurEnabled: true
+                blur: 1.0
+                blurMax: 32
+                autoPaddingEnabled: false
+                maskEnabled: true
+                maskSource: shelfMask
+                Accessible.ignored: true
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: Theme.radiusLg
+                Accessible.ignored: true
+                gradient: Gradient {
+                    GradientStop {
+                        position: 0.0
+                        color: Theme.previewScrimTop
+                    }
+                    GradientStop {
+                        position: 0.45
+                        color: Theme.previewScrimMiddle
+                    }
+                    GradientStop {
+                        position: 1.0
+                        color: Theme.previewScrimBottom
+                    }
+                }
+            }
 
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: Theme.spaceLg
                 spacing: Theme.spaceMd
 
-                // Episodes vs Streams mode toggle for series
-                Item {
+                // Episodes vs Streams segmented toggle for series
+                Rectangle {
                     visible: DetailsController.isSeries
                     Layout.fillWidth: true
-                    Layout.preferredHeight: titleSectionsRow.implicitHeight
+                    implicitHeight: Theme.controlHeightMin + Theme.spaceXxs * 2
+                    radius: Theme.radiusPill
+                    color: Theme.overlay
+                    border.color: Theme.highContrast ? Theme.border : "transparent"
+                    border.width: Theme.borderWidth
                     Accessible.role: Accessible.PageTabList
                     Accessible.name: qsTr("Title sections")
 
@@ -599,16 +659,20 @@ Item {
                         id: titleSectionsRow
 
                         anchors.fill: parent
-                        spacing: Theme.spaceSm
+                        anchors.margins: Theme.spaceXxs
+                        spacing: Theme.spaceXxs
 
                         AppButton {
                             id: episodesTabButton
 
                             Layout.fillWidth: true
-                            variant: detailsPageRoot.showEpisodesTab ? "primary" : "secondary"
+                            Layout.fillHeight: true
+                            implicitHeight: Theme.controlHeightMin
+                            variant: detailsPageRoot.showEpisodesTab ? "secondary" : "ghost"
                             iconName: "episodes"
+                            iconSize: Theme.iconMd
                             text: qsTr("Episodes")
-                            implicitHeight: Theme.touchTargetMin
+                            buttonRadius: Theme.radiusPill
                             Accessible.role: Accessible.PageTab
                             Accessible.selectable: true
                             Accessible.selected: detailsPageRoot.showEpisodesTab
@@ -622,10 +686,13 @@ Item {
                             id: streamsTabButton
 
                             Layout.fillWidth: true
-                            variant: !detailsPageRoot.showEpisodesTab ? "primary" : "secondary"
+                            Layout.fillHeight: true
+                            implicitHeight: Theme.controlHeightMin
+                            variant: !detailsPageRoot.showEpisodesTab ? "secondary" : "ghost"
                             iconName: "play"
+                            iconSize: Theme.iconMd
                             text: qsTr("Streams")
-                            implicitHeight: Theme.touchTargetMin
+                            buttonRadius: Theme.radiusPill
                             Accessible.role: Accessible.PageTab
                             Accessible.selectable: true
                             Accessible.selected: !detailsPageRoot.showEpisodesTab
@@ -648,14 +715,6 @@ Item {
                         Layout.fillWidth: true
                         spacing: Theme.spaceXs
 
-                        AppIconButton {
-                            iconName: "chevron-back"
-                            iconSize: Theme.iconSm
-                            buttonSize: Theme.touchTargetMin
-                            tooltipText: qsTr("Previous season")
-                            onClicked: DetailsController.stepSeason(-1)
-                        }
-
                         Flickable {
                             Layout.fillWidth: true
                             Layout.preferredHeight: Theme.controlHeightMin
@@ -677,6 +736,7 @@ Item {
                                         text: modelData === 0 ? qsTr("Specials") : qsTr("Season %1").arg(modelData)
                                         selected: DetailsController.activeSeason === modelData
                                         selectionControl: true
+                                        showBorder: false
                                         onClicked: DetailsController.selectSeason(modelData)
                                     }
                                 }
@@ -684,9 +744,21 @@ Item {
                         }
 
                         AppIconButton {
+                            visible: DetailsController.seasons.length > 1
+                            iconName: "chevron-back"
+                            iconSize: Theme.iconSm
+                            buttonSize: Theme.touchTargetMin
+                            iconColor: Theme.textSecondary
+                            tooltipText: qsTr("Previous season")
+                            onClicked: DetailsController.stepSeason(-1)
+                        }
+
+                        AppIconButton {
+                            visible: DetailsController.seasons.length > 1
                             iconName: "chevron-forward"
                             iconSize: Theme.iconSm
                             buttonSize: Theme.touchTargetMin
+                            iconColor: Theme.textSecondary
                             tooltipText: qsTr("Next season")
                             onClicked: DetailsController.stepSeason(1)
                         }
@@ -695,6 +767,7 @@ Item {
                             iconName: "checkmark"
                             iconSize: Theme.iconSm
                             buttonSize: Theme.touchTargetMin
+                            iconColor: Theme.textSecondary
                             tooltipText: qsTr("Toggle season watched")
                             onClicked: DetailsController.toggleSeasonWatched(DetailsController.activeSeason)
                         }
@@ -704,6 +777,7 @@ Item {
                         id: episodeSearchField
 
                         Layout.fillWidth: true
+                        pill: true
                         placeholderText: qsTr("Filter episodes...")
                         leadingIcon: "search"
                         searchEdit: true
@@ -720,6 +794,8 @@ Item {
                         boundsBehavior: Flickable.StopAtBounds
                         keyNavigationEnabled: true
                         model: DetailsController.episodesModel
+                        Accessible.role: Accessible.List
+                        Accessible.name: qsTr("Episodes")
 
                         T.ScrollBar.vertical: AppScrollBar {}
 
@@ -773,9 +849,14 @@ Item {
                             }
 
                             background: RowButtonBackground {
-                                selected: DetailsController.activeEpisodeId === epItem.episodeId
+                                selected: Theme.highContrast && DetailsController.activeEpisodeId === epItem.episodeId
                                 hovered: epItem.hovered
                                 focused: epItem.visualFocus
+                                restFill: DetailsController.activeEpisodeId === epItem.episodeId ? Theme.accentSoft : (
+                                                                                                       Theme.highContrast
+                                                                                                       ? Theme.surface :
+                                                                                                         Theme.overlay)
+                                restBorder: Theme.highContrast ? Theme.borderSubtle : "transparent"
                             }
 
                             contentItem: RowLayout {
@@ -854,7 +935,6 @@ Item {
                                     iconColor: epItem.isWatched ? Theme.success : Theme.textMuted
                                     tooltipText: qsTr("Toggle episode watched")
                                     toggleControl: true
-                                    checkable: true
                                     checked: epItem.isWatched
                                     accessibleName: qsTr("Episode %1 watched").arg(epItem.episodeNum)
                                     onClicked: DetailsController.toggleEpisodeWatched(epItem.episodeId)
@@ -882,7 +962,6 @@ Item {
                             text: DetailsController.streamLoadingCount > 0 ? qsTr("Loading %1 addons...").arg(
                                                                                  DetailsController.streamLoadingCount) :
                                                                              qsTr("STREAMS")
-                            font.underline: streamsHeading.activeFocus
                             focus: true
                         }
 
@@ -890,10 +969,9 @@ Item {
                             iconName: "filters"
                             iconSize: Theme.iconSm
                             buttonSize: Theme.touchTargetMin
-                            iconColor: DetailsController.showFilteredStreams ? Theme.accent : Theme.textSecondary
+                            iconColor: DetailsController.showFilteredStreams ? Theme.accentBright : Theme.textSecondary
                             tooltipText: qsTr("Show filtered streams")
                             toggleControl: true
-                            checkable: true
                             checked: DetailsController.showFilteredStreams
                             accessibleName: qsTr("Show filtered streams")
                             onClicked: DetailsController.setShowFilteredStreams(!DetailsController.showFilteredStreams)
@@ -958,12 +1036,15 @@ Item {
                         boundsBehavior: Flickable.StopAtBounds
                         keyNavigationEnabled: true
                         model: DetailsController.streamsModel
+                        Accessible.role: Accessible.List
+                        Accessible.name: qsTr("Streams")
 
                         T.ScrollBar.vertical: AppScrollBar {}
 
                         delegate: T.Button {
                             id: streamDelegate
 
+                            required property int index
                             required property string streamId
                             required property string name
                             required property string description
@@ -973,7 +1054,7 @@ Item {
                             required property bool filtered
 
                             width: streamsList.width
-                            implicitHeight: Math.max(88, streamCol.implicitHeight + Theme.spaceMd * 2)
+                            implicitHeight: Math.max(88, streamRow.implicitHeight + Theme.spaceMd * 2)
                             padding: Theme.spaceMd
                             focusPolicy: Qt.StrongFocus
                             Accessible.role: Accessible.Button
@@ -995,122 +1076,142 @@ Item {
                                 hovered: streamDelegate.hovered
                                 down: streamDelegate.down
                                 focused: streamDelegate.visualFocus
+                                restFill: Theme.highContrast ? Theme.surface : Theme.overlay
+                                restBorder: Theme.highContrast ? Theme.borderSubtle : "transparent"
                             }
 
-                            contentItem: ColumnLayout {
-                                id: streamCol
+                            contentItem: RowLayout {
+                                id: streamRow
 
-                                spacing: Theme.spaceXs
+                                spacing: Theme.spaceMd
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spaceSm
-
-                                    Text {
-                                        text: streamDelegate.provider
-                                        textFormat: Text.PlainText
-                                        color: Theme.textPrimary
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontMicro
-                                        font.weight: Font.Bold
-                                        elide: Text.ElideRight
-                                    }
-
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: streamDelegate.name
-                                        textFormat: Text.PlainText
-                                        color: Theme.accentHover
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontMicro
-                                        font.weight: Font.Medium
-                                        elide: Text.ElideRight
-                                    }
-
-                                    Text {
-                                        visible: streamDelegate.filtered
-                                        text: qsTr("Filtered")
-                                        color: Theme.warning
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontMicro
-                                        font.weight: Font.Bold
-                                    }
-
-                                    Text {
-                                        visible: DetailsController.rankingMode !== "Original"
-                                        text: (streamDelegate.score >= 0 ? "+" : "") + streamDelegate.score
-                                        color: streamDelegate.score >= 0 ? Theme.success : Theme.textMuted
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontMicro
-                                        font.weight: Font.Bold
-                                    }
-                                }
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    visible: streamDelegate.description.length > 0
-                                    text: streamDelegate.description
-                                    textFormat: Text.PlainText
-                                    color: Theme.textPrimary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontCaption
-                                    wrapMode: Text.WordWrap
-                                    maximumLineCount: 3
-                                    elide: Text.ElideRight
-                                }
-
-                                RowLayout {
+                                ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: Theme.spaceXs
 
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: Theme.spaceSm
+
+                                        Text {
+                                            text: streamDelegate.provider
+                                            textFormat: Text.PlainText
+                                            color: Theme.textPrimary
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontMicro
+                                            font.weight: Font.Bold
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            visible: streamDelegate.name.length > 0 && streamDelegate.name
+                                                     !== streamDelegate.provider
+                                            text: streamDelegate.name
+                                            textFormat: Text.PlainText
+                                            color: Theme.accentBright
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontMicro
+                                            font.weight: Font.DemiBold
+                                            maximumLineCount: 1
+                                            elide: Text.ElideRight
+                                        }
+
+                                        AppBadge {
+                                            visible: streamDelegate.filtered
+                                            text: qsTr("Filtered")
+                                            fillColor: Theme.warningBorder
+                                            labelColor: Theme.warning
+                                            badgeRadius: Theme.radiusPill
+                                            horizontalPadding: Theme.spaceXs
+                                            verticalPadding: 2
+                                        }
+
+                                        Text {
+                                            visible: DetailsController.rankingMode !== "Original"
+                                            text: (streamDelegate.score >= 0 ? "+" : "") + streamDelegate.score
+                                            color: streamDelegate.score >= 0 ? Theme.success : Theme.textMuted
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontMicro
+                                            font.weight: Font.Bold
+                                        }
+                                    }
+
                                     Text {
                                         Layout.fillWidth: true
-                                        text: streamDelegate.scoreSummary
+                                        visible: streamDelegate.description.length > 0
+                                        text: streamDelegate.description
                                         textFormat: Text.PlainText
-                                        color: Theme.textMuted
+                                        color: Theme.textPrimary
                                         font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontMicro
+                                        font.pixelSize: Theme.fontCaption
+                                        lineHeight: 1.35
+                                        wrapMode: Text.Wrap
+                                        maximumLineCount: 3
                                         elide: Text.ElideRight
                                     }
 
-                                    AppIconButton {
-                                        iconName: "link"
-                                        iconSize: Theme.iconSm
-                                        buttonSize: Theme.touchTargetMin
-                                        iconColor: Theme.textSecondary
-                                        tooltipText: qsTr("Copy stream link")
-                                        accessibleName: qsTr("Copy stream link for %1").arg(streamDelegate.name)
-                                        onClicked: {
-                                            if (DetailsController.copyStreamLink(streamDelegate.streamId)) {
-                                                ThemeHelper.announce(detailsPageRoot, qsTr("Stream link copied"),
-                                                                     false);
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: Theme.spaceXxs
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: streamDelegate.scoreSummary
+                                            textFormat: Text.PlainText
+                                            color: Theme.textSecondary
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontMicro
+                                            maximumLineCount: 1
+                                            elide: Text.ElideRight
+                                        }
+
+                                        AppIconButton {
+                                            iconName: "link"
+                                            iconSize: Theme.iconSm
+                                            buttonSize: Theme.touchTargetMin
+                                            iconColor: Theme.textMuted
+                                            tooltipText: qsTr("Copy stream link")
+                                            accessibleName: qsTr("Copy stream link for %1").arg(streamDelegate.name)
+                                            onClicked: {
+                                                if (DetailsController.copyStreamLink(streamDelegate.streamId)) {
+                                                    ThemeHelper.announce(detailsPageRoot, qsTr("Stream link copied"),
+                                                                         false);
+                                                }
+                                            }
+                                        }
+
+                                        AppIconButton {
+                                            iconName: "magnet-link"
+                                            iconSize: Theme.iconSm
+                                            buttonSize: Theme.touchTargetMin
+                                            iconColor: Theme.textMuted
+                                            tooltipText: qsTr("Copy magnet link")
+                                            accessibleName: qsTr("Copy magnet link for %1").arg(streamDelegate.name)
+                                            onClicked: {
+                                                if (DetailsController.copyMagnetLink(streamDelegate.streamId)) {
+                                                    ThemeHelper.announce(detailsPageRoot, qsTr("Magnet link copied"),
+                                                                         false);
+                                                }
                                             }
                                         }
                                     }
+                                }
 
-                                    AppIconButton {
-                                        iconName: "magnet-link"
-                                        iconSize: Theme.iconSm
-                                        buttonSize: Theme.touchTargetMin
-                                        iconColor: Theme.textSecondary
-                                        tooltipText: qsTr("Copy magnet link")
-                                        accessibleName: qsTr("Copy magnet link for %1").arg(streamDelegate.name)
-                                        onClicked: {
-                                            if (DetailsController.copyMagnetLink(streamDelegate.streamId)) {
-                                                ThemeHelper.announce(detailsPageRoot, qsTr("Magnet link copied"),
-                                                                     false);
-                                            }
-                                        }
-                                    }
+                                Rectangle {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    implicitWidth: Theme.controlHeight
+                                    implicitHeight: Theme.controlHeight
+                                    radius: Theme.controlHeight / 2
+                                    color: (streamDelegate.index === 0 || streamDelegate.hovered
+                                            || streamDelegate.down) ? Theme.accent : Theme.overlay
+                                    Accessible.ignored: true
 
-                                    AppIconButton {
-                                        iconName: "external-player"
-                                        iconSize: Theme.iconSm
-                                        buttonSize: Theme.touchTargetMin
-                                        iconColor: Theme.textSecondary
-                                        tooltipText: qsTr("Play stream")
-                                        accessibleName: qsTr("Play %1").arg(streamDelegate.name)
-                                        onClicked: DetailsController.playStream(streamDelegate.streamId)
+                                    AppIcon {
+                                        anchors.centerIn: parent
+                                        iconName: "play"
+                                        iconSize: Theme.iconMd
+                                        tintColor: Theme.textPrimary
                                     }
                                 }
                             }
@@ -1187,6 +1288,7 @@ Item {
                                 AppButton {
                                     Layout.alignment: Qt.AlignHCenter
                                     variant: "primary"
+                                    theatre: true
                                     iconName: "play"
                                     text: qsTr("Show streams")
                                     buttonRadius: Theme.radiusPill

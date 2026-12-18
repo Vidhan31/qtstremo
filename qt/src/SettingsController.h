@@ -103,6 +103,7 @@ class SettingsController : public QObject {
     Q_PROPERTY(bool tidbShowRecap READ tidbShowRecap NOTIFY tidbChanged FINAL)
     Q_PROPERTY(bool tidbShowCredits READ tidbShowCredits NOTIFY tidbChanged FINAL)
     Q_PROPERTY(bool tidbShowPreview READ tidbShowPreview NOTIFY tidbChanged FINAL)
+    Q_PROPERTY(bool customTitlebar READ customTitlebar NOTIFY customTitlebarChanged FINAL)
     Q_PROPERTY(QString appVersion READ appVersion NOTIFY bootstrapChanged FINAL)
     Q_PROPERTY(QString buildVersion READ buildVersion NOTIFY bootstrapChanged FINAL)
 
@@ -183,6 +184,7 @@ public:
     bool tidbShowRecap() const;
     bool tidbShowCredits() const;
     bool tidbShowPreview() const;
+    bool customTitlebar() const;
     QString appVersion() const;
     QString buildVersion() const;
 
@@ -240,6 +242,7 @@ public:
     Q_INVOKABLE void setTidbShowRecap(bool enabled);
     Q_INVOKABLE void setTidbShowCredits(bool enabled);
     Q_INVOKABLE void setTidbShowPreview(bool enabled);
+    Q_INVOKABLE void setCustomTitlebar(bool enabled);
     Q_INVOKABLE void setProxyStreamsEnabled(bool enabled);
     Q_INVOKABLE void changeBtEncryptionMode(const QString& mode);
     Q_INVOKABLE void setBtAnonymousMode(bool enabled);
@@ -266,6 +269,7 @@ signals:
     void streamingChanged();
     void logLevelChanged();
     void tidbChanged();
+    void customTitlebarChanged();
 
 private:
     void handleSettingsSynced(const SettingsSyncState& state);
@@ -360,6 +364,7 @@ private:
     bool m_tidbShowRecap = true;
     bool m_tidbShowCredits = true;
     bool m_tidbShowPreview = true;
+    bool m_customTitlebar = true;
     QString m_appVersion;
     QString m_buildVersion;
 };

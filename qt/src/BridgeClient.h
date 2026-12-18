@@ -132,6 +132,8 @@ signals:
     void profilePickerStateUpdated(bool open, bool locked, const QString& error);
     void profileManagerMessageReceived(const QString& message);
     void profileManagerOperationCompleted();
+    void accountImported(std::uint64_t libraryItemsImported, std::uint64_t addonsImported,
+                         std::uint64_t libraryItemsSkipped, std::uint64_t addonsSkipped);
     void profileSwitchedCleanup();
 
     void authUpdated(const stremio::qt::AuthState& state);
@@ -209,6 +211,8 @@ private:
     void handleRustProfilePickerState(bool open, bool locked, const QString& error);
     void handleRustProfileManagerMessage(const QString& message);
     void handleRustProfileManagerCompleted();
+    void handleRustAccountImported(std::uint64_t libraryItemsImported, std::uint64_t addonsImported,
+                                   std::uint64_t libraryItemsSkipped, std::uint64_t addonsSkipped);
     void handleRustAuthUpdated(const AuthState& state);
     void handleRustAuthLoading(bool loading);
     void handleRustAuthError(const QString& error);

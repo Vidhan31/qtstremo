@@ -18,7 +18,7 @@ It pairs with the repository's `triplets/` and `vcpkg-overlays/` (specifically `
 
 ### Stremio Core
 
-Stremio Core pins upstream `Stremio/stremio-core` at commit `feff147bc1be9585ecde5a902065704b8d7414d7`.
+Stremio Core pins upstream `Stremio/stremio-core` at commit `5cddc90aa0a4ad28184422963a2aad42b63fe72c` (v0.71.2, includes offline profile-PIN verification from PR #1180).
 Upstream uses `flate2 = "1"`, matching the app's `zip` crate and Stream Server (`flate2` 1.1.x), so all three share one locked `flate2` version.
 
 ## Vendored sources

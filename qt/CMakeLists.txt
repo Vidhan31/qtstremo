@@ -37,6 +37,7 @@ option(STREMIO_QT_WERROR "Treat compiler warnings as errors for first-party C++ 
 # for using generated types from C++ once Qt exports the missing
 # private symbols.
 option(STREMIO_ENABLE_QMLTC "Compile QML files with qmltc (experimental)" OFF)
+option(STREMIO_ENABLE_QML_DEBUG "Enable QML debugging and hot reload via qmlpreview (dev only; opens a debug port)" OFF)
 option(ENABLE_CLANG_TIDY "Enable clang-tidy static analysis on first-party targets" OFF)
 option(ENABLE_LTO "Enable Link-Time Optimization (LTO) for release executables" OFF)
 option(STREMIO_MIMALLOC "Use mimalloc for Rust allocations in qt-bridge (via its default Cargo features); OFF falls back to the system allocator" ON)
@@ -79,6 +80,9 @@ if(STREMIO_ENABLE_QMLTC)
     )
 endif()
 find_package(Qt6 6.12 REQUIRED COMPONENTS ${_stremio_qt_components})
+if(UNIX AND NOT APPLE)
+    find_package(Qt6 6.12 QUIET COMPONENTS GuiPrivate WaylandClientPrivate)
+endif()
 qt_standard_project_setup(REQUIRES 6.12)
 
 include(cmake/CompilerFlags.cmake)
@@ -250,6 +254,7 @@ set(STREMIO_QML_FILES
     src/ui/components/CatalogCustomizationDialog.qml
     src/ui/components/CatalogCustomizationPane.qml
     src/ui/components/CatalogShelf.qml
+    src/ui/components/CustomTitleBar.qml
     src/ui/components/MediaCard.qml
     src/ui/components/MetaPreviewPane.qml
     src/ui/components/NavRail.qml
@@ -268,6 +273,7 @@ set(STREMIO_QML_FILES
     src/ui/components/SpotlightHero.qml
     src/ui/components/TaxonomySection.qml
     src/ui/components/TopBar.qml
+    src/ui/components/WindowResizeHandles.qml
     src/ui/pages/AddonsPage.qml
     src/ui/pages/AuthPage.qml
     src/ui/pages/BoardPage.qml
@@ -401,6 +407,8 @@ qt_add_qml_module(stremio_qt_ui
         src/StremioImageProvider.h
         src/ThemeHelper.cpp
         src/ThemeHelper.h
+        src/WindowFocusFilter.cpp
+        src/WindowFocusFilter.h
     QML_FILES
         ${STREMIO_QML_FILES}
     RESOURCES
@@ -472,6 +480,16 @@ target_compile_definitions(stremio-qt
     PRIVATE
         STREMIO_QT_VERSION="${PROJECT_VERSION}"
 )
+
+if(STREMIO_ENABLE_QML_DEBUG)
+    target_compile_definitions(stremio_qt_ui PUBLIC QT_QML_DEBUG)
+    target_compile_definitions(stremio-qt PRIVATE QT_QML_DEBUG)
+endif()
+
+if(UNIX AND NOT APPLE AND Qt6GuiPrivate_FOUND AND Qt6WaylandClientPrivate_FOUND)
+    target_compile_definitions(stremio_qt_ui PRIVATE STREMIO_HAS_WAYLAND_WINDOW_MENU=1)
+    target_link_libraries(stremio_qt_ui PRIVATE Qt6::GuiPrivate Qt6::WaylandClientPrivate)
+endif()
 
 target_link_libraries(stremio-qt
     PRIVATE
@@ -579,7 +597,7 @@ if(BUILD_TESTING)
 
     add_test(NAME BridgeSmokeTest COMMAND test_bridge)
     set_tests_properties(BridgeSmokeTest PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;STREMIO_CREDENTIAL_STORE=memory"
         TIMEOUT 60
         RESOURCE_LOCK bridge_session
     )
@@ -590,7 +608,7 @@ if(BUILD_TESTING)
     add_test(NAME BridgeRestartTest
         COMMAND test_bridge sessionRestartAndGarbageInputsSurvive)
     set_tests_properties(BridgeRestartTest PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;STREMIO_CREDENTIAL_STORE=memory"
         TIMEOUT 120
         RESOURCE_LOCK bridge_session
     )

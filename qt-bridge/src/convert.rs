@@ -225,6 +225,9 @@ fn to_calendar_media_item(item: CalendarMediaItemView) -> ffi::CalendarMediaItem
         media_type: item.media_type,
         video_id: item.video_id,
         title: item.title,
+        episode_title: item.episode_title,
+        season: item.season,
+        episode: item.episode,
         poster_url: item.poster_url,
     }
 }
@@ -518,6 +521,7 @@ pub(crate) fn to_settings_bootstrap(
         tidb_show_recap: view.tidb_show_recap,
         tidb_show_credits: view.tidb_show_credits,
         tidb_show_preview: view.tidb_show_preview,
+        custom_titlebar: view.custom_titlebar,
         app_version: view.app_version,
         build_version: view.build_version,
     }
@@ -1070,6 +1074,7 @@ pub(crate) fn dispatch_ui_event(
                         gravatar: profile.gravatar,
                         is_master: profile.is_master,
                         selected: profile.selected,
+                        addons: profile.addons.into_iter().map(to_addon_item).collect(),
                     })
                     .collect();
                 ffi::on_cloud_profiles_updated(
@@ -1107,6 +1112,20 @@ pub(crate) fn dispatch_ui_event(
             }
             UiEvent::ProfileManagerCompleted => {
                 ffi::on_profile_manager_completed(receiver);
+            }
+            UiEvent::AccountImported {
+                library_items_imported,
+                addons_imported,
+                library_items_skipped,
+                addons_skipped,
+            } => {
+                ffi::on_account_imported(
+                    receiver,
+                    library_items_imported,
+                    addons_imported,
+                    library_items_skipped,
+                    addons_skipped,
+                );
             }
             UiEvent::DataExportSynced(view) => {
                 ffi::on_data_export_synced(
@@ -1351,6 +1370,7 @@ mod tests {
                 tidb_show_recap: false,
                 tidb_show_credits: true,
                 tidb_show_preview: false,
+                custom_titlebar: true,
                 app_version: "0.1.0".to_owned(),
                 build_version: "abc123def456".to_owned(),
             });
@@ -1359,6 +1379,7 @@ mod tests {
         assert!(!bootstrap.tidb_show_recap);
         assert!(bootstrap.tidb_show_credits);
         assert!(!bootstrap.tidb_show_preview);
+        assert!(bootstrap.custom_titlebar);
         assert_eq!(bootstrap.app_version, "0.1.0");
         assert_eq!(bootstrap.build_version, "abc123def456");
     }
@@ -1713,7 +1734,10 @@ mod tests {
                             meta_id: "tt0944947".to_owned(),
                             media_type: "series".to_owned(),
                             video_id: "tt0944947:1:1".to_owned(),
-                            title: "Winter Is Coming".to_owned(),
+                            title: "Game of Thrones".to_owned(),
+                            episode_title: "Winter Is Coming".to_owned(),
+                            season: 1,
+                            episode: 1,
                             poster_url: "https://example.com/got.jpg".to_owned(),
                         }],
                     },

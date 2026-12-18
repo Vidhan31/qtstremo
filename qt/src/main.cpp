@@ -1,6 +1,7 @@
 #include "BridgeClient.h"
 #include "ProfilePickerController.h"
 #include "StremioImageProvider.h"
+#include "WindowFocusFilter.h"
 #include "qt_bridge_cxx/lib.h"
 
 #include <QFont>
@@ -352,6 +353,7 @@ int main(int argc, char* argv[]) {
             stremio::bridge::finalize_logger_guards();
             return 1;
         }
+        new stremio::qt::WindowFocusFilter(mainWindow);
         if (bridge != nullptr) {
             QObject::connect(bridge, &stremio::qt::BridgeClient::showWindowRequested, mainWindow, [mainWindow]() {
                 mainWindow->show();

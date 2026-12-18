@@ -23,6 +23,7 @@ ColumnLayout {
     // the retry button must never be a dead control.
     property bool showRetry: true
     property int horizontalInset: 0
+    property int rightInset: horizontalInset
     property bool shelfCompleted: false
     // Row index injected by an enclosing ListView when this shelf is a
     // delegate; -1 for header/standalone shelves (set explicitly there).
@@ -39,11 +40,27 @@ ColumnLayout {
 
     readonly property bool isLandscape: posterShape === "landscape"
     readonly property bool isSquare: posterShape === "square"
+    readonly property int baseCardW: isLandscape ? Theme.cardLandscapeWidth : Theme.cardWidth
+    readonly property int basePosterH: isLandscape ? Theme.cardLandscapeHeight : (isSquare ? Theme.cardSquareHeight :
+                                                                                             Theme.cardPosterHeight)
+    readonly property int itemCount: cardsModel !== null ? cardsModel.count : 0
+    readonly property bool stretchToFill: itemCount >= 6 && shelfList.width > 0 && (itemCount * baseCardW + (itemCount
+                                                                                                             - 1) * shelfList.spacing)
+                                          < shelfList.width
+    readonly property int resolvedCardW: {
+        if (!stretchToFill) {
+            return baseCardW;
+        }
+        const fitW = Math.floor((shelfList.width - (itemCount - 1) * shelfList.spacing) / itemCount);
+        return Math.min(Math.round(baseCardW * 1.8), Math.max(baseCardW, fitW));
+    }
+    readonly property int resolvedPosterH: stretchToFill && baseCardW > 0 ? Math.round(basePosterH * (resolvedCardW
+                                                                                                      / baseCardW)) :
+                                                                            basePosterH
     // Poster + gap + two caption lines (fontCaption token scales with
     // the interface) + slack.
-    readonly property int rowHeight: (isLandscape ? Theme.cardLandscapeHeight : (isSquare ? Theme.cardSquareHeight :
-                                                                                            Theme.cardPosterHeight))
-                                     + Theme.spaceXs + Math.round(Theme.fontCaption * 2.8) + Theme.spaceXxs
+    readonly property int rowHeight: resolvedPosterH + Theme.spaceXs + Math.round(Theme.fontCaption * 2.8)
+                                     + Theme.spaceXxs
 
     Accessible.role: Accessible.Grouping
     Accessible.name: sectionTitle
@@ -92,7 +109,7 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         Layout.leftMargin: catalogShelfRoot.horizontalInset
-        Layout.rightMargin: catalogShelfRoot.horizontalInset
+        Layout.rightMargin: catalogShelfRoot.rightInset
         spacing: Theme.spaceMd
 
         Text {
@@ -103,7 +120,7 @@ ColumnLayout {
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontH2
-            font.weight: Font.DemiBold
+            font.weight: Font.Medium
             elide: Text.ElideRight
         }
 
@@ -154,7 +171,7 @@ ColumnLayout {
         visible: catalogShelfRoot.errorMessage.length > 0 && !catalogShelfRoot.loading
         Layout.fillWidth: true
         Layout.leftMargin: catalogShelfRoot.horizontalInset
-        Layout.rightMargin: catalogShelfRoot.horizontalInset
+        Layout.rightMargin: catalogShelfRoot.rightInset
         Accessible.role: Accessible.AlertMessage
         Accessible.name: qsTr("Error loading %1").arg(catalogShelfRoot.sectionTitle)
         Accessible.description: catalogShelfRoot.errorMessage
@@ -179,7 +196,7 @@ ColumnLayout {
         visible: catalogShelfRoot.loading && (catalogShelfRoot.cardsModel === null || catalogShelfRoot.cardsModel.count
                                               === 0)
         Layout.leftMargin: catalogShelfRoot.horizontalInset
-        Layout.rightMargin: catalogShelfRoot.horizontalInset
+        Layout.rightMargin: catalogShelfRoot.rightInset
         spacing: Theme.spaceMd
 
         Repeater {
@@ -193,8 +210,8 @@ ColumnLayout {
                 implicitHeight: catalogShelfRoot.isLandscape ? Theme.cardLandscapeHeight : Theme.cardPosterHeight
                 radius: Theme.radiusMd
                 color: Theme.surface
-                border.color: Theme.borderSubtle
-                border.width: Theme.borderWidth
+                border.color: Theme.highContrast ? Theme.borderSubtle : "transparent"
+                border.width: Theme.highContrast ? Theme.borderWidth : 0
             }
         }
     }
@@ -205,10 +222,10 @@ ColumnLayout {
         visible: catalogShelfRoot.cardsModel !== null && catalogShelfRoot.cardsModel.count > 0
         Layout.fillWidth: true
         Layout.leftMargin: catalogShelfRoot.horizontalInset
-        Layout.rightMargin: catalogShelfRoot.horizontalInset
+        Layout.rightMargin: catalogShelfRoot.rightInset
         Layout.preferredHeight: catalogShelfRoot.rowHeight
         orientation: ListView.Horizontal
-        spacing: Theme.spaceMd
+        spacing: Theme.spaceLg
         clip: true
         cacheBuffer: 400
         boundsBehavior: Flickable.StopAtBounds
@@ -225,8 +242,9 @@ ColumnLayout {
             landscape: catalogShelfRoot.isLandscape
             square: catalogShelfRoot.isSquare
             dismissible: catalogShelfRoot.isContinueWatching
+            cardWidthOverride: catalogShelfRoot.resolvedCardW
+            posterHeightOverride: catalogShelfRoot.resolvedPosterH
             focusPolicy: shelfList.currentIndex === index ? Qt.StrongFocus : Qt.NoFocus
-            selected: shelfList.currentIndex === index
             onActiveFocusChanged: {
                 if (activeFocus) {
                     shelfList.currentIndex = index;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AddonListModel.h"
 #include "BridgeTypes.h"
 #include "ProfileListModel.h"
 
@@ -50,6 +51,7 @@ class ProfilePickerController : public QObject {
     Q_PROPERTY(bool canLockProfile READ canLockProfile NOTIFY profilesChanged FINAL)
     Q_PROPERTY(QStringList autoLockLabels READ autoLockLabels NOTIFY profilesChanged FINAL)
     Q_PROPERTY(stremio::qt::ProfileListModel* profiles READ profiles CONSTANT FINAL)
+    Q_PROPERTY(stremio::qt::AddonListModel* selectedProfileAddons READ selectedProfileAddons CONSTANT FINAL)
 
 public:
     explicit ProfilePickerController(BridgeClient* bridge, QObject* parent = nullptr);
@@ -83,6 +85,7 @@ public:
     bool canLockProfile() const;
     QStringList autoLockLabels() const;
     ProfileListModel* profiles() const;
+    AddonListModel* selectedProfileAddons() const;
 
     Q_INVOKABLE void openPicker();
     Q_INVOKABLE void closePicker();
@@ -93,6 +96,12 @@ public:
     Q_INVOKABLE void updateProfile(const QString& profileId, const QString& name, const QString& pin, bool removePin,
                                    bool canManageAddons, int avatar, const QString& gravatarEmail, bool removeGravatar);
     Q_INVOKABLE void deleteProfile(const QString& profileId);
+    Q_INVOKABLE void installAddonForProfile(const QString& profileId, const QString& manifestUrl);
+    Q_INVOKABLE void uninstallAddonForProfile(const QString& profileId, const QString& transportUrl);
+    // Empty targetProfileId imports into a new profile (newName/pin/
+    // avatar/canManageAddons describe it); otherwise into that profile.
+    Q_INVOKABLE void importAccount(const QString& email, const QString& password, const QString& targetProfileId,
+                                   const QString& newName, const QString& pin, int avatar, bool canManageAddons);
     Q_INVOKABLE void clearError();
     Q_INVOKABLE void clearManagerMessage();
     Q_INVOKABLE void setProfileLockTimeoutMs(quint32 timeoutMs);
@@ -124,9 +133,15 @@ private:
     void handlePickerState(bool open, bool locked, const QString& error);
     void handleManagerMessage(const QString& message);
     void handleManagerCompleted();
+    void handleAccountImported(std::uint64_t libraryItemsImported, std::uint64_t addonsImported,
+                               std::uint64_t libraryItemsSkipped, std::uint64_t addonsSkipped);
+    void refreshSelectedProfileAddons();
 
     QPointer<BridgeClient> m_bridge;
     ProfileListModel* m_profilesModel = nullptr;
+    AddonListModel* m_selectedAddonsModel = nullptr;
+    QString m_editProfileId;
+    QVector<ProfileEntry> m_lastProfiles;
     QString m_selectedProfileId;
     QString m_selectedProfileName;
     QString m_activeProfileAvatarSource;

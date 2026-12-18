@@ -47,6 +47,65 @@ fn is_trusted_configuration_url(url: &Url) -> bool {
             && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
 }
 
+/// Why a remote manifest fetch failed, with the user-facing message
+/// the install paths have always shown for each case.
+#[derive(Debug)]
+pub(crate) enum FetchManifestError {
+    InvalidUrl,
+    UnsupportedScheme,
+    FetchFailed(String),
+}
+
+impl std::fmt::Display for FetchManifestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidUrl => write!(f, "Invalid URL format"),
+            Self::UnsupportedScheme => {
+                write!(f, "Invalid URL format: manifest URL must use http or https")
+            }
+            Self::FetchFailed(message) => write!(f, "Failed to fetch manifest: {message}"),
+        }
+    }
+}
+
+/// Fetches a remote manifest as an installable descriptor. Only
+/// http(s) manifest URLs with a host may be fetched: `file:`,
+/// `javascript:`, scheme-relative and hostless URLs must never reach
+/// the fetcher, whatever the user pasted into the install dialog.
+pub(crate) async fn fetch_manifest_descriptor(
+    manifest_url: &str,
+) -> Result<Descriptor, FetchManifestError> {
+    let normalized = normalize_manifest_url(manifest_url);
+    let url = match Url::parse(&normalized) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() => url,
+        Ok(url) => {
+            tracing::warn!(
+                "Rejected manifest URL with unsupported scheme or no host: {}",
+                core_env::sanitized_url_for_log(url.as_str())
+            );
+            return Err(FetchManifestError::UnsupportedScheme);
+        }
+        Err(error) => {
+            tracing::warn!("Invalid manifest URL: {error}");
+            return Err(FetchManifestError::InvalidUrl);
+        }
+    };
+    let request = http::Request::get(url.as_str())
+        .body(())
+        .expect("request builder failed");
+    match DesktopEnv::fetch::<(), stremio_core::types::addon::Manifest>(request).await {
+        Ok(manifest) => Ok(Descriptor {
+            manifest,
+            transport_url: url,
+            flags: stremio_core::types::addon::DescriptorFlags::default(),
+        }),
+        Err(error) => {
+            tracing::error!("Failed to fetch manifest: {error}");
+            Err(FetchManifestError::FetchFailed(error.to_string()))
+        }
+    }
+}
+
 fn normalize_manifest_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("stremio://") {
@@ -340,69 +399,151 @@ impl AddonsController {
         let rt = Arc::clone(&self.runtime);
         let ui = self.ui.clone();
         tokio::spawn(async move {
-            let normalized = normalize_manifest_url(&manifest_url);
-            match Url::parse(&normalized) {
-                // Only http(s) manifest URLs with a host may be
-                // fetched: `file:`, `javascript:`, scheme-relative
-                // and hostless URLs must never reach the fetcher,
-                // whatever the user pasted into the install dialog.
-                Ok(url) if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() => {
-                    let request = http::Request::get(url.as_str())
-                        .body(())
-                        .expect("request builder failed");
-                    match DesktopEnv::fetch::<(), stremio_core::types::addon::Manifest>(request)
-                        .await
-                    {
-                        Ok(manifest) => {
-                            if !AddonsController::dispatch_identity_current(&rt, &expected_uid) {
-                                ui.emit(UiEvent::Loading(false));
-                                ui.emit(UiEvent::ErrorMessage(
-                                    "Your profile changed before the add-on could be installed. Please try again."
-                                        .to_owned(),
-                                ));
-                                return;
-                            }
-                            let descriptor = Descriptor {
-                                manifest,
-                                transport_url: url,
-                                flags: stremio_core::types::addon::DescriptorFlags::default(),
-                            };
-                            rt.dispatch(RuntimeAction {
-                                field: None,
-                                action: Action::Ctx(ActionCtx::InstallAddon(descriptor)),
-                            });
-                            // Clear the spinner on dispatch: if core
-                            // rejects the install asynchronously (a
-                            // duplicate, a configuration-required
-                            // manifest), no profile change follows to
-                            // clear it, and the error event reports
-                            // the rejection separately.
-                            ui.emit(UiEvent::Loading(false));
-                        }
-                        Err(e) => {
-                            tracing::error!("Failed to fetch manifest: {e}");
-                            ui.emit(UiEvent::Loading(false));
-                            ui.emit(UiEvent::ErrorMessage(format!(
-                                "Failed to fetch manifest: {e}"
-                            )));
-                        }
+            match fetch_manifest_descriptor(&manifest_url).await {
+                Ok(descriptor) => {
+                    if !AddonsController::dispatch_identity_current(&rt, &expected_uid) {
+                        ui.emit(UiEvent::Loading(false));
+                        ui.emit(UiEvent::ErrorMessage(
+                            "Your profile changed before the add-on could be installed. Please try again."
+                                .to_owned(),
+                        ));
+                        return;
                     }
+                    rt.dispatch(RuntimeAction {
+                        field: None,
+                        action: Action::Ctx(ActionCtx::InstallAddon(descriptor)),
+                    });
+                    // Clear the spinner on dispatch: if core
+                    // rejects the install asynchronously (a
+                    // duplicate, a configuration-required
+                    // manifest), no profile change follows to
+                    // clear it, and the error event reports
+                    // the rejection separately.
+                    ui.emit(UiEvent::Loading(false));
                 }
-                Ok(url) => {
-                    tracing::warn!(
-                        "Rejected manifest URL with unsupported scheme or no host: {}",
-                        core_env::sanitized_url_for_log(url.as_str())
-                    );
+                Err(error) => {
+                    ui.emit(UiEvent::Loading(false));
+                    ui.emit(UiEvent::ErrorMessage(error.to_string()));
+                }
+            }
+        });
+    }
+
+    /// Whether the active account is the master account, which alone
+    /// may install/uninstall add-ons across all profiles upstream.
+    fn is_master_account(&self) -> bool {
+        self.runtime.model().is_ok_and(|model| {
+            crate::models::profiles_manager::project_snapshot(&model).is_master_account
+        })
+    }
+
+    /// Installs an add-on for every profile on the master account
+    /// (upstream `ActionCtx::InstallAddonAllProfiles`). Refused for
+    /// sub-profiles and guests before any fetch happens.
+    pub fn install_addon_all_profiles(&self, manifest_url: String) {
+        if !self.mutations_allowed() {
+            self.ui.emit(UiEvent::ErrorMessage(
+                "This profile cannot manage add-ons.".to_owned(),
+            ));
+            return;
+        }
+        if !self.is_master_account() {
+            self.ui.emit(UiEvent::ErrorMessage(
+                "Only the master account can install add-ons for all profiles.".to_owned(),
+            ));
+            return;
+        }
+        self.ui.emit(UiEvent::Loading(true));
+        let expected_uid = Self::current_uid(&self.runtime);
+        let rt = Arc::clone(&self.runtime);
+        let ui = self.ui.clone();
+        tokio::spawn(async move {
+            match fetch_manifest_descriptor(&manifest_url).await {
+                Ok(descriptor) => {
+                    if !AddonsController::dispatch_identity_current(&rt, &expected_uid) {
+                        ui.emit(UiEvent::Loading(false));
+                        ui.emit(UiEvent::ErrorMessage(
+                            "Your profile changed before the add-on could be installed. Please try again."
+                                .to_owned(),
+                        ));
+                        return;
+                    }
+                    rt.dispatch(RuntimeAction {
+                        field: None,
+                        action: Action::Ctx(ActionCtx::InstallAddonAllProfiles(descriptor)),
+                    });
+                    ui.emit(UiEvent::Loading(false));
+                }
+                Err(error) => {
+                    ui.emit(UiEvent::Loading(false));
+                    ui.emit(UiEvent::ErrorMessage(error.to_string()));
+                }
+            }
+        });
+    }
+
+    /// Removes an add-on from every profile on the master account
+    /// (upstream `ActionCtx::UninstallAddonAllProfiles`). The
+    /// descriptor is taken from the active (master) profile's list,
+    /// matching the transport URL.
+    pub fn uninstall_addon_all_profiles(&self, transport_url: String) {
+        if !self.mutations_allowed() {
+            self.ui.emit(UiEvent::ErrorMessage(
+                "This profile cannot manage add-ons.".to_owned(),
+            ));
+            return;
+        }
+        if !self.is_master_account() {
+            self.ui.emit(UiEvent::ErrorMessage(
+                "Only the master account can remove add-ons for all profiles.".to_owned(),
+            ));
+            return;
+        }
+        self.ui.emit(UiEvent::Loading(true));
+        let expected_uid = Self::current_uid(&self.runtime);
+        let rt = Arc::clone(&self.runtime);
+        let ui = self.ui.clone();
+        tokio::spawn(async move {
+            let model = match rt.model() {
+                Ok(model) => model,
+                Err(error) => {
+                    tracing::error!("Failed to read model for uninstall: {error}");
                     ui.emit(UiEvent::Loading(false));
                     ui.emit(UiEvent::ErrorMessage(
-                        "Invalid URL format: manifest URL must use http or https".to_owned(),
+                        "Failed to remove add-on for all profiles.".to_owned(),
                     ));
+                    return;
                 }
-                Err(e) => {
-                    tracing::warn!("Invalid manifest URL: {e}");
-                    ui.emit(UiEvent::Loading(false));
-                    ui.emit(UiEvent::ErrorMessage("Invalid URL format".to_owned()));
-                }
+            };
+            if model.ctx.profile.uid() != expected_uid || !Self::mutations_allowed_for(Some(&model))
+            {
+                drop(model);
+                ui.emit(UiEvent::Loading(false));
+                ui.emit(UiEvent::ErrorMessage(
+                    "Your profile changed before the add-on could be removed. Please try again."
+                        .to_owned(),
+                ));
+                return;
+            }
+            let descriptor = Url::parse(&transport_url).ok().and_then(|url| {
+                model
+                    .ctx
+                    .profile
+                    .addons
+                    .iter()
+                    .find(|addon| addon.transport_url == url)
+                    .cloned()
+            });
+            drop(model);
+            if let Some(descriptor) = descriptor {
+                rt.dispatch(RuntimeAction {
+                    field: None,
+                    action: Action::Ctx(ActionCtx::UninstallAddonAllProfiles(descriptor)),
+                });
+                ui.emit(UiEvent::Loading(false));
+            } else {
+                ui.emit(UiEvent::Loading(false));
+                ui.emit(UiEvent::ErrorMessage("Add-on not found.".to_owned()));
             }
         });
     }

@@ -11,7 +11,7 @@ DialogShell {
     titleText: qsTr("Customize Catalogs")
     firstFocusItem: customizationPane.searchInputItem
     firstTrapItem: closeCustomizationButton
-    lastTrapItem: customizationPane.lastTrapControl
+    lastTrapItem: doneCustomizationButton
     anchors.centerIn: T.Overlay.overlay
     width: Math.min(Theme.dialogWidth2xl, parent ? parent.width - Theme.spaceXl * 2 : Theme.dialogWidth2xl)
     height: Math.min(Theme.dialogHeightXl, parent ? parent.height - Theme.spaceXl * 2 : Theme.dialogHeightXl)
@@ -96,6 +96,36 @@ DialogShell {
 
             Layout.fillWidth: true
             Layout.fillHeight: true
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceMd
+
+            Text {
+                Layout.fillWidth: true
+                visible: ContentSettingsController.canCustomize
+                text: qsTr("Tip: Use Ctrl+Up / Ctrl+Down on a row to reorder")
+                textFormat: Text.PlainText
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontCaption
+                elide: Text.ElideRight
+            }
+
+            Item {
+                Layout.fillWidth: true
+                visible: !ContentSettingsController.canCustomize
+            }
+
+            AppButton {
+                id: doneCustomizationButton
+
+                variant: "primary"
+                buttonRadius: Theme.radiusPill
+                text: qsTr("Done")
+                onClicked: customizationDialogRoot.close()
+            }
         }
     }
 }
