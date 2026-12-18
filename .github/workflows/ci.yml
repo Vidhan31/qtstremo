@@ -168,7 +168,7 @@ jobs:
       - name: Install OS validation tools
         run: dnf install -y yamllint ShellCheck python3 python3-pip
       - name: Install lint tools
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: taplo, typos
       - name: Register actionlint problem matcher
@@ -231,7 +231,7 @@ jobs:
           toolchain: stable
           cache: false
       - name: Install cargo-deny and cargo-machete
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-deny, cargo-machete
       - name: Check dependency advisories, bans, licenses, and sources (cargo-deny)
@@ -285,7 +285,7 @@ jobs:
           components: rustfmt, clippy
           cache: false
       - name: Install Rust CI tools
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: just, taplo, cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -365,7 +365,7 @@ jobs:
           components: rustfmt, clippy
           cache: false
       - name: Install just
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: just
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -599,7 +599,7 @@ jobs:
           components: clippy
           cache: false
       - name: Install Windows CI tools
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
