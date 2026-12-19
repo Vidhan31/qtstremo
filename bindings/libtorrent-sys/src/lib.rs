@@ -1221,30 +1221,77 @@ mod tests {
         assert!(parse_magnet("https://example.com/not-a-magnet").is_err());
     }
 
-    fn wait_for_listen_port(session: &mut LibtorrentSession) -> u16 {
+    fn wait_for_listen_port(session: &mut LibtorrentSession) -> std::result::Result<u16, String> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut alerts = Vec::new();
         loop {
             let port = session.listen_port();
             if port != 0 {
-                return port;
+                return Ok(port);
             }
             session.wait_for_alert(50);
             for alert in session.pop_alerts() {
-                assert!(
-                    alert.what != "listen_failed",
-                    "session failed to listen on loopback: {}",
-                    alert.message
-                );
+                if alert.what == "listen_failed" {
+                    return Err(alert.message);
+                }
                 if alerts.len() < 16 {
                     alerts.push(format!("{}: {}", alert.what, alert.message));
                 }
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timed out waiting for loopback listen port; alerts={alerts:?}"
-            );
+            if std::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "timed out waiting for loopback listen port; alerts={alerts:?}"
+                ));
+            }
         }
+    }
+
+    /// Find a loopback port that can be bound on both TCP and UDP.
+    ///
+    /// libtorrent always binds TCP first and then UDP (uTP) to the same port.
+    /// When it is left to choose the port itself (port 0), the OS-chosen TCP
+    /// port can fall in an excluded UDP port range on Windows (Hyper-V/WinNAT),
+    /// making the UDP bind fail with WSAEACCES. Probe both protocols so the
+    /// port handed to libtorrent is known to work for the full listen setup.
+    fn free_loopback_port() -> u16 {
+        use std::net::{TcpListener, UdpSocket};
+
+        for _ in 0..64 {
+            let Ok(udp) = UdpSocket::bind("127.0.0.1:0") else {
+                continue;
+            };
+            let Ok(addr) = udp.local_addr() else {
+                continue;
+            };
+            let port = addr.port();
+            let Ok(tcp) = TcpListener::bind(("127.0.0.1", port)) else {
+                continue;
+            };
+            drop(tcp);
+            drop(udp);
+            return port;
+        }
+        panic!("could not find a loopback port free for both TCP and UDP");
+    }
+
+    /// Create a loopback session on a probed dual-protocol port. Retries with
+    /// a fresh port if libtorrent reports a listen failure (including a race
+    /// where another process takes the probed port before libtorrent binds it).
+    fn start_loopback_session(
+        create: impl Fn(SessionSettings) -> Result<LibtorrentSession>,
+        label: &str,
+    ) -> (LibtorrentSession, u16) {
+        let mut failures = Vec::new();
+        for _ in 0..16 {
+            let port = free_loopback_port();
+            let mut session =
+                create(loopback_settings(port)).unwrap_or_else(|e| panic!("{label}: {e}"));
+            match wait_for_listen_port(&mut session) {
+                Ok(bound_port) => return (session, bound_port),
+                Err(message) => failures.push(format!("port {port}: {message}")),
+            }
+        }
+        panic!("{label}: failed to listen on loopback after 16 attempts: {failures:?}");
     }
 
     fn drain_alerts(session: &mut LibtorrentSession, log: &mut Vec<String>) {
@@ -1481,8 +1528,8 @@ mod tests {
         let (torrent_one, hash_one) = torrent_for("data1.bin", content_one);
         let (torrent_two, hash_two) = torrent_for("data2.bin", content_two);
 
-        let mut seeder = LibtorrentSession::new_disk_backed(loopback_settings(0)).expect("seeder");
-        let seeder_port = wait_for_listen_port(&mut seeder);
+        let (mut seeder, seeder_port) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "seeder");
         seeder
             .add_torrent(&add_params(torrent_one.clone(), dir.path(), "data1.bin"))
             .expect("seeder add torrent 1");
@@ -1493,10 +1540,10 @@ mod tests {
         // Client B is constructed AFTER client A on purpose: under the old
         // single-global design, B's construction hijacked every direct
         // read/label for A's storage.
-        let mut client_a =
-            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("client a");
-        let mut client_b =
-            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("client b");
+        let (mut client_a, _) =
+            start_loopback_session(LibtorrentSession::new_memory_only, "client a");
+        let (mut client_b, _) =
+            start_loopback_session(LibtorrentSession::new_memory_only, "client b");
         let mut handle_a = client_a
             .add_torrent(&add_params(torrent_one.clone(), dir.path(), "data1.bin"))
             .expect("client a add torrent 1");
@@ -1550,8 +1597,8 @@ mod tests {
         // only land via libtorrent's verified-piece flow — so the
         // cross-session partial-read shape is pinned by the scoping
         // itself (a read for A's token never consults C's instance).
-        let mut client_c =
-            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("client c");
+        let (mut client_c, _) =
+            start_loopback_session(LibtorrentSession::new_memory_only, "client c");
         let mut handle_c = client_c
             .add_torrent(&add_params(torrent_one, dir.path(), "data1.bin"))
             .expect("client c add torrent 1");
@@ -1625,14 +1672,14 @@ mod tests {
         std::fs::write(dir.path().join("hybrid.bin"), &content).expect("write hybrid file");
         let (torrent, _v1_hash, v2_hash) = hybrid_torrent_for("hybrid.bin", &content);
 
-        let mut seeder = LibtorrentSession::new_disk_backed(loopback_settings(0)).expect("seeder");
-        let seeder_port = wait_for_listen_port(&mut seeder);
+        let (mut seeder, seeder_port) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "seeder");
         seeder
             .add_torrent(&add_params(torrent.clone(), dir.path(), "hybrid.bin"))
             .expect("seeder add hybrid");
 
-        let mut client =
-            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("memory client");
+        let (mut client, _) =
+            start_loopback_session(LibtorrentSession::new_memory_only, "memory client");
         let mut handle = client
             .add_torrent(&add_params(torrent, dir.path(), "hybrid.bin"))
             .expect("client add hybrid");
@@ -1711,8 +1758,8 @@ mod tests {
         let (torrent_a, _v1_a, v2_a) = v2_only_torrent_for("a.bin", &content_a);
         let (torrent_b, _v1_b, v2_b) = v2_only_torrent_for("b.bin", &content_b);
 
-        let mut seeder = LibtorrentSession::new_disk_backed(loopback_settings(0)).expect("seeder");
-        let seeder_port = wait_for_listen_port(&mut seeder);
+        let (mut seeder, seeder_port) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "seeder");
         seeder
             .add_torrent(&add_params(torrent_a.clone(), dir.path(), "a.bin"))
             .expect("seeder add a");
@@ -1720,8 +1767,8 @@ mod tests {
             .add_torrent(&add_params(torrent_b.clone(), dir.path(), "b.bin"))
             .expect("seeder add b");
 
-        let mut client =
-            LibtorrentSession::new_memory_only(loopback_settings(0)).expect("memory client");
+        let (mut client, _) =
+            start_loopback_session(LibtorrentSession::new_memory_only, "memory client");
         let mut handle_a = client
             .add_torrent(&add_params(torrent_a, dir.path(), "a.bin"))
             .expect("client add a");
