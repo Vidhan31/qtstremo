@@ -38,6 +38,12 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "C
         $<$<CONFIG:Release,RelWithDebInfo>:-D_FORTIFY_SOURCE=3>
     )
 
+    # Match the Rust side's x86-64-v3 baseline so first-party C++ gets the same
+    # instruction set baseline as the bridge and native libraries on Linux.
+    if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        target_compile_options(stremio_compiler_flags INTERFACE -march=x86-64-v3)
+    endif()
+
     check_compiler_flag(CXX "-Wformat-security" STREMIO_HAS_WFORMAT_SECURITY)
     if(STREMIO_HAS_WFORMAT_SECURITY)
         target_compile_options(stremio_compiler_flags INTERFACE -Wformat-security)
@@ -103,6 +109,10 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "C
                 $<$<CONFIG:Release,RelWithDebInfo>:LINKER:--as-needed>
             )
         endif()
+
+        target_link_options(stremio_compiler_flags INTERFACE
+            $<$<CONFIG:Release>:-s>
+        )
     endif()
 
     option(ENABLE_FAST_LINKER "Use mold or lld linker when available" ON)
