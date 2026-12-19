@@ -8,6 +8,8 @@ include(CheckLinkerFlag)
 add_library(stremio_compiler_flags INTERFACE)
 add_library(stremio::compiler_flags ALIAS stremio_compiler_flags)
 
+set(STREMIO_FAST_LINKER_FLAG "")
+
 target_compile_features(stremio_compiler_flags INTERFACE cxx_std_20)
 
 if(MSVC)
@@ -37,6 +39,12 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "C
         $<$<CONFIG:Release,RelWithDebInfo>:-U_FORTIFY_SOURCE>
         $<$<CONFIG:Release,RelWithDebInfo>:-D_FORTIFY_SOURCE=3>
     )
+
+    # Match the Rust side's x86-64-v3 baseline so first-party C++ gets the same
+    # instruction set baseline as the bridge and native libraries on Linux.
+    if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        target_compile_options(stremio_compiler_flags INTERFACE -march=x86-64-v3)
+    endif()
 
     check_compiler_flag(CXX "-Wformat-security" STREMIO_HAS_WFORMAT_SECURITY)
     if(STREMIO_HAS_WFORMAT_SECURITY)
@@ -103,6 +111,10 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "C
                 $<$<CONFIG:Release,RelWithDebInfo>:LINKER:--as-needed>
             )
         endif()
+
+        target_link_options(stremio_compiler_flags INTERFACE
+            $<$<CONFIG:Release>:-s>
+        )
     endif()
 
     option(ENABLE_FAST_LINKER "Use mold or lld linker when available" ON)
@@ -113,6 +125,7 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "C
         endif()
         if(STREMIO_HAS_LD_MOLD)
             target_link_options(stremio_compiler_flags INTERFACE -fuse-ld=mold)
+            set(STREMIO_FAST_LINKER_FLAG "-fuse-ld=mold")
             message(STATUS "Using fast linker: mold (${STREMIO_MOLD_BIN})")
         else()
             find_program(STREMIO_LLD_BIN ld.lld)
@@ -121,6 +134,7 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "C
             endif()
             if(STREMIO_HAS_LD_LLD)
                 target_link_options(stremio_compiler_flags INTERFACE -fuse-ld=lld)
+                set(STREMIO_FAST_LINKER_FLAG "-fuse-ld=lld")
                 message(STATUS "Using fast linker: lld (${STREMIO_LLD_BIN})")
             endif()
         endif()
