@@ -613,7 +613,17 @@ endif()
 
 if(ENABLE_LTO)
     include(CheckIPOSupported)
+    # check_ipo_supported() probes using CMAKE_<LANG>_FLAGS rather than target
+    # link options, so include the selected fast linker in the probe.
+    set(_stremio_saved_cxx_flags "${CMAKE_CXX_FLAGS}")
+    set(_stremio_saved_c_flags "${CMAKE_C_FLAGS}")
+    if(NOT STREMIO_FAST_LINKER_FLAG STREQUAL "")
+        string(APPEND CMAKE_CXX_FLAGS " ${STREMIO_FAST_LINKER_FLAG}")
+        string(APPEND CMAKE_C_FLAGS " ${STREMIO_FAST_LINKER_FLAG}")
+    endif()
     check_ipo_supported(RESULT ipo_supported OUTPUT ipo_error)
+    set(CMAKE_CXX_FLAGS "${_stremio_saved_cxx_flags}")
+    set(CMAKE_C_FLAGS "${_stremio_saved_c_flags}")
     if(ipo_supported)
         # Apply to every C++ target that produces or links code: the static UI
         # library holds most of the application, the plugin/init targets are

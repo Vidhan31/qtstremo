@@ -8,6 +8,8 @@ include(CheckLinkerFlag)
 add_library(stremio_compiler_flags INTERFACE)
 add_library(stremio::compiler_flags ALIAS stremio_compiler_flags)
 
+set(STREMIO_FAST_LINKER_FLAG "")
+
 target_compile_features(stremio_compiler_flags INTERFACE cxx_std_20)
 
 if(MSVC)
@@ -123,6 +125,7 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "C
         endif()
         if(STREMIO_HAS_LD_MOLD)
             target_link_options(stremio_compiler_flags INTERFACE -fuse-ld=mold)
+            set(STREMIO_FAST_LINKER_FLAG "-fuse-ld=mold")
             message(STATUS "Using fast linker: mold (${STREMIO_MOLD_BIN})")
         else()
             find_program(STREMIO_LLD_BIN ld.lld)
@@ -131,6 +134,7 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "C
             endif()
             if(STREMIO_HAS_LD_LLD)
                 target_link_options(stremio_compiler_flags INTERFACE -fuse-ld=lld)
+                set(STREMIO_FAST_LINKER_FLAG "-fuse-ld=lld")
                 message(STATUS "Using fast linker: lld (${STREMIO_LLD_BIN})")
             endif()
         endif()
