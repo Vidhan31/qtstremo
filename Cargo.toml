@@ -73,11 +73,11 @@ opt-level = 3
 # ThinLTO instead of `true` (fat). Fat LTO merges the whole program into one
 # module and optimizes it on a single thread, which is the dominant cost of a
 # release build here. ThinLTO keeps cross-crate inlining through summaries and
-# runs in parallel. `codegen-units = 1` existed to compensate for the lack of
-# cross-unit optimization; ThinLTO restores that across units, so the serial
-# codegen bottleneck is no longer buying anything.
+# runs in parallel. A single codegen unit still lets LLVM optimize each crate
+# as one module before ThinLTO summaries are applied; the extra release build
+# time is the price for the remaining cross-unit optimization.
 lto = "thin"
-codegen-units = 16
+codegen-units = 1
 panic = "abort"
 strip = true
 

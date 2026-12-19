@@ -39,7 +39,7 @@ option(STREMIO_QT_WERROR "Treat compiler warnings as errors for first-party C++ 
 option(STREMIO_ENABLE_QMLTC "Compile QML files with qmltc (experimental)" OFF)
 option(STREMIO_ENABLE_QML_DEBUG "Enable QML debugging and hot reload via qmlpreview (dev only; opens a debug port)" OFF)
 option(ENABLE_CLANG_TIDY "Enable clang-tidy static analysis on first-party targets" OFF)
-option(ENABLE_LTO "Enable Link-Time Optimization (LTO) for release executables" OFF)
+option(ENABLE_LTO "Enable parallel/thin Link-Time Optimization for release targets" ON)
 option(STREMIO_MIMALLOC "Use mimalloc for Rust allocations in qt-bridge (via its default Cargo features); OFF falls back to the system allocator" ON)
 
 set(CMAKE_INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib:$ORIGIN/lib")
@@ -498,14 +498,6 @@ target_link_libraries(stremio-qt
         stremio::compiler_flags
 )
 
-if(ENABLE_LTO)
-    include(CheckIPOSupported)
-    check_ipo_supported(RESULT ipo_supported OUTPUT ipo_error)
-    if(ipo_supported)
-        set_target_properties(stremio-qt PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
-    endif()
-endif()
-
 # Formatting targets (clang-format & qmlformat)
 find_program(CLANG_FORMAT_BIN
     NAMES clang-format clang-format-22 clang-format-21 clang-format-20 clang-format-19 clang-format-18 clang-format-17
@@ -590,7 +582,6 @@ if(BUILD_TESTING)
             Qt6::Test
     )
     set_target_properties(test_bridge PROPERTIES
-        INTERPROCEDURAL_OPTIMIZATION FALSE
         CXX_CLANG_TIDY ""
         C_CLANG_TIDY ""
     )
@@ -617,5 +608,31 @@ if(BUILD_TESTING)
         add_test(NAME NoQtCopyRelocTest
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-no-qt-copy-reloc.sh" "$<TARGET_FILE:stremio-qt>"
         )
+    endif()
+endif()
+
+if(ENABLE_LTO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT ipo_supported OUTPUT ipo_error)
+    if(ipo_supported)
+        # Apply to every C++ target that produces or links code: the static UI
+        # library holds most of the application, the plugin/init targets are
+        # archived into the executable, and the test links the LTO archive.
+        foreach(_stremio_lto_target IN ITEMS
+            stremio-qt
+            stremio_qt_ui
+            stremio_qt_uiplugin
+            stremio_qt_uiplugin_init
+            qt_bridge_cxx
+            test_bridge
+        )
+            if(TARGET ${_stremio_lto_target})
+                set_target_properties(${_stremio_lto_target} PROPERTIES
+                    INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE
+                )
+            endif()
+        endforeach()
+    else()
+        message(WARNING "LTO requested but unavailable: ${ipo_error}")
     endif()
 endif()
