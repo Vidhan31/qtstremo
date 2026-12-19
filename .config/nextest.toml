@@ -3,3 +3,16 @@
 fail-fast = false
 # Warn on slow tests (>30s) and terminate runaway tests after 60s.
 slow-timeout = { period = "30s", terminate-after = 2 }
+
+# Serialize libtorrent-sys loopback transfer tests to avoid port/thread contention
+# on busy CI runners (observed as simultaneous 30s timeouts on Windows).
+[test-groups.libtorrent-loopback]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'package(libtorrent-sys) & test(/memory_session/)'
+test-group = 'libtorrent-loopback'
+
+[[profile.ci.overrides]]
+filter = 'package(libtorrent-sys) & test(/memory_session/)'
+test-group = 'libtorrent-loopback'

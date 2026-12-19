@@ -71,6 +71,7 @@ void session_abort(Session &session);
 void session_pause(Session &session);
 void session_resume(Session &session);
 bool session_is_paused(Session const &session);
+uint16_t session_listen_port(Session const &session);
 
 // Settings
 void session_apply_settings(Session &session, SessionSettings const &settings);

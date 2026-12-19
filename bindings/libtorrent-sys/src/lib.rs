@@ -379,6 +379,7 @@ mod ffi {
         fn session_pause(session: Pin<&mut Session>);
         fn session_resume(session: Pin<&mut Session>);
         fn session_is_paused(session: &Session) -> bool;
+        fn session_listen_port(session: &Session) -> u16;
 
         // ------------------------------------------------------------------------
         // Session settings
@@ -790,6 +791,11 @@ impl LibtorrentSession {
     /// Is paused
     pub fn is_paused(&self) -> bool {
         ffi::session_is_paused(&self.inner)
+    }
+
+    /// TCP port the session is currently listening on (0 if not bound yet)
+    pub fn listen_port(&self) -> u16 {
+        ffi::session_listen_port(&self.inner)
     }
 
     /// Apply new settings
@@ -1215,12 +1221,40 @@ mod tests {
         assert!(parse_magnet("https://example.com/not-a-magnet").is_err());
     }
 
-    fn free_loopback_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .expect("bind probe listener")
-            .local_addr()
-            .expect("probe addr")
-            .port()
+    fn wait_for_listen_port(session: &mut LibtorrentSession) -> u16 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut alerts = Vec::new();
+        loop {
+            let port = session.listen_port();
+            if port != 0 {
+                return port;
+            }
+            session.wait_for_alert(50);
+            for alert in session.pop_alerts() {
+                assert!(
+                    alert.what != "listen_failed",
+                    "session failed to listen on loopback: {}",
+                    alert.message
+                );
+                if alerts.len() < 16 {
+                    alerts.push(format!("{}: {}", alert.what, alert.message));
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for loopback listen port; alerts={alerts:?}"
+            );
+        }
+    }
+
+    fn drain_alerts(session: &mut LibtorrentSession, log: &mut Vec<String>) {
+        const MAX_ALERTS: usize = 32;
+        for alert in session.pop_alerts() {
+            if log.len() >= MAX_ALERTS {
+                log.remove(0);
+            }
+            log.push(format!("{}: {}", alert.what, alert.message));
+        }
     }
 
     fn loopback_settings(listen_port: u16) -> SessionSettings {
@@ -1231,6 +1265,7 @@ mod tests {
             enable_lsd: false,
             enable_upnp: false,
             enable_natpmp: false,
+            allow_multiple_connections_per_ip: true,
             ..Default::default()
         }
     }
@@ -1446,9 +1481,8 @@ mod tests {
         let (torrent_one, hash_one) = torrent_for("data1.bin", content_one);
         let (torrent_two, hash_two) = torrent_for("data2.bin", content_two);
 
-        let seeder_port = free_loopback_port();
-        let mut seeder =
-            LibtorrentSession::new_disk_backed(loopback_settings(seeder_port)).expect("seeder");
+        let mut seeder = LibtorrentSession::new_disk_backed(loopback_settings(0)).expect("seeder");
+        let seeder_port = wait_for_listen_port(&mut seeder);
         seeder
             .add_torrent(&add_params(torrent_one.clone(), dir.path(), "data1.bin"))
             .expect("seeder add torrent 1");
@@ -1472,14 +1506,15 @@ mod tests {
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let (mut read_one, mut read_two): (Vec<u8>, Vec<u8>);
+        let (mut alerts_a, mut alerts_b, mut alerts_s) = (Vec::new(), Vec::new(), Vec::new());
         loop {
             let _ = handle_a.connect_peer("127.0.0.1", seeder_port);
             let _ = handle_b.connect_peer("127.0.0.1", seeder_port);
             client_a.wait_for_alert(50);
             client_b.wait_for_alert(50);
-            let _ = client_a.pop_alerts();
-            let _ = client_b.pop_alerts();
-            let _ = seeder.pop_alerts();
+            drain_alerts(&mut client_a, &mut alerts_a);
+            drain_alerts(&mut client_b, &mut alerts_b);
+            drain_alerts(&mut seeder, &mut alerts_s);
             read_one =
                 crate::memory_read_piece_direct(client_a.memory_session_token(), &hash_one, 0);
             read_two =
@@ -1489,7 +1524,8 @@ mod tests {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "timed out waiting for pieces: read_one={read_one:?} read_two={read_two:?}"
+                "timed out waiting for pieces: read_one={read_one:?} read_two={read_two:?} \
+                 alerts_a={alerts_a:?} alerts_b={alerts_b:?} alerts_seeder={alerts_s:?}"
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -1589,9 +1625,8 @@ mod tests {
         std::fs::write(dir.path().join("hybrid.bin"), &content).expect("write hybrid file");
         let (torrent, _v1_hash, v2_hash) = hybrid_torrent_for("hybrid.bin", &content);
 
-        let seeder_port = free_loopback_port();
-        let mut seeder =
-            LibtorrentSession::new_disk_backed(loopback_settings(seeder_port)).expect("seeder");
+        let mut seeder = LibtorrentSession::new_disk_backed(loopback_settings(0)).expect("seeder");
+        let seeder_port = wait_for_listen_port(&mut seeder);
         seeder
             .add_torrent(&add_params(torrent.clone(), dir.path(), "hybrid.bin"))
             .expect("seeder add hybrid");
@@ -1615,17 +1650,19 @@ mod tests {
         assert_eq!(handle.piece_length(), 65_536);
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let (mut alerts_c, mut alerts_s) = (Vec::new(), Vec::new());
         loop {
             let _ = handle.connect_peer("127.0.0.1", seeder_port);
             client.wait_for_alert(50);
-            let _ = client.pop_alerts();
-            let _ = seeder.pop_alerts();
+            drain_alerts(&mut client, &mut alerts_c);
+            drain_alerts(&mut seeder, &mut alerts_s);
             if handle.have_piece(0) && handle.have_piece(1) {
                 break;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "timed out waiting for verified pieces: have0={} have1={} presence={:?}",
+                "timed out waiting for verified pieces: have0={} have1={} presence={:?} \
+                 alerts_client={alerts_c:?} alerts_seeder={alerts_s:?}",
                 handle.have_piece(0),
                 handle.have_piece(1),
                 handle.piece_presence(0, 1)
@@ -1674,9 +1711,8 @@ mod tests {
         let (torrent_a, _v1_a, v2_a) = v2_only_torrent_for("a.bin", &content_a);
         let (torrent_b, _v1_b, v2_b) = v2_only_torrent_for("b.bin", &content_b);
 
-        let seeder_port = free_loopback_port();
-        let mut seeder =
-            LibtorrentSession::new_disk_backed(loopback_settings(seeder_port)).expect("seeder");
+        let mut seeder = LibtorrentSession::new_disk_backed(loopback_settings(0)).expect("seeder");
+        let seeder_port = wait_for_listen_port(&mut seeder);
         seeder
             .add_torrent(&add_params(torrent_a.clone(), dir.path(), "a.bin"))
             .expect("seeder add a");
@@ -1701,18 +1737,20 @@ mod tests {
         );
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let (mut alerts_c, mut alerts_s) = (Vec::new(), Vec::new());
         loop {
             let _ = handle_a.connect_peer("127.0.0.1", seeder_port);
             let _ = handle_b.connect_peer("127.0.0.1", seeder_port);
             client.wait_for_alert(50);
-            let _ = client.pop_alerts();
-            let _ = seeder.pop_alerts();
+            drain_alerts(&mut client, &mut alerts_c);
+            drain_alerts(&mut seeder, &mut alerts_s);
             if handle_a.have_piece(0) && handle_b.have_piece(0) {
                 break;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "timed out waiting for v2-only pieces: have_a={} have_b={}",
+                "timed out waiting for v2-only pieces: have_a={} have_b={} \
+                 alerts_client={alerts_c:?} alerts_seeder={alerts_s:?}",
                 handle_a.have_piece(0),
                 handle_b.have_piece(0)
             );
