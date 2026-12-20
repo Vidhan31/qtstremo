@@ -14,6 +14,8 @@ T.ApplicationWindow {
     readonly property bool profilePickerActive: ProfilePickerController.open && AuthController.authenticated
     readonly property bool inPlayerRoute: workspaceActive && NavigationState.showPlayer
     property bool playerHudVisible: true
+    readonly property bool overlayPlayerTitleBar: window.inPlayerRoute && SettingsController.customTitlebar
+                                                  && window.visibility !== Window.FullScreen
     readonly property bool inDetailsRoute: workspaceActive && !inPlayerRoute && NavigationState.showDetails
     readonly property bool boardSpotlightFullBleed: workspaceActive && !inDetailsRoute && !inPlayerRoute
                                                     && NavigationState.activeTab === NavigationState.BoardTab && (
@@ -124,8 +126,7 @@ T.ApplicationWindow {
         targetWindow: window
         showBrand: !window.workspaceActive || window.inDetailsRoute || window.inPlayerRoute
         fillColor: window.inPlayerRoute ? Theme.scrim : "transparent"
-        visible: SettingsController.customTitlebar && window.visibility !== Window.FullScreen && (!window.inPlayerRoute
-                                                                                                  || window.playerHudVisible)
+        visible: SettingsController.customTitlebar && window.visibility !== Window.FullScreen && !window.inPlayerRoute
         height: visible ? Theme.titleBarHeight : 0
     }
 
@@ -372,10 +373,31 @@ T.ApplicationWindow {
                 anchors.fill: parent
                 enabled: !window.profilePickerActive
                 isFullscreen: window.visibility === Window.FullScreen
+                titleBarInset: window.overlayPlayerTitleBar ? Theme.titleBarHeight : 0
                 onControlsVisibleChanged: window.playerHudVisible = controlsVisible
                 onFullscreenToggleRequested: {
                     window.visibility = (window.visibility === Window.FullScreen) ? Window.Windowed : Window.FullScreen;
                 }
+            }
+        }
+    }
+
+    // Overlaid custom titlebar in windowed player mode so toggling playerHudVisible
+    // never resizes contentItem or shifts the HUD relative to the Under-QML video.
+    Loader {
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        z: 50
+        active: window.overlayPlayerTitleBar && window.playerHudVisible
+
+        sourceComponent: Component {
+            CustomTitleBar {
+                objectName: "playerCustomTitleBar"
+                targetWindow: window
+                showBrand: true
+                fillColor: Theme.scrim
+                height: Theme.titleBarHeight
             }
         }
     }

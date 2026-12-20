@@ -1595,9 +1595,6 @@ void MpvPlayerController::onPrepareForSleep(bool goingToSleep) {
         if (!m_paused) {
             setPaused(true);
         }
-        if (m_renderBackend != nullptr) {
-            m_renderBackend->requestContextRecreate();
-        }
     } else if (m_renderBackend != nullptr) {
         qCInfo(lcMpv) << "system resumed from sleep; recreating libmpv render context";
         m_renderBackend->requestContextRecreate();

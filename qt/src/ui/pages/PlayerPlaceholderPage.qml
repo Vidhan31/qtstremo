@@ -15,6 +15,7 @@ Item {
 
     property bool controlsVisible: true
     property bool isFullscreen: false
+    property int titleBarInset: 0
     property real animatedSubMargin: 22
     signal fullscreenToggleRequested
 
@@ -311,6 +312,7 @@ Item {
     HoverHandler {
         id: pointerHover
 
+        cursorShape: (!playerPageRoot.controlsVisible && MpvPlayerController.hasMedia) ? Qt.BlankCursor : Qt.ArrowCursor
         onPointChanged: playerPageRoot.revealControls()
     }
 
@@ -338,6 +340,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
+        anchors.topMargin: playerPageRoot.titleBarInset
         height: Theme.topBarHeight
         visible: playerPageRoot.controlsVisible
 
@@ -417,7 +420,7 @@ Item {
     Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        anchors.topMargin: Theme.topBarHeight + Theme.spaceMd
+        anchors.topMargin: playerPageRoot.titleBarInset + Theme.topBarHeight + Theme.spaceMd
         visible: playerPageRoot.controlsVisible && (MpvPlayerController.fallbackWarning.length > 0
                                                     || MpvPlayerController.lastError.length > 0
                                                     || MpvPlayerController.statusMessage.length > 0)

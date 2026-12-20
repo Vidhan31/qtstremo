@@ -151,10 +151,25 @@ void MpvGlRenderBackend::attachWindow(QQuickWindow* window, mpv_handle* mpv) {
         return;
     }
 
+    void* waylandDisplay = nullptr;
+    void* x11Display = nullptr;
+    if (qGuiApp != nullptr) {
+        if (auto* waylandApp = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>()) {
+            waylandDisplay = waylandApp->display();
+        }
+        if (waylandDisplay == nullptr) {
+            if (auto* x11App = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()) {
+                x11Display = x11App->display();
+            }
+        }
+    }
+
     m_window = window;
     {
         const QMutexLocker lock(&m_stateMutex);
         m_mpv = mpv;
+        m_waylandDisplay = waylandDisplay;
+        m_x11Display = x11Display;
     }
     {
         const QMutexLocker lock(&m_callbackState->mutex);
@@ -424,15 +439,10 @@ bool MpvGlRenderBackend::createRenderContextWithRenderer(mpv_handle* mpv, VideoR
 
     void* waylandDisplay = nullptr;
     void* x11Display = nullptr;
-    if (qGuiApp != nullptr) {
-        if (auto* waylandApp = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>()) {
-            waylandDisplay = waylandApp->display();
-        }
-        if (waylandDisplay == nullptr) {
-            if (auto* x11App = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()) {
-                x11Display = x11App->display();
-            }
-        }
+    {
+        const QMutexLocker lock(&m_stateMutex);
+        waylandDisplay = m_waylandDisplay;
+        x11Display = m_x11Display;
     }
     if (waylandDisplay != nullptr) {
         params[idx++] = {.type = MPV_RENDER_PARAM_WL_DISPLAY, .data = waylandDisplay};
@@ -647,9 +657,9 @@ void MpvGlRenderBackend::onBeforeRenderPassRecording() {
         {.type = MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, .data = &blockForTargetTime},
         {.type = MPV_RENDER_PARAM_INVALID, .data = nullptr},
     };
+    QQuickOpenGLUtils::resetOpenGLState();
     mpv_render_context_render(m_renderCtx, params);
 
-    QQuickOpenGLUtils::resetOpenGLState();
     window->endExternalCommands();
 
     if (hasNewFrame) {

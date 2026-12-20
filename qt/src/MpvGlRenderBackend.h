@@ -67,6 +67,8 @@ private:
 
     mutable QMutex m_stateMutex;
     mpv_handle* m_mpv = nullptr;
+    void* m_waylandDisplay = nullptr;
+    void* m_x11Display = nullptr;
     VideoBackendDiagnostics m_diagnostics;
     VideoRendererPreference m_requestedRenderer = VideoRendererPreference::GpuNext;
     double m_displayRefreshRate = 0.0;
