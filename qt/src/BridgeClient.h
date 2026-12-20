@@ -181,6 +181,8 @@ signals:
     void playerErrorReceived(const QString& message);
     void playerCloseRequested(bool clearDetailsStreamView);
     void playerEpisodeFallbackToDetails(int episodeIdx, bool clearEpisodeSelector);
+    void streamingStatsUpdated(bool available, const QString& downloadSpeed, const QString& uploadSpeed, int peerCount,
+                               double streamProgress);
 
     void searchLocalSynced(const QVector<stremio::qt::SearchSuggestionEntry>& suggestions);
     void searchSubmitted(const QString& query);
@@ -262,6 +264,8 @@ private:
     void handleRustPlayerError(const QString& message);
     void handleRustPlayerCloseRequested(bool clearDetailsStreamView);
     void handleRustPlayerEpisodeFallbackToDetails(int episodeIdx, bool clearEpisodeSelector);
+    void handleRustStreamingStatsUpdated(bool available, const QString& downloadSpeed, const QString& uploadSpeed,
+                                         int peerCount, double streamProgress);
     void handleRustSearchLocalSynced(const QVector<SearchSuggestionEntry>& suggestions);
     void handleRustSearchSubmitted(const QString& query);
     void handleRustSearchResultsSynced(const SearchResultsSyncState& state);

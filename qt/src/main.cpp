@@ -249,6 +249,13 @@ void uninstallWindowsCtrlHandler() {
 #endif
 
 int main(int argc, char* argv[]) {
+#if defined(Q_OS_UNIX)
+    // A C++ host binary does not inherit Rust std::rt's SIGPIPE suppression;
+    // ignoring SIGPIPE ensures client disconnects (e.g., mpv seeking on the
+    // embedded stream-server or libtorrent peer resets) return EPIPE instead
+    // of terminating the process with exit code 141.
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     try {
         if (stremio::bridge::run_crash_reporter_from_args()) {
             return 0;

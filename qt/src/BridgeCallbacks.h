@@ -101,6 +101,8 @@ void on_player_media_command(std::size_t receiver, rust::Str command, double val
 void on_player_error(std::size_t receiver, rust::Str message);
 void on_player_close_requested(std::size_t receiver, bool clear_details_stream_view);
 void on_player_episode_fallback_to_details(std::size_t receiver, std::int32_t episode_idx, bool clear_episode_selector);
+void on_streaming_stats_updated(std::size_t receiver, bool available, rust::Str download_speed, rust::Str upload_speed,
+                                std::int32_t peer_count, float stream_progress);
 
 void on_search_local_synced(std::size_t receiver, rust::Slice<const SearchSuggestionData> suggestions);
 void on_search_submitted(std::size_t receiver, rust::Str query);

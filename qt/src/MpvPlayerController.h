@@ -41,9 +41,18 @@ class MpvPlayerController : public QObject {
     Q_PROPERTY(bool playing READ playing NOTIFY playbackStateChanged FINAL)
     Q_PROPERTY(bool paused READ paused NOTIFY playbackStateChanged FINAL)
     Q_PROPERTY(bool buffering READ buffering NOTIFY playbackStateChanged FINAL)
+    Q_PROPERTY(bool seeking READ seeking NOTIFY playbackStateChanged FINAL)
     Q_PROPERTY(bool eofReached READ eofReached NOTIFY playbackStateChanged FINAL)
     Q_PROPERTY(double position READ position NOTIFY positionChanged FINAL)
     Q_PROPERTY(double duration READ duration NOTIFY durationChanged FINAL)
+    Q_PROPERTY(double bufferedPosition READ bufferedPosition NOTIFY bufferStateChanged FINAL)
+    Q_PROPERTY(int cacheBufferingPercent READ cacheBufferingPercent NOTIFY bufferStateChanged FINAL)
+    Q_PROPERTY(double cacheSpeedBytesPerSec READ cacheSpeedBytesPerSec NOTIFY bufferStateChanged FINAL)
+    Q_PROPERTY(bool hasStreamStats READ hasStreamStats NOTIFY streamStatsChanged FINAL)
+    Q_PROPERTY(QString streamDownloadSpeed READ streamDownloadSpeed NOTIFY streamStatsChanged FINAL)
+    Q_PROPERTY(QString streamUploadSpeed READ streamUploadSpeed NOTIFY streamStatsChanged FINAL)
+    Q_PROPERTY(int streamPeerCount READ streamPeerCount NOTIFY streamStatsChanged FINAL)
+    Q_PROPERTY(double streamProgress READ streamProgress NOTIFY streamStatsChanged FINAL)
     Q_PROPERTY(double volume READ volume NOTIFY audioStateChanged FINAL)
     Q_PROPERTY(bool muted READ muted NOTIFY audioStateChanged FINAL)
     Q_PROPERTY(double playbackSpeed READ playbackSpeed NOTIFY playbackStateChanged FINAL)
@@ -94,9 +103,18 @@ public:
     bool playing() const;
     bool paused() const;
     bool buffering() const;
+    bool seeking() const;
     bool eofReached() const;
     double position() const;
     double duration() const;
+    double bufferedPosition() const;
+    int cacheBufferingPercent() const;
+    double cacheSpeedBytesPerSec() const;
+    bool hasStreamStats() const;
+    QString streamDownloadSpeed() const;
+    QString streamUploadSpeed() const;
+    int streamPeerCount() const;
+    double streamProgress() const;
     double volume() const;
     bool muted() const;
     double playbackSpeed() const;
@@ -169,6 +187,8 @@ signals:
     void audioStateChanged();
     void positionChanged();
     void durationChanged();
+    void bufferStateChanged();
+    void streamStatsChanged();
     void diagnosticsChanged();
     void diagnosticsExportStatusChanged();
     void errorChanged();
@@ -227,6 +247,8 @@ private:
     void handlePlayerError(const QString& message);
     void handlePlayerCloseRequested(bool clearDetailsStreamView);
     void handlePlayerEpisodeFallback(int episodeIdx, bool clearEpisodeSelector);
+    void handleStreamingStatsUpdated(bool available, const QString& downloadSpeed, const QString& uploadSpeed,
+                                     int peerCount, double streamProgress);
     void updatePlayingState();
     void setLastError(const QString& error);
     void setStatusMessage(const QString& message);
@@ -248,6 +270,7 @@ private:
     bool m_coreIdle = true;
     bool m_paused = false;
     bool m_buffering = false;
+    bool m_seeking = false;
     bool m_eofReached = false;
     bool m_playing = false;
     bool m_muted = false;
@@ -265,6 +288,14 @@ private:
     double m_position = 0.0;
     double m_resumeRecoveryPosition = 0.0;
     double m_duration = 0.0;
+    double m_bufferedPosition = 0.0;
+    int m_cacheBufferingPercent = 0;
+    double m_cacheSpeedBytesPerSec = 0.0;
+    bool m_hasStreamStats = false;
+    QString m_streamDownloadSpeed;
+    QString m_streamUploadSpeed;
+    int m_streamPeerCount = 0;
+    double m_streamProgress = 0.0;
     double m_volume = 100.0;
     double m_playbackSpeed = 1.0;
     double m_seekStepSeconds = 10.0;

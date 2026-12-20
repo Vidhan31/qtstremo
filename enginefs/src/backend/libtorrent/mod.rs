@@ -522,6 +522,7 @@ impl LibtorrentBackend {
         // Handle stats, metadata, peer search, etc. every 2 seconds
         let session = self.session.clone();
         let metadata_path = self.metadata_path.clone();
+        let storage_mode = self.storage_mode;
         let config = self.config.clone();
         let _save_path = self.save_path.clone();
 
@@ -531,6 +532,8 @@ impl LibtorrentBackend {
             // per torrent instead of every 2 seconds forever.
             let mut metadata_write_warned: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
+            let mut last_resume_save: std::collections::HashMap<String, std::time::Instant> =
+                std::collections::HashMap::new();
             loop {
                 interval.tick().await;
 
@@ -594,6 +597,39 @@ impl LibtorrentBackend {
                                             error = %error,
                                             "failed to persist torrent metadata to cache; instant loading will not work for this torrent"
                                         );
+                                    }
+                                }
+                            }
+                        }
+
+                        // Persist fastresume data periodically in disk-backed mode
+                        // so restarts skip full disk piece re-verification.
+                        if matches!(storage_mode, LibtorrentStorageMode::DiskBacked) {
+                            let hash_lower = info_hash.to_lowercase();
+                            let due = last_resume_save
+                                .get(&hash_lower)
+                                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(15));
+                            if due && handle.need_save_resume_data() {
+                                let resume_bytes = handle.get_resume_data();
+                                if !resume_bytes.is_empty() {
+                                    let resume_file =
+                                        metadata_path.join(format!("{hash_lower}.fastresume"));
+                                    let resume_tmp = metadata_path.join(format!(
+                                        "{hash_lower}.fastresume.tmp-{}",
+                                        std::process::id()
+                                    ));
+                                    if let Err(error) = std::fs::write(&resume_tmp, &resume_bytes)
+                                        .and_then(|()| std::fs::rename(&resume_tmp, &resume_file))
+                                    {
+                                        let _ = std::fs::remove_file(&resume_tmp);
+                                        tracing::debug!(
+                                            info_hash = %info_hash,
+                                            %error,
+                                            "failed to persist torrent fastresume data"
+                                        );
+                                    } else {
+                                        last_resume_save
+                                            .insert(hash_lower, std::time::Instant::now());
                                     }
                                 }
                             }
@@ -739,6 +775,15 @@ impl LibtorrentBackend {
                         );
                         let mut p = params;
                         p.torrent_data = cached_data;
+                        let resume_file = self
+                            .metadata_path
+                            .join(format!("{}.fastresume", url_info_hash));
+                        if matches!(self.storage_mode, LibtorrentStorageMode::DiskBacked)
+                            && resume_file.exists()
+                            && let Ok(resume_bytes) = std::fs::read(&resume_file)
+                        {
+                            p.resume_data = resume_bytes;
+                        }
                         p.save_path = save_path.clone();
                         p.paused = true;
                         p.auto_managed = false;
@@ -778,6 +823,7 @@ impl LibtorrentBackend {
                 let params = libtorrent_sys::AddTorrentParams {
                     magnet_uri: String::new(),
                     torrent_data: data,
+                    resume_data: Vec::new(),
                     save_path,
                     name: String::new(),
                     trackers: trackers.clone(),

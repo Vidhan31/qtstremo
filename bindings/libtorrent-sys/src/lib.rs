@@ -101,6 +101,8 @@ mod ffi {
         magnet_uri: String,
         /// Torrent file data or empty
         torrent_data: Vec<u8>,
+        /// Bencoded fastresume data or empty
+        resume_data: Vec<u8>,
         /// Save path on disk
         save_path: String,
         /// Torrent name override
@@ -549,6 +551,7 @@ mod ffi {
         // ------------------------------------------------------------------------
         fn parse_magnet_uri(uri: &str) -> Result<AddTorrentParams>;
         fn handle_get_metadata(handle: &TorrentHandle) -> Vec<u8>;
+        fn handle_get_resume_data(handle: &TorrentHandle) -> Vec<u8>;
         fn make_magnet_uri(handle: &TorrentHandle) -> String;
         fn libtorrent_version() -> String;
 
@@ -1077,6 +1080,16 @@ impl LibtorrentHandle {
     /// Get metadata as .torrent bytes
     pub fn get_metadata(&self) -> Vec<u8> {
         ffi::handle_get_metadata(&self.inner)
+    }
+
+    /// Returns true if libtorrent has unsaved resume-data changes.
+    pub fn need_save_resume_data(&self) -> bool {
+        ffi::handle_need_save_resume_data(&self.inner)
+    }
+
+    /// Get bencoded fastresume data bytes for persisting piece availability.
+    pub fn get_resume_data(&self) -> Vec<u8> {
+        ffi::handle_get_resume_data(&self.inner)
     }
 
     /// Make magnet URI

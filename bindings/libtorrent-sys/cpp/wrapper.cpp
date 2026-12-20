@@ -511,6 +511,22 @@ session_add_torrent(Session &session, AddTorrentParams const &params) {
     p.ti = std::move(loaded.ti);
   }
 
+  if (!params.resume_data.empty()) {
+    lt::error_code resume_ec;
+    lt::add_torrent_params resume = lt::read_resume_data(
+        {reinterpret_cast<const char *>(params.resume_data.data()),
+         static_cast<std::ptrdiff_t>(params.resume_data.size())},
+        resume_ec);
+    if (!resume_ec && (!p.ti || !resume.info_hashes.has_v1() ||
+                       resume.info_hashes.v1 == p.ti->info_hashes().v1)) {
+      auto saved_ti = std::move(p.ti);
+      p = std::move(resume);
+      if (saved_ti) {
+        p.ti = std::move(saved_ti);
+      }
+    }
+  }
+
   p.save_path = rust_str_to_std(params.save_path);
 
   if (!params.name.empty())
@@ -1270,6 +1286,20 @@ rust::Vec<uint8_t> handle_get_metadata(TorrentHandle const &handle) {
       handle.handle.get_resume_data(lt::torrent_handle::save_info_dict);
   auto const buf = lt::write_torrent_file_buf(
       params, lt::write_flags::allow_missing_piece_layer);
+  for (char c : buf)
+    result.push_back(static_cast<uint8_t>(c));
+  return result;
+}
+
+rust::Vec<uint8_t> handle_get_resume_data(TorrentHandle const &handle) {
+  rust::Vec<uint8_t> result;
+  if (!handle.handle.is_valid() || !handle.handle.torrent_file())
+    return result;
+
+  auto const params = handle.handle.get_resume_data(
+      lt::torrent_handle::save_info_dict |
+      lt::torrent_handle::flush_disk_cache);
+  auto const buf = lt::write_resume_data_buf(params);
   for (char c : buf)
     result.push_back(static_cast<uint8_t>(c));
   return result;

@@ -766,6 +766,14 @@ mod bridge_impl {
                 episode_idx: i32,
                 clear_episode_selector: bool,
             );
+            fn on_streaming_stats_updated(
+                receiver: usize,
+                available: bool,
+                download_speed: &str,
+                upload_speed: &str,
+                peer_count: i32,
+                stream_progress: f32,
+            );
 
             fn on_search_local_synced(receiver: usize, suggestions: &[SearchSuggestionData]);
             fn on_search_submitted(receiver: usize, query: &str);

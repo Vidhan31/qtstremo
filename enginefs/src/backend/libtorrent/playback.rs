@@ -16,7 +16,9 @@ use crate::backend::priorities::{
 use super::alerts::LibtorrentAlertHub;
 use super::{LibtorrentStorageMode, LibtorrentTorrentHandle};
 
-const IDLE_PAUSE_GRACE: Duration = Duration::from_secs(15);
+// Keep peers and file priorities warm across brief pauses, seeks, buffering
+// stalls, or HTTP client retries instead of dropping the swarm after 15s.
+const IDLE_PAUSE_GRACE: Duration = Duration::from_secs(60);
 const HLS_ACTIVITY_TTL: Duration = Duration::from_secs(15);
 const FILE_PRIORITY_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 const PAUSE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1325,7 +1327,7 @@ impl LibtorrentPlaybackCoordinator {
     async fn apply_piece_priority_changes(
         &self,
         info_hash: &str,
-        baseline_priority: i32,
+        _baseline_priority: i32,
         changes: &[PiecePriorityChange],
     ) -> Result<()> {
         if changes.is_empty() {
@@ -1349,7 +1351,10 @@ impl LibtorrentPlaybackCoordinator {
         }
         handle.set_piece_priorities(changes.iter().map(|change| match change {
             PiecePriorityChange::Apply(assignment) => (assignment.piece, assignment.priority),
-            PiecePriorityChange::Reset(piece) => (*piece, baseline_priority),
+            // Drop retired window pieces to priority 0 so peers focus on the
+            // active playback/seek window instead of downloading ahead while
+            // the current piece is blocked.
+            PiecePriorityChange::Reset(piece) => (*piece, 0),
         }));
         for change in changes {
             if let PiecePriorityChange::Apply(LibtorrentPiecePriority {

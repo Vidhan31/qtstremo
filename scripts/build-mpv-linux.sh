@@ -144,7 +144,7 @@ meson setup "${BUILD_DIR}/mpv/build" "${BUILD_DIR}/mpv" \
     -Dlibmpv=true \
     -Dcplayer=false \
     -Dtests=false \
-    -Dlibcurl=enabled \
+    -Dlibcurl=disabled \
     -Degl=enabled \
     -Degl-wayland=enabled \
     -Degl-x11=enabled \

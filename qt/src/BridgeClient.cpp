@@ -445,6 +445,14 @@ struct CallbackAccess {
         });
     }
 
+    static void onStreamingStatsUpdated(std::size_t receiver, bool available, const QString& downloadSpeed,
+                                        const QString& uploadSpeed, int peerCount, double streamProgress) {
+        postToReceiver(receiver, [available, downloadSpeed, uploadSpeed, peerCount,
+                                  streamProgress](BridgeClient* client) {
+            client->handleRustStreamingStatsUpdated(available, downloadSpeed, uploadSpeed, peerCount, streamProgress);
+        });
+    }
+
     static void onSearchLocalSynced(std::size_t receiver, const QVector<SearchSuggestionEntry>& suggestions) {
         postToReceiver(receiver,
                        [suggestions](BridgeClient* client) { client->handleRustSearchLocalSynced(suggestions); });
@@ -1442,6 +1450,11 @@ void BridgeClient::handleRustPlayerEpisodeFallbackToDetails(int episodeIdx, bool
     emit playerEpisodeFallbackToDetails(episodeIdx, clearEpisodeSelector);
 }
 
+void BridgeClient::handleRustStreamingStatsUpdated(bool available, const QString& downloadSpeed,
+                                                   const QString& uploadSpeed, int peerCount, double streamProgress) {
+    emit streamingStatsUpdated(available, downloadSpeed, uploadSpeed, peerCount, streamProgress);
+}
+
 void BridgeClient::handleRustSearchLocalSynced(const QVector<SearchSuggestionEntry>& suggestions) {
     emit searchLocalSynced(suggestions);
 }
@@ -2098,6 +2111,13 @@ void on_player_close_requested(std::size_t receiver, bool clear_details_stream_v
 void on_player_episode_fallback_to_details(std::size_t receiver, std::int32_t episode_idx,
                                            bool clear_episode_selector) {
     stremio::qt::CallbackAccess::onPlayerEpisodeFallbackToDetails(receiver, episode_idx, clear_episode_selector);
+}
+
+void on_streaming_stats_updated(std::size_t receiver, bool available, rust::Str download_speed, rust::Str upload_speed,
+                                std::int32_t peer_count, float stream_progress) {
+    stremio::qt::CallbackAccess::onStreamingStatsUpdated(receiver, available, stremio::qt::toQString(download_speed),
+                                                         stremio::qt::toQString(upload_speed), peer_count,
+                                                         static_cast<double>(stream_progress));
 }
 
 void on_search_local_synced(std::size_t receiver, rust::Slice<const SearchSuggestionData> suggestions) {

@@ -53,6 +53,10 @@ enum PropertyId : std::uint64_t {
     kPropSid = 13,
     kPropSecondarySid = 14,
     kPropTrackList = 15,
+    kPropDemuxerCacheTime = 16,
+    kPropCacheBufferingState = 17,
+    kPropCacheSpeed = 18,
+    kPropSeeking = 19,
 };
 
 QString sanitizeMpvLogText(const QString& text) {
@@ -168,6 +172,10 @@ bool MpvPlayerController::buffering() const {
     return m_buffering;
 }
 
+bool MpvPlayerController::seeking() const {
+    return m_seeking;
+}
+
 bool MpvPlayerController::eofReached() const {
     return m_eofReached;
 }
@@ -178,6 +186,38 @@ double MpvPlayerController::position() const {
 
 double MpvPlayerController::duration() const {
     return m_duration;
+}
+
+double MpvPlayerController::bufferedPosition() const {
+    return m_bufferedPosition;
+}
+
+int MpvPlayerController::cacheBufferingPercent() const {
+    return m_cacheBufferingPercent;
+}
+
+double MpvPlayerController::cacheSpeedBytesPerSec() const {
+    return m_cacheSpeedBytesPerSec;
+}
+
+bool MpvPlayerController::hasStreamStats() const {
+    return m_hasStreamStats;
+}
+
+QString MpvPlayerController::streamDownloadSpeed() const {
+    return m_streamDownloadSpeed;
+}
+
+QString MpvPlayerController::streamUploadSpeed() const {
+    return m_streamUploadSpeed;
+}
+
+int MpvPlayerController::streamPeerCount() const {
+    return m_streamPeerCount;
+}
+
+double MpvPlayerController::streamProgress() const {
+    return m_streamProgress;
 }
 
 double MpvPlayerController::volume() const {
@@ -352,6 +392,7 @@ void MpvPlayerController::attachBridge(BridgeClient* bridge) {
     connect(m_bridge, &BridgeClient::playerCloseRequested, this, &MpvPlayerController::handlePlayerCloseRequested);
     connect(m_bridge, &BridgeClient::playerEpisodeFallbackToDetails, this,
             &MpvPlayerController::handlePlayerEpisodeFallback);
+    connect(m_bridge, &BridgeClient::streamingStatsUpdated, this, &MpvPlayerController::handleStreamingStatsUpdated);
     connect(m_bridge, &BridgeClient::videoEngineSettingsUpdated, this, &MpvPlayerController::applyVideoEngineSettings);
     connect(m_bridge, &BridgeClient::settingsSynced, this, &MpvPlayerController::handleSettingsSynced);
     connect(m_bridge, &BridgeClient::sessionStateChanged, this, [this]() {
@@ -416,6 +457,12 @@ bool MpvPlayerController::ensureMpvInitialized() {
     setOptionOrWarn(handle, "sub-auto", "fuzzy");
     setOptionOrWarn(handle, "sub-ass", "yes");
     setOptionOrWarn(handle, "sub-margin-y", QByteArray::number(m_subtitleBottomMargin).constData());
+    setOptionOrWarn(handle, "force-seekable", "yes");
+    setOptionOrWarn(handle, "cache", "yes");
+    setOptionOrWarn(handle, "demuxer-max-bytes", "134217728");
+    setOptionOrWarn(handle, "demuxer-max-back-bytes", "67108864");
+    setOptionOrWarn(handle, "network-timeout", "60");
+    setOptionOrWarn(handle, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
 
     const int initErr = mpv_initialize(handle);
     if (initErr < 0) {
@@ -434,6 +481,10 @@ bool MpvPlayerController::ensureMpvInitialized() {
     mpv_observe_property(handle, kPropHwdecCurrent, "hwdec-current", MPV_FORMAT_STRING);
     mpv_observe_property(handle, kPropMediaTitle, "media-title", MPV_FORMAT_STRING);
     mpv_observe_property(handle, kPropPausedForCache, "paused-for-cache", MPV_FORMAT_FLAG);
+    mpv_observe_property(handle, kPropDemuxerCacheTime, "demuxer-cache-time", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(handle, kPropCacheBufferingState, "cache-buffering-state", MPV_FORMAT_INT64);
+    mpv_observe_property(handle, kPropCacheSpeed, "cache-speed", MPV_FORMAT_INT64);
+    mpv_observe_property(handle, kPropSeeking, "seeking", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, kPropVolume, "volume", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, kPropMute, "mute", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, kPropSpeed, "speed", MPV_FORMAT_DOUBLE);
@@ -573,8 +624,20 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
         setPropertyStringOrWarn(m_mpv, "start", "none");
     }
 
+    const bool hasResumeOffset = std::isfinite(startOffsetSecs) && startOffsetSecs > 0.5;
     m_streamGeneration = generation;
     m_fileLoaded = false;
+    m_seeking = hasResumeOffset;
+    m_bufferedPosition = 0.0;
+    m_cacheBufferingPercent = 0;
+    m_cacheSpeedBytesPerSec = 0.0;
+    m_hasStreamStats = false;
+    m_streamDownloadSpeed.clear();
+    m_streamUploadSpeed.clear();
+    m_streamPeerCount = 0;
+    m_streamProgress = 0.0;
+    emit bufferStateChanged();
+    emit streamStatsChanged();
     m_addonSubtitles = subtitles;
     m_requestedAddonUrls.clear();
     m_pendingSubAddRequests.clear();
@@ -599,7 +662,14 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
                                    .arg(startOffsetSecs > 0.5 ? startOffsetSecs : 0.0, 0, 'f', 1)
                                    .arg(subtitles.size());
 
-    const QByteArray targetUtf8 = trimmed.toUtf8();
+    // Bypass libmpv's stream_curl backend for HTTP(S) streams: stream_curl
+    // stalls for 30s per retry without re-sending Range requests after a seek
+    // disconnect against the local streaming server. FFmpeg's stream_lavf HTTP
+    // client handles Range seeks and reconnects reliably.
+    const bool isHttpUrl = trimmed.startsWith(QLatin1String("http://"), Qt::CaseInsensitive) ||
+                           trimmed.startsWith(QLatin1String("https://"), Qt::CaseInsensitive);
+    const QString loadTarget = isHttpUrl ? QStringLiteral("ffmpeg://") + trimmed : trimmed;
+    const QByteArray targetUtf8 = loadTarget.toUtf8();
     const char* cmd[] = {"loadfile", targetUtf8.constData(), "replace", nullptr};
     const int err = mpv_command_async(m_mpv, 0, cmd);
     if (err < 0) {
@@ -616,6 +686,8 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
     emit mediaStateChanged();
     emit positionChanged();
     emit durationChanged();
+    emit bufferStateChanged();
+    emit playbackStateChanged();
     updatePlayingState();
 #else
     Q_UNUSED(headers);
@@ -920,9 +992,18 @@ void MpvPlayerController::stop() {
     m_eofReached = false;
     m_paused = false;
     m_buffering = false;
+    m_seeking = false;
     m_coreIdle = true;
     m_position = 0.0;
     m_duration = 0.0;
+    m_bufferedPosition = 0.0;
+    m_cacheBufferingPercent = 0;
+    m_cacheSpeedBytesPerSec = 0.0;
+    m_hasStreamStats = false;
+    m_streamDownloadSpeed.clear();
+    m_streamUploadSpeed.clear();
+    m_streamPeerCount = 0;
+    m_streamProgress = 0.0;
     m_mediaTitle.clear();
     m_openingTitle.clear();
     m_streamLabel.clear();
@@ -951,6 +1032,8 @@ void MpvPlayerController::stop() {
     emit mediaStateChanged();
     emit positionChanged();
     emit durationChanged();
+    emit bufferStateChanged();
+    emit streamStatsChanged();
     emit diagnosticsChanged();
     emit skipSegmentChanged();
     emit episodeStateChanged();
@@ -985,11 +1068,23 @@ void MpvPlayerController::seekAbsolute(double seconds) {
     }
     const double clamped = std::max(0.0, m_duration > 0.0 ? std::min(seconds, m_duration) : seconds);
     const QByteArray posStr = QByteArray::number(clamped, 'f', 3);
+    const bool wasEof = m_eofReached;
     const char* cmd[] = {"seek", posStr.constData(), "absolute", nullptr};
     const int err = mpv_command_async(m_mpv, 0, cmd);
     if (err < 0) {
         qCWarning(lcMpv) << "failed to seek:" << mpv_error_string(err);
         return;
+    }
+    if (std::abs(m_position - clamped) >= 0.05) {
+        m_position = clamped;
+        emit positionChanged();
+    }
+    if (!m_seeking) {
+        m_seeking = true;
+        emit playbackStateChanged();
+    }
+    if (wasEof) {
+        setPaused(false);
     }
     if (m_streamGeneration > 0 && !m_bridge.isNull()) {
         const std::uint64_t gen = m_streamGeneration;
@@ -1617,6 +1712,25 @@ void MpvPlayerController::handlePlayerEpisodeFallback(int episodeIdx, bool clear
     setStatusMessage(QStringLiteral("Choose a stream for the next episode."));
 }
 
+void MpvPlayerController::handleStreamingStatsUpdated(bool available, const QString& downloadSpeed,
+                                                      const QString& uploadSpeed, int peerCount,
+                                                      double streamProgress) {
+    const double clampedProgress = std::isfinite(streamProgress) ? std::clamp(streamProgress, 0.0, 100.0) : 0.0;
+    const int clampedPeers = std::max(0, peerCount);
+    const bool changed = m_hasStreamStats != available || m_streamDownloadSpeed != downloadSpeed ||
+                         m_streamUploadSpeed != uploadSpeed || m_streamPeerCount != clampedPeers ||
+                         std::abs(m_streamProgress - clampedProgress) >= 0.1;
+    if (!changed) {
+        return;
+    }
+    m_hasStreamStats = available;
+    m_streamDownloadSpeed = available ? downloadSpeed : QString();
+    m_streamUploadSpeed = available ? uploadSpeed : QString();
+    m_streamPeerCount = available ? clampedPeers : 0;
+    m_streamProgress = available ? clampedProgress : 0.0;
+    emit streamStatsChanged();
+}
+
 void MpvPlayerController::updatePlayingState() {
     const bool nextPlaying = m_hasMedia && !m_paused && !m_eofReached && !m_coreIdle;
     if (m_playing != nextPlaying) {
@@ -1671,6 +1785,12 @@ void MpvPlayerController::drainEvents() {
                 m_fileLoaded = true;
                 maybeAutoLoadPreferredAddonSubtitle();
                 break;
+            case MPV_EVENT_PLAYBACK_RESTART:
+                if (m_seeking) {
+                    m_seeking = false;
+                    emit playbackStateChanged();
+                }
+                break;
             case MPV_EVENT_COMMAND_REPLY: {
                 const auto it = m_pendingSubAddRequests.find(event->reply_userdata);
                 if (it != m_pendingSubAddRequests.end()) {
@@ -1712,6 +1832,10 @@ void MpvPlayerController::drainEvents() {
                     case kPropTimePos:
                         if (prop->format == MPV_FORMAT_DOUBLE && prop->data != nullptr) {
                             const double nextPos = *static_cast<double*>(prop->data);
+                            // Ignore transient 0s reports while a resume/initial seek is still landing.
+                            if (m_seeking && nextPos < 0.5 && m_position > 1.0) {
+                                break;
+                            }
                             if (std::isfinite(nextPos) && std::abs(m_position - nextPos) >= 0.05) {
                                 m_position = nextPos;
                                 emit positionChanged();
@@ -1755,6 +1879,46 @@ void MpvPlayerController::drainEvents() {
                             const bool nextBuffering = *static_cast<int*>(prop->data) != 0;
                             if (m_buffering != nextBuffering) {
                                 m_buffering = nextBuffering;
+                                emit playbackStateChanged();
+                            }
+                        }
+                        break;
+                    case kPropDemuxerCacheTime:
+                        if (prop->format == MPV_FORMAT_DOUBLE && prop->data != nullptr) {
+                            const double nextBuf = *static_cast<double*>(prop->data);
+                            if (std::isfinite(nextBuf) && nextBuf >= 0.0 &&
+                                std::abs(m_bufferedPosition - nextBuf) >= 0.25) {
+                                m_bufferedPosition = nextBuf;
+                                emit bufferStateChanged();
+                            }
+                        }
+                        break;
+                    case kPropCacheBufferingState:
+                        if (prop->format == MPV_FORMAT_INT64 && prop->data != nullptr) {
+                            const int nextPct =
+                                std::clamp(static_cast<int>(*static_cast<std::int64_t*>(prop->data)), 0, 100);
+                            if (m_cacheBufferingPercent != nextPct) {
+                                m_cacheBufferingPercent = nextPct;
+                                emit bufferStateChanged();
+                            }
+                        }
+                        break;
+                    case kPropCacheSpeed:
+                        if (prop->format == MPV_FORMAT_INT64 && prop->data != nullptr) {
+                            const double nextSpeed =
+                                std::max(0.0, static_cast<double>(*static_cast<std::int64_t*>(prop->data)));
+                            if (std::abs(m_cacheSpeedBytesPerSec - nextSpeed) >= 1024.0 ||
+                                (nextSpeed == 0.0 && m_cacheSpeedBytesPerSec != 0.0)) {
+                                m_cacheSpeedBytesPerSec = nextSpeed;
+                                emit bufferStateChanged();
+                            }
+                        }
+                        break;
+                    case kPropSeeking:
+                        if (prop->format == MPV_FORMAT_FLAG && prop->data != nullptr) {
+                            const bool nextSeeking = *static_cast<int*>(prop->data) != 0;
+                            if (m_seeking != nextSeeking) {
+                                m_seeking = nextSeeking;
                                 emit playbackStateChanged();
                             }
                         }

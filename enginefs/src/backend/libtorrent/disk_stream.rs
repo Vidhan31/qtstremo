@@ -367,28 +367,11 @@ impl LibtorrentDiskFileStream {
         self.last_blocked_replan = Instant::now();
 
         let priority_intent = self.priority_intent();
-        let mut forward_window =
-            disk_backed_forward_window_pieces_for(priority_intent, self.piece_length);
-        forward_window = self.active_forward_window(priority_intent, forward_window);
-        let window_end = forward_window_end(piece, self.last_piece, forward_window);
-        let presence = self.handle.piece_presence(piece, window_end);
-        let status = self.handle.status();
-        let deadline_step = playback_deadline_step_ms(
-            self.piece_length,
-            self.bitrate_bytes_per_sec,
-            status.download_rate.max(0) as u64,
-        );
-        let mut assignments = (piece..=window_end)
-            .filter(|p| piece_is_missing(&presence, piece, *p))
-            .map(|p| {
-                let distance = p - piece;
-                super::playback::LibtorrentPiecePriority {
-                    piece: p,
-                    priority: if distance == 0 { 7 } else { 4 },
-                    deadline_ms: Some(distance * deadline_step),
-                }
-            })
-            .collect::<Vec<_>>();
+        let mut assignments = vec![super::playback::LibtorrentPiecePriority {
+            piece,
+            priority: 7,
+            deadline_ms: Some(0),
+        }];
         let pinned_missing = self.pinned_metadata_missing();
         self.extend_with_pinned_metadata(&mut assignments, &pinned_missing);
         self.playback_permit.replace_priority_window(assignments);
@@ -398,7 +381,7 @@ impl LibtorrentDiskFileStream {
             file_idx = self.file_idx,
             intent = ?priority_intent,
             piece,
-            forward_window,
+            forward_window = 1,
             consecutive_waits = self.consecutive_waits,
             "disk-backed blocked piece re-prioritized"
         );

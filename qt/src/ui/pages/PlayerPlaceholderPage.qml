@@ -77,6 +77,56 @@ Item {
         return m + ":" + ss;
     }
 
+    function formatSpeed(bytesPerSec: real): string {
+        if (!(bytesPerSec > 0)) {
+            return "";
+        }
+        if (bytesPerSec >= 1048576) {
+            const tenths = Math.round((bytesPerSec / 1048576) * 10);
+            const whole = Math.floor(tenths / 10);
+            const frac = tenths % 10;
+            return whole + "." + frac + " MB/s";
+        }
+        if (bytesPerSec >= 1024) {
+            return Math.round(bytesPerSec / 1024) + " KB/s";
+        }
+        return Math.round(bytesPerSec) + " B/s";
+    }
+
+    function bufferingBadgeText(): string {
+        let text = "";
+        if (MpvPlayerController.buffering) {
+            const pct = MpvPlayerController.cacheBufferingPercent;
+            text = pct > 0 && pct < 100 ? qsTr("Buffering %1%").arg(pct) : qsTr("Buffering");
+        } else if (MpvPlayerController.seeking) {
+            text = qsTr("Seeking");
+        }
+        const speed = playerPageRoot.formatSpeed(MpvPlayerController.cacheSpeedBytesPerSec);
+        if (speed.length > 0 && (MpvPlayerController.buffering || MpvPlayerController.seeking)) {
+            text = text.length > 0 ? text + " • " + speed : speed;
+        }
+        return text;
+    }
+
+    function torrentStatsText(): string {
+        if (!MpvPlayerController.hasStreamStats) {
+            return "";
+        }
+        let text = "";
+        if (MpvPlayerController.streamProgress > 0) {
+            text = Math.round(MpvPlayerController.streamProgress) + "%";
+        }
+        if (MpvPlayerController.streamDownloadSpeed.length > 0) {
+            text = text.length > 0 ? text + " • " + MpvPlayerController.streamDownloadSpeed :
+                                     MpvPlayerController.streamDownloadSpeed;
+        }
+        if (MpvPlayerController.streamPeerCount > 0) {
+            const peers = qsTr("%1 peers").arg(MpvPlayerController.streamPeerCount);
+            text = text.length > 0 ? text + " • " + peers : peers;
+        }
+        return text;
+    }
+
     function revealControls(): void {
         playerPageRoot.controlsVisible = true;
         if (MpvPlayerController.playing && !playerPageRoot.isSeeking && !playerPageRoot.anyPopupOpen) {
@@ -225,8 +275,16 @@ Item {
         }
 
         function onPositionChanged(): void {
-            if (!seekSlider.pressed) {
+            if (!seekSlider.pressed && !MpvPlayerController.seeking && MpvPlayerController.duration > 0) {
                 seekSlider.value = MpvPlayerController.position;
+            }
+        }
+
+        function onDurationChanged(): void {
+            if (!seekSlider.pressed) {
+                seekSlider.value = MpvPlayerController.duration > 0 ? Math.min(MpvPlayerController.duration, Math.max(0,
+                                                                                                                      MpvPlayerController.position)) :
+                                                                      0;
             }
         }
 
@@ -331,8 +389,13 @@ Item {
             }
 
             AppBadge {
-                visible: MpvPlayerController.buffering
-                text: qsTr("Buffering")
+                visible: MpvPlayerController.buffering || MpvPlayerController.seeking
+                text: playerPageRoot.bufferingBadgeText()
+            }
+
+            AppBadge {
+                visible: MpvPlayerController.hasStreamStats && playerPageRoot.torrentStatsText().length > 0
+                text: playerPageRoot.torrentStatsText()
             }
 
             AppBadge {
@@ -531,7 +594,8 @@ Item {
                     from: 0
                     to: Math.max(1, MpvPlayerController.duration)
                     enabled: MpvPlayerController.duration > 0
-                    Component.onCompleted: seekSlider.value = MpvPlayerController.position
+                    Component.onCompleted: seekSlider.value = MpvPlayerController.duration > 0
+                                           ? MpvPlayerController.position : 0
                     onPressedChanged: {
                         if (pressed) {
                             autoHideTimer.stop();
@@ -554,6 +618,17 @@ Item {
                         }
 
                         Rectangle {
+                            width: MpvPlayerController.duration > 0 ? Math.min(1, Math.max(0,
+                                                                                           MpvPlayerController.bufferedPosition
+                                                                                           / MpvPlayerController.duration))
+                                                                      * parent.width : 0
+                            height: parent.height
+                            radius: Theme.radiusXs
+                            color: Theme.textSecondary
+                            opacity: 0.4
+                        }
+
+                        Rectangle {
                             width: seekSlider.visualPosition * parent.width
                             height: parent.height
                             radius: Theme.radiusXs
@@ -572,8 +647,20 @@ Item {
                 }
 
                 Text {
-                    text: playerPageRoot.formatTime(MpvPlayerController.duration)
+                    text: MpvPlayerController.duration > 0 ? playerPageRoot.formatTime(MpvPlayerController.duration) :
+                                                             "--:--"
                     color: Theme.textSecondary
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.fontCaption
+                }
+
+                Text {
+                    visible: MpvPlayerController.duration > 0 && MpvPlayerController.bufferedPosition
+                             > MpvPlayerController.position + 1
+                    text: qsTr("• %1").arg(playerPageRoot.formatTime(Math.min(MpvPlayerController.duration,
+                                                                              MpvPlayerController.bufferedPosition)))
+                    color: Theme.textSecondary
+                    opacity: 0.75
                     font.family: Theme.fontMono
                     font.pixelSize: Theme.fontCaption
                 }

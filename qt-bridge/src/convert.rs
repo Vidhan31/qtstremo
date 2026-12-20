@@ -928,6 +928,20 @@ fn dispatch_player_event(receiver: usize, event: UiEvent) {
             episode_idx,
             clear_episode_selector,
         ),
+        UiEvent::StreamingStatsUpdated(stats) => {
+            if let Some(stats) = stats {
+                ffi::on_streaming_stats_updated(
+                    receiver,
+                    true,
+                    &stats.download_speed,
+                    &stats.upload_speed,
+                    stats.peer_count,
+                    stats.stream_progress,
+                );
+            } else {
+                ffi::on_streaming_stats_updated(receiver, false, "", "", 0, 0.0);
+            }
+        }
         _ => {}
     }
 }
@@ -1182,6 +1196,7 @@ pub(crate) fn dispatch_ui_event(
                 | UiEvent::PlayerError(_)
                 | UiEvent::PlayerCloseRequested { .. }
                 | UiEvent::PlayerEpisodeFallbackToDetails { .. }
+                | UiEvent::StreamingStatsUpdated(_)
         ) {
             dispatch_player_event(receiver, event);
             return;
