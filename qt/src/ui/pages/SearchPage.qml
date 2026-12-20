@@ -107,6 +107,16 @@ Item {
                 }
             }
 
+            BoardSkeleton {
+                anchors.fill: parent
+                visible: SearchController.loading && SearchController.resultsModel.count === 0
+                showHero: false
+                horizontalInset: 0
+                rightInset: 0
+                shelfCount: 2
+                Accessible.name: qsTr("Searching")
+            }
+
             PageState {
                 anchors.centerIn: parent
                 width: Math.min(parent.width - Theme.spaceXl * 2, Math.round(560 * Theme.uiScale))

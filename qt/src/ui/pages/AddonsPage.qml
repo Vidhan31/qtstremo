@@ -731,13 +731,48 @@ Item {
                 }
             }
 
-            // Empty / loading placeholder
+            // Loading skeleton for community addons
+            Item {
+                anchors.fill: parent
+                visible: addonsGridView.count === 0 && AddonsController.activeSource === "Community"
+                         && AddonsController.communityLoading
+                clip: true
+                Accessible.role: Accessible.ProgressBar
+                Accessible.name: qsTr("Loading community addons...")
+
+                Grid {
+                    id: addonsSkeletonGrid
+
+                    readonly property int cols: Math.max(1, Math.floor((parent.width + Theme.spaceLg) / (340
+                                                                                                         + Theme.spaceLg)))
+                    readonly property int cellWidth: Math.floor((parent.width - (cols - 1) * Theme.spaceLg) / cols)
+
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    columns: addonsSkeletonGrid.cols
+                    columnSpacing: Theme.spaceLg
+                    rowSpacing: Theme.spaceLg
+
+                    Repeater {
+                        model: 9
+
+                        delegate: SkeletonBlock {
+                            required property int index
+
+                            width: addonsSkeletonGrid.cellWidth
+                            height: 156
+                            radius: Theme.radiusLg
+                        }
+                    }
+                }
+            }
+
+            // Empty placeholder
             PageState {
                 anchors.centerIn: parent
-                visible: addonsGridView.count === 0
-                title: (AddonsController.activeSource === "Community" && AddonsController.communityLoading) ? qsTr(
-                                                                                                                  "Loading community addons...") :
-                                                                                                              qsTr("No addons found")
+                visible: addonsGridView.count === 0 && !(AddonsController.activeSource === "Community"
+                                                         && AddonsController.communityLoading)
+                title: qsTr("No addons found")
                 description: AddonsController.searchQuery.length > 0 ? qsTr(
                                                                            "Try clearing your search or switching filters.") :
                                                                        ""

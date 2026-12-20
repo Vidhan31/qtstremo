@@ -1244,20 +1244,41 @@ Item {
                         Layout.fillHeight: true
 
                         ColumnLayout {
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            visible: DetailsController.activeProvider === "All" && DetailsController.streamLoadingCount
+                                     > 0
+                            spacing: Theme.spaceMd
+                            Accessible.role: Accessible.ProgressBar
+                            Accessible.name: qsTr("Searching addons for streams...")
+
+                            Repeater {
+                                model: 3
+
+                                delegate: SkeletonBlock {
+                                    required property int index
+
+                                    glassy: true
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 92
+                                    radius: Theme.radiusMd
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
                             anchors.centerIn: parent
                             width: parent.width - Theme.spaceXl
+                            visible: !(DetailsController.activeProvider === "All"
+                                       && DetailsController.streamLoadingCount > 0)
                             spacing: Theme.spaceMd
 
                             Text {
                                 Layout.fillWidth: true
-                                text: {
-                                    if (DetailsController.activeProvider !== "All") {
-                                        return qsTr("No streams from %1").arg(DetailsController.activeProvider);
-                                    }
-                                    return DetailsController.streamLoadingCount > 0 ? qsTr(
-                                                                                          "Searching addons for streams...") :
-                                                                                      qsTr("No streams found for this item");
-                                }
+                                text: DetailsController.activeProvider !== "All" ? qsTr("No streams from %1").arg(
+                                                                                       DetailsController.activeProvider) :
+                                                                                   qsTr("No streams found for this item")
                                 color: Theme.textSecondary
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontBody
