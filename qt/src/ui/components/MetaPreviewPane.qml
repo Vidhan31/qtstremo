@@ -10,6 +10,7 @@ Rectangle {
     id: metaPreviewPaneRoot
 
     property string shownMediaId: ""
+    readonly property bool showLoadingSkeleton: DetailsController.loading
     readonly property int actionControlSize: Math.max(Theme.heroButtonHeight, Math.round(58 * Theme.uiScale))
     readonly property int innerActionSize: Math.max(Theme.controlHeightLg, Math.round(50 * Theme.uiScale))
     readonly property int watchedBadgeSize: Math.max(16, Math.round(18 * Theme.uiScale))
@@ -22,7 +23,8 @@ Rectangle {
     border.width: Theme.borderWidth
     clip: true
     Accessible.role: Accessible.Grouping
-    Accessible.name: !DetailsController.loading && DetailsController.hasContent ? DetailsController.title : ""
+    Accessible.name: !metaPreviewPaneRoot.showLoadingSkeleton && DetailsController.hasContent ? DetailsController.title :
+                                                                                                ""
 
     onVisibleChanged: {
         if (visible) {
@@ -67,8 +69,8 @@ Rectangle {
 
         anchors.fill: backdropImage
         preferredRendererType: Shape.CurveRenderer
-        opacity: (!DetailsController.loading && DetailsController.hasContent && backdropImage.status === Image.Ready)
-                 ? 0.5 : 0.0
+        opacity: (!metaPreviewPaneRoot.showLoadingSkeleton && DetailsController.hasContent && backdropImage.status
+                  === Image.Ready) ? 0.5 : 0.0
         visible: opacity > 0.0
         Accessible.ignored: true
 
@@ -109,30 +111,170 @@ Rectangle {
     ColumnLayout {
         id: previewLoadingState
 
-        anchors.centerIn: parent
-        visible: DetailsController.loading
-        spacing: Theme.spaceMd
+        anchors.fill: parent
+        anchors.margins: Theme.space2xl
+        visible: metaPreviewPaneRoot.showLoadingSkeleton
+        spacing: Theme.spaceXl
+        Accessible.role: Accessible.ProgressBar
+        Accessible.name: qsTr("Loading preview...")
 
-        AppBusyIndicator {
+        SkeletonBlock {
             Layout.alignment: Qt.AlignHCenter
-            implicitWidth: 32
-            implicitHeight: 32
-            accessibleLabel: ""
+            Layout.preferredWidth: Math.round(parent.width * 0.72)
+            Layout.preferredHeight: 68
+            radius: Theme.radiusSm
         }
 
-        Text {
-            Layout.alignment: Qt.AlignHCenter
-            text: qsTr("Loading preview...")
-            color: Theme.textSecondary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontCaption
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceMd
+
+            SkeletonBlock {
+                Layout.preferredWidth: 64
+                Layout.preferredHeight: 24
+                radius: Theme.radiusXs
+            }
+
+            Item {
+                Layout.fillWidth: true
+            }
+
+            SkeletonBlock {
+                Layout.preferredWidth: 84
+                Layout.preferredHeight: 24
+                radius: Theme.radiusXs
+            }
+
+            Item {
+                Layout.fillWidth: true
+            }
+
+            SkeletonBlock {
+                Layout.preferredWidth: 88
+                Layout.preferredHeight: 24
+                radius: Theme.radiusXs
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceSm
+
+            SkeletonBlock {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 16
+                radius: Theme.radiusXs
+            }
+
+            SkeletonBlock {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 16
+                radius: Theme.radiusXs
+            }
+
+            SkeletonBlock {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 16
+                radius: Theme.radiusXs
+            }
+
+            SkeletonBlock {
+                Layout.preferredWidth: Math.round(parent.width * 0.64)
+                Layout.preferredHeight: 16
+                radius: Theme.radiusXs
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceSm
+
+            SkeletonBlock {
+                Layout.preferredWidth: 80
+                Layout.preferredHeight: 14
+                radius: Theme.radiusXs
+            }
+
+            Row {
+                spacing: Theme.spaceSm
+
+                SkeletonBlock {
+                    width: 76
+                    height: 30
+                    radius: Theme.radiusPill
+                }
+
+                SkeletonBlock {
+                    width: 92
+                    height: 30
+                    radius: Theme.radiusPill
+                }
+
+                SkeletonBlock {
+                    width: 68
+                    height: 30
+                    radius: Theme.radiusPill
+                }
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceSm
+
+            SkeletonBlock {
+                Layout.preferredWidth: 64
+                Layout.preferredHeight: 14
+                radius: Theme.radiusXs
+            }
+
+            Row {
+                spacing: Theme.spaceSm
+
+                SkeletonBlock {
+                    width: 112
+                    height: 30
+                    radius: Theme.radiusPill
+                }
+
+                SkeletonBlock {
+                    width: 96
+                    height: 30
+                    radius: Theme.radiusPill
+                }
+            }
+        }
+
+        Item {
+            Layout.fillHeight: true
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceLg
+
+            SkeletonBlock {
+                Layout.preferredWidth: 120
+                Layout.preferredHeight: metaPreviewPaneRoot.actionControlSize
+                radius: Theme.radiusPill
+            }
+
+            Item {
+                Layout.fillWidth: true
+            }
+
+            SkeletonBlock {
+                Layout.preferredWidth: 140
+                Layout.preferredHeight: metaPreviewPaneRoot.actionControlSize
+                radius: Theme.radiusPill
+            }
         }
     }
 
     ColumnLayout {
         anchors.fill: parent
         spacing: Theme.spaceSm
-        visible: !DetailsController.loading && DetailsController.hasContent
+        visible: !metaPreviewPaneRoot.showLoadingSkeleton && DetailsController.hasContent
 
         Flickable {
             id: previewFlickable

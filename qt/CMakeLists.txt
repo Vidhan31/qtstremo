@@ -251,10 +251,13 @@ set(STREMIO_QML_FILES
     src/ui/components/AppStepper.qml
     src/ui/components/AppSwitch.qml
     src/ui/components/AppTextField.qml
+    src/ui/components/BoardSkeleton.qml
     src/ui/components/CatalogCustomizationDialog.qml
     src/ui/components/CatalogCustomizationPane.qml
     src/ui/components/CatalogShelf.qml
     src/ui/components/CustomTitleBar.qml
+    src/ui/components/DetailsSkeleton.qml
+    src/ui/components/DiscoverSkeleton.qml
     src/ui/components/MediaCard.qml
     src/ui/components/MetaPreviewPane.qml
     src/ui/components/NavRail.qml
@@ -269,6 +272,7 @@ set(STREMIO_QML_FILES
     src/ui/components/ShareDialog.qml
     src/ui/components/ShortcutKeyBadge.qml
     src/ui/components/SidebarNavButton.qml
+    src/ui/components/SkeletonBlock.qml
     src/ui/components/SpotlightCatalogsDialog.qml
     src/ui/components/SpotlightHero.qml
     src/ui/components/TaxonomySection.qml

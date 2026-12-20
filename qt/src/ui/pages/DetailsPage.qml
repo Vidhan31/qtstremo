@@ -9,6 +9,7 @@ import Stremio
 Item {
     id: detailsPageRoot
 
+    readonly property bool showLoadingSkeleton: DetailsController.loading && !DetailsController.hasContent
     property bool showEpisodesTab: DetailsController.isSeries
     property int manualSeason: 1
     property int manualEpisode: 1
@@ -152,7 +153,15 @@ Item {
         anchors.fill: parent
         Accessible.ignored: true
 
+        SkeletonBlock {
+            anchors.fill: parent
+            radius: 0
+            visible: detailsBackdropImage.status !== Image.Ready
+        }
+
         Image {
+            id: detailsBackdropImage
+
             anchors.fill: parent
             source: DetailsController.backgroundSource.length > 0 ? DetailsController.backgroundSource :
                                                                     DetailsController.posterSource
@@ -211,6 +220,15 @@ Item {
         }
     }
 
+    DetailsSkeleton {
+        anchors.fill: parent
+        anchors.leftMargin: Theme.space2xl
+        anchors.rightMargin: Theme.space2xl
+        anchors.topMargin: Theme.topBarHeight + Theme.spaceMd
+        anchors.bottomMargin: Theme.space2xl
+        visible: detailsPageRoot.showLoadingSkeleton
+    }
+
     RowLayout {
         id: mainRow
 
@@ -219,6 +237,7 @@ Item {
         anchors.rightMargin: Theme.space2xl
         anchors.topMargin: Theme.topBarHeight + Theme.spaceMd
         anchors.bottomMargin: Theme.space2xl
+        visible: !detailsPageRoot.showLoadingSkeleton
         spacing: Theme.space2xl
 
         // Left metadata & actions column
@@ -563,11 +582,11 @@ Item {
             PageState {
                 anchors.centerIn: parent
                 width: Math.min(parent.width - Theme.space2xl, Math.round(420 * Theme.uiScale))
-                visible: !DetailsController.hasContent
-                iconName: DetailsController.loading ? "play" : "library-outline"
-                title: DetailsController.loading ? qsTr("Loading details...") : qsTr("Details unavailable")
-                description: DetailsController.loading ? qsTr("Fetching title metadata and episode information...") :
-                                                         qsTr("Metadata could not be loaded for this title. Any available addon streams still appear on the right.")
+                visible: !detailsPageRoot.showLoadingSkeleton && !DetailsController.hasContent
+                iconName: "library-outline"
+                title: qsTr("Details unavailable")
+                description: qsTr(
+                                 "Metadata could not be loaded for this title. Any available addon streams still appear on the right.")
                 announceOnShow: false
             }
         }

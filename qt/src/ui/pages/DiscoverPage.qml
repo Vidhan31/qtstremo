@@ -8,7 +8,9 @@ import Stremio
 Item {
     id: discoverPageRoot
 
-    readonly property bool showPreviewPane: DiscoverController.itemsModel.count > 0
+    readonly property bool showLoadingSkeleton: DiscoverController.loading && DiscoverController.itemsModel.count === 0
+    readonly property bool showPreviewPane: !discoverPageRoot.showLoadingSkeleton
+                                            && DiscoverController.itemsModel.count > 0
                                             && NavigationState.discoverPreviewId.length > 0 && (
                                                 DetailsController.hasContent || DetailsController.loading)
     property string lastSyncedSearch: ""
@@ -215,8 +217,8 @@ Item {
                     }
 
                     anchors.fill: parent
-                    visible: !DiscoverController.loading && DiscoverController.errorMessage.length === 0
-                             && DiscoverController.itemsModel.count > 0
+                    visible: !discoverPageRoot.showLoadingSkeleton && !DiscoverController.loading
+                             && DiscoverController.errorMessage.length === 0 && DiscoverController.itemsModel.count > 0
                     clip: true
                     cacheBuffer: 600
                     boundsBehavior: Flickable.StopAtBounds
@@ -288,20 +290,21 @@ Item {
                 }
 
                 // Loading state
-                PageState {
+                DiscoverSkeleton {
                     id: catalogLoadingState
 
-                    anchors.centerIn: parent
-                    visible: DiscoverController.loading && DiscoverController.itemsModel.count === 0
-                    title: qsTr("Loading catalog")
-                    announceOnShow: true
+                    anchors.fill: parent
+                    visible: discoverPageRoot.showLoadingSkeleton
+                    landscape: discoverGrid.isLandscape
+                    square: discoverGrid.isSquare
                 }
 
                 // Error state
                 ColumnLayout {
                     anchors.centerIn: parent
                     width: Math.min(parent.width - Theme.space2xl * 2, 420)
-                    visible: !DiscoverController.loading && DiscoverController.errorMessage.length > 0
+                    visible: !discoverPageRoot.showLoadingSkeleton && !DiscoverController.loading
+                             && DiscoverController.errorMessage.length > 0
                     spacing: Theme.spaceMd
 
                     PageState {
@@ -325,8 +328,9 @@ Item {
                 // Empty state
                 PageState {
                     anchors.centerIn: parent
-                    visible: !DiscoverController.loading && DiscoverController.errorMessage.length === 0
-                             && DiscoverController.itemsModel.count === 0
+                    visible: !discoverPageRoot.showLoadingSkeleton && !DiscoverController.loading
+                             && DiscoverController.errorMessage.length === 0 && DiscoverController.itemsModel.count
+                             === 0
                     iconName: "discover-outline"
                     title: DiscoverController.activeSearch.length > 0 ? qsTr("No results for \"%1\"").arg(
                                                                             DiscoverController.activeSearch) : qsTr(

@@ -15,6 +15,9 @@ Item {
 
     readonly property bool spotlightActive: BoardController.hasSpotlight || (BoardController.spotlightEnabled
                                                                              && BoardController.spotlightLoading)
+    readonly property bool showLoadingSkeleton: !boardPageRoot.spotlightActive && !BoardController.hasContinueWatching
+                                                && !BoardController.hasSections && !boardPageRoot.allBoardHidden &&
+                                                !BoardController.firstSyncComplete
     readonly property real effectiveViewportHeight: boardPageRoot.hostHeight > 0 ? boardPageRoot.hostHeight :
                                                                                    boardPageRoot.height
     readonly property bool expandedHeroLayout: (boardPageRoot.hostExpanded || boardPageRoot.Window.visibility
@@ -134,6 +137,7 @@ Item {
                 id: boardList
 
                 anchors.fill: parent
+                visible: !boardPageRoot.showLoadingSkeleton
                 spacing: Theme.space2xl
                 clip: true
                 cacheBuffer: 600
@@ -237,23 +241,27 @@ Item {
                 }
             }
 
-            PageState {
-                anchors.centerIn: parent
-                anchors.horizontalCenterOffset: boardPageRoot.railInset / 2
-                visible: !boardPageRoot.spotlightActive && !BoardController.hasContinueWatching &&
-                         !BoardController.hasSections && !boardPageRoot.allBoardHidden &&
-                         !BoardController.firstSyncComplete
-                iconName: "home-outline"
-                title: qsTr("Loading your catalogs")
-                announceOnShow: true
+            BoardSkeleton {
+                anchors.fill: parent
+                visible: boardPageRoot.showLoadingSkeleton
+                horizontalInset: boardPageRoot.railInset + Theme.spaceXl
+                rightInset: Theme.spaceXl
+                showHero: BoardController.spotlightEnabled
+                heroHeight: boardPageRoot.spotlightHeroHeight > 0 ? boardPageRoot.spotlightHeroHeight : Math.max(400,
+                                                                                                                 Math.min(Math.round(
+                                                                                                                              boardPageRoot.width
+                                                                                                                              * 0.58), Math.round(
+                                                                                                                              boardPageRoot.effectiveViewportHeight
+                                                                                                                              * (boardPageRoot.expandedHeroLayout
+                                                                                                                                 ? 0.72 : 0.60))))
             }
 
             PageState {
                 anchors.centerIn: parent
                 anchors.horizontalCenterOffset: boardPageRoot.railInset / 2
-                visible: !boardPageRoot.spotlightActive && !BoardController.hasContinueWatching &&
-                         !BoardController.hasSections && !boardPageRoot.allBoardHidden
-                         && BoardController.firstSyncComplete
+                visible: !boardPageRoot.showLoadingSkeleton && !boardPageRoot.spotlightActive &&
+                         !BoardController.hasContinueWatching && !BoardController.hasSections &&
+                         !boardPageRoot.allBoardHidden && BoardController.firstSyncComplete
                 iconName: "home-outline"
                 title: qsTr("No catalogs found")
             }
@@ -261,8 +269,9 @@ Item {
             PageState {
                 anchors.centerIn: parent
                 anchors.horizontalCenterOffset: boardPageRoot.railInset / 2
-                visible: !boardPageRoot.spotlightActive && !BoardController.hasContinueWatching &&
-                         !BoardController.hasSections && boardPageRoot.allBoardHidden
+                visible: !boardPageRoot.showLoadingSkeleton && !boardPageRoot.spotlightActive &&
+                         !BoardController.hasContinueWatching && !BoardController.hasSections
+                         && boardPageRoot.allBoardHidden
                 iconName: "home-outline"
                 title: qsTr("All Board catalogs are hidden")
                 description: qsTr("Show or reorder catalogs to bring them back to your home screen.")

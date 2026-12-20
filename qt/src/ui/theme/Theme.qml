@@ -53,6 +53,11 @@ QtObject {
     readonly property color borderStrong: theme.highContrast ? "#ffa2a7bd" : "#66ffffff"
     readonly property color avatarBorder: theme.highContrast ? "#ffa2a7bd" : "#26ffffff"
     readonly property int borderWidth: theme.highContrast ? 2 : 1
+    readonly property color skeletonBase: theme.highContrast ? "#ff221e3b" : "#18152c"
+    readonly property color skeletonHighlight: theme.highContrast ? "#ff322d54" : "#14ffffff"
+    readonly property color skeletonGlassBase: theme.highContrast ? "#ff221e3b" : "#1affffff"
+    readonly property color skeletonGlassHighlight: theme.highContrast ? "#ff322d54" : "#22ffffff"
+    readonly property color skeletonGlassBorder: theme.highContrast ? "#ff6e728c" : "#14ffffff"
 
     // Image scrims: Theme.background at fixed alphas, used as gradient
     // stops under text over artwork. High contrast raises every floor
@@ -211,4 +216,6 @@ QtObject {
     // Busy-indicator rotation; still gated by Theme.reducedMotion (the
     // indicator stops rather than rotating at 0ms loops).
     readonly property int animBusy: theme.reducedMotion ? 0 : 900
+    // Skeleton shimmer sweep duration; stops under reduced motion.
+    readonly property int animSkeleton: theme.reducedMotion ? 0 : 1400
 }
