@@ -56,6 +56,7 @@ runs:
             alsa-lib-devel
             libass-devel
             libcurl-devel
+            libdisplay-info-devel
             libdrm-devel
             libva-devel
             fontconfig-devel

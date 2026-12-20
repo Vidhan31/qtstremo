@@ -26,7 +26,7 @@ if ! rpm -q rpmfusion-free-release >/dev/null 2>&1; then
 fi
 
 missing_mpv_deps=()
-for pkg in libcurl-devel libva-devel nv-codec-headers; do
+for pkg in libcurl-devel libdisplay-info-devel libva-devel nv-codec-headers; do
     if ! rpm -q "$pkg" >/dev/null 2>&1; then
         missing_mpv_deps+=("$pkg")
     fi

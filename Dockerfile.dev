@@ -12,7 +12,7 @@ RUN mkdir -p /etc/dnf/libdnf5.conf.d \
         autoconf automake clang clang-devel cmake curl gcc gcc-c++ git \
         libcurl-devel libxkbcommon-devel libva-devel nv-codec-headers \
         vulkan-headers vulkan-loader-devel libshaderc-devel glslang-devel \
-        lcms2-devel xxhash-devel libass-devel zimg-devel libarchive-devel libdrm-devel \
+        lcms2-devel xxhash-devel libass-devel zimg-devel libarchive-devel libdisplay-info-devel libdrm-devel \
         mesa-libEGL-devel mesa-libGL-devel mesa-libgbm-devel ninja-build openssl-devel \
         pkgconf-pkg-config python3 python3-jinja2 shadow-utils tar unzip zip \
         fontconfig-devel freetype-devel wayland-devel wayland-protocols-devel \
