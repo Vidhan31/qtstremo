@@ -1829,4 +1829,102 @@ mod tests {
             "torrent B's bytes read under B's hash"
         );
     }
+
+    #[test]
+    fn fastresume_round_trips_and_rejects_corrupt_or_mismatched_resume_data() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let content_a = b"fastresume-alpha-payload";
+        let content_b = b"fastresume-beta-different-payload";
+        std::fs::write(dir.path().join("alpha.bin"), content_a).expect("write alpha");
+        std::fs::write(dir.path().join("beta.bin"), content_b).expect("write beta");
+        let (torrent_a, hash_a) = torrent_for("alpha.bin", content_a);
+        let (torrent_b, hash_b) = torrent_for("beta.bin", content_b);
+        assert_ne!(hash_a, hash_b);
+
+        // 1. Seed alpha in a disk-backed session and wait until piece 0 is checked/present.
+        let (mut seeder, _) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "fastresume seeder");
+        let handle_a = seeder
+            .add_torrent(&add_params(torrent_a.clone(), dir.path(), "alpha.bin"))
+            .expect("add alpha to seeder");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !handle_a.have_piece(0) {
+            seeder.wait_for_alert(50);
+            let _ = seeder.pop_alerts();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for seeder to verify alpha piece 0"
+            );
+        }
+        let resume_a = handle_a.get_resume_data();
+        assert!(
+            !resume_a.is_empty(),
+            "valid seeded torrent exports resume data"
+        );
+
+        // 2. Round-trip: fresh session loads alpha with resume_a and finishes checking resume data
+        //    with piece 0 present — even when paused (without fastresume, a paused torrent added
+        //    against existing files will not verify pieces via download).
+        let (mut restored, _) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "fastresume restored");
+        let mut params_restored = add_params(torrent_a.clone(), dir.path(), "alpha.bin");
+        params_restored.paused = true;
+        params_restored.resume_data = resume_a.clone();
+        let handle_restored = restored
+            .add_torrent(&params_restored)
+            .expect("add alpha with fastresume");
+        assert_eq!(handle_restored.info_hash().to_lowercase(), hash_a);
+        let mut restored_alerts = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !handle_restored.have_piece(0) {
+            restored.wait_for_alert(50);
+            drain_alerts(&mut restored, &mut restored_alerts);
+            assert!(
+                std::time::Instant::now() < deadline,
+                "fastresume did not restore piece 0; alerts={restored_alerts:?}"
+            );
+        }
+        assert!(
+            !restored_alerts
+                .iter()
+                .any(|a| a.contains("fastresume_rejected")),
+            "unexpected fastresume rejection: {restored_alerts:?}"
+        );
+
+        // 3. Corrupt fastresume bytes must be ignored rather than failing add_torrent.
+        let (mut corrupt_session, _) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "fastresume corrupt");
+        let mut params_corrupt = add_params(torrent_a, dir.path(), "alpha.bin");
+        params_corrupt.resume_data = b"d1:garbage".to_vec();
+        let handle_corrupt = corrupt_session
+            .add_torrent(&params_corrupt)
+            .expect("corrupt resume data falls back to torrent_data");
+        assert_eq!(handle_corrupt.info_hash().to_lowercase(), hash_a);
+
+        // 4. Valid fastresume from torrent A must NOT hijack torrent B (mismatched v1 hash).
+        let (mut mismatch_session, _) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "fastresume mismatch");
+        let empty_dir = tempfile::tempdir().expect("empty dir");
+        let mut params_mismatch = add_params(torrent_b, empty_dir.path(), "beta.bin");
+        params_mismatch.paused = true;
+        params_mismatch.resume_data = resume_a;
+        let handle_mismatch = mismatch_session
+            .add_torrent(&params_mismatch)
+            .expect("mismatched resume data falls back to torrent B");
+        let mut mismatch_alerts = Vec::new();
+        let settle = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while std::time::Instant::now() < settle {
+            mismatch_session.wait_for_alert(50);
+            drain_alerts(&mut mismatch_session, &mut mismatch_alerts);
+        }
+        assert_eq!(
+            handle_mismatch.info_hash().to_lowercase(),
+            hash_b,
+            "mismatched fastresume must not swap in torrent A's info-hash"
+        );
+        assert!(
+            !handle_mismatch.have_piece(0),
+            "mismatched fastresume must not carry over torrent A's piece bitfield; alerts={mismatch_alerts:?}"
+        );
+    }
 }

@@ -117,11 +117,21 @@ inline QString sanitizeMediaTargetForLog(const QString& target) {
     }
     const qsizetype schemeEnd = trimmed.indexOf(QLatin1String("://"));
     if (schemeEnd > 0) {
-        const QString scheme = trimmed.left(schemeEnd).toLower();
+        qsizetype schemeStart = schemeEnd;
+        while (schemeStart > 0) {
+            const QChar ch = trimmed[schemeStart - 1];
+            if (ch.isLetterOrNumber() || ch == QLatin1Char('+') || ch == QLatin1Char('-') || ch == QLatin1Char('.')) {
+                --schemeStart;
+            } else {
+                break;
+            }
+        }
+        const QString prefix = trimmed.left(schemeStart);
+        const QString scheme = trimmed.mid(schemeStart, schemeEnd - schemeStart).toLower();
         if (scheme == QLatin1String("file")) {
             const qsizetype lastSlash = trimmed.lastIndexOf(QLatin1Char('/'));
-            return lastSlash >= 0 ? QStringLiteral("file://.../") + trimmed.mid(lastSlash + 1)
-                                  : QStringLiteral("file://<redacted>");
+            return prefix + (lastSlash >= schemeEnd + 3 ? QStringLiteral("file://.../") + trimmed.mid(lastSlash + 1)
+                                                        : QStringLiteral("file://<redacted>"));
         }
         qsizetype cut = trimmed.indexOf(QLatin1Char('?'), schemeEnd + 3);
         const qsizetype hash = trimmed.indexOf(QLatin1Char('#'), schemeEnd + 3);

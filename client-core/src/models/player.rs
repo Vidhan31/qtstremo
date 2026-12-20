@@ -2134,4 +2134,672 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    struct RecordingSink(Arc<Mutex<Vec<UiEvent>>>);
+
+    impl crate::ui::UiSink for RecordingSink {
+        fn send(&self, event: UiEvent) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(event);
+        }
+
+        fn quit(&self) {}
+    }
+
+    type TestHarness = (
+        PlayerController,
+        Arc<Runtime<DesktopEnv, AppModel>>,
+        Arc<Mutex<Vec<UiEvent>>>,
+        NavigationController,
+    );
+
+    fn test_harness(
+        profile: stremio_core::types::profile::Profile,
+        meta_item: Option<MetaItem>,
+        next_video: Option<stremio_core::types::resource::Video>,
+        next_stream: Option<Stream>,
+        selected: Option<Selected>,
+    ) -> TestHarness {
+        let uid = profile.uid();
+        let bucket = stremio_core::types::content_settings::ContentSettingsBucket::new(uid);
+        let mut model = crate::app_model::test_model(profile, bucket);
+        model.player.selected = selected;
+        if let Some(meta) = meta_item {
+            let base = Url::parse("https://v3-cinemeta.strem.io/manifest.json").expect("url");
+            model.player.meta_item = Some(stremio_core::models::common::ResourceLoadable {
+                request: ResourceRequest::new(
+                    base,
+                    ResourcePath::without_extra("meta", &meta.preview.r#type, &meta.preview.id),
+                ),
+                content: Some(Loadable::Ready(meta)),
+            });
+        }
+        model.player.next_video = next_video;
+        model.player.next_stream = next_stream;
+
+        let (runtime, rx) = Runtime::<DesktopEnv, AppModel>::new(model, vec![], 1_000);
+        // Keep the receiver open so runtime emissions do not panic on send.
+        std::mem::forget(rx);
+        let runtime = Arc::new(runtime);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ui = UiHandle::new(RecordingSink(Arc::clone(&events)));
+        let navigation = NavigationController::new(0);
+        let media_session = Arc::new(MediaSession::new(Box::new(|_| {})));
+        let controller =
+            PlayerController::new(Arc::clone(&runtime), navigation.clone(), ui, media_session);
+        (controller, runtime, events, navigation)
+    }
+
+    fn take_events(events: &Arc<Mutex<Vec<UiEvent>>>) -> Vec<UiEvent> {
+        let mut guard = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    }
+
+    fn series_meta(
+        id: &str,
+        name: &str,
+        videos: Vec<stremio_core::types::resource::Video>,
+    ) -> MetaItem {
+        use stremio_core::types::resource::MetaItemPreview;
+        MetaItem {
+            preview: MetaItemPreview {
+                id: id.to_owned(),
+                r#type: "series".to_owned(),
+                name: name.to_owned(),
+                poster: None,
+                background: None,
+                logo: None,
+                description: None,
+                release_info: None,
+                runtime: None,
+                released: None,
+                poster_shape: stremio_core::types::resource::PosterShape::default(),
+                links: vec![],
+                trailer_streams: vec![],
+                behavior_hints: MetaItemBehaviorHints::default(),
+            },
+            videos,
+        }
+    }
+
+    fn episode_video(
+        id: &str,
+        title: &str,
+        season: u32,
+        episode: u32,
+        released: Option<DateTime<Utc>>,
+    ) -> stremio_core::types::resource::Video {
+        stremio_core::types::resource::Video {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            released,
+            overview: None,
+            thumbnail: None,
+            streams: vec![],
+            series_info: Some(SeriesInfo { season, episode }),
+            epg_info: None,
+            trailer_streams: vec![],
+        }
+    }
+
+    #[test]
+    fn resolve_ftp_routes_through_server_and_header_smuggling_is_dropped() {
+        let server_url = Url::parse("http://127.0.0.1:11470").expect("valid server url");
+        let ftp = http_selected("ftp://files.example.com/movie.mkv", None);
+        assert!(resolve_stream(&ftp, None).is_err());
+        let resolved_ftp =
+            resolve_stream(&ftp, Some(&server_url)).expect("ftp resolves via server");
+        assert!(
+            resolved_ftp.url.starts_with("http://127.0.0.1:11470/"),
+            "unexpected ftp url: {}",
+            resolved_ftp.url
+        );
+
+        let ftps = http_selected("ftps://files.example.com/movie.mkv", None);
+        assert!(resolve_stream(&ftps, None).is_err());
+
+        let mut headers = HashMap::new();
+        headers.insert("X-Colon:Evil".to_owned(), "nope".to_owned());
+        headers.insert("   ".to_owned(), "empty-name".to_owned());
+        headers.insert(
+            "  Referer  ".to_owned(),
+            "  https://example.com  ".to_owned(),
+        );
+        let http = http_selected("https://cdn.example/video.mkv", Some(headers));
+        let resolved = resolve_stream(&http, Some(&server_url)).expect("http resolves");
+        assert_eq!(
+            resolved.http_headers,
+            vec![PlayerHttpHeaderView {
+                name: "Referer".to_owned(),
+                value: "https://example.com".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn secs_to_millis_clamps_invalid_negative_and_overflow_values() {
+        assert_eq!(secs_to_millis(f64::NAN), 0);
+        assert_eq!(secs_to_millis(f64::INFINITY), 0);
+        assert_eq!(secs_to_millis(f64::NEG_INFINITY), 0);
+        assert_eq!(secs_to_millis(-0.0), 0);
+        assert_eq!(secs_to_millis(-2.5), 0);
+        assert_eq!(secs_to_millis(12.3456), 12_346);
+        assert_eq!(secs_to_millis(f64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn resume_offset_skips_live_resumes_unknown_duration_and_respects_exact_threshold() {
+        let base = Url::parse("https://v3-cinemeta.strem.io/manifest.json").expect("valid url");
+        let selected = Selected {
+            stream: Stream::default(),
+            stream_request: Some(ResourceRequest::new(
+                base,
+                ResourcePath::without_extra("stream", "series", "tt123:1:2"),
+            )),
+            meta_request: None,
+            subtitles_path: None,
+        };
+        let make_player = |r#type: &str, time_offset: u64, duration: u64| Player {
+            library_item: Some(LibraryItem {
+                id: "tt123".to_owned(),
+                name: "Item".to_owned(),
+                r#type: r#type.to_owned(),
+                poster: None,
+                poster_shape: stremio_core::types::resource::PosterShape::default(),
+                removed: false,
+                temp: false,
+                ctime: None,
+                mtime: Utc::now(),
+                state: LibraryItemState {
+                    video_id: Some("tt123:1:2".to_owned()),
+                    time_offset,
+                    duration,
+                    ..Default::default()
+                },
+                behavior_hints: MetaItemBehaviorHints::default(),
+            }),
+            ..Default::default()
+        };
+
+        // Live channels must never resume from a stored offset.
+        assert_eq!(
+            resolve_resume_offset_secs(&make_player("tv", 90_000, 3_600_000), &selected),
+            0.0
+        );
+        // Unknown duration (0) must still resume rather than being treated as finished.
+        assert_eq!(
+            resolve_resume_offset_secs(&make_player("series", 90_000, 0), &selected),
+            90.0
+        );
+        // Exact credits threshold boundary: equal still resumes, +1ms resets to 0.
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::as_conversions,
+            reason = "Positive finite threshold derived from constant duration in tests"
+        )]
+        let threshold_ms = (1_000_000.0 * CREDITS_THRESHOLD_COEF) as u64;
+        #[expect(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "Converting small millisecond test value to seconds"
+        )]
+        let threshold_secs = threshold_ms as f64 / 1_000.0;
+        assert_eq!(
+            resolve_resume_offset_secs(&make_player("series", threshold_ms, 1_000_000), &selected),
+            threshold_secs
+        );
+        assert_eq!(
+            resolve_resume_offset_secs(
+                &make_player("series", threshold_ms + 1, 1_000_000),
+                &selected
+            ),
+            0.0
+        );
+    }
+
+    #[test]
+    fn episode_selector_handles_specials_upcoming_and_filtered_index() {
+        let now = DateTime::from_timestamp(1_700_000_000, 0).expect("ts");
+        let past = DateTime::from_timestamp(1_600_000_000, 0);
+        let future = DateTime::from_timestamp(1_800_000_000, 0);
+        let base = Url::parse("https://v3-cinemeta.strem.io/manifest.json").expect("url");
+        let selected = Selected {
+            stream: Stream::default(),
+            stream_request: Some(ResourceRequest::new(
+                base.clone(),
+                ResourcePath::without_extra("stream", "series", "tt10:1:2"),
+            )),
+            meta_request: Some(ResourceRequest::new(
+                base.clone(),
+                ResourcePath::without_extra("meta", "series", "tt10"),
+            )),
+            subtitles_path: None,
+        };
+        let meta = series_meta(
+            "tt10",
+            "Show",
+            vec![
+                episode_video("tt10:0:1", "Special", 0, 1, past),
+                episode_video("tt10:1:1", "Ep 1", 1, 1, past),
+                episode_video("tt10:1:2", "Ep 2", 1, 2, past),
+                episode_video("tt10:1:3", "Future", 1, 3, future),
+            ],
+        );
+        let mut watched = LibraryItemState::default().watched_bitfield(&meta.videos);
+        watched.set_video("tt10:1:1", true);
+        watched.set_video("tt10:1:2", true);
+
+        let player = Player {
+            selected: Some(selected),
+            meta_item: Some(stremio_core::models::common::ResourceLoadable {
+                request: ResourceRequest::new(
+                    base,
+                    ResourcePath::without_extra("meta", "series", "tt10"),
+                ),
+                content: Some(Loadable::Ready(meta)),
+            }),
+            next_video: Some(episode_video("tt10:1:3", "   ", 1, 3, future)),
+            watched: Some(watched),
+            ..Default::default()
+        };
+
+        let view = build_episode_selector(&player, now).expect("selector");
+        // Default season skips specials (0) when season 1 exists.
+        assert_eq!(view.active_season, 1);
+        assert_eq!(view.seasons, vec![0, 1]);
+        // Index is relative to season 1 (Ep 2 is index 1, not index 2).
+        assert_eq!(view.active_episode_idx, 1);
+        // Future episode is not playable and does not prevent season from counting as watched.
+        assert!(view.active_season_watched);
+        assert!(!view.episodes[2].can_play);
+        assert!(view.episodes[2].is_upcoming);
+        // Blank next-episode title omits the separator dash.
+        assert_eq!(view.next_episode_title, "S1E3");
+    }
+
+    #[test]
+    fn diagnostics_report_truncates_redacts_case_insensitively_and_keeps_empty_keys() {
+        let raw = concat!(
+            "X-API-KEY: topsecretkey\n",
+            "TIDB_API_KEY: anothersecret\n",
+            "Proxy-Authorization: Basic abc123\n",
+            "Authorization: \n",
+            "hint: (\"https://cdn.example.com/a/b?token=xyz\",)\n",
+        );
+        let scrubbed = sanitize_player_diagnostics_report(raw);
+        assert!(scrubbed.contains("X-API-KEY: <redacted>"), "{scrubbed}");
+        assert!(scrubbed.contains("TIDB_API_KEY: <redacted>"), "{scrubbed}");
+        assert!(
+            scrubbed.contains("Proxy-Authorization: <redacted>"),
+            "{scrubbed}"
+        );
+        assert!(!scrubbed.contains("topsecretkey"));
+        assert!(!scrubbed.contains("anothersecret"));
+        assert!(!scrubbed.contains("abc123"));
+        assert!(!scrubbed.contains("token=xyz"));
+        assert!(scrubbed.contains("(\"https://cdn.example.com/<redacted>\",)"));
+        assert!(
+            scrubbed.lines().any(|line| line == "Authorization:"),
+            "{scrubbed}"
+        );
+
+        let oversized = "line=ok\n".repeat(10_000);
+        let truncated = sanitize_player_diagnostics_report(&oversized);
+        assert!(truncated.ends_with("\n<truncated>\n"));
+        assert!(truncated.len() <= MAX_DIAGNOSTICS_REPORT_BYTES + 32);
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Exercises stale generation, resync, and unload transitions on one controller"
+    )]
+    fn player_controller_ignores_stale_generations_and_handles_resync_and_unload() {
+        let base = Url::parse("https://v3-cinemeta.strem.io/manifest.json").expect("url");
+        let sel_a = http_selected("https://cdn.example/a.mkv", None);
+        let mut sel_b = http_selected("https://cdn.example/b.mkv", None);
+        sel_b.stream.subtitles.push(Subtitles {
+            id: "sub1".to_owned(),
+            lang: "eng".to_owned(),
+            url: Url::parse("https://subs.example/en.srt").expect("url"),
+            label: Some("English".to_owned()),
+            sub_group: None,
+            sub_group_offset: None,
+            fonts: vec![],
+        });
+        let settings = ProfileSettings::default();
+        let (controller, _runtime, events, _nav) = test_harness(
+            stremio_core::types::profile::Profile::default(),
+            None,
+            None,
+            None,
+            None,
+        );
+
+        // Idle calls with generation 0 must be ignored and must not emit clear events.
+        controller.report_position(0, 10.0, 100.0);
+        controller.report_error(0, "should ignore");
+        controller.report_ended(0);
+        controller.sync_from_model(&Player::default(), None, &settings);
+        let idle_events = take_events(&events);
+        assert!(
+            !idle_events.iter().any(|e| matches!(
+                e,
+                UiEvent::PlayerError(_) | UiEvent::PlayerSkipSegment { .. }
+            )),
+            "unexpected idle events: {idle_events:?}"
+        );
+
+        // First load -> generation 1.
+        let mut player = Player {
+            selected: Some(sel_a),
+            ..Default::default()
+        };
+        controller.sync_from_model(&player, None, &settings);
+        let first_events = take_events(&events);
+        let gen_a = first_events
+            .iter()
+            .find_map(|e| match e {
+                UiEvent::PlayerLoadMedia(view) => Some(view.generation),
+                _ => None,
+            })
+            .expect("initial load media event");
+        assert_eq!(gen_a, 1);
+
+        // Same selected re-sync with added subtitle updates subtitles without reloading.
+        let mut player_resync = player.clone();
+        player_resync.subtitles = vec![stremio_core::models::common::ResourceLoadable {
+            request: ResourceRequest::new(
+                base,
+                ResourcePath::without_extra("subtitles", "movie", "tt1"),
+            ),
+            content: Some(Loadable::Ready(vec![Subtitles {
+                id: "s1".to_owned(),
+                lang: "spa".to_owned(),
+                url: Url::parse("https://subs.example/es.srt").expect("url"),
+                label: None,
+                sub_group: None,
+                sub_group_offset: None,
+                fonts: vec![],
+            }])),
+        }];
+        controller.sync_from_model(&player_resync, None, &settings);
+        let resync_events = take_events(&events);
+        assert!(
+            !resync_events
+                .iter()
+                .any(|e| matches!(e, UiEvent::PlayerLoadMedia(_)))
+        );
+        assert!(
+            resync_events
+                .iter()
+                .any(|e| matches!(e, UiEvent::PlayerSubtitlesUpdated(subs) if subs.len() == 1))
+        );
+
+        // Second load -> generation 2; stale reports for gen 1 must not mutate state or emit errors.
+        player.selected = Some(sel_b);
+        controller.sync_from_model(&player, None, &settings);
+        let second_events = take_events(&events);
+        let gen_b = second_events
+            .iter()
+            .find_map(|e| match e {
+                UiEvent::PlayerLoadMedia(view) => Some(view.generation),
+                _ => None,
+            })
+            .expect("second load media event");
+        assert_eq!(gen_b, 2);
+
+        controller.report_position(gen_a, 50.0, 200.0);
+        controller.report_seek(gen_a, 60.0, 200.0);
+        controller.report_paused(gen_a, PlaybackStatus::Paused);
+        controller.report_error(gen_a, "stale boom");
+        controller.report_ended(gen_a);
+        let stale_events = take_events(&events);
+        assert!(
+            stale_events.is_empty(),
+            "stale generation emitted events: {stale_events:?}"
+        );
+        {
+            let state = controller
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_eq!(state.last_position_secs, 0.0);
+            assert_eq!(state.last_duration_secs, 0.0);
+            assert!(!state.last_paused);
+        }
+
+        // Valid gen 2 position followed by invalid NaN/negative values keeps valid duration.
+        controller.report_position(gen_b, 12.0, 300.0);
+        controller.report_position(gen_b, f64::NAN, 100.0);
+        controller.report_position(gen_b, -5.0, 100.0);
+        controller.report_position(gen_b, 15.0, f64::NAN);
+        {
+            let state = controller
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_eq!(state.last_position_secs, 15.0);
+            assert_eq!(state.last_duration_secs, 300.0);
+        }
+
+        // Unload emits clear events once; second unload is silent.
+        controller.report_unload();
+        let unload_events = take_events(&events);
+        assert!(
+            unload_events
+                .iter()
+                .any(|e| matches!(e, UiEvent::PlayerSkipSegment { visible: false, .. }))
+        );
+        assert!(
+            unload_events
+                .iter()
+                .any(|e| matches!(e, UiEvent::PlayerSleepTimerLabel(l) if l.is_empty()))
+        );
+        controller.report_unload();
+        assert!(take_events(&events).is_empty());
+    }
+
+    #[test]
+    fn report_ended_respects_end_of_current_and_end_of_next_sleep_timers() {
+        let base = Url::parse("https://v3-cinemeta.strem.io/manifest.json").expect("url");
+        let sel = Selected {
+            stream: http_selected("https://cdn.example/e1.mkv", None).stream,
+            stream_request: Some(ResourceRequest::new(
+                base.clone(),
+                ResourcePath::without_extra("stream", "series", "tt99:1:1"),
+            )),
+            meta_request: Some(ResourceRequest::new(
+                base,
+                ResourcePath::without_extra("meta", "series", "tt99"),
+            )),
+            subtitles_path: Some(ResourcePath::without_extra(
+                "subtitles",
+                "series",
+                "tt99:1:1",
+            )),
+        };
+        let next_video = episode_video("tt99:1:2", "Second", 1, 2, None);
+        let next_stream = http_selected("https://cdn.example/e2.mkv", None).stream;
+        let meta = series_meta(
+            "tt99",
+            "MyShow",
+            vec![
+                episode_video("tt99:1:1", "First", 1, 1, None),
+                next_video.clone(),
+            ],
+        );
+        let mut profile = stremio_core::types::profile::Profile::default();
+        profile.settings.binge_watching = true;
+
+        // EndOfCurrent must stop and close WITHOUT advancing to next episode.
+        {
+            let (controller, _runtime, events, _nav) = test_harness(
+                profile.clone(),
+                Some(meta.clone()),
+                Some(next_video.clone()),
+                Some(next_stream.clone()),
+                Some(sel.clone()),
+            );
+            let player = Player {
+                selected: Some(sel.clone()),
+                ..Default::default()
+            };
+            controller.sync_from_model(&player, None, &profile.settings);
+            controller.set_sleep_mode(-1);
+            let _ = take_events(&events);
+
+            controller.report_ended(1);
+            let eof_events = take_events(&events);
+            assert!(
+                eof_events
+                    .iter()
+                    .any(|e| matches!(e, UiEvent::PlayerExitPip))
+            );
+            assert!(
+                eof_events
+                    .iter()
+                    .any(|e| matches!(e, UiEvent::PlayerCloseRequested { .. }))
+            );
+            assert!(
+                eof_events
+                    .iter()
+                    .any(|e| matches!(e, UiEvent::PlayerSleepTimerLabel(l) if l.is_empty()))
+            );
+            assert!(
+                !eof_events
+                    .iter()
+                    .any(|e| matches!(e, UiEvent::PlayerOpening(_))),
+                "EndOfCurrent must not auto-advance: {eof_events:?}"
+            );
+        }
+
+        // EndOfNext must step down to EndOfCurrent label AND open the next episode.
+        {
+            let (controller, _runtime, events, _nav) = test_harness(
+                profile.clone(),
+                Some(meta),
+                Some(next_video),
+                Some(next_stream),
+                Some(sel.clone()),
+            );
+            let player = Player {
+                selected: Some(sel),
+                ..Default::default()
+            };
+            controller.sync_from_model(&player, None, &profile.settings);
+            controller.set_sleep_mode(-2);
+            let _ = take_events(&events);
+
+            controller.report_ended(1);
+            let eof_events = take_events(&events);
+            assert!(eof_events.iter().any(|e| matches!(
+                e,
+                UiEvent::PlayerSleepTimerLabel(l) if *l == SleepMode::EndOfCurrent.label()
+            )));
+            assert!(eof_events.iter().any(|e| matches!(
+                e,
+                UiEvent::PlayerOpening(open) if open.active_video_id == "tt99:1:2" && open.clear_menus
+            )));
+        }
+    }
+
+    #[test]
+    fn play_next_without_stream_falls_back_to_details_and_skip_segment_clears_once() {
+        let base = Url::parse("https://v3-cinemeta.strem.io/manifest.json").expect("url");
+        let sel = Selected {
+            stream: http_selected("https://cdn.example/e1.mkv", None).stream,
+            stream_request: Some(ResourceRequest::new(
+                base.clone(),
+                ResourcePath::without_extra("stream", "series", "tt77:1:1"),
+            )),
+            meta_request: Some(ResourceRequest::new(
+                base,
+                ResourcePath::without_extra("meta", "series", "tt77"),
+            )),
+            subtitles_path: None,
+        };
+        let next_video = episode_video("tt77:1:2", "Next", 1, 2, None);
+        let (controller, _runtime, events, navigation) = test_harness(
+            stremio_core::types::profile::Profile::default(),
+            None,
+            Some(next_video),
+            None,
+            Some(sel),
+        );
+        let _ = navigation.dispatch(NavigationIntent::OpenDetails {
+            media_id: "tt77".to_owned(),
+        });
+        let _ = navigation.dispatch(NavigationIntent::OpenPlayer);
+
+        controller.play_next_episode();
+        let next_events = take_events(&events);
+        assert!(next_events.iter().any(|e| matches!(
+            e,
+            UiEvent::PlayerEpisodeFallbackToDetails {
+                episode_idx: -1,
+                clear_episode_selector: true
+            }
+        )));
+        assert!(!navigation.snapshot().show_player());
+
+        // Skip segment returns end time once, emits hide, and clears so double-skip is a no-op.
+        {
+            let mut state = controller
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.active_skip_segment = Some(TidbSegment {
+                segment_type: "intro".to_owned(),
+                start_secs: 10.0,
+                end_secs: 92.5,
+            });
+        }
+        let _ = take_events(&events);
+        assert_eq!(controller.skip_active_segment(), Some(92.5));
+        assert_eq!(controller.skip_active_segment(), None);
+        let skip_events = take_events(&events);
+        assert!(
+            skip_events
+                .iter()
+                .any(|e| matches!(e, UiEvent::PlayerSkipSegment { visible: false, .. }))
+        );
+    }
+
+    #[test]
+    fn media_control_events_map_seek_directions_and_absolute_position() {
+        let (controller, _runtime, events, _nav) = test_harness(
+            stremio_core::types::profile::Profile::default(),
+            None,
+            None,
+            None,
+            None,
+        );
+        controller.handle_media_control_event(&MediaControlEvent::Seek(SeekDirection::Backward));
+        controller.handle_media_control_event(&MediaControlEvent::SeekBy(
+            SeekDirection::Backward,
+            std::time::Duration::from_secs(30),
+        ));
+        controller.handle_media_control_event(&MediaControlEvent::SetPosition(
+            crate::media_session::MediaPosition(std::time::Duration::from_secs(42)),
+        ));
+        let recorded = take_events(&events);
+        assert!(recorded.iter().any(|e| matches!(
+            e,
+            UiEvent::PlayerMediaCommand(PlayerMediaCommand::SeekRelativeSecs(d)) if (*d - (-10.0)).abs() < 0.001
+        )));
+        assert!(recorded.iter().any(|e| matches!(
+            e,
+            UiEvent::PlayerMediaCommand(PlayerMediaCommand::SeekRelativeSecs(d)) if (*d - (-30.0)).abs() < 0.001
+        )));
+        assert!(recorded.iter().any(|e| matches!(
+            e,
+            UiEvent::PlayerMediaCommand(PlayerMediaCommand::SeekAbsoluteSecs(p)) if (*p - 42.0).abs() < 0.001
+        )));
+    }
 }

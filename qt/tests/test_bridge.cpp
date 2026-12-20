@@ -3717,6 +3717,160 @@ private slots:
         QVERIFY(ctrlSummary.contains(QStringLiteral("requested_renderer: gpu-next")));
         controller.shutdown();
     }
+
+    void mpvControllerBridgeSignalsRedactionAndHardPaths() {
+        using namespace stremio::qt;
+
+        // Embedded file:// URLs inside prose errors must still redact local paths.
+        const VideoBackendDiagnostics backend {};
+        const QString proseErrorReport = buildRedactedPlayerDiagnostics(
+            backend, QStringLiteral("vaapi"), QStringLiteral("vaapi,vaapi-copy"), true, QStringLiteral("audio"), false,
+            false, false, QString(), QStringLiteral("Playback error: file:///home/dev/Movies/secret.mkv"),
+            QStringLiteral("wayland"), (2UL << 16) | 7UL);
+        QVERIFY2(!proseErrorReport.contains(QStringLiteral("/home/dev")), qPrintable(proseErrorReport));
+        QVERIFY2(proseErrorReport.contains(QStringLiteral("file://<redacted>")) ||
+                     proseErrorReport.contains(QStringLiteral("file://.../secret.mkv")),
+                 qPrintable(proseErrorReport));
+
+        // Embedded HTTP credentials/queries inside prose errors must stay scrubbed too.
+        const QString proseHttpReport = buildRedactedPlayerDiagnostics(
+            backend, QStringLiteral("vaapi"), QStringLiteral("vaapi,vaapi-copy"), true, QStringLiteral("audio"), false,
+            false, false, QString(),
+            QStringLiteral("Open failed: https://alice:hunter2@cdn.example/video.mkv?token=sekrit#frag"),
+            QStringLiteral("wayland"), (2UL << 16) | 7UL);
+        QVERIFY2(!proseHttpReport.contains(QStringLiteral("hunter2")), qPrintable(proseHttpReport));
+        QVERIFY2(!proseHttpReport.contains(QStringLiteral("sekrit")), qPrintable(proseHttpReport));
+
+        BridgeClient bridge;
+        MpvPlayerController controller;
+        controller.attachBridge(&bridge);
+
+        // Unknown renderer must not overwrite an existing legacy warning.
+        controller.switchRenderer(QStringLiteral("gpu"));
+        const QString warningBefore = controller.fallbackWarning();
+        QVERIFY(!warningBefore.isEmpty());
+        controller.switchRenderer(QStringLiteral("bogus-renderer"));
+        QCOMPARE(controller.fallbackWarning(), warningBefore);
+        controller.switchRenderer(QStringLiteral("gpu-next"));
+        QVERIFY(controller.fallbackWarning().isEmpty());
+
+        // Opening clears prior error, flattens multiline title, and picks first non-empty stream line.
+        emit bridge.playerErrorReceived(QStringLiteral("previous error"));
+        QCOMPARE(controller.lastError(), QStringLiteral("previous error"));
+        emit bridge.playerSkipSegmentUpdated(true, QStringLiteral("Skip Intro"));
+        QVERIFY(controller.skipSegmentVisible());
+        emit bridge.playerOpening(PlayerOpeningEntry {
+            .title = QStringLiteral("  Show Name \n\n  Episode 1  "),
+            .streamName = QStringLiteral("\n  \n  4K HDR REMUX \n Torrentio"),
+            .isSeries = true,
+            .activeVideoId = QStringLiteral("tt1:1:1"),
+        });
+        QVERIFY(controller.lastError().isEmpty());
+        QVERIFY(!controller.skipSegmentVisible());
+        QCOMPARE(controller.openingTitle(), QStringLiteral("Show Name · Episode 1"));
+        QCOMPARE(controller.streamLabel(), QStringLiteral("4K HDR REMUX"));
+
+        // Sleep timer label clearing resets the selected mode to 0.
+        controller.setSleepMode(-1);
+        QCOMPARE(controller.sleepTimerMode(), -1);
+        emit bridge.playerSleepTimerLabelUpdated(QStringLiteral("End of episode"));
+        QCOMPARE(controller.sleepTimerLabel(), QStringLiteral("End of episode"));
+        emit bridge.playerSleepTimerLabelUpdated(QString());
+        QCOMPARE(controller.sleepTimerMode(), 0);
+
+        // Episode summary updates next-episode state.
+        emit bridge.playerEpisodeSummaryUpdated(PlayerEpisodeSummaryEntry {
+            .hasEpisodeSelector = true,
+            .metaId = QStringLiteral("tt1"),
+            .activeSeason = 1,
+            .activeEpisodeIdx = 0,
+            .activeVideoId = QStringLiteral("tt1:1:1"),
+            .hasNextEpisode = true,
+            .nextEpisodeTitle = QStringLiteral("S1E2 — Next"),
+            .seriesName = QStringLiteral("Show Name"),
+        });
+        QVERIFY(controller.hasNextEpisode());
+        QCOMPARE(controller.nextEpisodeTitle(), QStringLiteral("S1E2 — Next"));
+
+        // Stream stats clamp bad inputs, clear when unavailable, and do not emit spuriously when still unavailable.
+        QSignalSpy statsSpy(&controller, &MpvPlayerController::streamStatsChanged);
+        emit bridge.streamingStatsUpdated(true, QStringLiteral("5 MB/s"), QStringLiteral("1 MB/s"), -4,
+                                          std::numeric_limits<double>::quiet_NaN());
+        QVERIFY(controller.hasStreamStats());
+        QCOMPARE(controller.streamPeerCount(), 0);
+        QCOMPARE(controller.streamProgress(), 0.0);
+        QCOMPARE(statsSpy.count(), 1);
+
+        emit bridge.streamingStatsUpdated(true, QStringLiteral("5 MB/s"), QStringLiteral("1 MB/s"), 12, 150.0);
+        QCOMPARE(controller.streamPeerCount(), 12);
+        QCOMPARE(controller.streamProgress(), 100.0);
+        QCOMPARE(statsSpy.count(), 2);
+
+        emit bridge.streamingStatsUpdated(false, QStringLiteral("9 MB/s"), QStringLiteral("2 MB/s"), 99, 50.0);
+        QVERIFY(!controller.hasStreamStats());
+        QVERIFY(controller.streamDownloadSpeed().isEmpty());
+        QVERIFY(controller.streamUploadSpeed().isEmpty());
+        QCOMPARE(controller.streamPeerCount(), 0);
+        QCOMPARE(controller.streamProgress(), 0.0);
+        QCOMPARE(statsSpy.count(), 3);
+
+        emit bridge.streamingStatsUpdated(false, QStringLiteral("7 MB/s"), QStringLiteral("3 MB/s"), 5, 25.0);
+        QCOMPARE(statsSpy.count(), 3);
+
+        // Subtitle bottom margin clamps to [22, 160].
+        controller.setSubtitleBottomMargin(-10);
+        QCOMPARE(controller.subtitleBottomMargin(), 22);
+        controller.setSubtitleBottomMargin(500);
+        QCOMPARE(controller.subtitleBottomMargin(), 160);
+
+        // Video engine settings enforce motion_interpolation off when displayResampleSync is false.
+        emit bridge.videoEngineSettingsUpdated(VideoEngineSettingsState {
+            .videoRenderer = QStringLiteral("gpu-next"),
+            .hwdecOverride = QStringLiteral("vaapi"),
+            .displayResampleSync = false,
+            .motionInterpolation = true,
+            .dvP7ElFallback = true,
+            .batteryScalingProfile = true,
+        });
+        QString summary = controller.diagnosticSummary();
+        QVERIFY(summary.contains(QStringLiteral("video_sync: audio")));
+        QVERIFY(summary.contains(QStringLiteral("motion_interpolation: disabled")));
+        QVERIFY(summary.contains(QStringLiteral("configured_hwdec: vaapi")));
+
+        emit bridge.videoEngineSettingsUpdated(VideoEngineSettingsState {
+            .videoRenderer = QStringLiteral("gpu-next"),
+            .hwdecOverride = QStringLiteral("vaapi"),
+            .displayResampleSync = true,
+            .motionInterpolation = true,
+            .dvP7ElFallback = false,
+            .batteryScalingProfile = false,
+        });
+        summary = controller.diagnosticSummary();
+        QVERIFY(summary.contains(QStringLiteral("video_sync: display-resample")));
+        QVERIFY(summary.contains(QStringLiteral("motion_interpolation: enabled")));
+
+        // Global hardwareAcceleration=false forces configured_hwdec to no despite explicit override.
+        SettingsSyncState settings;
+        settings.hardwareAcceleration = false;
+        emit bridge.settingsSynced(settings);
+        QVERIFY(controller.diagnosticSummary().contains(QStringLiteral("configured_hwdec: no")));
+
+        // Export without an active session sets a clear status rather than crashing.
+        controller.exportDiagnostics();
+        QVERIFY(controller.diagnosticsExportStatus().contains(QStringLiteral("not ready")));
+
+        // stop() clears transient playback, stats, episode, skip, and sleep state.
+        controller.stop();
+        QVERIFY(!controller.hasStreamStats());
+        QVERIFY(controller.openingTitle().isEmpty());
+        QVERIFY(controller.streamLabel().isEmpty());
+        QVERIFY(!controller.skipSegmentVisible());
+        QVERIFY(!controller.hasNextEpisode());
+        QCOMPARE(controller.sleepTimerMode(), 0);
+        QVERIFY(controller.sleepTimerLabel().isEmpty());
+
+        controller.shutdown();
+    }
 };
 
 int main(int argc, char* argv[]) {

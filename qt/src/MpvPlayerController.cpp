@@ -1804,19 +1804,22 @@ void MpvPlayerController::handlePlayerEpisodeFallback(int episodeIdx, bool clear
 void MpvPlayerController::handleStreamingStatsUpdated(bool available, const QString& downloadSpeed,
                                                       const QString& uploadSpeed, int peerCount,
                                                       double streamProgress) {
-    const double clampedProgress = std::isfinite(streamProgress) ? std::clamp(streamProgress, 0.0, 100.0) : 0.0;
-    const int clampedPeers = std::max(0, peerCount);
-    const bool changed = m_hasStreamStats != available || m_streamDownloadSpeed != downloadSpeed ||
-                         m_streamUploadSpeed != uploadSpeed || m_streamPeerCount != clampedPeers ||
+    const double clampedProgress =
+        available && std::isfinite(streamProgress) ? std::clamp(streamProgress, 0.0, 100.0) : 0.0;
+    const int clampedPeers = available ? std::max(0, peerCount) : 0;
+    const QString nextDownloadSpeed = available ? downloadSpeed : QString();
+    const QString nextUploadSpeed = available ? uploadSpeed : QString();
+    const bool changed = m_hasStreamStats != available || m_streamDownloadSpeed != nextDownloadSpeed ||
+                         m_streamUploadSpeed != nextUploadSpeed || m_streamPeerCount != clampedPeers ||
                          std::abs(m_streamProgress - clampedProgress) >= 0.1;
     if (!changed) {
         return;
     }
     m_hasStreamStats = available;
-    m_streamDownloadSpeed = available ? downloadSpeed : QString();
-    m_streamUploadSpeed = available ? uploadSpeed : QString();
-    m_streamPeerCount = available ? clampedPeers : 0;
-    m_streamProgress = available ? clampedProgress : 0.0;
+    m_streamDownloadSpeed = nextDownloadSpeed;
+    m_streamUploadSpeed = nextUploadSpeed;
+    m_streamPeerCount = clampedPeers;
+    m_streamProgress = clampedProgress;
     emit streamStatsChanged();
 }
 
