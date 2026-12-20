@@ -198,7 +198,7 @@ inline QString buildRedactedPlayerDiagnostics(const VideoBackendDiagnostics& bac
                                               bool dvP7ElFallback, bool batteryScalingProfile,
                                               const QString& fallbackWarning, const QString& lastError,
                                               const QString& platformName, unsigned long clientApiVersion) {
-    const QString apiStr = QStringLiteral("%1.%2").arg(clientApiVersion >> 16).arg(clientApiVersion & 0xFFFFUL);
+    const QString apiStr = QStringLiteral("%1.%2").arg(clientApiVersion >> 16U).arg(clientApiVersion & 0xFFFFUL);
     const QString activeRendererStr = rendererName(backend.activeRenderer);
     const QString sizeStr =
         backend.targetPixelSize.isEmpty()
