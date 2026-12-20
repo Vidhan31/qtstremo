@@ -23,6 +23,8 @@ pub fn normalize_hwdec_override(raw: &str) -> &'static str {
         "vaapi-copy" => "vaapi-copy",
         "nvdec" => "nvdec",
         "nvdec-copy" => "nvdec-copy",
+        "d3d11va" => "d3d11va",
+        "d3d11va-copy" => "d3d11va-copy",
         "no" | "off" | "software" | "none" => "no",
         _ => DEFAULT_HWDEC_OVERRIDE,
     }
@@ -415,6 +417,8 @@ mod tests {
         assert_eq!(normalize_video_renderer("GPU"), "gpu");
         assert_eq!(normalize_video_renderer("gpu-next"), "gpu-next");
         assert_eq!(normalize_hwdec_override("VAAPI-COPY"), "vaapi-copy");
+        assert_eq!(normalize_hwdec_override("D3D11VA"), "d3d11va");
+        assert_eq!(normalize_hwdec_override("d3d11va-copy"), "d3d11va-copy");
         assert_eq!(normalize_hwdec_override("off"), "no");
         assert_eq!(normalize_hwdec_override("nvdec"), "nvdec");
     }

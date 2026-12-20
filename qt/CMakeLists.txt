@@ -47,6 +47,21 @@ if(UNIX AND NOT APPLE)
 endif()
 option(STREMIO_ENABLE_LIBMPV_GL "Enable embedded libmpv OpenGL/EGL video rendering backend" ${_stremio_default_libmpv_gl})
 
+set(_stremio_default_libmpv_d3d11 OFF)
+if(WIN32)
+    set(_stremio_default_libmpv_d3d11 ON)
+endif()
+option(STREMIO_ENABLE_LIBMPV_D3D11 "Enable embedded libmpv Direct3D 11 video rendering backend" ${_stremio_default_libmpv_d3d11})
+
+if(STREMIO_ENABLE_LIBMPV_GL AND STREMIO_ENABLE_LIBMPV_D3D11)
+    message(FATAL_ERROR "Enable only one of STREMIO_ENABLE_LIBMPV_GL and STREMIO_ENABLE_LIBMPV_D3D11")
+endif()
+
+set(_stremio_has_libmpv OFF)
+if(STREMIO_ENABLE_LIBMPV_GL OR STREMIO_ENABLE_LIBMPV_D3D11)
+    set(_stremio_has_libmpv ON)
+endif()
+
 set(CMAKE_INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib:$ORIGIN/lib")
 set(CMAKE_BUILD_WITH_INSTALL_RPATH FALSE)
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
@@ -85,7 +100,7 @@ if(STREMIO_ENABLE_QMLTC)
     )
 endif()
 find_package(Qt6 6.12 REQUIRED COMPONENTS ${_stremio_qt_components})
-if(STREMIO_ENABLE_LIBMPV_GL)
+if(_stremio_has_libmpv)
     # Needed only for QRhiSwapChain::currentPixelSize() via <rhi/qrhi.h>;
     # QQuickWindow::swapChain() itself is public in Qt 6.12.
     find_package(Qt6 6.12 REQUIRED COMPONENTS GuiPrivate)
@@ -93,7 +108,7 @@ endif()
 if(UNIX AND NOT APPLE)
     find_package(Qt6 6.12 QUIET COMPONENTS WaylandClientPrivate)
     find_package(Qt6 6.12 QUIET COMPONENTS DBus)
-    if(NOT STREMIO_ENABLE_LIBMPV_GL)
+    if(NOT _stremio_has_libmpv)
         find_package(Qt6 6.12 QUIET COMPONENTS GuiPrivate)
     endif()
 endif()
@@ -240,7 +255,66 @@ elseif(WIN32)
             endif()
         endforeach()
     endif()
+    if(STREMIO_ENABLE_LIBMPV_D3D11)
+        set(_stremio_mpv_dir "")
+        if(DEFINED STREMIO_MPV_DIR AND NOT "${STREMIO_MPV_DIR}" STREQUAL "")
+            set(_stremio_mpv_dir "${STREMIO_MPV_DIR}")
+        elseif(DEFINED ENV{STREMIO_MPV_DIR} AND NOT "$ENV{STREMIO_MPV_DIR}" STREQUAL "")
+            set(_stremio_mpv_dir "$ENV{STREMIO_MPV_DIR}")
+        else()
+            set(_stremio_mpv_dir "${CMAKE_CURRENT_SOURCE_DIR}/../dist/mpv/windows-x86_64-dynamic")
+        endif()
+
+        find_path(STREMIO_MPV_INCLUDE_DIR
+            NAMES mpv/render_d3d11.h
+            PATHS "${_stremio_mpv_dir}"
+            PATH_SUFFIXES include
+            NO_DEFAULT_PATH
+        )
+        if(NOT STREMIO_MPV_INCLUDE_DIR
+           OR NOT EXISTS "${STREMIO_MPV_INCLUDE_DIR}/mpv/client.h"
+           OR NOT EXISTS "${STREMIO_MPV_INCLUDE_DIR}/mpv/render.h"
+           OR NOT EXISTS "${STREMIO_MPV_INCLUDE_DIR}/mpv/render_d3d11.h")
+            message(FATAL_ERROR "Windows libmpv headers (client.h, render.h, render_d3d11.h) not found under '${_stremio_mpv_dir}'. Run scripts/fetch-mpv-windows.ps1 or set STREMIO_MPV_DIR.")
+        endif()
+
+        file(READ "${STREMIO_MPV_INCLUDE_DIR}/mpv/client.h" _stremio_mpv_client_h)
+        if(_stremio_mpv_client_h MATCHES "MPV_CLIENT_API_VERSION[ \t]+MPV_MAKE_VERSION\\(([0-9]+),[ \t]*([0-9]+)\\)")
+            set(_stremio_mpv_api_major "${CMAKE_MATCH_1}")
+            set(_stremio_mpv_api_minor "${CMAKE_MATCH_2}")
+            if(_stremio_mpv_api_major LESS 2 OR (_stremio_mpv_api_major EQUAL 2 AND _stremio_mpv_api_minor LESS 7))
+                message(FATAL_ERROR "libmpv Client API ${_stremio_mpv_api_major}.${_stremio_mpv_api_minor} is too old; 2.7+ is required for D3D11 + gpu-next.")
+            endif()
+            unset(_stremio_mpv_api_major)
+            unset(_stremio_mpv_api_minor)
+        else()
+            message(FATAL_ERROR "Could not determine MPV_CLIENT_API_VERSION from ${STREMIO_MPV_INCLUDE_DIR}/mpv/client.h")
+        endif()
+        unset(_stremio_mpv_client_h)
+
+        find_library(STREMIO_MPV_LIB
+            NAMES mpv
+            PATHS "${_stremio_mpv_dir}"
+            PATH_SUFFIXES lib
+            NO_DEFAULT_PATH
+            REQUIRED
+        )
+        find_file(STREMIO_MPV_DLL
+            NAMES libmpv-2.dll
+            PATHS "${_stremio_mpv_dir}"
+            PATH_SUFFIXES bin
+            NO_DEFAULT_PATH
+            REQUIRED
+        )
+        unset(_stremio_mpv_dir)
+
+        list(APPEND STREMIO_RUST_NATIVE_LIBS
+            "${STREMIO_MPV_LIB}"
+            d3d11
+        )
+    endif()
     list(APPEND STREMIO_RUST_NATIVE_LIBS
+        dxgi
         crypt32
         user32
         gdi32
@@ -385,7 +459,12 @@ set(_stremio_video_backend_sources
     src/MpvPlayerController.cpp
     src/MpvPlayerController.h
 )
-if(STREMIO_ENABLE_LIBMPV_GL)
+if(STREMIO_ENABLE_LIBMPV_D3D11)
+    list(APPEND _stremio_video_backend_sources
+        src/MpvD3D11RenderBackend.cpp
+        src/MpvD3D11RenderBackend.h
+    )
+elseif(STREMIO_ENABLE_LIBMPV_GL)
     list(APPEND _stremio_video_backend_sources
         src/MpvGlRenderBackend.cpp
         src/MpvGlRenderBackend.h
@@ -550,11 +629,26 @@ if(STREMIO_ENABLE_QML_DEBUG)
     target_compile_definitions(stremio-qt PRIVATE QT_QML_DEBUG)
 endif()
 
-if(STREMIO_ENABLE_LIBMPV_GL)
-    target_compile_definitions(stremio_qt_ui PUBLIC STREMIO_HAS_LIBMPV_GL=1)
+if(_stremio_has_libmpv)
+    target_compile_definitions(stremio_qt_ui PUBLIC STREMIO_HAS_LIBMPV=1)
     target_link_libraries(stremio_qt_ui PRIVATE Qt6::GuiPrivate)
 else()
+    target_compile_definitions(stremio_qt_ui PUBLIC STREMIO_HAS_LIBMPV=0)
+endif()
+
+if(STREMIO_ENABLE_LIBMPV_GL)
+    target_compile_definitions(stremio_qt_ui PUBLIC STREMIO_HAS_LIBMPV_GL=1)
+else()
     target_compile_definitions(stremio_qt_ui PUBLIC STREMIO_HAS_LIBMPV_GL=0)
+endif()
+
+if(STREMIO_ENABLE_LIBMPV_D3D11)
+    target_compile_definitions(stremio_qt_ui PUBLIC STREMIO_HAS_LIBMPV_D3D11=1)
+    if(WIN32)
+        target_include_directories(stremio_qt_ui PRIVATE "${STREMIO_MPV_INCLUDE_DIR}")
+    endif()
+else()
+    target_compile_definitions(stremio_qt_ui PUBLIC STREMIO_HAS_LIBMPV_D3D11=0)
 endif()
 
 if(UNIX AND NOT APPLE AND Qt6GuiPrivate_FOUND AND Qt6WaylandClientPrivate_FOUND)
@@ -575,6 +669,15 @@ target_link_libraries(stremio-qt
         stremio_qt_uiplugin
         stremio::compiler_flags
 )
+
+if(WIN32 AND STREMIO_ENABLE_LIBMPV_D3D11)
+    add_custom_command(TARGET stremio-qt POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${STREMIO_MPV_DLL}"
+            "$<TARGET_FILE_DIR:stremio-qt>/libmpv-2.dll"
+        COMMENT "Copying libmpv-2.dll next to stremio-qt.exe"
+    )
+endif()
 
 # Formatting targets (clang-format & qmlformat)
 find_program(CLANG_FORMAT_BIN
@@ -663,6 +766,15 @@ if(BUILD_TESTING)
         CXX_CLANG_TIDY ""
         C_CLANG_TIDY ""
     )
+
+    if(WIN32 AND STREMIO_ENABLE_LIBMPV_D3D11)
+        add_custom_command(TARGET test_bridge POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${STREMIO_MPV_DLL}"
+                "$<TARGET_FILE_DIR:test_bridge>/libmpv-2.dll"
+            COMMENT "Copying libmpv-2.dll next to test_bridge.exe"
+        )
+    endif()
 
     add_test(NAME BridgeSmokeTest COMMAND test_bridge)
     set_tests_properties(BridgeSmokeTest PROPERTIES

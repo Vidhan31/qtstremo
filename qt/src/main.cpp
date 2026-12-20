@@ -13,6 +13,7 @@
 #include <QMetaObject>
 #include <QQmlComponent>
 #include <QQmlEngine>
+#include <QQuickGraphicsDevice>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QScopedPointer>
@@ -36,7 +37,12 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <dxgi1_6.h>
 #include <windows.h>
+#include <wrl/client.h>
 #endif
 
 Q_IMPORT_QML_PLUGIN(StremioPlugin)
@@ -241,6 +247,37 @@ void uninstallWindowsCtrlHandler() {
     ::SetConsoleCtrlHandler(windowsCtrlHandler, FALSE);
 }
 
+void selectLowPowerDxgiAdapter(QQuickWindow* window) {
+    if (window == nullptr) {
+        return;
+    }
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDXGIFactory1> factory1;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory1))) || !factory1) {
+        return;
+    }
+    ComPtr<IDXGIFactory6> factory6;
+    if (FAILED(factory1.As(&factory6)) || !factory6) {
+        return;
+    }
+    for (UINT idx = 0;; ++idx) {
+        ComPtr<IDXGIAdapter1> adapter;
+        const HRESULT hr =
+            factory6->EnumAdapterByGpuPreference(idx, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IID_PPV_ARGS(&adapter));
+        if (hr == DXGI_ERROR_NOT_FOUND || FAILED(hr) || !adapter) {
+            break;
+        }
+        DXGI_ADAPTER_DESC1 desc {};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0U) {
+            qCInfo(lcMain).noquote() << QStringLiteral("preferring low-power DXGI adapter: %1")
+                                            .arg(QString::fromWCharArray(desc.Description));
+            window->setGraphicsDevice(QQuickGraphicsDevice::fromAdapter(
+                static_cast<quint32>(desc.AdapterLuid.LowPart), static_cast<qint32>(desc.AdapterLuid.HighPart)));
+            return;
+        }
+    }
+}
+
 } // namespace
 #endif
 
@@ -302,12 +339,15 @@ int main(int argc, char* argv[]) {
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
 #endif
 
-#if defined(Q_OS_LINUX)
-    // Keep Qt's default 8-bit EGL surface (no automatic 10-bit probing) while
-    // forcing alphaBufferSize=0 so the Wayland surface remains strictly opaque
-    // and eligible for Direct Scanout.
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+    // Keep the backbuffer strictly opaque (alphaBufferSize=0) so Wayland
+    // qualifies for Direct Scanout and Windows D3D11 stays on a non-DirectComp
+    // flip-discard swapchain eligible for Hardware Independent Flip.
     QSurfaceFormat surfaceFormat = QSurfaceFormat::defaultFormat();
     surfaceFormat.setAlphaBufferSize(0);
+#if defined(Q_OS_WIN)
+    surfaceFormat.setSamples(1);
+#endif
     QSurfaceFormat::setDefaultFormat(surfaceFormat);
 #endif
 
@@ -365,10 +405,29 @@ int main(int argc, char* argv[]) {
             stremio::bridge::finalize_logger_guards();
             return 1;
         }
-        const QScopedPointer<QObject> mainRoot(mainComponent.create());
+        // Create in two phases so Windows can select the low-power DXGI adapter
+        // before Main.qml's `visible: true` initializes the scene graph.
+        const QScopedPointer<QObject> mainRoot(mainComponent.beginCreate(engine.rootContext()));
         auto* mainWindow = qobject_cast<QQuickWindow*>(mainRoot.data());
         if (mainWindow == nullptr) {
-            qCCritical(lcMain) << "Main.qml root item is not a QQuickWindow";
+            if (mainComponent.isError()) {
+                for (const auto& error : mainComponent.errors()) {
+                    qCCritical(lcMain).noquote() << error.toString();
+                }
+            } else {
+                qCCritical(lcMain) << "Main.qml root item is not a QQuickWindow";
+            }
+            stremio::bridge::finalize_logger_guards();
+            return 1;
+        }
+#if defined(Q_OS_WIN)
+        selectLowPowerDxgiAdapter(mainWindow);
+#endif
+        mainComponent.completeCreate();
+        if (mainComponent.isError()) {
+            for (const auto& error : mainComponent.errors()) {
+                qCCritical(lcMain).noquote() << error.toString();
+            }
             stremio::bridge::finalize_logger_guards();
             return 1;
         }

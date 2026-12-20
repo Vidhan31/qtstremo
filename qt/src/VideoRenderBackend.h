@@ -27,6 +27,7 @@ struct VideoBackendDiagnostics {
     VideoRendererPreference requestedRenderer = VideoRendererPreference::GpuNext;
     VideoRendererActive activeRenderer = VideoRendererActive::None;
     QString fallbackReason;
+    QString graphicsApi;
     QString glVendor;
     QString glRenderer;
     QString glVersion;
@@ -49,14 +50,17 @@ struct GlCapabilityInfo {
     QString version;
 };
 
-// Pure helpers shared between MpvGlRenderBackend, MpvPlayerController, and
-// headless unit tests. Keeping these free of OpenGL/libmpv handles lets tests
-// exercise vendor detection, fallback chains, capability gating, and redaction
-// without a live GPU context.
+// Pure helpers shared between MpvGlRenderBackend, MpvD3D11RenderBackend,
+// MpvPlayerController, and headless unit tests. Keeping these free of GPU or
+// libmpv handles lets tests exercise vendor detection, fallback chains,
+// capability gating, and redaction without a live GPU context.
 inline bool isSoftwareOrTranslationRenderer(const QString& vendor, const QString& renderer) {
     const QString combined = (vendor + QLatin1Char(' ') + renderer).toLower();
     return combined.contains(QLatin1String("llvmpipe")) || combined.contains(QLatin1String("softpipe")) ||
-           combined.contains(QLatin1String("zink")) || combined.contains(QLatin1String("swrast"));
+           combined.contains(QLatin1String("zink")) || combined.contains(QLatin1String("swrast")) ||
+           combined.contains(QLatin1String("microsoft basic render driver")) ||
+           combined.contains(QLatin1String("microsoft basic display adapter")) ||
+           combined.contains(QLatin1String("d3d11 warp"));
 }
 
 inline bool supportsGpuNextOpenGl(const GlCapabilityInfo& info) {
@@ -81,6 +85,14 @@ inline QString recommendedLinuxHwdecChain(const QString& vendor, const QString& 
         return QStringLiteral("vaapi,vaapi-copy");
     }
     return QStringLiteral("auto-safe");
+}
+
+inline QString recommendedWindowsHwdecChain(const QString& vendor, const QString& renderer,
+                                            bool softwareAdapter = false) {
+    if (softwareAdapter || isSoftwareOrTranslationRenderer(vendor, renderer)) {
+        return QStringLiteral("no");
+    }
+    return QStringLiteral("d3d11va,d3d11va-copy");
 }
 
 inline bool isBenignNvidiaTextureLog(const QString& prefix, const QString& text) {
@@ -135,7 +147,8 @@ inline QString normalizeVideoRendererName(const QString& raw) {
 inline QString normalizeHwdecOverride(const QString& raw) {
     QString lowered = raw.trimmed().toLower();
     if (lowered == QLatin1String("vaapi") || lowered == QLatin1String("vaapi-copy") ||
-        lowered == QLatin1String("nvdec") || lowered == QLatin1String("nvdec-copy")) {
+        lowered == QLatin1String("nvdec") || lowered == QLatin1String("nvdec-copy") ||
+        lowered == QLatin1String("d3d11va") || lowered == QLatin1String("d3d11va-copy")) {
         return lowered;
     }
     if (lowered == QLatin1String("no") || lowered == QLatin1String("off") || lowered == QLatin1String("software") ||
@@ -198,16 +211,26 @@ inline QString buildRedactedPlayerDiagnostics(const VideoBackendDiagnostics& bac
     lines.append(QStringLiteral("requested_renderer: %1").arg(rendererName(backend.requestedRenderer)));
     lines.append(QStringLiteral("active_renderer: %1")
                      .arg(activeRendererStr.isEmpty() ? QStringLiteral("inactive") : activeRendererStr));
-    lines.append(QStringLiteral("gl_api: %1 %2.%3")
-                     .arg(backend.isOpenGles ? QStringLiteral("OpenGL ES") : QStringLiteral("OpenGL"))
-                     .arg(backend.glMajor)
-                     .arg(backend.glMinor));
-    lines.append(
-        QStringLiteral("gl_vendor: %1").arg(backend.glVendor.isEmpty() ? QStringLiteral("unknown") : backend.glVendor));
-    lines.append(QStringLiteral("gl_renderer: %1")
-                     .arg(backend.glRenderer.isEmpty() ? QStringLiteral("unknown") : backend.glRenderer));
-    lines.append(QStringLiteral("gl_version: %1")
-                     .arg(backend.glVersion.isEmpty() ? QStringLiteral("unknown") : backend.glVersion));
+    if (!backend.graphicsApi.isEmpty()) {
+        lines.append(QStringLiteral("graphics_api: %1").arg(backend.graphicsApi));
+        lines.append(QStringLiteral("gpu_vendor: %1")
+                         .arg(backend.glVendor.isEmpty() ? QStringLiteral("unknown") : backend.glVendor));
+        lines.append(QStringLiteral("gpu_renderer: %1")
+                         .arg(backend.glRenderer.isEmpty() ? QStringLiteral("unknown") : backend.glRenderer));
+        lines.append(QStringLiteral("gpu_version: %1")
+                         .arg(backend.glVersion.isEmpty() ? QStringLiteral("unknown") : backend.glVersion));
+    } else {
+        lines.append(QStringLiteral("gl_api: %1 %2.%3")
+                         .arg(backend.isOpenGles ? QStringLiteral("OpenGL ES") : QStringLiteral("OpenGL"))
+                         .arg(backend.glMajor)
+                         .arg(backend.glMinor));
+        lines.append(QStringLiteral("gl_vendor: %1")
+                         .arg(backend.glVendor.isEmpty() ? QStringLiteral("unknown") : backend.glVendor));
+        lines.append(QStringLiteral("gl_renderer: %1")
+                         .arg(backend.glRenderer.isEmpty() ? QStringLiteral("unknown") : backend.glRenderer));
+        lines.append(QStringLiteral("gl_version: %1")
+                         .arg(backend.glVersion.isEmpty() ? QStringLiteral("unknown") : backend.glVersion));
+    }
     lines.append(QStringLiteral("software_renderer: %1")
                      .arg(backend.softwareRenderer ? QStringLiteral("true") : QStringLiteral("false")));
     lines.append(QStringLiteral("target_pixel_size: %1").arg(sizeStr));
@@ -239,9 +262,9 @@ inline QString buildRedactedPlayerDiagnostics(const VideoBackendDiagnostics& bac
 }
 
 // Isolated graphics render backend seam for libmpv Under-QML rendering.
-// Phase 1B implements MpvGlRenderBackend (Linux OpenGL/EGL, Wayland + X11);
-// Phase 2 adds MpvD3D11RenderBackend behind this exact interface without
-// touching MpvPlayerController, qt-bridge, client-core, or QML.
+// MpvGlRenderBackend implements Linux OpenGL/EGL (Wayland + X11);
+// MpvD3D11RenderBackend implements Windows Direct3D 11 behind this exact
+// interface without coupling MpvPlayerController, qt-bridge, client-core, or QML.
 class VideoRenderBackend : public QObject {
     Q_OBJECT
 

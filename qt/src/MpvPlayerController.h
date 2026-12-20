@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <memory>
 
+class QAbstractNativeEventFilter;
 class QJSEngine;
 class QQmlEngine;
 class QQuickWindow;
@@ -233,6 +234,8 @@ private:
     void saveResumeRecoverySnapshot();
     void tryRestoreAfterContextRecovery(VideoRendererActive activeRenderer);
     void setDiagnosticsExportStatus(const QString& status);
+    void attachMediaControls();
+    void handleSystemSuspending();
     void connectSleepMonitor();
     void disconnectSleepMonitor();
     void handleBackendDiagnosticsChanged();
@@ -344,6 +347,8 @@ private:
 #if defined(Q_OS_LINUX) && defined(STREMIO_HAS_DBUS) && STREMIO_HAS_DBUS
     Q_SLOT
     void onPrepareForSleep(bool goingToSleep);
+#elif defined(Q_OS_WIN)
+    std::unique_ptr<QAbstractNativeEventFilter> m_windowsPowerFilter;
 #endif
 };
 

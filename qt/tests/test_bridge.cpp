@@ -2994,11 +2994,18 @@ private slots:
         };
 
         auto* flickable = page->findChild<QQuickItem*>(QStringLiteral("settingsFlickable"));
+        int previousSection = -1;
         for (const SwitchCase& switchCase : switchCases) {
             page->setProperty("activeSection", switchCase.section);
             auto* item = findSwitch(switchCase.objectName);
             QVERIFY2(item != nullptr, switchCase.objectName);
             QTRY_VERIFY_WITH_TIMEOUT(item->width() > 0 && item->height() > 0, 5000);
+            if (switchCase.section != previousSection) {
+                previousSection = switchCase.section;
+                // Wait for the newly shown section's ColumnLayout and
+                // Flickable contentHeight to polish before mapping coordinates.
+                QTest::qWait(50);
+            }
             if (flickable != nullptr) {
                 const QPointF inFlick = item->mapToItem(flickable, QPointF(0, 0));
                 const qreal currentY = flickable->property("contentY").toReal();
@@ -3009,7 +3016,7 @@ private slots:
             }
             const bool before = (settings->*switchCase.getter)();
             clickItem(item);
-            QTRY_VERIFY_WITH_TIMEOUT((settings->*switchCase.getter)() == !before, 5000);
+            QTRY_VERIFY2_WITH_TIMEOUT((settings->*switchCase.getter)() == !before, switchCase.objectName, 5000);
             QCOMPARE(item->property("checked").toBool(), !before);
         }
     }
@@ -3558,6 +3565,10 @@ private slots:
         QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("VMware"), QStringLiteral("softpipe")));
         QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Mesa"), QStringLiteral("zink Vulkan")));
         QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Mesa"), QStringLiteral("swrast")));
+        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Microsoft"),
+                                                QStringLiteral("Microsoft Basic Render Driver")));
+        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Microsoft"),
+                                                QStringLiteral("Microsoft Basic Display Adapter")));
         QVERIFY(!isSoftwareOrTranslationRenderer(QStringLiteral("NVIDIA Corporation"),
                                                  QStringLiteral("NVIDIA GeForce RTX 4090")));
 
@@ -3571,6 +3582,18 @@ private slots:
                  QStringLiteral("vaapi,vaapi-copy"));
         QCOMPARE(recommendedLinuxHwdecChain(QStringLiteral("UnknownVendor"), QStringLiteral("CustomGPU")),
                  QStringLiteral("auto-safe"));
+        QCOMPARE(recommendedWindowsHwdecChain(QStringLiteral("Microsoft"),
+                                              QStringLiteral("Microsoft Basic Render Driver"), true),
+                 QStringLiteral("no"));
+        QCOMPARE(recommendedWindowsHwdecChain(QStringLiteral("Microsoft"),
+                                              QStringLiteral("Microsoft Basic Render Driver"), false),
+                 QStringLiteral("no"));
+        QCOMPARE(recommendedWindowsHwdecChain(QStringLiteral("Intel"), QStringLiteral("Intel(R) Iris(R) Xe Graphics"),
+                                              false),
+                 QStringLiteral("d3d11va,d3d11va-copy"));
+        QCOMPARE(
+            recommendedWindowsHwdecChain(QStringLiteral("NVIDIA"), QStringLiteral("NVIDIA GeForce RTX 4080"), true),
+            QStringLiteral("no"));
 
         // Minimum OpenGL capability gate for gpu-next.
         QVERIFY(!supportsGpuNextOpenGl(GlCapabilityInfo {
@@ -3600,7 +3623,7 @@ private slots:
 
         // Controller starts dormant and handles commands safely before init.
         MpvPlayerController controller;
-        QCOMPARE(controller.backendAvailable(), static_cast<bool>(STREMIO_HAS_LIBMPV_GL));
+        QCOMPARE(controller.backendAvailable(), static_cast<bool>(STREMIO_HAS_LIBMPV));
         QVERIFY(!controller.active());
         QVERIFY(!controller.hasMedia());
         QVERIFY(!controller.playing());
@@ -3618,6 +3641,8 @@ private slots:
         QCOMPARE(normalizeVideoRendererName(QStringLiteral("GPU")), QStringLiteral("gpu"));
         QCOMPARE(normalizeVideoRendererName(QStringLiteral("vulkan")), QStringLiteral("gpu-next"));
         QCOMPARE(normalizeHwdecOverride(QStringLiteral("VAAPI-COPY")), QStringLiteral("vaapi-copy"));
+        QCOMPARE(normalizeHwdecOverride(QStringLiteral("D3D11VA")), QStringLiteral("d3d11va"));
+        QCOMPARE(normalizeHwdecOverride(QStringLiteral("d3d11va-copy")), QStringLiteral("d3d11va-copy"));
         QCOMPARE(normalizeHwdecOverride(QStringLiteral("off")), QStringLiteral("no"));
         QCOMPARE(normalizeHwdecOverride(QStringLiteral("unknown")), QStringLiteral("auto"));
         QCOMPARE(effectiveHwdecChain(QStringLiteral("auto"), QStringLiteral("vaapi,vaapi-copy"), false, true),
@@ -3634,6 +3659,7 @@ private slots:
             .requestedRenderer = VideoRendererPreference::GpuNext,
             .activeRenderer = VideoRendererActive::GpuNext,
             .fallbackReason = {},
+            .graphicsApi = {},
             .glVendor = QStringLiteral("AMD"),
             .glRenderer = QStringLiteral("Radeon RX 570"),
             .glVersion = QStringLiteral("OpenGL 4.6"),
@@ -3658,6 +3684,34 @@ private slots:
         QVERIFY(report.contains(QStringLiteral("libmpv_client_api: 2.7")));
         QVERIFY(!report.contains(QStringLiteral("sekrit")));
         QVERIFY(!report.contains(QStringLiteral("pass@")));
+
+        const VideoBackendDiagnostics d3dBackend {
+            .requestedRenderer = VideoRendererPreference::GpuNext,
+            .activeRenderer = VideoRendererActive::GpuNext,
+            .fallbackReason = {},
+            .graphicsApi = QStringLiteral("Direct3D 11"),
+            .glVendor = QStringLiteral("Intel"),
+            .glRenderer = QStringLiteral("Intel(R) Iris(R) Xe Graphics"),
+            .glVersion = QStringLiteral("Direct3D 11 (FL 11.1)"),
+            .softwareRenderer = false,
+            .isOpenGles = false,
+            .glMajor = 0,
+            .glMinor = 0,
+            .targetPixelSize = QSize(3840, 2160),
+            .targetBitDepth = 10,
+            .hwdecChain = QStringLiteral("d3d11va,d3d11va-copy"),
+            .displayRefreshRate = 120.0,
+        };
+        const QString d3dReport = buildRedactedPlayerDiagnostics(
+            d3dBackend, QStringLiteral("d3d11va"), QStringLiteral("d3d11va,d3d11va-copy"), true,
+            QStringLiteral("audio"), false, false, false, QString(), QString(), QStringLiteral("windows"),
+            (2UL << 16) | 7UL);
+        QVERIFY(d3dReport.contains(QStringLiteral("graphics_api: Direct3D 11")));
+        QVERIFY(d3dReport.contains(QStringLiteral("gpu_vendor: Intel")));
+        QVERIFY(d3dReport.contains(QStringLiteral("gpu_renderer: Intel(R) Iris(R) Xe Graphics")));
+        QVERIFY(d3dReport.contains(QStringLiteral("gpu_version: Direct3D 11 (FL 11.1)")));
+        QVERIFY(!d3dReport.contains(QStringLiteral("gl_api:")));
+        QVERIFY(!d3dReport.contains(QStringLiteral("OpenGL 0.0")));
 
         const QString ctrlSummary = controller.diagnosticSummary();
         QVERIFY(ctrlSummary.contains(QStringLiteral("requested_renderer: gpu-next")));

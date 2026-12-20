@@ -37,7 +37,6 @@ pub mod db;
 pub mod deep_link;
 pub mod discord;
 pub mod event_loop;
-pub mod gpu_prewarm;
 pub mod image_cache;
 pub mod lock_handler;
 pub mod logger;

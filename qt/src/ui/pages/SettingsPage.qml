@@ -853,7 +853,7 @@ Item {
                                 SettingsRow {
                                     title: qsTr("Hardware decoder")
                                     description: qsTr(
-                                                     "Auto selects zero-copy vaapi/nvdec with copy fallback. Disabled automatically on software OpenGL renderers.")
+                                                     "Auto selects hardware decoding with copy fallback. Disabled automatically on software renderers.")
 
                                     AppComboBox {
                                         Layout.preferredWidth: Math.round(180 * Theme.uiScale)

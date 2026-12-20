@@ -392,9 +392,15 @@ private:
     QString m_videoRenderer = QStringLiteral("gpu-next");
     QStringList m_videoRendererOptions = {QStringLiteral("gpu-next"), QStringLiteral("gpu")};
     QString m_hwdecOverride = QStringLiteral("auto");
+#if defined(Q_OS_WIN)
+    QStringList m_hwdecOverrideOptions = {QStringLiteral("auto"),         QStringLiteral("d3d11va"),
+                                          QStringLiteral("d3d11va-copy"), QStringLiteral("nvdec"),
+                                          QStringLiteral("nvdec-copy"),   QStringLiteral("no")};
+#else
     QStringList m_hwdecOverrideOptions = {QStringLiteral("auto"),       QStringLiteral("vaapi"),
                                           QStringLiteral("vaapi-copy"), QStringLiteral("nvdec"),
                                           QStringLiteral("nvdec-copy"), QStringLiteral("no")};
+#endif
     bool m_displayResampleSync = false;
     bool m_motionInterpolation = false;
     bool m_dvP7ElFallback = false;

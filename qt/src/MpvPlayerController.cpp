@@ -18,15 +18,27 @@
 
 #if defined(Q_OS_LINUX) && defined(STREMIO_HAS_DBUS) && STREMIO_HAS_DBUS
 #include <QDBusConnection>
+#elif defined(Q_OS_WIN)
+#include <QAbstractNativeEventFilter>
+#include <QByteArray>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <utility>
 #include <vector>
 
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
 #include <mpv/client.h>
 #endif
 
@@ -36,7 +48,7 @@ namespace {
 
 Q_LOGGING_CATEGORY(lcMpv, "stremio.mpv")
 
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
 enum PropertyId : std::uint64_t {
     kPropPause = 1,
     kPropTimePos = 2,
@@ -130,6 +142,29 @@ QString formatAddonSubtitleLabel(const PlayerSubtitleEntry& sub) {
     parts.append(QStringLiteral("Addon"));
     return parts.join(QStringLiteral(" • "));
 }
+
+#if defined(Q_OS_WIN)
+class WindowsPowerEventFilter final : public QAbstractNativeEventFilter {
+public:
+    explicit WindowsPowerEventFilter(std::function<void()> onSuspend)
+        : m_onSuspend(std::move(onSuspend)) { }
+
+    bool nativeEventFilter(const QByteArray& eventType, void* message, qintptr* /*result*/) override {
+        if (eventType != QByteArrayLiteral("windows_generic_MSG") &&
+            eventType != QByteArrayLiteral("windows_dispatcher_MSG")) {
+            return false;
+        }
+        const auto* msg = static_cast<const MSG*>(message);
+        if (msg != nullptr && msg->message == WM_POWERBROADCAST && msg->wParam == PBT_APMSUSPEND && m_onSuspend) {
+            m_onSuspend();
+        }
+        return false;
+    }
+
+private:
+    std::function<void()> m_onSuspend;
+};
+#endif
 
 } // namespace
 
@@ -384,6 +419,20 @@ void MpvPlayerController::attachWindow(QQuickWindow* window) {
         m_displayRefreshRate = m_renderBackend->displayRefreshRate();
         emit displayRefreshRateChanged();
     }
+    attachMediaControls();
+}
+
+void MpvPlayerController::attachMediaControls() {
+    if (m_bridge.isNull() || !m_bridge->sessionReady()) {
+        return;
+    }
+    std::uint64_t hwnd = 0;
+#if defined(Q_OS_WIN)
+    if (m_window != nullptr) {
+        hwnd = static_cast<std::uint64_t>(m_window->winId());
+    }
+#endif
+    m_bridge->withActiveSession([hwnd](const auto& session) { session.player_attach_media_controls(hwnd); });
 }
 
 void MpvPlayerController::attachBridge(BridgeClient* bridge) {
@@ -416,15 +465,9 @@ void MpvPlayerController::attachBridge(BridgeClient* bridge) {
     connect(m_bridge, &BridgeClient::streamingStatsUpdated, this, &MpvPlayerController::handleStreamingStatsUpdated);
     connect(m_bridge, &BridgeClient::videoEngineSettingsUpdated, this, &MpvPlayerController::applyVideoEngineSettings);
     connect(m_bridge, &BridgeClient::settingsSynced, this, &MpvPlayerController::handleSettingsSynced);
-    connect(m_bridge, &BridgeClient::sessionStateChanged, this, [this]() {
-        if (!m_bridge.isNull() && m_bridge->sessionReady()) {
-            m_bridge->withActiveSession([](const auto& session) { session.player_attach_media_controls(0); });
-        }
-    });
+    connect(m_bridge, &BridgeClient::sessionStateChanged, this, [this]() { attachMediaControls(); });
 
-    if (m_bridge->sessionReady()) {
-        m_bridge->withActiveSession([](const auto& session) { session.player_attach_media_controls(0); });
-    }
+    attachMediaControls();
     m_bridge->replaySettingsState();
 }
 
@@ -442,7 +485,7 @@ void MpvPlayerController::onMpvWakeup(void* ctx) {
 }
 
 bool MpvPlayerController::ensureMpvInitialized() {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv != nullptr) {
         return true;
     }
@@ -546,7 +589,7 @@ void MpvPlayerController::shutdown() {
     m_shuttingDown = true;
     m_resumeRecoveryPending = false;
     disconnectSleepMonitor();
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     {
         const QMutexLocker lock(&m_wakeupState->mutex);
         m_wakeupState->enabled.store(false, std::memory_order_release);
@@ -618,7 +661,7 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
     if (trimmed.isEmpty()) {
         return;
     }
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     clearError();
     clearStatusMessage();
     if (!ensureMpvInitialized()) {
@@ -722,7 +765,7 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
 }
 
 void MpvPlayerController::applyHttpHeaders(const QVector<PlayerHttpHeaderEntry>& headers) {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr) {
         return;
     }
@@ -780,7 +823,7 @@ void MpvPlayerController::applySubtitleStyle(const PlayerSubtitleStyleEntry& sty
         emit preferencesChanged();
     }
 
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr) {
         return;
     }
@@ -837,7 +880,7 @@ void MpvPlayerController::rebuildSubtitleTrackList() {
 }
 
 void MpvPlayerController::loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool selectAsPrimary) {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr || sub.url.isEmpty() || m_requestedAddonUrls.contains(sub.url)) {
         return;
     }
@@ -867,7 +910,7 @@ void MpvPlayerController::loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool
 }
 
 void MpvPlayerController::maybeAutoLoadPreferredAddonSubtitle() {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr || !m_fileLoaded || !m_hasSubtitleStyle || !m_subtitleStyle.autoSelect ||
         m_userChangedSubtitle || m_autoSelectedAddonSubtitle || m_activeSubtitleTrackId > 0) {
         return;
@@ -890,7 +933,7 @@ void MpvPlayerController::maybeAutoLoadPreferredAddonSubtitle() {
 }
 
 void MpvPlayerController::updateTrackList(const void* mpvNodePtr) {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     const auto* root = static_cast<const mpv_node*>(mpvNodePtr);
     if (root == nullptr || root->format != MPV_FORMAT_NODE_ARRAY || root->u.list == nullptr) {
         return;
@@ -998,7 +1041,7 @@ void MpvPlayerController::stop() {
     m_streamGeneration = 0;
     m_resumeRecoveryPending = false;
 
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv != nullptr) {
         const char* cmd[] = {"stop", nullptr};
         mpv_command_async(m_mpv, 0, cmd);
@@ -1073,7 +1116,7 @@ void MpvPlayerController::togglePause() {
 }
 
 void MpvPlayerController::setPaused(bool paused) {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr || !m_hasMedia) {
         return;
     }
@@ -1088,7 +1131,7 @@ void MpvPlayerController::setPaused(bool paused) {
 }
 
 void MpvPlayerController::seekAbsolute(double seconds) {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr || !m_hasMedia || !std::isfinite(seconds)) {
         return;
     }
@@ -1135,7 +1178,7 @@ void MpvPlayerController::setVolume(double percent) {
         return;
     }
     const double clamped = std::clamp(percent, 0.0, 150.0);
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr) {
         return;
     }
@@ -1150,7 +1193,7 @@ void MpvPlayerController::setVolume(double percent) {
 }
 
 void MpvPlayerController::toggleMute() {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr) {
         return;
     }
@@ -1167,7 +1210,7 @@ void MpvPlayerController::setPlaybackSpeed(double speed) {
         return;
     }
     const double clamped = std::clamp(speed, 0.25, 4.0);
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr) {
         return;
     }
@@ -1182,7 +1225,7 @@ void MpvPlayerController::setPlaybackSpeed(double speed) {
 }
 
 void MpvPlayerController::selectAudioTrack(int trackId) {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr || trackId <= 0) {
         return;
     }
@@ -1197,7 +1240,7 @@ void MpvPlayerController::selectAudioTrack(int trackId) {
 }
 
 void MpvPlayerController::selectSubtitleTrack(int trackId) {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr) {
         return;
     }
@@ -1224,7 +1267,7 @@ void MpvPlayerController::selectSubtitleTrack(int trackId) {
 }
 
 void MpvPlayerController::selectSecondarySubtitleTrack(int trackId) {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr) {
         return;
     }
@@ -1261,7 +1304,7 @@ void MpvPlayerController::setSubtitleBottomMargin(int margin) {
         return;
     }
     m_subtitleBottomMargin = clamped;
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv != nullptr) {
         std::int64_t val = clamped;
         mpv_set_property_async(m_mpv, 0, "sub-margin-y", MPV_FORMAT_INT64, &val);
@@ -1296,7 +1339,7 @@ void MpvPlayerController::setSleepMode(int modeValue) {
 }
 
 void MpvPlayerController::captureFrame() {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr || !m_hasMedia || m_bridge.isNull()) {
         return;
     }
@@ -1362,7 +1405,7 @@ QString MpvPlayerController::diagnosticSummary() const {
     const bool effectiveInterp = m_videoSettings.displayResampleSync && m_videoSettings.motionInterpolation;
     const QString platform = qGuiApp != nullptr ? qGuiApp->platformName() : QString();
     unsigned long apiVersion = 0UL;
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     apiVersion = mpv_client_api_version();
 #endif
     return buildRedactedPlayerDiagnostics(backend, m_activeHwdec, m_configuredHwdecChain, m_hardwareDecodingEnabled,
@@ -1430,7 +1473,7 @@ void MpvPlayerController::applyEffectiveHwdec() {
                                                   m_softwareRenderer, m_hardwareDecodingEnabled);
     const bool changed = m_configuredHwdecChain != effective;
     m_configuredHwdecChain = effective;
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv != nullptr && m_appliedHwdecChain != effective) {
         m_appliedHwdecChain = effective;
         const QByteArray utf8 = effective.toUtf8();
@@ -1462,7 +1505,7 @@ void MpvPlayerController::applyVideoEngineSettings(const VideoEngineSettingsStat
 }
 
 void MpvPlayerController::applySyncAndInterpolation() {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr) {
         return;
     }
@@ -1476,7 +1519,7 @@ void MpvPlayerController::applySyncAndInterpolation() {
 }
 
 void MpvPlayerController::syncDisplayFpsOverride() {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr) {
         return;
     }
@@ -1490,7 +1533,7 @@ void MpvPlayerController::syncDisplayFpsOverride() {
 }
 
 void MpvPlayerController::applyScalingProfile() {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr) {
         return;
     }
@@ -1514,7 +1557,7 @@ void MpvPlayerController::applyScalingProfile() {
 }
 
 void MpvPlayerController::applyDv7Filter() {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr) {
         return;
     }
@@ -1586,6 +1629,16 @@ void MpvPlayerController::setDiagnosticsExportStatus(const QString& status) {
     }
 }
 
+void MpvPlayerController::handleSystemSuspending() {
+    if (m_shuttingDown || !m_active || !m_hasMedia) {
+        return;
+    }
+    saveResumeRecoverySnapshot();
+    if (!m_paused) {
+        setPaused(true);
+    }
+}
+
 void MpvPlayerController::connectSleepMonitor() {
 #if defined(Q_OS_LINUX) && defined(STREMIO_HAS_DBUS) && STREMIO_HAS_DBUS
     if (m_sleepMonitorConnected) {
@@ -1595,6 +1648,13 @@ void MpvPlayerController::connectSleepMonitor() {
         QStringLiteral("org.freedesktop.login1"), QStringLiteral("/org/freedesktop/login1"),
         QStringLiteral("org.freedesktop.login1.Manager"), QStringLiteral("PrepareForSleep"), this,
         SLOT(onPrepareForSleep(bool)));
+#elif defined(Q_OS_WIN)
+    if (m_sleepMonitorConnected || QGuiApplication::instance() == nullptr) {
+        return;
+    }
+    m_windowsPowerFilter = std::make_unique<WindowsPowerEventFilter>([this]() { handleSystemSuspending(); });
+    QGuiApplication::instance()->installNativeEventFilter(m_windowsPowerFilter.get());
+    m_sleepMonitorConnected = true;
 #endif
 }
 
@@ -1608,6 +1668,15 @@ void MpvPlayerController::disconnectSleepMonitor() {
                                             QStringLiteral("org.freedesktop.login1.Manager"),
                                             QStringLiteral("PrepareForSleep"), this, SLOT(onPrepareForSleep(bool)));
     m_sleepMonitorConnected = false;
+#elif defined(Q_OS_WIN)
+    if (!m_sleepMonitorConnected) {
+        return;
+    }
+    if (QGuiApplication::instance() != nullptr && m_windowsPowerFilter != nullptr) {
+        QGuiApplication::instance()->removeNativeEventFilter(m_windowsPowerFilter.get());
+    }
+    m_windowsPowerFilter.reset();
+    m_sleepMonitorConnected = false;
 #endif
 }
 
@@ -1617,10 +1686,7 @@ void MpvPlayerController::onPrepareForSleep(bool goingToSleep) {
         return;
     }
     if (goingToSleep) {
-        saveResumeRecoverySnapshot();
-        if (!m_paused) {
-            setPaused(true);
-        }
+        handleSystemSuspending();
     } else if (m_renderBackend != nullptr) {
         qCInfo(lcMpv) << "system resumed from sleep; recreating libmpv render context";
         m_renderBackend->requestContextRecreate();
@@ -1794,7 +1860,7 @@ void MpvPlayerController::reportPositionToBridge() {
 }
 
 void MpvPlayerController::drainEvents() {
-#if STREMIO_HAS_LIBMPV_GL
+#if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr) {
         return;
     }
@@ -2072,5 +2138,28 @@ void MpvPlayerController::drainEvents() {
     }
 #endif
 }
+
+#if defined(Q_OS_WIN)
+class WindowsPowerEventFilter final : public QAbstractNativeEventFilter {
+public:
+    explicit WindowsPowerEventFilter(std::function<void()> onSuspend)
+        : m_onSuspend(std::move(onSuspend)) { }
+
+    bool nativeEventFilter(const QByteArray& eventType, void* message, qintptr* /*result*/) override {
+        if (eventType != QByteArrayLiteral("windows_generic_MSG") &&
+            eventType != QByteArrayLiteral("windows_dispatcher_MSG")) {
+            return false;
+        }
+        const auto* msg = static_cast<const MSG*>(message);
+        if (msg != nullptr && msg->message == WM_POWERBROADCAST && msg->wParam == PBT_APMSUSPEND && m_onSuspend) {
+            m_onSuspend();
+        }
+        return false;
+    }
+
+private:
+    std::function<void()> m_onSuspend;
+};
+#endif
 
 } // namespace stremio::qt

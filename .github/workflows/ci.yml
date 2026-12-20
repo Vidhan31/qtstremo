@@ -674,6 +674,17 @@ jobs:
         uses: ./.github/actions/setup-vcpkg
         with:
           triplet: x64-windows-v3-static-md-release
+      - name: Cache Windows libmpv SDK
+        # zizmor: ignore[cache-poisoning]
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/mpv/windows-x86_64-dynamic
+          key: mpv-win-${{ hashFiles('mpv.lock.json', 'scripts/fetch-mpv-windows.ps1') }}
+      - name: Fetch Windows libmpv SDK
+        shell: pwsh
+        run: |
+          ./scripts/fetch-mpv-windows.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: stable
@@ -702,7 +713,7 @@ jobs:
         run: |
           $env:QT_DIR = $env:QT_ROOT_DIR
           cd qt
-          $cmakeArgs = @('--preset', 'windows-msvc-release')
+          $cmakeArgs = @('--preset', 'windows-msvc-release', '-DSTREMIO_ENABLE_LIBMPV_D3D11=ON')
           if ($env:IS_PULL_REQUEST -eq 'true') {
             $cmakeArgs += '-DSTREMIO_CARGO_PROFILE=dev'
           }
