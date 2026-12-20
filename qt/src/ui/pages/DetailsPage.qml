@@ -9,6 +9,7 @@ import Stremio
 Item {
     id: detailsPageRoot
 
+    readonly property bool showLoadingSkeleton: DetailsController.loading && !DetailsController.hasContent
     property bool showEpisodesTab: DetailsController.isSeries
     property int manualSeason: 1
     property int manualEpisode: 1
@@ -152,7 +153,16 @@ Item {
         anchors.fill: parent
         Accessible.ignored: true
 
+        SkeletonBlock {
+            anchors.fill: parent
+            radius: 0
+            visible: detailsBackdropImage.status !== Image.Ready
+            shimmerEnabled: detailsBackdropImage.status === Image.Loading
+        }
+
         Image {
+            id: detailsBackdropImage
+
             anchors.fill: parent
             source: DetailsController.backgroundSource.length > 0 ? DetailsController.backgroundSource :
                                                                     DetailsController.posterSource
@@ -211,6 +221,15 @@ Item {
         }
     }
 
+    DetailsSkeleton {
+        anchors.fill: parent
+        anchors.leftMargin: Theme.space2xl
+        anchors.rightMargin: Theme.space2xl
+        anchors.topMargin: Theme.topBarHeight + Theme.spaceMd
+        anchors.bottomMargin: Theme.space2xl
+        visible: detailsPageRoot.showLoadingSkeleton
+    }
+
     RowLayout {
         id: mainRow
 
@@ -219,6 +238,7 @@ Item {
         anchors.rightMargin: Theme.space2xl
         anchors.topMargin: Theme.topBarHeight + Theme.spaceMd
         anchors.bottomMargin: Theme.space2xl
+        visible: !detailsPageRoot.showLoadingSkeleton
         spacing: Theme.space2xl
 
         // Left metadata & actions column
@@ -563,11 +583,11 @@ Item {
             PageState {
                 anchors.centerIn: parent
                 width: Math.min(parent.width - Theme.space2xl, Math.round(420 * Theme.uiScale))
-                visible: !DetailsController.hasContent
-                iconName: DetailsController.loading ? "play" : "library-outline"
-                title: DetailsController.loading ? qsTr("Loading details...") : qsTr("Details unavailable")
-                description: DetailsController.loading ? qsTr("Fetching title metadata and episode information...") :
-                                                         qsTr("Metadata could not be loaded for this title. Any available addon streams still appear on the right.")
+                visible: !detailsPageRoot.showLoadingSkeleton && !DetailsController.hasContent
+                iconName: "library-outline"
+                title: qsTr("Details unavailable")
+                description: qsTr(
+                                 "Metadata could not be loaded for this title. Any available addon streams still appear on the right.")
                 announceOnShow: false
             }
         }
@@ -1225,20 +1245,41 @@ Item {
                         Layout.fillHeight: true
 
                         ColumnLayout {
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            visible: DetailsController.activeProvider === "All" && DetailsController.streamLoadingCount
+                                     > 0
+                            spacing: Theme.spaceMd
+                            Accessible.role: Accessible.ProgressBar
+                            Accessible.name: qsTr("Searching addons for streams...")
+
+                            Repeater {
+                                model: 3
+
+                                delegate: SkeletonBlock {
+                                    required property int index
+
+                                    glassy: true
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 92
+                                    radius: Theme.radiusMd
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
                             anchors.centerIn: parent
                             width: parent.width - Theme.spaceXl
+                            visible: !(DetailsController.activeProvider === "All"
+                                       && DetailsController.streamLoadingCount > 0)
                             spacing: Theme.spaceMd
 
                             Text {
                                 Layout.fillWidth: true
-                                text: {
-                                    if (DetailsController.activeProvider !== "All") {
-                                        return qsTr("No streams from %1").arg(DetailsController.activeProvider);
-                                    }
-                                    return DetailsController.streamLoadingCount > 0 ? qsTr(
-                                                                                          "Searching addons for streams...") :
-                                                                                      qsTr("No streams found for this item");
-                                }
+                                text: DetailsController.activeProvider !== "All" ? qsTr("No streams from %1").arg(
+                                                                                       DetailsController.activeProvider) :
+                                                                                   qsTr("No streams found for this item")
                                 color: Theme.textSecondary
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontBody

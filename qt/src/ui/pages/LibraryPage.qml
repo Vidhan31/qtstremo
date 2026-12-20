@@ -8,6 +8,8 @@ import Stremio
 Item {
     id: libraryPageRoot
 
+    readonly property bool showLoadingSkeleton: LibraryController.authenticated && !BoardController.firstSyncComplete
+                                                && LibraryController.itemsModel.count === 0
     property string lastSyncedSearch: ""
     readonly property Item pageHeading: libraryGrid
 
@@ -176,7 +178,7 @@ Item {
                 cellHeight: Theme.cardPosterHeight + 56
                 highlightFollowsCurrentItem: true
                 model: LibraryController.itemsModel
-                visible: LibraryController.itemsModel.count > 0
+                visible: !libraryPageRoot.showLoadingSkeleton && LibraryController.itemsModel.count > 0
                 Accessible.role: Accessible.List
                 Accessible.name: qsTr("Library items")
 
@@ -215,16 +217,23 @@ Item {
                 }
             }
 
+            // Loading skeleton
+            DiscoverSkeleton {
+                anchors.fill: parent
+                visible: libraryPageRoot.showLoadingSkeleton
+                Accessible.name: qsTr("Loading library")
+            }
+
             // Empty / signed-out state
             ColumnLayout {
                 anchors.centerIn: parent
                 width: Math.min(parent.width - 48, 420)
-                visible: LibraryController.itemsModel.count === 0
+                visible: !libraryPageRoot.showLoadingSkeleton && LibraryController.itemsModel.count === 0
                 spacing: Theme.spaceMd
 
                 PageState {
                     Layout.alignment: Qt.AlignHCenter
-                    visible: LibraryController.itemsModel.count === 0
+                    visible: !libraryPageRoot.showLoadingSkeleton && LibraryController.itemsModel.count === 0
                     iconName: "library-outline"
                     title: {
                         if (!LibraryController.authenticated) {

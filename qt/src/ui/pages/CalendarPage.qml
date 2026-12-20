@@ -154,30 +154,57 @@ Item {
                     anchors.fill: parent
                     spacing: 0
 
-                    // Loading state
-                    Item {
+                    // Loading skeleton
+                    Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
+                        color: Theme.settingsRowDivider
                         visible: CalendarController.loading
+                        Accessible.role: Accessible.ProgressBar
+                        Accessible.name: qsTr("Loading calendar…")
 
-                        ColumnLayout {
-                            anchors.centerIn: parent
-                            spacing: Theme.spaceMd
+                        GridLayout {
+                            anchors.fill: parent
+                            columns: 7
+                            columnSpacing: 1
+                            rowSpacing: 1
 
-                            AppBusyIndicator {
-                                Layout.alignment: Qt.AlignHCenter
-                                implicitWidth: 32
-                                implicitHeight: 32
-                                accessibleLabel: ""
-                            }
+                            Repeater {
+                                model: 35
 
-                            Text {
-                                Layout.alignment: Qt.AlignHCenter
-                                text: qsTr("Loading calendar…")
-                                textFormat: Text.PlainText
-                                color: Theme.textSecondary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontBody
+                                delegate: Rectangle {
+                                    id: calendarSkeletonCell
+
+                                    required property int index
+
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    color: Theme.surface
+                                    Accessible.ignored: true
+
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: Theme.spaceSm
+                                        spacing: Theme.spaceXs
+
+                                        SkeletonBlock {
+                                            Layout.preferredWidth: 24
+                                            Layout.preferredHeight: 16
+                                            radius: Theme.radiusXs
+                                        }
+
+                                        SkeletonBlock {
+                                            visible: calendarSkeletonCell.index % 3 === 0
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 14
+                                            radius: Theme.radiusXs
+                                        }
+
+                                        Item {
+                                            Layout.fillHeight: true
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

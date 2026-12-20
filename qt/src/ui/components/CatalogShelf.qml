@@ -202,16 +202,14 @@ ColumnLayout {
         Repeater {
             model: 6
 
-            delegate: Rectangle {
+            delegate: SkeletonBlock {
                 required property int index
 
-                Accessible.ignored: true
                 implicitWidth: catalogShelfRoot.isLandscape ? Theme.cardLandscapeWidth : Theme.cardWidth
-                implicitHeight: catalogShelfRoot.isLandscape ? Theme.cardLandscapeHeight : Theme.cardPosterHeight
+                implicitHeight: catalogShelfRoot.isLandscape ? Theme.cardLandscapeHeight : (catalogShelfRoot.isSquare
+                                                                                            ? Theme.cardSquareHeight :
+                                                                                              Theme.cardPosterHeight)
                 radius: Theme.radiusMd
-                color: Theme.surface
-                border.color: Theme.highContrast ? Theme.borderSubtle : "transparent"
-                border.width: Theme.highContrast ? Theme.borderWidth : 0
             }
         }
     }
