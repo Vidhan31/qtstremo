@@ -531,6 +531,121 @@ pub struct PlayerOpeningView {
     pub clear_menus: bool,
 }
 
+/// One HTTP request header forwarded directly to `libmpv` for a resolved stream.
+///
+/// Hand-written `Debug` redacts `value` so credentials such as `Authorization`
+/// or `Cookie` are never written to logs.
+#[derive(Clone, Eq, PartialEq)]
+pub struct PlayerHttpHeaderView {
+    pub name: String,
+    pub value: String,
+}
+
+impl std::fmt::Debug for PlayerHttpHeaderView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlayerHttpHeaderView")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
+/// External subtitle track projected from the selected stream or subtitle addons.
+#[derive(Clone, Eq, PartialEq)]
+pub struct PlayerSubtitleView {
+    pub id: String,
+    pub lang: String,
+    pub label: String,
+    pub url: String,
+}
+
+impl std::fmt::Debug for PlayerSubtitleView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlayerSubtitleView")
+            .field("id", &self.id)
+            .field("lang", &self.lang)
+            .field("label", &self.label)
+            .field("url", &core_env::sanitized_url_for_log(&self.url))
+            .finish()
+    }
+}
+
+/// Resolved playback target emitted by `client-core` to the frontend video engine.
+#[derive(Clone, PartialEq)]
+pub struct PlayerLoadMediaView {
+    pub generation: u64,
+    pub url: String,
+    pub http_headers: Vec<PlayerHttpHeaderView>,
+    pub title: String,
+    pub stream_label: String,
+    pub start_offset_secs: f64,
+    pub is_series: bool,
+    pub active_video_id: String,
+    pub subtitles: Vec<PlayerSubtitleView>,
+}
+
+impl std::fmt::Debug for PlayerLoadMediaView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlayerLoadMediaView")
+            .field("generation", &self.generation)
+            .field("url", &core_env::sanitized_url_for_log(&self.url))
+            .field("http_header_count", &self.http_headers.len())
+            .field("title", &self.title)
+            .field("stream_label", &self.stream_label)
+            .field("start_offset_secs", &self.start_offset_secs)
+            .field("is_series", &self.is_series)
+            .field("active_video_id", &self.active_video_id)
+            .field("subtitle_count", &self.subtitles.len())
+            .finish()
+    }
+}
+
+/// Transport command originating outside the player UI (e.g. MPRIS / SMTC media keys).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlayerMediaCommand {
+    Play,
+    Pause,
+    TogglePause,
+    Stop,
+    Next,
+    SeekRelativeSecs(f64),
+    SeekAbsoluteSecs(f64),
+}
+
+/// Subtitle, language, and seek preferences projected from profile settings to `libmpv`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerSubtitleStyleView {
+    pub language: String,
+    pub auto_select: bool,
+    pub font: String,
+    pub size_percent: u8,
+    pub bold: bool,
+    pub offset_percent: u8,
+    pub ass_styling: bool,
+    pub text_color_hex: String,
+    pub background_color_hex: String,
+    pub outline_color_hex: String,
+    pub seek_step_seconds: f32,
+    pub short_seek_step_seconds: f32,
+    pub next_video_popup_seconds: u32,
+    pub audio_language: String,
+}
+
+/// Local video engine rendering, hardware decoding, sync, and scaling preferences.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag represents an independent user-facing video engine preference"
+)]
+pub struct VideoEngineSettingsView {
+    pub video_renderer: String,
+    pub hwdec_override: String,
+    pub display_resample_sync: bool,
+    pub motion_interpolation: bool,
+    pub dv_p7_el_fallback: bool,
+    pub battery_scaling_profile: bool,
+}
+
 /// UI-agnostic upstream cloud profile view model.
 ///
 /// Mirrors the quick-switch list derived upstream from
@@ -848,6 +963,14 @@ pub enum UiEvent {
     },
     /// Player opening state from deep link / saved stream.
     PlayerOpening(PlayerOpeningView),
+    /// Resolved stream target ready for playback by the frontend engine.
+    PlayerLoadMedia(PlayerLoadMediaView),
+    /// External addon + stream subtitle list updated for the active playback item.
+    PlayerSubtitlesUpdated(Vec<PlayerSubtitleView>),
+    /// Subtitle styling, language, and seek preferences synchronized from profile settings.
+    PlayerSubtitleStyleSynced(PlayerSubtitleStyleView),
+    /// OS media control action (MPRIS/SMTC) forwarded to the active player engine.
+    PlayerMediaCommand(PlayerMediaCommand),
     /// Diffed MPV playback property update, evaluated on the UI thread when consumed.
     PlayerStateChanged(PendingPlayerStateDelta),
     /// Player window/overlay title changed.
@@ -967,6 +1090,8 @@ pub enum UiEvent {
         show_credits: bool,
         show_preview: bool,
     },
+    /// Local video engine preferences updated.
+    VideoEngineSettingsUpdated(VideoEngineSettingsView),
     /// Streaming server cache size text updated.
     TorrentCacheSize(String),
     /// Combined application + streaming logs text updated.

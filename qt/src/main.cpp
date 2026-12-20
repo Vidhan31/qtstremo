@@ -1,4 +1,5 @@
 #include "BridgeClient.h"
+#include "MpvPlayerController.h"
 #include "ProfilePickerController.h"
 #include "StremioImageProvider.h"
 #include "WindowFocusFilter.h"
@@ -16,6 +17,7 @@
 #include <QSGRendererInterface>
 #include <QScopedPointer>
 #include <QSocketNotifier>
+#include <QSurfaceFormat>
 #include <QUrl>
 #include <QtQml/QQmlExtensionPlugin>
 
@@ -293,6 +295,15 @@ int main(int argc, char* argv[]) {
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
 #endif
 
+#if defined(Q_OS_LINUX)
+    // Keep Qt's default 8-bit EGL surface (no automatic 10-bit probing) while
+    // forcing alphaBufferSize=0 so the Wayland surface remains strictly opaque
+    // and eligible for Direct Scanout.
+    QSurfaceFormat surfaceFormat = QSurfaceFormat::defaultFormat();
+    surfaceFormat.setAlphaBufferSize(0);
+    QSurfaceFormat::setDefaultFormat(surfaceFormat);
+#endif
+
     QGuiApplication app(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
 #if defined(Q_OS_UNIX)
@@ -329,6 +340,7 @@ int main(int argc, char* argv[]) {
 
     auto* imageProvider = stremio::qt::registerStremioImageProviders(engine);
     auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(u"Stremio"_s, u"BridgeClient"_s);
+    auto* player = engine.singletonInstance<stremio::qt::MpvPlayerController*>(u"Stremio"_s, u"MpvPlayerController"_s);
     if (bridge == nullptr) {
         qCWarning(lcMain) << "BridgeClient singleton unavailable; session features are disabled";
     }
@@ -354,6 +366,10 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         new stremio::qt::WindowFocusFilter(mainWindow);
+        if (player != nullptr) {
+            player->attachWindow(mainWindow);
+            player->attachBridge(bridge);
+        }
         if (bridge != nullptr) {
             QObject::connect(bridge, &stremio::qt::BridgeClient::showWindowRequested, mainWindow, [mainWindow]() {
                 mainWindow->show();
@@ -364,10 +380,15 @@ int main(int argc, char* argv[]) {
         exitCode = QGuiApplication::exec();
     }
 
-    // Tear down AppSession strictly after Main window and Qt's render thread exit.
+    // Tear down AppSession strictly after Main window, Qt's render thread,
+    // and libmpv exit. sceneGraphInvalidated has already freed the render
+    // context on the render thread when mainRoot left scope above.
 #if defined(Q_OS_WIN)
     uninstallWindowsCtrlHandler();
 #endif
+    if (player != nullptr) {
+        player->shutdown();
+    }
     if (imageProvider != nullptr) {
         imageProvider->detach();
     }

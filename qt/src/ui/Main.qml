@@ -13,6 +13,7 @@ T.ApplicationWindow {
     // never for guests or while unauthenticated on the auth page.
     readonly property bool profilePickerActive: ProfilePickerController.open && AuthController.authenticated
     readonly property bool inPlayerRoute: workspaceActive && NavigationState.showPlayer
+    property bool playerHudVisible: true
     readonly property bool inDetailsRoute: workspaceActive && !inPlayerRoute && NavigationState.showDetails
     readonly property bool boardSpotlightFullBleed: workspaceActive && !inDetailsRoute && !inPlayerRoute
                                                     && NavigationState.activeTab === NavigationState.BoardTab && (
@@ -20,9 +21,27 @@ T.ApplicationWindow {
                                                             BoardController.spotlightEnabled
                                                             && BoardController.spotlightLoading))
 
-    // No real playback is integrated yet (PlayerPlaceholderPage), so the
-    // playback-active flag stays false; wire it to actual playback state
-    // when libmpv playback lands, not to the player route.
+    onInPlayerRouteChanged: {
+        window.playerHudVisible = true;
+        MpvPlayerController.setActive(window.inPlayerRoute);
+        if (!window.inPlayerRoute) {
+            MpvPlayerController.stop();
+        }
+    }
+
+    Connections {
+        target: MpvPlayerController
+
+        function onPlaybackStateChanged(): void {
+            ProfilePickerController.setPlaybackActive(MpvPlayerController.playing);
+        }
+
+        function onCloseRequested(): void {
+            if (window.inPlayerRoute) {
+                NavigationState.back();
+            }
+        }
+    }
 
     function routeAnnouncement(): string {
         if (NavigationState.showPlayer) {
@@ -97,14 +116,16 @@ T.ApplicationWindow {
     visible: true
     flags: SettingsController.customTitlebar ? (Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint
                                                 | Qt.WindowMaximizeButtonHint | Qt.WindowSystemMenuHint) : Qt.Window
-    color: Theme.background
+    color: window.inPlayerRoute ? Theme.playerBackdrop : Theme.background
     title: qsTr("Stremio")
 
     header: CustomTitleBar {
         objectName: "customTitleBar"
         targetWindow: window
         showBrand: !window.workspaceActive || window.inDetailsRoute || window.inPlayerRoute
-        visible: SettingsController.customTitlebar && window.visibility !== Window.FullScreen
+        fillColor: window.inPlayerRoute ? Theme.scrim : "transparent"
+        visible: SettingsController.customTitlebar && window.visibility !== Window.FullScreen && (!window.inPlayerRoute
+                                                                                                  || window.playerHudVisible)
         height: visible ? Theme.titleBarHeight : 0
     }
 
@@ -121,11 +142,11 @@ T.ApplicationWindow {
             }
             GradientStop {
                 position: 0.45
-                color: Theme.background
+                color: window.inPlayerRoute ? Theme.playerBackdrop : Theme.background
             }
             GradientStop {
                 position: 1.0
-                color: Theme.background
+                color: window.inPlayerRoute ? Theme.playerBackdrop : Theme.background
             }
         }
     }
@@ -340,12 +361,23 @@ T.ApplicationWindow {
         }
     }
 
-    // Plain opaque #000000 player route outside scroll/blur/radius containers for Under-QML video
-    PlayerPlaceholderPage {
+    // Plain transparent Under-QML player route outside scroll/blur/radius containers;
+    // the opaque #000000 window backbuffer sits behind libmpv video.
+    Loader {
         anchors.fill: parent
-        visible: window.inPlayerRoute
-        enabled: !window.profilePickerActive
-        Accessible.ignored: !visible
+        active: window.inPlayerRoute
+
+        sourceComponent: Component {
+            PlayerPlaceholderPage {
+                anchors.fill: parent
+                enabled: !window.profilePickerActive
+                isFullscreen: window.visibility === Window.FullScreen
+                onControlsVisibleChanged: window.playerHudVisible = controlsVisible
+                onFullscreenToggleRequested: {
+                    window.visibility = (window.visibility === Window.FullScreen) ? Window.Windowed : Window.FullScreen;
+                }
+            }
+        }
     }
 
     // Post-login / in-session cloud profile switcher (opened from the

@@ -104,6 +104,14 @@ class SettingsController : public QObject {
     Q_PROPERTY(bool tidbShowCredits READ tidbShowCredits NOTIFY tidbChanged FINAL)
     Q_PROPERTY(bool tidbShowPreview READ tidbShowPreview NOTIFY tidbChanged FINAL)
     Q_PROPERTY(bool customTitlebar READ customTitlebar NOTIFY customTitlebarChanged FINAL)
+    Q_PROPERTY(QString videoRenderer READ videoRenderer NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList videoRendererOptions READ videoRendererOptions CONSTANT FINAL)
+    Q_PROPERTY(QString hwdecOverride READ hwdecOverride NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList hwdecOverrideOptions READ hwdecOverrideOptions CONSTANT FINAL)
+    Q_PROPERTY(bool displayResampleSync READ displayResampleSync NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(bool motionInterpolation READ motionInterpolation NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(bool dvP7ElFallback READ dvP7ElFallback NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(bool batteryScalingProfile READ batteryScalingProfile NOTIFY videoEngineSettingsChanged FINAL)
     Q_PROPERTY(QString appVersion READ appVersion NOTIFY bootstrapChanged FINAL)
     Q_PROPERTY(QString buildVersion READ buildVersion NOTIFY bootstrapChanged FINAL)
 
@@ -185,6 +193,14 @@ public:
     bool tidbShowCredits() const;
     bool tidbShowPreview() const;
     bool customTitlebar() const;
+    QString videoRenderer() const;
+    QStringList videoRendererOptions() const;
+    QString hwdecOverride() const;
+    QStringList hwdecOverrideOptions() const;
+    bool displayResampleSync() const;
+    bool motionInterpolation() const;
+    bool dvP7ElFallback() const;
+    bool batteryScalingProfile() const;
     QString appVersion() const;
     QString buildVersion() const;
 
@@ -243,6 +259,12 @@ public:
     Q_INVOKABLE void setTidbShowCredits(bool enabled);
     Q_INVOKABLE void setTidbShowPreview(bool enabled);
     Q_INVOKABLE void setCustomTitlebar(bool enabled);
+    Q_INVOKABLE void changeVideoRenderer(const QString& renderer);
+    Q_INVOKABLE void changeHwdecOverride(const QString& hwdec);
+    Q_INVOKABLE void setDisplayResampleSync(bool enabled);
+    Q_INVOKABLE void setMotionInterpolation(bool enabled);
+    Q_INVOKABLE void setDvP7ElFallback(bool enabled);
+    Q_INVOKABLE void setBatteryScalingProfile(bool enabled);
     Q_INVOKABLE void setProxyStreamsEnabled(bool enabled);
     Q_INVOKABLE void changeBtEncryptionMode(const QString& mode);
     Q_INVOKABLE void setBtAnonymousMode(bool enabled);
@@ -270,6 +292,7 @@ signals:
     void logLevelChanged();
     void tidbChanged();
     void customTitlebarChanged();
+    void videoEngineSettingsChanged();
 
 private:
     void handleSettingsSynced(const SettingsSyncState& state);
@@ -277,6 +300,7 @@ private:
     void handleSettingsBootstrapped(const SettingsBootstrapState& state);
     void handleStreamingServerConfigUpdated(const StreamingServerConfigState& state);
     void handleTidbSettingsUpdated(const TidbSettingsState& state);
+    void handleVideoEngineSettingsUpdated(const VideoEngineSettingsState& state);
     void handleTorrentCacheSize(const QString& cacheSize);
     void handleStreamingLogsText(const QString& logsText);
     void handleProfileReset();
@@ -365,6 +389,16 @@ private:
     bool m_tidbShowCredits = true;
     bool m_tidbShowPreview = true;
     bool m_customTitlebar = true;
+    QString m_videoRenderer = QStringLiteral("gpu-next");
+    QStringList m_videoRendererOptions = {QStringLiteral("gpu-next"), QStringLiteral("gpu")};
+    QString m_hwdecOverride = QStringLiteral("auto");
+    QStringList m_hwdecOverrideOptions = {QStringLiteral("auto"),       QStringLiteral("vaapi"),
+                                          QStringLiteral("vaapi-copy"), QStringLiteral("nvdec"),
+                                          QStringLiteral("nvdec-copy"), QStringLiteral("no")};
+    bool m_displayResampleSync = false;
+    bool m_motionInterpolation = false;
+    bool m_dvP7ElFallback = false;
+    bool m_batteryScalingProfile = false;
     QString m_appVersion;
     QString m_buildVersion;
 };

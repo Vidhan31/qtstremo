@@ -12,6 +12,7 @@
 #include "DiscoverController.h"
 #include "LibraryController.h"
 #include "MediaCardListModel.h"
+#include "MpvPlayerController.h"
 #include "NavigationState.h"
 #include "ProfilePickerController.h"
 #include "SearchController.h"
@@ -3547,6 +3548,120 @@ private slots:
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, emptySpace);
         QTRY_VERIFY(!button->hasActiveFocus());
         QVERIFY(!button->property("visualFocus").toBool());
+    }
+
+    void mpvBackendPoliciesAndControllerDefaults() {
+        using namespace stremio::qt;
+
+        // Software/translation renderers disable hwdec automatically.
+        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Mesa"), QStringLiteral("llvmpipe (LLVM 20)")));
+        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("VMware"), QStringLiteral("softpipe")));
+        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Mesa"), QStringLiteral("zink Vulkan")));
+        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Mesa"), QStringLiteral("swrast")));
+        QVERIFY(!isSoftwareOrTranslationRenderer(QStringLiteral("NVIDIA Corporation"),
+                                                 QStringLiteral("NVIDIA GeForce RTX 4090")));
+
+        // Vendor-appropriate hwdec fallback chains.
+        QCOMPARE(recommendedLinuxHwdecChain(QStringLiteral("Mesa"), QStringLiteral("llvmpipe")), QStringLiteral("no"));
+        QCOMPARE(recommendedLinuxHwdecChain(QStringLiteral("NVIDIA Corporation"), QStringLiteral("RTX 4090")),
+                 QStringLiteral("nvdec,nvdec-copy"));
+        QCOMPARE(recommendedLinuxHwdecChain(QStringLiteral("Intel"), QStringLiteral("Mesa Intel(R) Iris(R) Xe")),
+                 QStringLiteral("vaapi,vaapi-copy"));
+        QCOMPARE(recommendedLinuxHwdecChain(QStringLiteral("AMD"), QStringLiteral("AMD Radeon RX 7800 XT (radv)")),
+                 QStringLiteral("vaapi,vaapi-copy"));
+        QCOMPARE(recommendedLinuxHwdecChain(QStringLiteral("UnknownVendor"), QStringLiteral("CustomGPU")),
+                 QStringLiteral("auto-safe"));
+
+        // Minimum OpenGL capability gate for gpu-next.
+        QVERIFY(!supportsGpuNextOpenGl(GlCapabilityInfo {
+            .isOpenGles = false, .majorVersion = 3, .minorVersion = 1, .vendor = {}, .renderer = {}, .version = {}}));
+        QVERIFY(supportsGpuNextOpenGl(GlCapabilityInfo {
+            .isOpenGles = false, .majorVersion = 3, .minorVersion = 2, .vendor = {}, .renderer = {}, .version = {}}));
+        QVERIFY(supportsGpuNextOpenGl(GlCapabilityInfo {
+            .isOpenGles = false, .majorVersion = 4, .minorVersion = 6, .vendor = {}, .renderer = {}, .version = {}}));
+        QVERIFY(!supportsGpuNextOpenGl(GlCapabilityInfo {
+            .isOpenGles = true, .majorVersion = 2, .minorVersion = 0, .vendor = {}, .renderer = {}, .version = {}}));
+        QVERIFY(supportsGpuNextOpenGl(GlCapabilityInfo {
+            .isOpenGles = true, .majorVersion = 3, .minorVersion = 0, .vendor = {}, .renderer = {}, .version = {}}));
+
+        // Benign NVIDIA texture-creation log filter must stay narrow.
+        QVERIFY(isBenignNvidiaTextureLog(QStringLiteral("vo/libmpv/cuda"),
+                                         QStringLiteral("Failed to create texture for CUDA interop")));
+        QVERIFY(!isBenignNvidiaTextureLog(QStringLiteral("ffmpeg/video"),
+                                          QStringLiteral("Failed to decode frame due to invalid data")));
+
+        // Media target redaction strips queries, credentials, and full local paths.
+        QCOMPARE(sanitizeMediaTargetForLog(QStringLiteral("https://user:secret@cdn.example/video.mkv?token=abc#frag")),
+                 QStringLiteral("https://<redacted>@cdn.example/video.mkv?<redacted>"));
+        QCOMPARE(sanitizeMediaTargetForLog(QStringLiteral("file:///home/dev/Movies/sample.mkv")),
+                 QStringLiteral("file://.../sample.mkv"));
+        QCOMPARE(sanitizeMediaTargetForLog(QStringLiteral("/home/dev/Movies/sample.mkv")),
+                 QStringLiteral("<path>/sample.mkv"));
+
+        // Controller starts dormant and handles commands safely before init.
+        MpvPlayerController controller;
+        QCOMPARE(controller.backendAvailable(), static_cast<bool>(STREMIO_HAS_LIBMPV_GL));
+        QVERIFY(!controller.active());
+        QVERIFY(!controller.hasMedia());
+        QVERIFY(!controller.playing());
+        controller.togglePause();
+        controller.seekAbsolute(42.0);
+        controller.stop();
+        controller.switchRenderer(QStringLiteral("gpu"));
+        QVERIFY(controller.fallbackWarning().contains(QStringLiteral("Dolby Vision Profile 5")));
+        controller.switchRenderer(QStringLiteral("unknown-renderer"));
+        QVERIFY(controller.fallbackWarning().contains(QStringLiteral("Dolby Vision Profile 5")));
+        controller.switchRenderer(QStringLiteral("gpu-next"));
+        QVERIFY(controller.fallbackWarning().isEmpty());
+
+        // Phase 1D video engine normalization and effective hwdec resolution.
+        QCOMPARE(normalizeVideoRendererName(QStringLiteral("GPU")), QStringLiteral("gpu"));
+        QCOMPARE(normalizeVideoRendererName(QStringLiteral("vulkan")), QStringLiteral("gpu-next"));
+        QCOMPARE(normalizeHwdecOverride(QStringLiteral("VAAPI-COPY")), QStringLiteral("vaapi-copy"));
+        QCOMPARE(normalizeHwdecOverride(QStringLiteral("off")), QStringLiteral("no"));
+        QCOMPARE(normalizeHwdecOverride(QStringLiteral("unknown")), QStringLiteral("auto"));
+        QCOMPARE(effectiveHwdecChain(QStringLiteral("auto"), QStringLiteral("vaapi,vaapi-copy"), false, true),
+                 QStringLiteral("vaapi,vaapi-copy"));
+        QCOMPARE(effectiveHwdecChain(QStringLiteral("nvdec"), QStringLiteral("vaapi,vaapi-copy"), false, true),
+                 QStringLiteral("nvdec"));
+        QCOMPARE(effectiveHwdecChain(QStringLiteral("vaapi"), QStringLiteral("vaapi,vaapi-copy"), true, true),
+                 QStringLiteral("no"));
+        QCOMPARE(effectiveHwdecChain(QStringLiteral("vaapi"), QStringLiteral("vaapi,vaapi-copy"), false, false),
+                 QStringLiteral("no"));
+
+        // Redacted player diagnostic summary never leaks URLs, queries, or paths.
+        const VideoBackendDiagnostics sampleBackend {
+            .requestedRenderer = VideoRendererPreference::GpuNext,
+            .activeRenderer = VideoRendererActive::GpuNext,
+            .fallbackReason = {},
+            .glVendor = QStringLiteral("AMD"),
+            .glRenderer = QStringLiteral("Radeon RX 570"),
+            .glVersion = QStringLiteral("OpenGL 4.6"),
+            .softwareRenderer = false,
+            .isOpenGles = false,
+            .glMajor = 4,
+            .glMinor = 6,
+            .targetPixelSize = QSize(1920, 1080),
+            .targetBitDepth = 8,
+            .hwdecChain = QStringLiteral("vaapi,vaapi-copy"),
+            .displayRefreshRate = 75.0,
+        };
+        const QString report = buildRedactedPlayerDiagnostics(
+            sampleBackend, QStringLiteral("vaapi"), QStringLiteral("vaapi,vaapi-copy"), true, QStringLiteral("audio"),
+            false, true, true, QString(), QStringLiteral("https://user:pass@cdn.example/a.mkv?token=sekrit"),
+            QStringLiteral("wayland"), (2UL << 16) | 7UL);
+        QVERIFY(report.contains(QStringLiteral("active_renderer: gpu-next")));
+        QVERIFY(report.contains(QStringLiteral("active_hwdec: vaapi")));
+        QVERIFY(report.contains(QStringLiteral("dv_p7_el_fallback: enabled")));
+        QVERIFY(report.contains(QStringLiteral("battery_scaling_profile: enabled")));
+        QVERIFY(report.contains(QStringLiteral("target_pixel_size: 1920x1080")));
+        QVERIFY(report.contains(QStringLiteral("libmpv_client_api: 2.7")));
+        QVERIFY(!report.contains(QStringLiteral("sekrit")));
+        QVERIFY(!report.contains(QStringLiteral("pass@")));
+
+        const QString ctrlSummary = controller.diagnosticSummary();
+        QVERIFY(ctrlSummary.contains(QStringLiteral("requested_renderer: gpu-next")));
+        controller.shutdown();
     }
 };
 

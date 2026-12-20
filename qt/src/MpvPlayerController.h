@@ -1,0 +1,319 @@
+#pragma once
+
+#include "BridgeTypes.h"
+#include "VideoRenderBackend.h"
+
+#include <QHash>
+#include <QList>
+#include <QMutex>
+#include <QObject>
+#include <QPointer>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+#include <QtQml/qqmlregistration.h>
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+
+class QJSEngine;
+class QQmlEngine;
+class QQuickWindow;
+struct mpv_handle;
+
+namespace stremio::qt {
+
+class BridgeClient;
+
+// Owns the libmpv control handle and event loop, strictly separated from the
+// graphics render backend (VideoRenderBackend). Deliberately NOT marked `final`
+// because QQmlElement<T> inherits from T on MSVC.
+class MpvPlayerController : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    QML_SINGLETON
+
+    Q_PROPERTY(bool backendAvailable READ backendAvailable CONSTANT FINAL)
+    Q_PROPERTY(bool active READ active NOTIFY activeChanged FINAL)
+    Q_PROPERTY(bool hasMedia READ hasMedia NOTIFY mediaStateChanged FINAL)
+    Q_PROPERTY(bool playing READ playing NOTIFY playbackStateChanged FINAL)
+    Q_PROPERTY(bool paused READ paused NOTIFY playbackStateChanged FINAL)
+    Q_PROPERTY(bool buffering READ buffering NOTIFY playbackStateChanged FINAL)
+    Q_PROPERTY(bool eofReached READ eofReached NOTIFY playbackStateChanged FINAL)
+    Q_PROPERTY(double position READ position NOTIFY positionChanged FINAL)
+    Q_PROPERTY(double duration READ duration NOTIFY durationChanged FINAL)
+    Q_PROPERTY(double volume READ volume NOTIFY audioStateChanged FINAL)
+    Q_PROPERTY(bool muted READ muted NOTIFY audioStateChanged FINAL)
+    Q_PROPERTY(double playbackSpeed READ playbackSpeed NOTIFY playbackStateChanged FINAL)
+    Q_PROPERTY(QString activeRenderer READ activeRenderer NOTIFY diagnosticsChanged FINAL)
+    Q_PROPERTY(QString activeHwdec READ activeHwdec NOTIFY diagnosticsChanged FINAL)
+    Q_PROPERTY(QString fallbackWarning READ fallbackWarning NOTIFY diagnosticsChanged FINAL)
+    Q_PROPERTY(QString lastError READ lastError NOTIFY errorChanged FINAL)
+    Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged FINAL)
+    Q_PROPERTY(QString mediaTitle READ mediaTitle NOTIFY mediaStateChanged FINAL)
+    Q_PROPERTY(QString openingTitle READ openingTitle NOTIFY mediaStateChanged FINAL)
+    Q_PROPERTY(QString streamLabel READ streamLabel NOTIFY mediaStateChanged FINAL)
+    Q_PROPERTY(bool hasNextEpisode READ hasNextEpisode NOTIFY episodeStateChanged FINAL)
+    Q_PROPERTY(QString nextEpisodeTitle READ nextEpisodeTitle NOTIFY episodeStateChanged FINAL)
+    Q_PROPERTY(bool skipSegmentVisible READ skipSegmentVisible NOTIFY skipSegmentChanged FINAL)
+    Q_PROPERTY(QString skipSegmentLabel READ skipSegmentLabel NOTIFY skipSegmentChanged FINAL)
+    Q_PROPERTY(QString sleepTimerLabel READ sleepTimerLabel NOTIFY sleepTimerChanged FINAL)
+    Q_PROPERTY(int sleepTimerMode READ sleepTimerMode NOTIFY sleepTimerChanged FINAL)
+    Q_PROPERTY(double seekStepSeconds READ seekStepSeconds NOTIFY preferencesChanged FINAL)
+    Q_PROPERTY(double shortSeekStepSeconds READ shortSeekStepSeconds NOTIFY preferencesChanged FINAL)
+    Q_PROPERTY(int subtitleBottomMargin READ subtitleBottomMargin WRITE setSubtitleBottomMargin NOTIFY
+               subtitleMarginChanged FINAL)
+    Q_PROPERTY(QList<int> audioTrackIds READ audioTrackIds NOTIFY tracksChanged FINAL)
+    Q_PROPERTY(QStringList audioTrackLabels READ audioTrackLabels NOTIFY tracksChanged FINAL)
+    Q_PROPERTY(int activeAudioTrackId READ activeAudioTrackId NOTIFY tracksChanged FINAL)
+    Q_PROPERTY(QList<int> subtitleTrackIds READ subtitleTrackIds NOTIFY tracksChanged FINAL)
+    Q_PROPERTY(QStringList subtitleTrackLabels READ subtitleTrackLabels NOTIFY tracksChanged FINAL)
+    Q_PROPERTY(int activeSubtitleTrackId READ activeSubtitleTrackId NOTIFY tracksChanged FINAL)
+    Q_PROPERTY(int activeSecondarySubtitleTrackId READ activeSecondarySubtitleTrackId NOTIFY tracksChanged FINAL)
+    Q_PROPERTY(double displayRefreshRate READ displayRefreshRate NOTIFY displayRefreshRateChanged FINAL)
+    Q_PROPERTY(bool softwareRenderer READ softwareRenderer NOTIFY diagnosticsChanged FINAL)
+    Q_PROPERTY(QString glRenderer READ glRenderer NOTIFY diagnosticsChanged FINAL)
+    Q_PROPERTY(int targetWidth READ targetWidth NOTIFY diagnosticsChanged FINAL)
+    Q_PROPERTY(int targetHeight READ targetHeight NOTIFY diagnosticsChanged FINAL)
+    Q_PROPERTY(int targetBitDepth READ targetBitDepth NOTIFY diagnosticsChanged FINAL)
+    Q_PROPERTY(QString diagnosticsExportStatus READ diagnosticsExportStatus NOTIFY diagnosticsExportStatusChanged FINAL)
+
+public:
+    explicit MpvPlayerController(QObject* parent = nullptr);
+    ~MpvPlayerController() override;
+
+    Q_DISABLE_COPY_MOVE(MpvPlayerController)
+
+    static MpvPlayerController* create(QQmlEngine* qmlEngine, QJSEngine* jsEngine);
+
+    bool backendAvailable() const;
+    bool active() const;
+    bool hasMedia() const;
+    bool playing() const;
+    bool paused() const;
+    bool buffering() const;
+    bool eofReached() const;
+    double position() const;
+    double duration() const;
+    double volume() const;
+    bool muted() const;
+    double playbackSpeed() const;
+    QString activeRenderer() const;
+    QString activeHwdec() const;
+    QString fallbackWarning() const;
+    QString lastError() const;
+    QString statusMessage() const;
+    QString mediaTitle() const;
+    QString openingTitle() const;
+    QString streamLabel() const;
+    bool hasNextEpisode() const;
+    QString nextEpisodeTitle() const;
+    bool skipSegmentVisible() const;
+    QString skipSegmentLabel() const;
+    QString sleepTimerLabel() const;
+    int sleepTimerMode() const;
+    double seekStepSeconds() const;
+    double shortSeekStepSeconds() const;
+    int subtitleBottomMargin() const;
+    QList<int> audioTrackIds() const;
+    QStringList audioTrackLabels() const;
+    int activeAudioTrackId() const;
+    QList<int> subtitleTrackIds() const;
+    QStringList subtitleTrackLabels() const;
+    int activeSubtitleTrackId() const;
+    int activeSecondarySubtitleTrackId() const;
+    double displayRefreshRate() const;
+    bool softwareRenderer() const;
+    QString glRenderer() const;
+    int targetWidth() const;
+    int targetHeight() const;
+    int targetBitDepth() const;
+    QString diagnosticsExportStatus() const;
+
+    void attachWindow(QQuickWindow* window);
+    void attachBridge(BridgeClient* bridge);
+    void shutdown();
+
+    Q_INVOKABLE void setActive(bool active);
+    Q_INVOKABLE void loadMedia(const QString& urlOrPath);
+    Q_INVOKABLE void stop();
+    Q_INVOKABLE void togglePause();
+    Q_INVOKABLE void setPaused(bool paused);
+    Q_INVOKABLE void seekAbsolute(double seconds);
+    Q_INVOKABLE void seekRelative(double deltaSeconds);
+    Q_INVOKABLE void setVolume(double percent);
+    Q_INVOKABLE void toggleMute();
+    Q_INVOKABLE void setPlaybackSpeed(double speed);
+    Q_INVOKABLE void selectAudioTrack(int trackId);
+    Q_INVOKABLE void selectSubtitleTrack(int trackId);
+    Q_INVOKABLE void selectSecondarySubtitleTrack(int trackId);
+    Q_INVOKABLE void setSubtitleBottomMargin(int margin);
+    Q_INVOKABLE void skipActiveSegment();
+    Q_INVOKABLE void playNextEpisode();
+    Q_INVOKABLE void setSleepMode(int modeValue);
+    Q_INVOKABLE void captureFrame();
+    Q_INVOKABLE void switchRenderer(const QString& renderer);
+    Q_INVOKABLE QString diagnosticSummary() const;
+    Q_INVOKABLE void copyDiagnostics();
+    Q_INVOKABLE void exportDiagnostics();
+    Q_INVOKABLE void clearError();
+    Q_INVOKABLE void clearStatusMessage();
+    Q_INVOKABLE void clearDiagnosticsExportStatus();
+
+signals:
+    void activeChanged();
+    void mediaStateChanged();
+    void playbackStateChanged();
+    void audioStateChanged();
+    void positionChanged();
+    void durationChanged();
+    void diagnosticsChanged();
+    void diagnosticsExportStatusChanged();
+    void errorChanged();
+    void statusMessageChanged();
+    void episodeStateChanged();
+    void skipSegmentChanged();
+    void sleepTimerChanged();
+    void preferencesChanged();
+    void subtitleMarginChanged();
+    void tracksChanged();
+    void displayRefreshRateChanged();
+    void closeRequested();
+
+private:
+    struct WakeupState {
+        QMutex mutex;
+        QPointer<MpvPlayerController> controller;
+        std::atomic<bool> enabled {false};
+    };
+
+    bool ensureMpvInitialized();
+    void drainEvents();
+    void loadResolvedMedia(const QString& urlOrPath, const QVector<PlayerHttpHeaderEntry>& headers,
+                           double startOffsetSecs, const QVector<PlayerSubtitleEntry>& subtitles,
+                           std::uint64_t generation);
+    void applyHttpHeaders(const QVector<PlayerHttpHeaderEntry>& headers);
+    void applySubtitleStyle(const PlayerSubtitleStyleEntry& style);
+    void rebuildSubtitleTrackList();
+    void loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool selectAsPrimary);
+    void maybeAutoLoadPreferredAddonSubtitle();
+    void updateTrackList(const void* mpvNodePtr);
+    void applyHwdecPolicy(const QString& hwdecChain, bool softwareRenderer);
+    void applyEffectiveHwdec();
+    void applyVideoEngineSettings(const VideoEngineSettingsState& state);
+    void applySyncAndInterpolation();
+    void syncDisplayFpsOverride();
+    void applyScalingProfile();
+    void applyDv7Filter();
+    void applyRendererPreferenceFromSettings(const QString& renderer);
+    void handleSettingsSynced(const SettingsSyncState& state);
+    void handleBackendContextInvalidated();
+    void saveResumeRecoverySnapshot();
+    void tryRestoreAfterContextRecovery(VideoRendererActive activeRenderer);
+    void setDiagnosticsExportStatus(const QString& status);
+    void connectSleepMonitor();
+    void disconnectSleepMonitor();
+    void handleBackendDiagnosticsChanged();
+    void handlePlayerOpening(const PlayerOpeningEntry& data);
+    void handlePlayerLoadMedia(const PlayerLoadMediaEntry& data);
+    void handlePlayerSubtitlesUpdated(const QVector<PlayerSubtitleEntry>& subtitles);
+    void handlePlayerSubtitleStyleSynced(const PlayerSubtitleStyleEntry& data);
+    void handlePlayerEpisodeSummaryUpdated(const PlayerEpisodeSummaryEntry& data);
+    void handlePlayerSkipSegment(bool visible, const QString& label);
+    void handlePlayerSleepTimerLabel(const QString& label);
+    void handlePlayerMediaCommand(const QString& command, double value);
+    void handlePlayerError(const QString& message);
+    void handlePlayerCloseRequested(bool clearDetailsStreamView);
+    void handlePlayerEpisodeFallback(int episodeIdx, bool clearEpisodeSelector);
+    void updatePlayingState();
+    void setLastError(const QString& error);
+    void setStatusMessage(const QString& message);
+    void setFallbackWarning(const QString& warning);
+    void reportPositionToBridge();
+
+    static void onMpvWakeup(void* ctx);
+
+    std::unique_ptr<VideoRenderBackend> m_renderBackend;
+    QPointer<QQuickWindow> m_window;
+    QPointer<BridgeClient> m_bridge;
+    std::shared_ptr<WakeupState> m_wakeupState;
+
+    mpv_handle* m_mpv = nullptr;
+    std::uint64_t m_streamGeneration = 0;
+    bool m_active = false;
+    bool m_hasMedia = false;
+    bool m_fileLoaded = false;
+    bool m_coreIdle = true;
+    bool m_paused = false;
+    bool m_buffering = false;
+    bool m_eofReached = false;
+    bool m_playing = false;
+    bool m_muted = false;
+    bool m_softwareRenderer = false;
+    bool m_hwdecPolicyApplied = false;
+    bool m_hardwareDecodingEnabled = true;
+    bool m_dv7FilterApplied = false;
+    bool m_shuttingDown = false;
+    bool m_sleepMonitorConnected = false;
+    bool m_resumeRecoveryPending = false;
+    bool m_resumeRecoveryWasPaused = false;
+    bool m_hasSubtitleStyle = false;
+    bool m_userChangedSubtitle = false;
+    bool m_autoSelectedAddonSubtitle = false;
+    double m_position = 0.0;
+    double m_resumeRecoveryPosition = 0.0;
+    double m_duration = 0.0;
+    double m_volume = 100.0;
+    double m_playbackSpeed = 1.0;
+    double m_seekStepSeconds = 10.0;
+    double m_shortSeekStepSeconds = 5.0;
+    double m_displayRefreshRate = 0.0;
+    int m_subtitleBottomMargin = 22;
+    int m_activeAudioTrackId = -1;
+    int m_activeSubtitleTrackId = 0;
+    int m_activeSecondarySubtitleTrackId = 0;
+    int m_sleepTimerMode = 0;
+    bool m_hasNextEpisode = false;
+    bool m_skipSegmentVisible = false;
+    QString m_activeRenderer;
+    QString m_activeHwdec;
+    QString m_detectedHwdecChain = QStringLiteral("auto-safe");
+    QString m_configuredHwdecChain = QStringLiteral("auto-safe");
+    QString m_appliedHwdecChain;
+    QString m_fallbackWarning;
+    QString m_lastError;
+    QString m_statusMessage;
+    QString m_diagnosticsExportStatus;
+    VideoEngineSettingsState m_videoSettings {};
+    QString m_mediaTitle;
+    QString m_openingTitle;
+    QString m_streamLabel;
+    QString m_nextEpisodeTitle;
+    QString m_skipSegmentLabel;
+    QString m_sleepTimerLabel;
+    QString m_glRenderer;
+    QList<int> m_audioTrackIds;
+    QStringList m_audioTrackLabels;
+    QList<int> m_embeddedSubtitleIds;
+    QStringList m_embeddedSubtitleLabels;
+    QList<int> m_subtitleTrackIds;
+    QStringList m_subtitleTrackLabels;
+    QVector<PlayerSubtitleEntry> m_addonSubtitles;
+    QSet<QString> m_requestedAddonUrls;
+    QHash<std::uint64_t, QString> m_pendingSubAddRequests;
+    std::uint64_t m_nextSubAddReplyId = 1000;
+    QString m_pendingSecondarySubtitleUrl;
+    PlayerSubtitleStyleEntry m_subtitleStyle {};
+    int m_targetWidth = 0;
+    int m_targetHeight = 0;
+    int m_targetBitDepth = 0;
+
+#if defined(Q_OS_LINUX) && defined(STREMIO_HAS_DBUS) && STREMIO_HAS_DBUS
+    Q_SLOT
+    void onPrepareForSleep(bool goingToSleep);
+#endif
+};
+
+} // namespace stremio::qt

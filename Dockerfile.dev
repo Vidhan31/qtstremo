@@ -7,10 +7,10 @@ RUN mkdir -p /etc/dnf/libdnf5.conf.d \
     && printf '[main]\nfastestmirror=True\nmax_parallel_downloads=10\nmax_downloads_per_mirror=10\n' \
         > /etc/dnf/libdnf5.conf.d/90-parallel-downloads.conf \
     && dnf install -y \
+        "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm" \
+    && dnf install -y \
         autoconf automake clang clang-devel cmake curl gcc gcc-c++ git \
-        libxkbcommon-devel \
-        libavcodec-free-devel libavdevice-free-devel libavfilter-free-devel \
-        libavformat-free-devel libavutil-free-devel libswresample-free-devel libswscale-free-devel \
+        libcurl-devel libxkbcommon-devel libva-devel nv-codec-headers \
         vulkan-headers vulkan-loader-devel libshaderc-devel glslang-devel \
         lcms2-devel xxhash-devel libass-devel zimg-devel libarchive-devel libdrm-devel \
         mesa-libEGL-devel mesa-libGL-devel mesa-libgbm-devel ninja-build openssl-devel \
@@ -18,6 +18,7 @@ RUN mkdir -p /etc/dnf/libdnf5.conf.d \
         fontconfig-devel freetype-devel wayland-devel wayland-protocols-devel \
         libX11-devel libXext-devel libXrandr-devel libXScrnSaver-devel libXv-devel libXpresent-devel \
         pipewire-devel pulseaudio-libs-devel alsa-lib-devel uchardet-devel mujs-devel luajit-devel meson \
+    && dnf install -y --allowerasing ffmpeg ffmpeg-devel \
     && dnf clean all \
     && groupadd --gid "${DEV_GID}" dev \
     && useradd --uid "${DEV_UID}" --gid "${DEV_GID}" --create-home dev \

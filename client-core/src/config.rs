@@ -3,6 +3,31 @@ use std::sync::{OnceLock, RwLock};
 
 static APP_CONFIG: OnceLock<RwLock<AppConfig>> = OnceLock::new();
 
+pub const DEFAULT_VIDEO_RENDERER: &str = "gpu-next";
+pub const DEFAULT_HWDEC_OVERRIDE: &str = "auto";
+
+/// Normalizes a persisted or user-supplied video renderer name to a supported value.
+#[must_use]
+pub fn normalize_video_renderer(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "gpu" => "gpu",
+        _ => DEFAULT_VIDEO_RENDERER,
+    }
+}
+
+/// Normalizes a persisted or user-supplied hardware decoder override to a supported value.
+#[must_use]
+pub fn normalize_hwdec_override(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "vaapi" => "vaapi",
+        "vaapi-copy" => "vaapi-copy",
+        "nvdec" => "nvdec",
+        "nvdec-copy" => "nvdec-copy",
+        "no" | "off" | "software" | "none" => "no",
+        _ => DEFAULT_HWDEC_OVERRIDE,
+    }
+}
+
 /// `Debug` is hand-written below: `tidb_api_key` must never render.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +51,12 @@ pub struct AppConfig {
     pub active_shader_preset: u8,
     pub home_row_order: Vec<String>,
     pub custom_titlebar: bool,
+    pub video_renderer: String,
+    pub hwdec_override: String,
+    pub display_resample_sync: bool,
+    pub motion_interpolation: bool,
+    pub dv_p7_el_fallback: bool,
+    pub battery_scaling_profile: bool,
 }
 
 impl std::fmt::Debug for AppConfig {
@@ -37,7 +68,7 @@ impl std::fmt::Debug for AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            config_version: 3,
+            config_version: 4,
             server_url: "http://127.0.0.1:11470".to_string(),
             active_tab: 0,
             auto_launch_player: true,
@@ -52,6 +83,12 @@ impl Default for AppConfig {
             active_shader_preset: 0,
             home_row_order: Vec::new(),
             custom_titlebar: true,
+            video_renderer: DEFAULT_VIDEO_RENDERER.to_string(),
+            hwdec_override: DEFAULT_HWDEC_OVERRIDE.to_string(),
+            display_resample_sync: false,
+            motion_interpolation: false,
+            dv_p7_el_fallback: false,
+            battery_scaling_profile: false,
         }
     }
 }
@@ -59,6 +96,7 @@ impl Default for AppConfig {
 impl AppConfig {
     fn migrate(&mut self) -> bool {
         let original_version = self.config_version;
+        let mut changed = false;
 
         if self.config_version < 1 {
             self.config_version = 1;
@@ -69,7 +107,22 @@ impl AppConfig {
         if self.config_version < 3 {
             self.config_version = 3;
         }
-        self.config_version != original_version
+        if self.config_version < 4 {
+            self.config_version = 4;
+        }
+
+        let normalized_renderer = normalize_video_renderer(&self.video_renderer);
+        if self.video_renderer != normalized_renderer {
+            self.video_renderer = normalized_renderer.to_owned();
+            changed = true;
+        }
+        let normalized_hwdec = normalize_hwdec_override(&self.hwdec_override);
+        if self.hwdec_override != normalized_hwdec {
+            self.hwdec_override = normalized_hwdec.to_owned();
+            changed = true;
+        }
+
+        changed || self.config_version != original_version
     }
 }
 
@@ -338,6 +391,31 @@ mod tests {
         .expect("legacy config should deserialize");
 
         assert!(config.migrate());
-        assert_eq!(config.config_version, 3);
+        assert_eq!(config.config_version, 4);
+        assert_eq!(config.video_renderer, "gpu-next");
+        assert_eq!(config.hwdec_override, "auto");
+        assert!(!config.display_resample_sync);
+        assert!(!config.motion_interpolation);
+        assert!(!config.dv_p7_el_fallback);
+        assert!(!config.battery_scaling_profile);
+    }
+
+    #[test]
+    fn migrate_normalizes_invalid_video_settings() {
+        let mut config: AppConfig = serde_json::from_str(
+            r#"{"config_version":4,"video_renderer":"vulkan","hwdec_override":"bogus"}"#,
+        )
+        .expect("config should deserialize");
+
+        assert!(config.migrate());
+        assert_eq!(config.video_renderer, "gpu-next");
+        assert_eq!(config.hwdec_override, "auto");
+        assert!(!config.migrate());
+
+        assert_eq!(normalize_video_renderer("GPU"), "gpu");
+        assert_eq!(normalize_video_renderer("gpu-next"), "gpu-next");
+        assert_eq!(normalize_hwdec_override("VAAPI-COPY"), "vaapi-copy");
+        assert_eq!(normalize_hwdec_override("off"), "no");
+        assert_eq!(normalize_hwdec_override("nvdec"), "nvdec");
     }
 }

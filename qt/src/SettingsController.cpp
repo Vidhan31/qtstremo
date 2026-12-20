@@ -26,6 +26,8 @@ SettingsController::SettingsController(BridgeClient* bridge, QObject* parent)
         connect(m_bridge, &BridgeClient::streamingServerConfigUpdated, this,
                 &SettingsController::handleStreamingServerConfigUpdated);
         connect(m_bridge, &BridgeClient::tidbSettingsUpdated, this, &SettingsController::handleTidbSettingsUpdated);
+        connect(m_bridge, &BridgeClient::videoEngineSettingsUpdated, this,
+                &SettingsController::handleVideoEngineSettingsUpdated);
         connect(m_bridge, &BridgeClient::torrentCacheSizeUpdated, this, &SettingsController::handleTorrentCacheSize);
         connect(m_bridge, &BridgeClient::streamingLogsTextUpdated, this, &SettingsController::handleStreamingLogsText);
         const QString currentSpec = m_bridge->logLevelSpec();
@@ -372,6 +374,38 @@ bool SettingsController::tidbShowPreview() const {
     return m_tidbShowPreview;
 }
 
+QString SettingsController::videoRenderer() const {
+    return m_videoRenderer;
+}
+
+QStringList SettingsController::videoRendererOptions() const {
+    return m_videoRendererOptions;
+}
+
+QString SettingsController::hwdecOverride() const {
+    return m_hwdecOverride;
+}
+
+QStringList SettingsController::hwdecOverrideOptions() const {
+    return m_hwdecOverrideOptions;
+}
+
+bool SettingsController::displayResampleSync() const {
+    return m_displayResampleSync;
+}
+
+bool SettingsController::motionInterpolation() const {
+    return m_motionInterpolation;
+}
+
+bool SettingsController::dvP7ElFallback() const {
+    return m_dvP7ElFallback;
+}
+
+bool SettingsController::batteryScalingProfile() const {
+    return m_batteryScalingProfile;
+}
+
 QString SettingsController::appVersion() const {
     return m_appVersion;
 }
@@ -497,6 +531,64 @@ void SettingsController::setCustomTitlebar(bool enabled) {
         m_customTitlebar != enabled) {
         m_customTitlebar = enabled;
         emit customTitlebarChanged();
+    }
+}
+
+void SettingsController::changeVideoRenderer(const QString& renderer) {
+    const QString normalized =
+        renderer.trimmed().toLower() == QLatin1String("gpu") ? QStringLiteral("gpu") : QStringLiteral("gpu-next");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_video_renderer(val); }) &&
+        m_videoRenderer != normalized) {
+        m_videoRenderer = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeHwdecOverride(const QString& hwdec) {
+    const QString lowered = hwdec.trimmed().toLower();
+    const QString normalized = m_hwdecOverrideOptions.contains(lowered) ? lowered : QStringLiteral("auto");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_hwdec_override(val); }) &&
+        m_hwdecOverride != normalized) {
+        m_hwdecOverride = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setDisplayResampleSync(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_display_resample_sync(val); }) &&
+        m_displayResampleSync != enabled) {
+        m_displayResampleSync = enabled;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setMotionInterpolation(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_motion_interpolation(val); }) &&
+        m_motionInterpolation != enabled) {
+        m_motionInterpolation = enabled;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setDvP7ElFallback(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_dv_p7_el_fallback(val); }) &&
+        m_dvP7ElFallback != enabled) {
+        m_dvP7ElFallback = enabled;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setBatteryScalingProfile(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_battery_scaling_profile(val); }) &&
+        m_batteryScalingProfile != enabled) {
+        m_batteryScalingProfile = enabled;
+        emit videoEngineSettingsChanged();
     }
 }
 
@@ -1166,6 +1258,16 @@ void SettingsController::handleTidbSettingsUpdated(const TidbSettingsState& stat
     m_tidbShowCredits = state.showCredits;
     m_tidbShowPreview = state.showPreview;
     emit tidbChanged();
+}
+
+void SettingsController::handleVideoEngineSettingsUpdated(const VideoEngineSettingsState& state) {
+    m_videoRenderer = state.videoRenderer;
+    m_hwdecOverride = state.hwdecOverride;
+    m_displayResampleSync = state.displayResampleSync;
+    m_motionInterpolation = state.motionInterpolation;
+    m_dvP7ElFallback = state.dvP7ElFallback;
+    m_batteryScalingProfile = state.batteryScalingProfile;
+    emit videoEngineSettingsChanged();
 }
 
 void SettingsController::handleTorrentCacheSize(const QString& cacheSize) {

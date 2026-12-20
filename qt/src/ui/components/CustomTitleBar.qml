@@ -10,6 +10,7 @@ Rectangle {
 
     required property Window targetWindow
     property bool showBrand: true
+    property color fillColor: "transparent"
 
     readonly property bool windowActive: targetWindow !== null && targetWindow.active
     readonly property bool windowMaximized: targetWindow !== null && targetWindow.visibility === Window.Maximized
@@ -42,7 +43,7 @@ Rectangle {
     }
 
     implicitHeight: Theme.titleBarHeight
-    color: Theme.highContrast ? Theme.railBackground : "transparent"
+    color: Theme.highContrast ? Theme.railBackground : titleBarRoot.fillColor
     LayoutMirroring.enabled: ThemeHelper.systemRightToLeft
     LayoutMirroring.childrenInherit: true
 

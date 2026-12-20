@@ -41,6 +41,11 @@ option(STREMIO_ENABLE_QML_DEBUG "Enable QML debugging and hot reload via qmlprev
 option(ENABLE_CLANG_TIDY "Enable clang-tidy static analysis on first-party targets" OFF)
 option(ENABLE_LTO "Enable parallel/thin Link-Time Optimization for release targets" ON)
 option(STREMIO_MIMALLOC "Use mimalloc for Rust allocations in qt-bridge (via its default Cargo features); OFF falls back to the system allocator" ON)
+set(_stremio_default_libmpv_gl OFF)
+if(UNIX AND NOT APPLE)
+    set(_stremio_default_libmpv_gl ON)
+endif()
+option(STREMIO_ENABLE_LIBMPV_GL "Enable embedded libmpv OpenGL/EGL video rendering backend" ${_stremio_default_libmpv_gl})
 
 set(CMAKE_INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib:$ORIGIN/lib")
 set(CMAKE_BUILD_WITH_INSTALL_RPATH FALSE)
@@ -80,8 +85,17 @@ if(STREMIO_ENABLE_QMLTC)
     )
 endif()
 find_package(Qt6 6.12 REQUIRED COMPONENTS ${_stremio_qt_components})
+if(STREMIO_ENABLE_LIBMPV_GL)
+    # Needed only for QRhiSwapChain::currentPixelSize() via <rhi/qrhi.h>;
+    # QQuickWindow::swapChain() itself is public in Qt 6.12.
+    find_package(Qt6 6.12 REQUIRED COMPONENTS GuiPrivate)
+endif()
 if(UNIX AND NOT APPLE)
-    find_package(Qt6 6.12 QUIET COMPONENTS GuiPrivate WaylandClientPrivate)
+    find_package(Qt6 6.12 QUIET COMPONENTS WaylandClientPrivate)
+    find_package(Qt6 6.12 QUIET COMPONENTS DBus)
+    if(NOT STREMIO_ENABLE_LIBMPV_GL)
+        find_package(Qt6 6.12 QUIET COMPONENTS GuiPrivate)
+    endif()
 endif()
 qt_standard_project_setup(REQUIRES 6.12)
 
@@ -147,13 +161,42 @@ if(UNIX AND NOT APPLE)
         set(_stremio_vcpkg_lib_dir "/opt/vcpkg/installed/${_stremio_vcpkg_triplet}/lib")
     endif()
 
-    find_library(STREMIO_MPV_LIBRARY
-        NAMES mpv
-        HINTS "$ENV{STREMIO_MPV_DIR}/lib" "/opt/stremio-mpv/lib"
-        REQUIRED
-    )
+    if(STREMIO_ENABLE_LIBMPV_GL)
+        find_package(PkgConfig REQUIRED)
+        set(_stremio_saved_pkg_config_path "$ENV{PKG_CONFIG_PATH}")
+        set(_stremio_mpv_pkgconfig_dir "")
+        if(DEFINED ENV{STREMIO_MPV_DIR} AND EXISTS "$ENV{STREMIO_MPV_DIR}/lib/pkgconfig")
+            set(_stremio_mpv_pkgconfig_dir "$ENV{STREMIO_MPV_DIR}/lib/pkgconfig")
+        elseif(EXISTS "/opt/stremio-mpv/lib/pkgconfig")
+            set(_stremio_mpv_pkgconfig_dir "/opt/stremio-mpv/lib/pkgconfig")
+        endif()
+        if(NOT _stremio_mpv_pkgconfig_dir STREQUAL "")
+            if(_stremio_saved_pkg_config_path STREQUAL "")
+                set(ENV{PKG_CONFIG_PATH} "${_stremio_mpv_pkgconfig_dir}")
+            else()
+                set(ENV{PKG_CONFIG_PATH} "${_stremio_mpv_pkgconfig_dir}:${_stremio_saved_pkg_config_path}")
+            endif()
+        endif()
+        pkg_check_modules(STREMIO_MPV REQUIRED IMPORTED_TARGET "mpv>=2.7.0")
+        set(ENV{PKG_CONFIG_PATH} "${_stremio_saved_pkg_config_path}")
+        unset(_stremio_saved_pkg_config_path)
+        unset(_stremio_mpv_pkgconfig_dir)
 
-    list(APPEND STREMIO_RUST_NATIVE_LIBS "${STREMIO_MPV_LIBRARY}")
+        set(_stremio_mpv_has_headers FALSE)
+        foreach(_mpv_inc_dir IN LISTS STREMIO_MPV_INCLUDE_DIRS)
+            if(EXISTS "${_mpv_inc_dir}/mpv/client.h" AND EXISTS "${_mpv_inc_dir}/mpv/render_gl.h")
+                set(_stremio_mpv_has_headers TRUE)
+                break()
+            endif()
+        endforeach()
+        if(NOT _stremio_mpv_has_headers)
+            message(FATAL_ERROR "libmpv pkg-config target found (dirs: ${STREMIO_MPV_INCLUDE_DIRS}), but mpv/client.h and mpv/render_gl.h are missing")
+        endif()
+        unset(_stremio_mpv_has_headers)
+        unset(_mpv_inc_dir)
+
+        list(APPEND STREMIO_RUST_NATIVE_LIBS PkgConfig::STREMIO_MPV)
+    endif()
 
     if(NOT _stremio_vcpkg_lib_dir STREQUAL "")
         foreach(_vcpkg_lib IN ITEMS
@@ -337,6 +380,22 @@ set(_stremio_qmltc_arg "")
 if(STREMIO_ENABLE_QMLTC)
     set(_stremio_qmltc_arg ENABLE_TYPE_COMPILER)
 endif()
+set(_stremio_video_backend_sources
+    src/VideoRenderBackend.h
+    src/MpvPlayerController.cpp
+    src/MpvPlayerController.h
+)
+if(STREMIO_ENABLE_LIBMPV_GL)
+    list(APPEND _stremio_video_backend_sources
+        src/MpvGlRenderBackend.cpp
+        src/MpvGlRenderBackend.h
+    )
+else()
+    list(APPEND _stremio_video_backend_sources
+        src/VideoRenderBackendStub.cpp
+    )
+endif()
+
 qt_add_qml_module(stremio_qt_ui
     URI Stremio
     VERSION 1.0
@@ -349,6 +408,7 @@ qt_add_qml_module(stremio_qt_ui
         QtQuick.Layouts
         QtQuick.Templates
     SOURCES
+        ${_stremio_video_backend_sources}
         src/AddonListModel.cpp
         src/AddonListModel.h
         src/AddonsController.cpp
@@ -490,9 +550,23 @@ if(STREMIO_ENABLE_QML_DEBUG)
     target_compile_definitions(stremio-qt PRIVATE QT_QML_DEBUG)
 endif()
 
+if(STREMIO_ENABLE_LIBMPV_GL)
+    target_compile_definitions(stremio_qt_ui PUBLIC STREMIO_HAS_LIBMPV_GL=1)
+    target_link_libraries(stremio_qt_ui PRIVATE Qt6::GuiPrivate)
+else()
+    target_compile_definitions(stremio_qt_ui PUBLIC STREMIO_HAS_LIBMPV_GL=0)
+endif()
+
 if(UNIX AND NOT APPLE AND Qt6GuiPrivate_FOUND AND Qt6WaylandClientPrivate_FOUND)
     target_compile_definitions(stremio_qt_ui PRIVATE STREMIO_HAS_WAYLAND_WINDOW_MENU=1)
     target_link_libraries(stremio_qt_ui PRIVATE Qt6::GuiPrivate Qt6::WaylandClientPrivate)
+endif()
+
+if(UNIX AND NOT APPLE AND Qt6DBus_FOUND)
+    target_compile_definitions(stremio_qt_ui PUBLIC STREMIO_HAS_DBUS=1)
+    target_link_libraries(stremio_qt_ui PRIVATE Qt6::DBus)
+else()
+    target_compile_definitions(stremio_qt_ui PUBLIC STREMIO_HAS_DBUS=0)
 endif()
 
 target_link_libraries(stremio-qt

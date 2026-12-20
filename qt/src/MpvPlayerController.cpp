@@ -1,0 +1,1889 @@
+#include "MpvPlayerController.h"
+
+#include "BridgeClient.h"
+#include "ControllerUtils.h"
+#include "qt_bridge_cxx/lib.h"
+
+#include <QByteArray>
+#include <QClipboard>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJSEngine>
+#include <QLoggingCategory>
+#include <QMetaObject>
+#include <QMutexLocker>
+#include <QQmlEngine>
+#include <QQuickWindow>
+#include <QRegularExpression>
+
+#if defined(Q_OS_LINUX) && defined(STREMIO_HAS_DBUS) && STREMIO_HAS_DBUS
+#include <QDBusConnection>
+#endif
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+#if STREMIO_HAS_LIBMPV_GL
+#include <mpv/client.h>
+#endif
+
+namespace stremio::qt {
+
+namespace {
+
+Q_LOGGING_CATEGORY(lcMpv, "stremio.mpv")
+
+#if STREMIO_HAS_LIBMPV_GL
+enum PropertyId : std::uint64_t {
+    kPropPause = 1,
+    kPropTimePos = 2,
+    kPropDuration = 3,
+    kPropEofReached = 4,
+    kPropCoreIdle = 5,
+    kPropHwdecCurrent = 6,
+    kPropMediaTitle = 7,
+    kPropPausedForCache = 8,
+    kPropVolume = 9,
+    kPropMute = 10,
+    kPropSpeed = 11,
+    kPropAid = 12,
+    kPropSid = 13,
+    kPropSecondarySid = 14,
+    kPropTrackList = 15,
+};
+
+QString sanitizeMpvLogText(const QString& text) {
+    static const QRegularExpression kUrlQueryRe(QStringLiteral(R"((https?://[^\s?#'"]+)\?[^\s#'"]+)"));
+    QString sanitized = text.trimmed();
+    sanitized.replace(kUrlQueryRe, QStringLiteral(R"(\1?<redacted>)"));
+    return sanitized;
+}
+
+void setOptionOrWarn(mpv_handle* mpv, const char* name, const char* value) {
+    const int err = mpv_set_option_string(mpv, name, value);
+    if (err < 0) {
+        qCWarning(lcMpv) << "failed to set libmpv option" << name << ":" << mpv_error_string(err);
+    }
+}
+
+void setPropertyStringOrWarn(mpv_handle* mpv, const char* name, const char* value) {
+    const int err = mpv_set_property_string(mpv, name, value);
+    if (err < 0) {
+        qCWarning(lcMpv) << "failed to set libmpv property" << name << ":" << mpv_error_string(err);
+    }
+}
+
+// Converts CSS-style #RRGGBB / #RRGGBBAA into mpv's #RRGGBB / #AARRGGBB color syntax.
+QString toMpvColorHex(const QString& rawHex) {
+    QString hex = rawHex.trimmed();
+    if (hex.startsWith(QLatin1Char('#'))) {
+        hex.remove(0, 1);
+    }
+    if (hex.size() == 6) {
+        return QStringLiteral("#") + hex.toUpper();
+    }
+    if (hex.size() == 8) {
+        return QStringLiteral("#") + hex.mid(6, 2).toUpper() + hex.left(6).toUpper();
+    }
+    return {};
+}
+#endif
+
+QString formatAddonSubtitleLabel(const PlayerSubtitleEntry& sub) {
+    QStringList parts;
+    const QString trimmedLabel = sub.label.trimmed();
+    const QString trimmedLang = sub.lang.trimmed();
+    if (!trimmedLabel.isEmpty()) {
+        parts.append(trimmedLabel);
+    }
+    if (!trimmedLang.isEmpty() && !trimmedLabel.contains(trimmedLang, Qt::CaseInsensitive)) {
+        parts.append(trimmedLang.toUpper());
+    }
+    parts.append(QStringLiteral("Addon"));
+    return parts.join(QStringLiteral(" • "));
+}
+
+} // namespace
+
+MpvPlayerController::MpvPlayerController(QObject* parent)
+    : QObject(parent)
+    , m_renderBackend(createVideoRenderBackend(this))
+    , m_wakeupState(std::make_shared<WakeupState>()) {
+    m_wakeupState->controller = this;
+
+    if (m_renderBackend != nullptr) {
+        connect(m_renderBackend.get(), &VideoRenderBackend::diagnosticsChanged, this,
+                &MpvPlayerController::handleBackendDiagnosticsChanged);
+        connect(m_renderBackend.get(), &VideoRenderBackend::displayRefreshRateChanged, this, [this](double hz) {
+            if (std::abs(m_displayRefreshRate - hz) > 0.001) {
+                m_displayRefreshRate = hz;
+                syncDisplayFpsOverride();
+                emit displayRefreshRateChanged();
+            }
+        });
+        connect(m_renderBackend.get(), &VideoRenderBackend::rendererFallbackOccurred, this,
+                &MpvPlayerController::setFallbackWarning);
+        connect(m_renderBackend.get(), &VideoRenderBackend::hwdecPolicyDetected, this,
+                &MpvPlayerController::applyHwdecPolicy);
+        connect(m_renderBackend.get(), &VideoRenderBackend::contextInvalidated, this,
+                &MpvPlayerController::handleBackendContextInvalidated);
+    }
+    connectSleepMonitor();
+}
+
+MpvPlayerController::~MpvPlayerController() {
+    shutdown();
+}
+
+MpvPlayerController* MpvPlayerController::create(QQmlEngine* qmlEngine, QJSEngine* jsEngine) {
+    Q_UNUSED(qmlEngine);
+    Q_UNUSED(jsEngine);
+    return new MpvPlayerController();
+}
+
+bool MpvPlayerController::backendAvailable() const {
+    return m_renderBackend != nullptr && m_renderBackend->isAvailable();
+}
+
+bool MpvPlayerController::active() const {
+    return m_active;
+}
+
+bool MpvPlayerController::hasMedia() const {
+    return m_hasMedia;
+}
+
+bool MpvPlayerController::playing() const {
+    return m_playing;
+}
+
+bool MpvPlayerController::paused() const {
+    return m_paused;
+}
+
+bool MpvPlayerController::buffering() const {
+    return m_buffering;
+}
+
+bool MpvPlayerController::eofReached() const {
+    return m_eofReached;
+}
+
+double MpvPlayerController::position() const {
+    return m_position;
+}
+
+double MpvPlayerController::duration() const {
+    return m_duration;
+}
+
+double MpvPlayerController::volume() const {
+    return m_volume;
+}
+
+bool MpvPlayerController::muted() const {
+    return m_muted;
+}
+
+double MpvPlayerController::playbackSpeed() const {
+    return m_playbackSpeed;
+}
+
+QString MpvPlayerController::activeRenderer() const {
+    return m_activeRenderer;
+}
+
+QString MpvPlayerController::activeHwdec() const {
+    return m_activeHwdec;
+}
+
+QString MpvPlayerController::fallbackWarning() const {
+    return m_fallbackWarning;
+}
+
+QString MpvPlayerController::lastError() const {
+    return m_lastError;
+}
+
+QString MpvPlayerController::statusMessage() const {
+    return m_statusMessage;
+}
+
+QString MpvPlayerController::mediaTitle() const {
+    return m_mediaTitle;
+}
+
+QString MpvPlayerController::openingTitle() const {
+    return m_openingTitle;
+}
+
+QString MpvPlayerController::streamLabel() const {
+    return m_streamLabel;
+}
+
+bool MpvPlayerController::hasNextEpisode() const {
+    return m_hasNextEpisode;
+}
+
+QString MpvPlayerController::nextEpisodeTitle() const {
+    return m_nextEpisodeTitle;
+}
+
+bool MpvPlayerController::skipSegmentVisible() const {
+    return m_skipSegmentVisible;
+}
+
+QString MpvPlayerController::skipSegmentLabel() const {
+    return m_skipSegmentLabel;
+}
+
+QString MpvPlayerController::sleepTimerLabel() const {
+    return m_sleepTimerLabel;
+}
+
+int MpvPlayerController::sleepTimerMode() const {
+    return m_sleepTimerMode;
+}
+
+double MpvPlayerController::seekStepSeconds() const {
+    return m_seekStepSeconds;
+}
+
+double MpvPlayerController::shortSeekStepSeconds() const {
+    return m_shortSeekStepSeconds;
+}
+
+int MpvPlayerController::subtitleBottomMargin() const {
+    return m_subtitleBottomMargin;
+}
+
+QList<int> MpvPlayerController::audioTrackIds() const {
+    return m_audioTrackIds;
+}
+
+QStringList MpvPlayerController::audioTrackLabels() const {
+    return m_audioTrackLabels;
+}
+
+int MpvPlayerController::activeAudioTrackId() const {
+    return m_activeAudioTrackId;
+}
+
+QList<int> MpvPlayerController::subtitleTrackIds() const {
+    return m_subtitleTrackIds;
+}
+
+QStringList MpvPlayerController::subtitleTrackLabels() const {
+    return m_subtitleTrackLabels;
+}
+
+int MpvPlayerController::activeSubtitleTrackId() const {
+    return m_activeSubtitleTrackId;
+}
+
+int MpvPlayerController::activeSecondarySubtitleTrackId() const {
+    return m_activeSecondarySubtitleTrackId;
+}
+
+double MpvPlayerController::displayRefreshRate() const {
+    return m_displayRefreshRate;
+}
+
+bool MpvPlayerController::softwareRenderer() const {
+    return m_softwareRenderer;
+}
+
+QString MpvPlayerController::glRenderer() const {
+    return m_glRenderer;
+}
+
+int MpvPlayerController::targetWidth() const {
+    return m_targetWidth;
+}
+
+int MpvPlayerController::targetHeight() const {
+    return m_targetHeight;
+}
+
+int MpvPlayerController::targetBitDepth() const {
+    return m_targetBitDepth;
+}
+
+QString MpvPlayerController::diagnosticsExportStatus() const {
+    return m_diagnosticsExportStatus;
+}
+
+void MpvPlayerController::attachWindow(QQuickWindow* window) {
+    m_window = window;
+    if (m_renderBackend != nullptr) {
+        m_renderBackend->attachWindow(window, m_mpv);
+        m_displayRefreshRate = m_renderBackend->displayRefreshRate();
+        emit displayRefreshRateChanged();
+    }
+}
+
+void MpvPlayerController::attachBridge(BridgeClient* bridge) {
+    if (m_bridge == bridge) {
+        return;
+    }
+    if (m_bridge != nullptr) {
+        disconnect(m_bridge, nullptr, this, nullptr);
+    }
+    m_bridge = bridge;
+    if (m_bridge == nullptr) {
+        return;
+    }
+
+    connect(m_bridge, &BridgeClient::playerOpening, this, &MpvPlayerController::handlePlayerOpening);
+    connect(m_bridge, &BridgeClient::playerLoadMedia, this, &MpvPlayerController::handlePlayerLoadMedia);
+    connect(m_bridge, &BridgeClient::playerSubtitlesUpdated, this, &MpvPlayerController::handlePlayerSubtitlesUpdated);
+    connect(m_bridge, &BridgeClient::playerSubtitleStyleSynced, this,
+            &MpvPlayerController::handlePlayerSubtitleStyleSynced);
+    connect(m_bridge, &BridgeClient::playerEpisodeSummaryUpdated, this,
+            &MpvPlayerController::handlePlayerEpisodeSummaryUpdated);
+    connect(m_bridge, &BridgeClient::playerSkipSegmentUpdated, this, &MpvPlayerController::handlePlayerSkipSegment);
+    connect(m_bridge, &BridgeClient::playerSleepTimerLabelUpdated, this,
+            &MpvPlayerController::handlePlayerSleepTimerLabel);
+    connect(m_bridge, &BridgeClient::playerMediaCommandReceived, this, &MpvPlayerController::handlePlayerMediaCommand);
+    connect(m_bridge, &BridgeClient::playerErrorReceived, this, &MpvPlayerController::handlePlayerError);
+    connect(m_bridge, &BridgeClient::playerCloseRequested, this, &MpvPlayerController::handlePlayerCloseRequested);
+    connect(m_bridge, &BridgeClient::playerEpisodeFallbackToDetails, this,
+            &MpvPlayerController::handlePlayerEpisodeFallback);
+    connect(m_bridge, &BridgeClient::videoEngineSettingsUpdated, this, &MpvPlayerController::applyVideoEngineSettings);
+    connect(m_bridge, &BridgeClient::settingsSynced, this, &MpvPlayerController::handleSettingsSynced);
+    connect(m_bridge, &BridgeClient::sessionStateChanged, this, [this]() {
+        if (!m_bridge.isNull() && m_bridge->sessionReady()) {
+            m_bridge->withActiveSession([](const auto& session) { session.player_attach_media_controls(0); });
+        }
+    });
+
+    if (m_bridge->sessionReady()) {
+        m_bridge->withActiveSession([](const auto& session) { session.player_attach_media_controls(0); });
+    }
+    m_bridge->replaySettingsState();
+}
+
+void MpvPlayerController::onMpvWakeup(void* ctx) {
+    auto* state = static_cast<WakeupState*>(ctx);
+    if (state == nullptr || !state->enabled.load(std::memory_order_acquire)) {
+        return;
+    }
+    const QMutexLocker lock(&state->mutex);
+    if (!state->enabled.load(std::memory_order_acquire) || state->controller == nullptr) {
+        return;
+    }
+    MpvPlayerController* target = state->controller.data();
+    QMetaObject::invokeMethod(target, &MpvPlayerController::drainEvents, Qt::QueuedConnection);
+}
+
+bool MpvPlayerController::ensureMpvInitialized() {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv != nullptr) {
+        return true;
+    }
+    if (!backendAvailable()) {
+        setLastError(QStringLiteral("Video playback backend is not available on this platform yet."));
+        return false;
+    }
+
+    mpv_handle* handle = mpv_create();
+    if (handle == nullptr) {
+        setLastError(QStringLiteral("Failed to create libmpv handle."));
+        return false;
+    }
+
+    // Core Under-QML and SDR playback defaults.
+    setOptionOrWarn(handle, "vo", "libmpv");
+    setOptionOrWarn(handle, "terminal", "no");
+    setOptionOrWarn(handle, "osc", "no");
+    setOptionOrWarn(handle, "osd-level", "0");
+    setOptionOrWarn(handle, "input-default-bindings", "no");
+    setOptionOrWarn(handle, "input-vo-keyboard", "no");
+    setOptionOrWarn(handle, "keep-open", "yes");
+    setOptionOrWarn(handle, "video-sync", "audio");
+    // Paired with MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 0 so audio-synced
+    // frames are not delivered ~50 ms (default timing_offset) ahead of audio.
+    setOptionOrWarn(handle, "video-timing-offset", "0");
+    setOptionOrWarn(handle, "hwdec", "auto-safe");
+    setOptionOrWarn(handle, "target-colorspace-hint", "no");
+    setOptionOrWarn(handle, "dither", "fruit");
+    setOptionOrWarn(handle, "dither-depth", "auto");
+    setOptionOrWarn(handle, "hdr-compute-peak", "yes");
+    setOptionOrWarn(handle, "allow-delayed-peak-detect", "yes");
+    setOptionOrWarn(handle, "sub-auto", "fuzzy");
+    setOptionOrWarn(handle, "sub-ass", "yes");
+    setOptionOrWarn(handle, "sub-margin-y", QByteArray::number(m_subtitleBottomMargin).constData());
+
+    const int initErr = mpv_initialize(handle);
+    if (initErr < 0) {
+        setLastError(
+            QStringLiteral("Failed to initialize libmpv: %1").arg(QString::fromUtf8(mpv_error_string(initErr))));
+        mpv_destroy(handle);
+        return false;
+    }
+
+    mpv_request_log_messages(handle, "warn");
+    mpv_observe_property(handle, kPropPause, "pause", MPV_FORMAT_FLAG);
+    mpv_observe_property(handle, kPropTimePos, "time-pos", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(handle, kPropDuration, "duration", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(handle, kPropEofReached, "eof-reached", MPV_FORMAT_FLAG);
+    mpv_observe_property(handle, kPropCoreIdle, "core-idle", MPV_FORMAT_FLAG);
+    mpv_observe_property(handle, kPropHwdecCurrent, "hwdec-current", MPV_FORMAT_STRING);
+    mpv_observe_property(handle, kPropMediaTitle, "media-title", MPV_FORMAT_STRING);
+    mpv_observe_property(handle, kPropPausedForCache, "paused-for-cache", MPV_FORMAT_FLAG);
+    mpv_observe_property(handle, kPropVolume, "volume", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(handle, kPropMute, "mute", MPV_FORMAT_FLAG);
+    mpv_observe_property(handle, kPropSpeed, "speed", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(handle, kPropAid, "aid", MPV_FORMAT_INT64);
+    mpv_observe_property(handle, kPropSid, "sid", MPV_FORMAT_INT64);
+    mpv_observe_property(handle, kPropSecondarySid, "secondary-sid", MPV_FORMAT_INT64);
+    mpv_observe_property(handle, kPropTrackList, "track-list", MPV_FORMAT_NODE);
+
+    {
+        const QMutexLocker lock(&m_wakeupState->mutex);
+        m_wakeupState->controller = this;
+        m_wakeupState->enabled.store(true, std::memory_order_release);
+    }
+    mpv_set_wakeup_callback(handle, &MpvPlayerController::onMpvWakeup, m_wakeupState.get());
+
+    m_mpv = handle;
+    m_dv7FilterApplied = false;
+    m_appliedHwdecChain.clear();
+    applyEffectiveHwdec();
+    applySyncAndInterpolation();
+    applyScalingProfile();
+    applyDv7Filter();
+    if (m_hasSubtitleStyle) {
+        applySubtitleStyle(m_subtitleStyle);
+    }
+    if (m_renderBackend != nullptr) {
+        m_renderBackend->setMpvHandle(m_mpv);
+    }
+    qCInfo(lcMpv) << "libmpv initialized with Client API" << mpv_client_api_version();
+    return true;
+#else
+    setLastError(QStringLiteral("Video playback backend is not available on this platform yet."));
+    return false;
+#endif
+}
+
+void MpvPlayerController::shutdown() {
+    m_shuttingDown = true;
+    m_resumeRecoveryPending = false;
+    disconnectSleepMonitor();
+#if STREMIO_HAS_LIBMPV_GL
+    {
+        const QMutexLocker lock(&m_wakeupState->mutex);
+        m_wakeupState->enabled.store(false, std::memory_order_release);
+        m_wakeupState->controller.clear();
+    }
+
+    if (m_renderBackend != nullptr) {
+        m_renderBackend->setActive(false);
+        m_renderBackend->detachWindow();
+    }
+
+    if (m_mpv != nullptr) {
+        mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
+        mpv_terminate_destroy(m_mpv);
+        m_mpv = nullptr;
+    }
+#else
+    if (m_renderBackend != nullptr) {
+        m_renderBackend->setActive(false);
+        m_renderBackend->detachWindow();
+    }
+#endif
+    m_streamGeneration = 0;
+    m_active = false;
+    m_hasMedia = false;
+    m_fileLoaded = false;
+    m_coreIdle = true;
+    m_paused = false;
+    m_buffering = false;
+    m_eofReached = false;
+    m_hwdecPolicyApplied = false;
+    m_dv7FilterApplied = false;
+    m_appliedHwdecChain.clear();
+    m_embeddedSubtitleIds.clear();
+    m_embeddedSubtitleLabels.clear();
+    m_subtitleTrackIds.clear();
+    m_subtitleTrackLabels.clear();
+    m_addonSubtitles.clear();
+    m_requestedAddonUrls.clear();
+    m_pendingSubAddRequests.clear();
+    m_pendingSecondarySubtitleUrl.clear();
+    m_userChangedSubtitle = false;
+    m_autoSelectedAddonSubtitle = false;
+    updatePlayingState();
+}
+
+void MpvPlayerController::setActive(bool active) {
+    if (m_active == active) {
+        return;
+    }
+    m_active = active;
+    if (active && backendAvailable()) {
+        ensureMpvInitialized();
+    }
+    if (m_renderBackend != nullptr) {
+        m_renderBackend->setActive(active && m_mpv != nullptr);
+    }
+    emit activeChanged();
+}
+
+void MpvPlayerController::loadMedia(const QString& urlOrPath) {
+    loadResolvedMedia(urlOrPath, {}, 0.0, {}, 0);
+}
+
+void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVector<PlayerHttpHeaderEntry>& headers,
+                                            double startOffsetSecs, const QVector<PlayerSubtitleEntry>& subtitles,
+                                            std::uint64_t generation) {
+    const QString trimmed = urlOrPath.trimmed();
+    if (trimmed.isEmpty()) {
+        return;
+    }
+#if STREMIO_HAS_LIBMPV_GL
+    clearError();
+    clearStatusMessage();
+    if (!ensureMpvInitialized()) {
+        return;
+    }
+    if (m_renderBackend != nullptr && !m_active) {
+        m_active = true;
+        emit activeChanged();
+    }
+    if (m_renderBackend != nullptr) {
+        m_renderBackend->setActive(true);
+    }
+    if (m_hwdecPolicyApplied) {
+        applyEffectiveHwdec();
+    }
+
+    m_resumeRecoveryPending = false;
+    applyHttpHeaders(headers);
+
+    if (std::isfinite(startOffsetSecs) && startOffsetSecs > 0.5) {
+        const QByteArray startUtf8 = QByteArray::number(startOffsetSecs, 'f', 3);
+        setPropertyStringOrWarn(m_mpv, "start", startUtf8.constData());
+    } else {
+        setPropertyStringOrWarn(m_mpv, "start", "none");
+    }
+
+    m_streamGeneration = generation;
+    m_fileLoaded = false;
+    m_addonSubtitles = subtitles;
+    m_requestedAddonUrls.clear();
+    m_pendingSubAddRequests.clear();
+    m_pendingSecondarySubtitleUrl.clear();
+    m_userChangedSubtitle = false;
+    m_autoSelectedAddonSubtitle = false;
+    m_audioTrackIds.clear();
+    m_audioTrackLabels.clear();
+    m_embeddedSubtitleIds.clear();
+    m_embeddedSubtitleLabels.clear();
+    m_subtitleTrackIds.clear();
+    m_subtitleTrackLabels.clear();
+    m_activeAudioTrackId = -1;
+    m_activeSubtitleTrackId = 0;
+    m_activeSecondarySubtitleTrackId = 0;
+    rebuildSubtitleTrackList();
+    emit tracksChanged();
+
+    qCInfo(lcMpv).noquote() << QStringLiteral("loading media: %1 (headers=%2, start=%3s, subs=%4)")
+                                   .arg(sanitizeMediaTargetForLog(trimmed))
+                                   .arg(headers.size())
+                                   .arg(startOffsetSecs > 0.5 ? startOffsetSecs : 0.0, 0, 'f', 1)
+                                   .arg(subtitles.size());
+
+    const QByteArray targetUtf8 = trimmed.toUtf8();
+    const char* cmd[] = {"loadfile", targetUtf8.constData(), "replace", nullptr};
+    const int err = mpv_command_async(m_mpv, 0, cmd);
+    if (err < 0) {
+        setLastError(QStringLiteral("Failed to load media: %1").arg(QString::fromUtf8(mpv_error_string(err))));
+        return;
+    }
+
+    m_hasMedia = true;
+    m_eofReached = false;
+    m_paused = false;
+    m_buffering = false;
+    m_position = std::max(0.0, startOffsetSecs);
+    m_duration = 0.0;
+    emit mediaStateChanged();
+    emit positionChanged();
+    emit durationChanged();
+    updatePlayingState();
+#else
+    Q_UNUSED(headers);
+    Q_UNUSED(startOffsetSecs);
+    Q_UNUSED(subtitles);
+    Q_UNUSED(generation);
+    qCWarning(lcMpv).noquote()
+        << QStringLiteral("ignoring loadMedia without libmpv backend: %1").arg(sanitizeMediaTargetForLog(trimmed));
+    setLastError(QStringLiteral("Video playback backend is not available on this platform yet."));
+#endif
+}
+
+void MpvPlayerController::applyHttpHeaders(const QVector<PlayerHttpHeaderEntry>& headers) {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr) {
+        return;
+    }
+    if (headers.isEmpty()) {
+        mpv_node_list emptyList {};
+        emptyList.num = 0;
+        emptyList.values = nullptr;
+        emptyList.keys = nullptr;
+        mpv_node emptyNode {};
+        emptyNode.format = MPV_FORMAT_NODE_ARRAY;
+        emptyNode.u.list = &emptyList;
+        const int err = mpv_set_property(m_mpv, "http-header-fields", MPV_FORMAT_NODE, &emptyNode);
+        if (err < 0) {
+            qCWarning(lcMpv) << "failed to clear http-header-fields:" << mpv_error_string(err);
+        }
+        return;
+    }
+
+    std::vector<QByteArray> encoded;
+    encoded.reserve(static_cast<std::size_t>(headers.size()));
+    for (const auto& header : headers) {
+        encoded.push_back(QStringLiteral("%1: %2").arg(header.name, header.value).toUtf8());
+    }
+    std::vector<mpv_node> values(encoded.size());
+    for (std::size_t i = 0; i < encoded.size(); ++i) {
+        values[i].format = MPV_FORMAT_STRING;
+        // mpv reads strings synchronously inside mpv_set_property without mutating them.
+        values[i].u.string = const_cast<char*>(encoded[i].constData());
+    }
+    mpv_node_list list {};
+    list.num = static_cast<int>(values.size());
+    list.values = values.data();
+    list.keys = nullptr;
+    mpv_node arrayNode {};
+    arrayNode.format = MPV_FORMAT_NODE_ARRAY;
+    arrayNode.u.list = &list;
+    const int err = mpv_set_property(m_mpv, "http-header-fields", MPV_FORMAT_NODE, &arrayNode);
+    if (err < 0) {
+        qCWarning(lcMpv) << "failed to set http-header-fields:" << mpv_error_string(err);
+    }
+#else
+    Q_UNUSED(headers);
+#endif
+}
+
+void MpvPlayerController::applySubtitleStyle(const PlayerSubtitleStyleEntry& style) {
+    m_subtitleStyle = style;
+    m_hasSubtitleStyle = true;
+    const double nextSeek = style.seekStepSeconds > 0.0F ? static_cast<double>(style.seekStepSeconds) : 10.0;
+    const double nextShortSeek =
+        style.shortSeekStepSeconds > 0.0F ? static_cast<double>(style.shortSeekStepSeconds) : 5.0;
+    if (std::abs(m_seekStepSeconds - nextSeek) > 0.001 || std::abs(m_shortSeekStepSeconds - nextShortSeek) > 0.001) {
+        m_seekStepSeconds = nextSeek;
+        m_shortSeekStepSeconds = nextShortSeek;
+        emit preferencesChanged();
+    }
+
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr) {
+        return;
+    }
+    if (!style.audioLanguage.isEmpty()) {
+        const QByteArray alang = style.audioLanguage.toUtf8();
+        setPropertyStringOrWarn(m_mpv, "alang", alang.constData());
+    }
+    if (!style.language.isEmpty()) {
+        const QByteArray slang = style.language.toUtf8();
+        setPropertyStringOrWarn(m_mpv, "slang", slang.constData());
+    }
+    setPropertyStringOrWarn(m_mpv, "sub-auto", style.autoSelect ? "fuzzy" : "no");
+    if (!style.font.isEmpty()) {
+        const QByteArray font = style.font.toUtf8();
+        setPropertyStringOrWarn(m_mpv, "sub-font", font.constData());
+    }
+    const double fontSize = std::clamp(55.0 * (static_cast<double>(style.sizePercent) / 100.0), 20.0, 120.0);
+    setPropertyStringOrWarn(m_mpv, "sub-font-size", QByteArray::number(fontSize, 'f', 1).constData());
+    setPropertyStringOrWarn(m_mpv, "sub-bold", style.bold ? "yes" : "no");
+    const int subPos = std::clamp(100 - style.offsetPercent, 50, 100);
+    setPropertyStringOrWarn(m_mpv, "sub-pos", QByteArray::number(subPos).constData());
+    setPropertyStringOrWarn(m_mpv, "sub-ass-override", style.assStyling ? "no" : "yes");
+
+    if (const QString color = toMpvColorHex(style.textColorHex); !color.isEmpty()) {
+        setPropertyStringOrWarn(m_mpv, "sub-color", color.toUtf8().constData());
+    }
+    if (const QString bgColor = toMpvColorHex(style.backgroundColorHex); !bgColor.isEmpty()) {
+        setPropertyStringOrWarn(m_mpv, "sub-back-color", bgColor.toUtf8().constData());
+    }
+    if (const QString outlineColor = toMpvColorHex(style.outlineColorHex); !outlineColor.isEmpty()) {
+        setPropertyStringOrWarn(m_mpv, "sub-border-color", outlineColor.toUtf8().constData());
+    }
+#endif
+}
+
+void MpvPlayerController::rebuildSubtitleTrackList() {
+    QList<int> nextSubIds = m_embeddedSubtitleIds;
+    QStringList nextSubLabels = m_embeddedSubtitleLabels;
+
+    for (qsizetype i = 0; i < m_addonSubtitles.size(); ++i) {
+        const PlayerSubtitleEntry& sub = m_addonSubtitles[i];
+        if (sub.url.isEmpty() || m_requestedAddonUrls.contains(sub.url)) {
+            continue;
+        }
+        nextSubIds.append(-static_cast<int>(i + 1));
+        nextSubLabels.append(formatAddonSubtitleLabel(sub));
+    }
+
+    if (m_subtitleTrackIds != nextSubIds || m_subtitleTrackLabels != nextSubLabels) {
+        m_subtitleTrackIds = std::move(nextSubIds);
+        m_subtitleTrackLabels = std::move(nextSubLabels);
+        emit tracksChanged();
+    }
+}
+
+void MpvPlayerController::loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool selectAsPrimary) {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr || sub.url.isEmpty() || m_requestedAddonUrls.contains(sub.url)) {
+        return;
+    }
+    const QByteArray urlUtf8 = sub.url.toUtf8();
+    const QByteArray labelUtf8 = sub.label.toUtf8();
+    const QByteArray langUtf8 = sub.lang.toUtf8();
+    const char* flag = selectAsPrimary ? "select" : "auto";
+    const char* cmd[] = {
+        "sub-add", urlUtf8.constData(), flag, labelUtf8.constData(), langUtf8.constData(), nullptr,
+    };
+    const std::uint64_t replyId = m_nextSubAddReplyId++;
+    const int err = mpv_command_async(m_mpv, replyId, cmd);
+    if (err < 0) {
+        qCWarning(lcMpv).noquote() << QStringLiteral("failed to attach subtitle %1: %2")
+                                          .arg(sanitizeMediaTargetForLog(sub.url),
+                                               QString::fromUtf8(mpv_error_string(err)));
+        setStatusMessage(QStringLiteral("Could not load subtitle track."));
+        return;
+    }
+    m_requestedAddonUrls.insert(sub.url);
+    m_pendingSubAddRequests.insert(replyId, sub.url);
+    rebuildSubtitleTrackList();
+#else
+    Q_UNUSED(sub);
+    Q_UNUSED(selectAsPrimary);
+#endif
+}
+
+void MpvPlayerController::maybeAutoLoadPreferredAddonSubtitle() {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr || !m_fileLoaded || !m_hasSubtitleStyle || !m_subtitleStyle.autoSelect ||
+        m_userChangedSubtitle || m_autoSelectedAddonSubtitle || m_activeSubtitleTrackId > 0) {
+        return;
+    }
+    const QString preferredLang = m_subtitleStyle.language.trimmed();
+    if (preferredLang.isEmpty()) {
+        return;
+    }
+    for (const auto& sub : m_addonSubtitles) {
+        if (sub.url.isEmpty() || m_requestedAddonUrls.contains(sub.url)) {
+            continue;
+        }
+        if (sub.lang.trimmed().compare(preferredLang, Qt::CaseInsensitive) == 0) {
+            m_autoSelectedAddonSubtitle = true;
+            loadAddonSubtitle(sub, true);
+            break;
+        }
+    }
+#endif
+}
+
+void MpvPlayerController::updateTrackList(const void* mpvNodePtr) {
+#if STREMIO_HAS_LIBMPV_GL
+    const auto* root = static_cast<const mpv_node*>(mpvNodePtr);
+    if (root == nullptr || root->format != MPV_FORMAT_NODE_ARRAY || root->u.list == nullptr) {
+        return;
+    }
+
+    QList<int> nextAudioIds;
+    QStringList nextAudioLabels;
+    QList<int> nextSubIds;
+    QStringList nextSubLabels;
+    int pendingSecondaryResolvedId = -1;
+
+    const mpv_node_list* array = root->u.list;
+    for (int i = 0; i < array->num; ++i) {
+        const mpv_node& entry = array->values[i];
+        if (entry.format != MPV_FORMAT_NODE_MAP || entry.u.list == nullptr) {
+            continue;
+        }
+        QString type;
+        int id = -1;
+        QString title;
+        QString lang;
+        QString codec;
+        QString externalFilename;
+        bool external = false;
+
+        const mpv_node_list* map = entry.u.list;
+        for (int j = 0; j < map->num; ++j) {
+            const char* key = map->keys[j];
+            const mpv_node& val = map->values[j];
+            if (key == nullptr) {
+                continue;
+            }
+            if (std::strcmp(key, "type") == 0 && val.format == MPV_FORMAT_STRING && val.u.string != nullptr) {
+                type = QString::fromUtf8(val.u.string);
+            } else if (std::strcmp(key, "id") == 0 && val.format == MPV_FORMAT_INT64) {
+                id = static_cast<int>(val.u.int64);
+            } else if (std::strcmp(key, "title") == 0 && val.format == MPV_FORMAT_STRING && val.u.string != nullptr) {
+                title = QString::fromUtf8(val.u.string);
+            } else if (std::strcmp(key, "lang") == 0 && val.format == MPV_FORMAT_STRING && val.u.string != nullptr) {
+                lang = QString::fromUtf8(val.u.string);
+            } else if (std::strcmp(key, "codec") == 0 && val.format == MPV_FORMAT_STRING && val.u.string != nullptr) {
+                codec = QString::fromUtf8(val.u.string);
+            } else if (std::strcmp(key, "external-filename") == 0 && val.format == MPV_FORMAT_STRING &&
+                       val.u.string != nullptr) {
+                externalFilename = QString::fromUtf8(val.u.string);
+            } else if (std::strcmp(key, "external") == 0 && val.format == MPV_FORMAT_FLAG) {
+                external = val.u.flag != 0;
+            }
+        }
+
+        if (id < 0 || (type != QLatin1String("audio") && type != QLatin1String("sub"))) {
+            continue;
+        }
+
+        QStringList parts;
+        if (!title.trimmed().isEmpty()) {
+            parts.append(title.trimmed());
+        }
+        if (!lang.trimmed().isEmpty() && !title.contains(lang, Qt::CaseInsensitive)) {
+            parts.append(lang.trimmed().toUpper());
+        }
+        if (type == QLatin1String("audio") && !codec.trimmed().isEmpty()) {
+            parts.append(codec.trimmed().toUpper());
+        }
+        if (external && type == QLatin1String("sub")) {
+            parts.append(QStringLiteral("Addon"));
+        }
+        const QString label = parts.isEmpty() ? QStringLiteral("Track %1").arg(id) : parts.join(QStringLiteral(" • "));
+
+        if (type == QLatin1String("audio")) {
+            nextAudioIds.append(id);
+            nextAudioLabels.append(label);
+        } else {
+            nextSubIds.append(id);
+            nextSubLabels.append(label);
+            if (!m_pendingSecondarySubtitleUrl.isEmpty() && externalFilename == m_pendingSecondarySubtitleUrl) {
+                pendingSecondaryResolvedId = id;
+            }
+        }
+    }
+
+    bool audioChanged = false;
+    if (m_audioTrackIds != nextAudioIds || m_audioTrackLabels != nextAudioLabels) {
+        m_audioTrackIds = std::move(nextAudioIds);
+        m_audioTrackLabels = std::move(nextAudioLabels);
+        audioChanged = true;
+    }
+    m_embeddedSubtitleIds = std::move(nextSubIds);
+    m_embeddedSubtitleLabels = std::move(nextSubLabels);
+    rebuildSubtitleTrackList();
+    if (audioChanged) {
+        emit tracksChanged();
+    }
+    if (pendingSecondaryResolvedId > 0) {
+        m_pendingSecondarySubtitleUrl.clear();
+        selectSecondarySubtitleTrack(pendingSecondaryResolvedId);
+    }
+#else
+    Q_UNUSED(mpvNodePtr);
+#endif
+}
+
+void MpvPlayerController::stop() {
+    const bool hadBridgeStream = m_streamGeneration > 0;
+    m_streamGeneration = 0;
+    m_resumeRecoveryPending = false;
+
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv != nullptr) {
+        const char* cmd[] = {"stop", nullptr};
+        mpv_command_async(m_mpv, 0, cmd);
+    }
+#endif
+    if (hadBridgeStream && !m_bridge.isNull()) {
+        m_bridge->withActiveSession([](const auto& session) { session.player_report_unload(); });
+    }
+
+    m_hasMedia = false;
+    m_fileLoaded = false;
+    m_eofReached = false;
+    m_paused = false;
+    m_buffering = false;
+    m_coreIdle = true;
+    m_position = 0.0;
+    m_duration = 0.0;
+    m_mediaTitle.clear();
+    m_openingTitle.clear();
+    m_streamLabel.clear();
+    m_activeHwdec.clear();
+    m_skipSegmentVisible = false;
+    m_skipSegmentLabel.clear();
+    m_hasNextEpisode = false;
+    m_nextEpisodeTitle.clear();
+    m_sleepTimerLabel.clear();
+    m_sleepTimerMode = 0;
+    m_addonSubtitles.clear();
+    m_requestedAddonUrls.clear();
+    m_pendingSubAddRequests.clear();
+    m_pendingSecondarySubtitleUrl.clear();
+    m_userChangedSubtitle = false;
+    m_autoSelectedAddonSubtitle = false;
+    m_audioTrackIds.clear();
+    m_audioTrackLabels.clear();
+    m_embeddedSubtitleIds.clear();
+    m_embeddedSubtitleLabels.clear();
+    m_subtitleTrackIds.clear();
+    m_subtitleTrackLabels.clear();
+    m_activeAudioTrackId = -1;
+    m_activeSubtitleTrackId = 0;
+    m_activeSecondarySubtitleTrackId = 0;
+    emit mediaStateChanged();
+    emit positionChanged();
+    emit durationChanged();
+    emit diagnosticsChanged();
+    emit skipSegmentChanged();
+    emit episodeStateChanged();
+    emit sleepTimerChanged();
+    emit tracksChanged();
+    updatePlayingState();
+}
+
+void MpvPlayerController::togglePause() {
+    setPaused(!m_paused);
+}
+
+void MpvPlayerController::setPaused(bool paused) {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr || !m_hasMedia) {
+        return;
+    }
+    int flag = paused ? 1 : 0;
+    const int err = mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
+    if (err < 0) {
+        qCWarning(lcMpv) << "failed to set pause state:" << mpv_error_string(err);
+    }
+#else
+    Q_UNUSED(paused);
+#endif
+}
+
+void MpvPlayerController::seekAbsolute(double seconds) {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr || !m_hasMedia || !std::isfinite(seconds)) {
+        return;
+    }
+    const double clamped = std::max(0.0, m_duration > 0.0 ? std::min(seconds, m_duration) : seconds);
+    const QByteArray posStr = QByteArray::number(clamped, 'f', 3);
+    const char* cmd[] = {"seek", posStr.constData(), "absolute", nullptr};
+    const int err = mpv_command_async(m_mpv, 0, cmd);
+    if (err < 0) {
+        qCWarning(lcMpv) << "failed to seek:" << mpv_error_string(err);
+        return;
+    }
+    if (m_streamGeneration > 0 && !m_bridge.isNull()) {
+        const std::uint64_t gen = m_streamGeneration;
+        const double dur = m_duration;
+        m_bridge->withActiveSession(
+            [gen, clamped, dur](const auto& session) { session.player_report_seek(gen, clamped, dur); });
+    }
+#else
+    Q_UNUSED(seconds);
+#endif
+}
+
+void MpvPlayerController::seekRelative(double deltaSeconds) {
+    if (!std::isfinite(deltaSeconds)) {
+        return;
+    }
+    seekAbsolute(m_position + deltaSeconds);
+}
+
+void MpvPlayerController::setVolume(double percent) {
+    if (!std::isfinite(percent)) {
+        return;
+    }
+    const double clamped = std::clamp(percent, 0.0, 150.0);
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr) {
+        return;
+    }
+    double val = clamped;
+    const int err = mpv_set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &val);
+    if (err < 0) {
+        qCWarning(lcMpv) << "failed to set volume:" << mpv_error_string(err);
+    }
+#else
+    Q_UNUSED(clamped);
+#endif
+}
+
+void MpvPlayerController::toggleMute() {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr) {
+        return;
+    }
+    int flag = m_muted ? 0 : 1;
+    const int err = mpv_set_property_async(m_mpv, 0, "mute", MPV_FORMAT_FLAG, &flag);
+    if (err < 0) {
+        qCWarning(lcMpv) << "failed to toggle mute:" << mpv_error_string(err);
+    }
+#endif
+}
+
+void MpvPlayerController::setPlaybackSpeed(double speed) {
+    if (!std::isfinite(speed)) {
+        return;
+    }
+    const double clamped = std::clamp(speed, 0.25, 4.0);
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr) {
+        return;
+    }
+    double val = clamped;
+    const int err = mpv_set_property_async(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE, &val);
+    if (err < 0) {
+        qCWarning(lcMpv) << "failed to set playback speed:" << mpv_error_string(err);
+    }
+#else
+    Q_UNUSED(clamped);
+#endif
+}
+
+void MpvPlayerController::selectAudioTrack(int trackId) {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr || trackId <= 0) {
+        return;
+    }
+    std::int64_t val = trackId;
+    const int err = mpv_set_property_async(m_mpv, 0, "aid", MPV_FORMAT_INT64, &val);
+    if (err < 0) {
+        qCWarning(lcMpv) << "failed to select audio track:" << mpv_error_string(err);
+    }
+#else
+    Q_UNUSED(trackId);
+#endif
+}
+
+void MpvPlayerController::selectSubtitleTrack(int trackId) {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr) {
+        return;
+    }
+    m_userChangedSubtitle = true;
+    if (trackId == 0) {
+        setPropertyStringOrWarn(m_mpv, "sid", "no");
+        return;
+    }
+    if (trackId < 0) {
+        const qsizetype idx = static_cast<qsizetype>(-trackId) - 1;
+        if (idx >= 0 && idx < m_addonSubtitles.size()) {
+            loadAddonSubtitle(m_addonSubtitles[idx], true);
+        }
+        return;
+    }
+    std::int64_t val = trackId;
+    const int err = mpv_set_property_async(m_mpv, 0, "sid", MPV_FORMAT_INT64, &val);
+    if (err < 0) {
+        qCWarning(lcMpv) << "failed to select subtitle track:" << mpv_error_string(err);
+    }
+#else
+    Q_UNUSED(trackId);
+#endif
+}
+
+void MpvPlayerController::selectSecondarySubtitleTrack(int trackId) {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr) {
+        return;
+    }
+    if (trackId == 0) {
+        m_pendingSecondarySubtitleUrl.clear();
+        setPropertyStringOrWarn(m_mpv, "secondary-sid", "no");
+        return;
+    }
+    if (trackId < 0) {
+        const qsizetype idx = static_cast<qsizetype>(-trackId) - 1;
+        if (idx >= 0 && idx < m_addonSubtitles.size()) {
+            const PlayerSubtitleEntry& sub = m_addonSubtitles[idx];
+            if (!m_requestedAddonUrls.contains(sub.url)) {
+                m_pendingSecondarySubtitleUrl = sub.url;
+                loadAddonSubtitle(sub, false);
+            }
+        }
+        return;
+    }
+    m_pendingSecondarySubtitleUrl.clear();
+    std::int64_t val = trackId;
+    const int err = mpv_set_property_async(m_mpv, 0, "secondary-sid", MPV_FORMAT_INT64, &val);
+    if (err < 0) {
+        qCWarning(lcMpv) << "failed to select secondary subtitle track:" << mpv_error_string(err);
+    }
+#else
+    Q_UNUSED(trackId);
+#endif
+}
+
+void MpvPlayerController::setSubtitleBottomMargin(int margin) {
+    const int clamped = std::clamp(margin, 22, 160);
+    if (m_subtitleBottomMargin == clamped) {
+        return;
+    }
+    m_subtitleBottomMargin = clamped;
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv != nullptr) {
+        std::int64_t val = clamped;
+        mpv_set_property_async(m_mpv, 0, "sub-margin-y", MPV_FORMAT_INT64, &val);
+    }
+#endif
+    emit subtitleMarginChanged();
+}
+
+void MpvPlayerController::skipActiveSegment() {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    double endSecs = -1.0;
+    m_bridge->withActiveSession([&endSecs](const auto& session) { endSecs = session.player_skip_active_segment(); });
+    if (endSecs >= 0.0) {
+        seekAbsolute(endSecs);
+    }
+}
+
+void MpvPlayerController::playNextEpisode() {
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([](const auto& session) { session.player_play_next_episode(); });
+    }
+}
+
+void MpvPlayerController::setSleepMode(int modeValue) {
+    m_sleepTimerMode = modeValue;
+    emit sleepTimerChanged();
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([modeValue](const auto& session) { session.player_set_sleep_mode(modeValue); });
+    }
+}
+
+void MpvPlayerController::captureFrame() {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr || !m_hasMedia || m_bridge.isNull()) {
+        return;
+    }
+    QString capturePath;
+    QString errorMsg;
+    const bool ok = m_bridge->withActiveSession([&capturePath, &errorMsg](const auto& session) {
+        try {
+            const rust::String path = session.player_prepare_capture_path();
+            capturePath = QString::fromUtf8(path.data(), static_cast<qsizetype>(path.size()));
+        } catch (const std::exception& ex) {
+            errorMsg = QString::fromUtf8(ex.what());
+        }
+    });
+    if (!ok || capturePath.isEmpty()) {
+        setStatusMessage(errorMsg.isEmpty() ? QStringLiteral("Could not prepare frame capture path.") : errorMsg);
+        return;
+    }
+    const QByteArray pathUtf8 = capturePath.toUtf8();
+    const char* cmd[] = {"screenshot-to-file", pathUtf8.constData(), "video", nullptr};
+    const int err = mpv_command_async(m_mpv, 0, cmd);
+    if (err < 0) {
+        setStatusMessage(QStringLiteral("Frame capture failed: %1").arg(QString::fromUtf8(mpv_error_string(err))));
+        return;
+    }
+    setStatusMessage(QStringLiteral("Saved screenshot to Captures."));
+#endif
+}
+
+void MpvPlayerController::switchRenderer(const QString& renderer) {
+    const QString lowered = renderer.trimmed().toLower();
+    if (lowered != QLatin1String("gpu-next") && lowered != QLatin1String("gpu")) {
+        qCWarning(lcMpv) << "ignoring unknown renderer name:" << renderer;
+        return;
+    }
+    m_videoSettings.videoRenderer = lowered;
+    applyRendererPreferenceFromSettings(lowered);
+    if (!m_bridge.isNull() && m_bridge->sessionReady()) {
+        dispatchString(m_bridge, lowered,
+                       [](const auto& session, rust::Str name) { session.settings_change_video_renderer(name); });
+    }
+}
+
+void MpvPlayerController::applyRendererPreferenceFromSettings(const QString& renderer) {
+    if (m_renderBackend == nullptr) {
+        return;
+    }
+    const QString normalized = normalizeVideoRendererName(renderer);
+    if (normalized == QLatin1String("gpu-next")) {
+        setFallbackWarning(QString());
+        m_renderBackend->setRendererPreference(VideoRendererPreference::GpuNext);
+    } else {
+        setFallbackWarning(
+            QStringLiteral("Legacy gpu renderer active (Dolby Vision Profile 5 tone-mapping is unavailable)."));
+        m_renderBackend->setRendererPreference(VideoRendererPreference::Gpu);
+    }
+}
+
+QString MpvPlayerController::diagnosticSummary() const {
+    const VideoBackendDiagnostics backend =
+        m_renderBackend != nullptr ? m_renderBackend->diagnostics() : VideoBackendDiagnostics {};
+    const QString syncMode =
+        m_videoSettings.displayResampleSync ? QStringLiteral("display-resample") : QStringLiteral("audio");
+    const bool effectiveInterp = m_videoSettings.displayResampleSync && m_videoSettings.motionInterpolation;
+    const QString platform = qGuiApp != nullptr ? qGuiApp->platformName() : QString();
+    unsigned long apiVersion = 0UL;
+#if STREMIO_HAS_LIBMPV_GL
+    apiVersion = mpv_client_api_version();
+#endif
+    return buildRedactedPlayerDiagnostics(backend, m_activeHwdec, m_configuredHwdecChain, m_hardwareDecodingEnabled,
+                                          syncMode, effectiveInterp, m_videoSettings.dvP7ElFallback,
+                                          m_videoSettings.batteryScalingProfile, m_fallbackWarning, m_lastError,
+                                          platform, apiVersion);
+}
+
+void MpvPlayerController::copyDiagnostics() {
+    if (QClipboard* clipboard = QGuiApplication::clipboard(); clipboard != nullptr) {
+        clipboard->setText(diagnosticSummary());
+        setDiagnosticsExportStatus(QStringLiteral("Copied redacted player diagnostics to clipboard."));
+    } else {
+        setDiagnosticsExportStatus(QStringLiteral("Clipboard is unavailable."));
+    }
+}
+
+void MpvPlayerController::exportDiagnostics() {
+    if (m_bridge.isNull() || !m_bridge->sessionReady()) {
+        setDiagnosticsExportStatus(QStringLiteral("Session is not ready to export diagnostics."));
+        return;
+    }
+    const QString snapshot = diagnosticSummary();
+    QString exportedPath;
+    QString errorMsg;
+    const bool ok = m_bridge->withActiveSession([&snapshot, &exportedPath, &errorMsg](const auto& session) {
+        try {
+            const std::string utf8 = snapshot.toStdString();
+            const rust::String path = session.player_export_diagnostics(rust::Str(utf8.data(), utf8.size()));
+            exportedPath = QString::fromUtf8(path.data(), static_cast<qsizetype>(path.size()));
+        } catch (const std::exception& ex) {
+            errorMsg = QString::fromUtf8(ex.what());
+        }
+    });
+    if (!ok || exportedPath.isEmpty()) {
+        setDiagnosticsExportStatus(errorMsg.isEmpty() ? QStringLiteral("Could not export diagnostics.") : errorMsg);
+        return;
+    }
+    const QString fileName = QFileInfo(exportedPath).fileName();
+    setDiagnosticsExportStatus(QStringLiteral("Saved %1 to logs folder.").arg(fileName));
+}
+
+void MpvPlayerController::clearError() {
+    setLastError(QString());
+}
+
+void MpvPlayerController::clearStatusMessage() {
+    setStatusMessage(QString());
+}
+
+void MpvPlayerController::clearDiagnosticsExportStatus() {
+    setDiagnosticsExportStatus(QString());
+}
+
+void MpvPlayerController::applyHwdecPolicy(const QString& hwdecChain, bool softwareRenderer) {
+    m_softwareRenderer = softwareRenderer;
+    m_detectedHwdecChain = hwdecChain;
+    m_hwdecPolicyApplied = true;
+    applyEffectiveHwdec();
+    emit diagnosticsChanged();
+}
+
+void MpvPlayerController::applyEffectiveHwdec() {
+    const QString effective = effectiveHwdecChain(m_videoSettings.hwdecOverride, m_detectedHwdecChain,
+                                                  m_softwareRenderer, m_hardwareDecodingEnabled);
+    const bool changed = m_configuredHwdecChain != effective;
+    m_configuredHwdecChain = effective;
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv != nullptr && m_appliedHwdecChain != effective) {
+        m_appliedHwdecChain = effective;
+        const QByteArray utf8 = effective.toUtf8();
+        setPropertyStringOrWarn(m_mpv, "hwdec", utf8.constData());
+        qCInfo(lcMpv).noquote() << QStringLiteral("applied hwdec policy: %1 (override=%2, sw_gl=%3, hw_setting=%4)")
+                                       .arg(effective, m_videoSettings.hwdecOverride,
+                                            m_softwareRenderer ? QStringLiteral("true") : QStringLiteral("false"),
+                                            m_hardwareDecodingEnabled ? QStringLiteral("true")
+                                                                      : QStringLiteral("false"));
+    }
+#endif
+    if (changed) {
+        emit diagnosticsChanged();
+    }
+}
+
+void MpvPlayerController::applyVideoEngineSettings(const VideoEngineSettingsState& state) {
+    const bool rendererChanged =
+        normalizeVideoRendererName(m_videoSettings.videoRenderer) != normalizeVideoRendererName(state.videoRenderer);
+    m_videoSettings = state;
+    if (rendererChanged || m_activeRenderer.isEmpty()) {
+        applyRendererPreferenceFromSettings(state.videoRenderer);
+    }
+    applyEffectiveHwdec();
+    applySyncAndInterpolation();
+    applyScalingProfile();
+    applyDv7Filter();
+    emit diagnosticsChanged();
+}
+
+void MpvPlayerController::applySyncAndInterpolation() {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr) {
+        return;
+    }
+    const bool useDisplayResample = m_videoSettings.displayResampleSync;
+    setPropertyStringOrWarn(m_mpv, "video-sync", useDisplayResample ? "display-resample" : "audio");
+    syncDisplayFpsOverride();
+    const bool enableInterp = useDisplayResample && m_videoSettings.motionInterpolation;
+    setPropertyStringOrWarn(m_mpv, "tscale", "oversample");
+    setPropertyStringOrWarn(m_mpv, "interpolation", enableInterp ? "yes" : "no");
+#endif
+}
+
+void MpvPlayerController::syncDisplayFpsOverride() {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr) {
+        return;
+    }
+    if (m_videoSettings.displayResampleSync && m_displayRefreshRate > 1.0) {
+        const QByteArray hzStr = QByteArray::number(m_displayRefreshRate, 'f', 3);
+        setPropertyStringOrWarn(m_mpv, "display-fps-override", hzStr.constData());
+    } else {
+        setPropertyStringOrWarn(m_mpv, "display-fps-override", "0");
+    }
+#endif
+}
+
+void MpvPlayerController::applyScalingProfile() {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr) {
+        return;
+    }
+    if (m_videoSettings.batteryScalingProfile) {
+        // Lighter scaling while preserving dithering and HDR/DV tone-mapping.
+        setPropertyStringOrWarn(m_mpv, "scale", "bilinear");
+        setPropertyStringOrWarn(m_mpv, "dscale", "bilinear");
+        setPropertyStringOrWarn(m_mpv, "cscale", "bilinear");
+        setPropertyStringOrWarn(m_mpv, "correct-downscaling", "no");
+        setPropertyStringOrWarn(m_mpv, "linear-downscaling", "no");
+        setPropertyStringOrWarn(m_mpv, "sigmoid-upscaling", "no");
+    } else {
+        setPropertyStringOrWarn(m_mpv, "scale", "lanczos");
+        setPropertyStringOrWarn(m_mpv, "dscale", "hermite");
+        setPropertyStringOrWarn(m_mpv, "cscale", "lanczos");
+        setPropertyStringOrWarn(m_mpv, "correct-downscaling", "yes");
+        setPropertyStringOrWarn(m_mpv, "linear-downscaling", "yes");
+        setPropertyStringOrWarn(m_mpv, "sigmoid-upscaling", "yes");
+    }
+#endif
+}
+
+void MpvPlayerController::applyDv7Filter() {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr) {
+        return;
+    }
+    if (m_videoSettings.dvP7ElFallback && !m_dv7FilterApplied) {
+        const char* cmd[] = {"vf", "add", "@dv7el:format=enhancement-layer=no", nullptr};
+        const int err = mpv_command_async(m_mpv, 0, cmd);
+        if (err < 0) {
+            qCWarning(lcMpv) << "failed to enable DV7 EL fallback filter:" << mpv_error_string(err);
+        } else {
+            m_dv7FilterApplied = true;
+        }
+    } else if (!m_videoSettings.dvP7ElFallback && m_dv7FilterApplied) {
+        const char* cmd[] = {"vf", "remove", "@dv7el", nullptr};
+        const int err = mpv_command_async(m_mpv, 0, cmd);
+        if (err < 0) {
+            qCWarning(lcMpv) << "failed to remove DV7 EL fallback filter:" << mpv_error_string(err);
+        } else {
+            m_dv7FilterApplied = false;
+        }
+    }
+#endif
+}
+
+void MpvPlayerController::handleSettingsSynced(const SettingsSyncState& state) {
+    if (m_hardwareDecodingEnabled != state.hardwareAcceleration) {
+        m_hardwareDecodingEnabled = state.hardwareAcceleration;
+        applyEffectiveHwdec();
+    }
+}
+
+void MpvPlayerController::handleBackendContextInvalidated() {
+    if (m_shuttingDown || !m_active || !m_hasMedia) {
+        return;
+    }
+    saveResumeRecoverySnapshot();
+}
+
+void MpvPlayerController::saveResumeRecoverySnapshot() {
+    if (m_shuttingDown || !m_hasMedia || m_resumeRecoveryPending) {
+        return;
+    }
+    m_resumeRecoveryPending = true;
+    m_resumeRecoveryPosition = m_position;
+    m_resumeRecoveryWasPaused = m_paused;
+    qCInfo(lcMpv).noquote() << QStringLiteral("saved playback state for context recovery (pos=%1s, paused=%2)")
+                                   .arg(m_resumeRecoveryPosition, 0, 'f', 1)
+                                   .arg(m_resumeRecoveryWasPaused ? QStringLiteral("true") : QStringLiteral("false"));
+}
+
+void MpvPlayerController::tryRestoreAfterContextRecovery(VideoRendererActive activeRenderer) {
+    if (!m_resumeRecoveryPending || activeRenderer == VideoRendererActive::None || m_shuttingDown) {
+        return;
+    }
+    m_resumeRecoveryPending = false;
+    if (!m_hasMedia || m_mpv == nullptr) {
+        return;
+    }
+    if (m_resumeRecoveryPosition > 0.5) {
+        seekAbsolute(m_resumeRecoveryPosition);
+    }
+    setPaused(m_resumeRecoveryWasPaused);
+    setStatusMessage(QStringLiteral("Recovered video output after display reset."));
+}
+
+void MpvPlayerController::setDiagnosticsExportStatus(const QString& status) {
+    if (m_diagnosticsExportStatus != status) {
+        m_diagnosticsExportStatus = status;
+        emit diagnosticsExportStatusChanged();
+    }
+}
+
+void MpvPlayerController::connectSleepMonitor() {
+#if defined(Q_OS_LINUX) && defined(STREMIO_HAS_DBUS) && STREMIO_HAS_DBUS
+    if (m_sleepMonitorConnected) {
+        return;
+    }
+    m_sleepMonitorConnected = QDBusConnection::systemBus().connect(
+        QStringLiteral("org.freedesktop.login1"), QStringLiteral("/org/freedesktop/login1"),
+        QStringLiteral("org.freedesktop.login1.Manager"), QStringLiteral("PrepareForSleep"), this,
+        SLOT(onPrepareForSleep(bool)));
+#endif
+}
+
+void MpvPlayerController::disconnectSleepMonitor() {
+#if defined(Q_OS_LINUX) && defined(STREMIO_HAS_DBUS) && STREMIO_HAS_DBUS
+    if (!m_sleepMonitorConnected) {
+        return;
+    }
+    QDBusConnection::systemBus().disconnect(QStringLiteral("org.freedesktop.login1"),
+                                            QStringLiteral("/org/freedesktop/login1"),
+                                            QStringLiteral("org.freedesktop.login1.Manager"),
+                                            QStringLiteral("PrepareForSleep"), this, SLOT(onPrepareForSleep(bool)));
+    m_sleepMonitorConnected = false;
+#endif
+}
+
+#if defined(Q_OS_LINUX) && defined(STREMIO_HAS_DBUS) && STREMIO_HAS_DBUS
+void MpvPlayerController::onPrepareForSleep(bool goingToSleep) {
+    if (m_shuttingDown || !m_active || !m_hasMedia) {
+        return;
+    }
+    if (goingToSleep) {
+        saveResumeRecoverySnapshot();
+        if (!m_paused) {
+            setPaused(true);
+        }
+        if (m_renderBackend != nullptr) {
+            m_renderBackend->requestContextRecreate();
+        }
+    } else if (m_renderBackend != nullptr) {
+        qCInfo(lcMpv) << "system resumed from sleep; recreating libmpv render context";
+        m_renderBackend->requestContextRecreate();
+    }
+}
+#endif
+
+void MpvPlayerController::handleBackendDiagnosticsChanged() {
+    if (m_renderBackend == nullptr) {
+        return;
+    }
+    const VideoBackendDiagnostics diag = m_renderBackend->diagnostics();
+    m_activeRenderer = rendererName(diag.activeRenderer);
+    m_softwareRenderer = diag.softwareRenderer;
+    m_glRenderer = diag.glRenderer;
+    m_targetWidth = diag.targetPixelSize.width();
+    m_targetHeight = diag.targetPixelSize.height();
+    m_targetBitDepth = diag.targetBitDepth;
+    emit diagnosticsChanged();
+    tryRestoreAfterContextRecovery(diag.activeRenderer);
+}
+
+void MpvPlayerController::handlePlayerOpening(const PlayerOpeningEntry& data) {
+    clearError();
+    clearStatusMessage();
+    m_openingTitle = data.title;
+    m_streamLabel = data.streamName;
+    m_skipSegmentVisible = false;
+    m_skipSegmentLabel.clear();
+    emit mediaStateChanged();
+    emit skipSegmentChanged();
+}
+
+void MpvPlayerController::handlePlayerLoadMedia(const PlayerLoadMediaEntry& data) {
+    if (!data.title.isEmpty()) {
+        m_openingTitle = data.title;
+    }
+    if (!data.streamLabel.isEmpty()) {
+        m_streamLabel = data.streamLabel;
+    }
+    emit mediaStateChanged();
+    loadResolvedMedia(data.url, data.httpHeaders, data.startOffsetSecs, data.subtitles, data.generation);
+}
+
+void MpvPlayerController::handlePlayerSubtitlesUpdated(const QVector<PlayerSubtitleEntry>& subtitles) {
+    m_addonSubtitles = subtitles;
+    rebuildSubtitleTrackList();
+    maybeAutoLoadPreferredAddonSubtitle();
+}
+
+void MpvPlayerController::handlePlayerSubtitleStyleSynced(const PlayerSubtitleStyleEntry& data) {
+    applySubtitleStyle(data);
+    maybeAutoLoadPreferredAddonSubtitle();
+}
+
+void MpvPlayerController::handlePlayerEpisodeSummaryUpdated(const PlayerEpisodeSummaryEntry& data) {
+    if (m_hasNextEpisode != data.hasNextEpisode || m_nextEpisodeTitle != data.nextEpisodeTitle) {
+        m_hasNextEpisode = data.hasNextEpisode;
+        m_nextEpisodeTitle = data.nextEpisodeTitle;
+        emit episodeStateChanged();
+    }
+}
+
+void MpvPlayerController::handlePlayerSkipSegment(bool visible, const QString& label) {
+    if (m_skipSegmentVisible != visible || m_skipSegmentLabel != label) {
+        m_skipSegmentVisible = visible;
+        m_skipSegmentLabel = label;
+        emit skipSegmentChanged();
+    }
+}
+
+void MpvPlayerController::handlePlayerSleepTimerLabel(const QString& label) {
+    if (m_sleepTimerLabel != label) {
+        m_sleepTimerLabel = label;
+        if (label.isEmpty()) {
+            m_sleepTimerMode = 0;
+        }
+        emit sleepTimerChanged();
+    }
+}
+
+void MpvPlayerController::handlePlayerMediaCommand(const QString& command, double value) {
+    if (command == QLatin1String("play")) {
+        setPaused(false);
+    } else if (command == QLatin1String("pause")) {
+        setPaused(true);
+    } else if (command == QLatin1String("toggle-pause")) {
+        togglePause();
+    } else if (command == QLatin1String("stop")) {
+        emit closeRequested();
+    } else if (command == QLatin1String("next")) {
+        playNextEpisode();
+    } else if (command == QLatin1String("seek-relative")) {
+        seekRelative(value);
+    } else if (command == QLatin1String("seek-absolute")) {
+        seekAbsolute(value);
+    }
+}
+
+void MpvPlayerController::handlePlayerError(const QString& message) {
+    setLastError(message);
+}
+
+void MpvPlayerController::handlePlayerCloseRequested(bool clearDetailsStreamView) {
+    Q_UNUSED(clearDetailsStreamView);
+    emit closeRequested();
+}
+
+void MpvPlayerController::handlePlayerEpisodeFallback(int episodeIdx, bool clearEpisodeSelector) {
+    Q_UNUSED(episodeIdx);
+    Q_UNUSED(clearEpisodeSelector);
+    setStatusMessage(QStringLiteral("Choose a stream for the next episode."));
+}
+
+void MpvPlayerController::updatePlayingState() {
+    const bool nextPlaying = m_hasMedia && !m_paused && !m_eofReached && !m_coreIdle;
+    if (m_playing != nextPlaying) {
+        m_playing = nextPlaying;
+        emit playbackStateChanged();
+    }
+}
+
+void MpvPlayerController::setLastError(const QString& error) {
+    if (m_lastError != error) {
+        m_lastError = error;
+        emit errorChanged();
+    }
+}
+
+void MpvPlayerController::setStatusMessage(const QString& message) {
+    if (m_statusMessage != message) {
+        m_statusMessage = message;
+        emit statusMessageChanged();
+    }
+}
+
+void MpvPlayerController::setFallbackWarning(const QString& warning) {
+    if (m_fallbackWarning != warning) {
+        m_fallbackWarning = warning;
+        emit diagnosticsChanged();
+    }
+}
+
+void MpvPlayerController::reportPositionToBridge() {
+    if (m_streamGeneration > 0 && !m_bridge.isNull()) {
+        const std::uint64_t gen = m_streamGeneration;
+        const double pos = m_position;
+        const double dur = m_duration;
+        m_bridge->withActiveSession(
+            [gen, pos, dur](const auto& session) { session.player_report_position(gen, pos, dur); });
+    }
+}
+
+void MpvPlayerController::drainEvents() {
+#if STREMIO_HAS_LIBMPV_GL
+    if (m_mpv == nullptr) {
+        return;
+    }
+    while (m_mpv != nullptr) {
+        const mpv_event* event = mpv_wait_event(m_mpv, 0.0);
+        if (event == nullptr || event->event_id == MPV_EVENT_NONE) {
+            break;
+        }
+        switch (event->event_id) {
+            case MPV_EVENT_FILE_LOADED:
+                m_fileLoaded = true;
+                maybeAutoLoadPreferredAddonSubtitle();
+                break;
+            case MPV_EVENT_COMMAND_REPLY: {
+                const auto it = m_pendingSubAddRequests.find(event->reply_userdata);
+                if (it != m_pendingSubAddRequests.end()) {
+                    const QString subUrl = std::move(it.value());
+                    m_pendingSubAddRequests.erase(it);
+                    if (event->error < 0) {
+                        m_requestedAddonUrls.remove(subUrl);
+                        if (m_pendingSecondarySubtitleUrl == subUrl) {
+                            m_pendingSecondarySubtitleUrl.clear();
+                        }
+                        rebuildSubtitleTrackList();
+                        setStatusMessage(QStringLiteral("Could not load subtitle track."));
+                    }
+                }
+                break;
+            }
+            case MPV_EVENT_PROPERTY_CHANGE: {
+                auto* prop = static_cast<mpv_event_property*>(event->data);
+                if (prop == nullptr) {
+                    break;
+                }
+                switch (event->reply_userdata) {
+                    case kPropPause:
+                        if (prop->format == MPV_FORMAT_FLAG && prop->data != nullptr) {
+                            const bool nextPaused = *static_cast<int*>(prop->data) != 0;
+                            if (m_paused != nextPaused) {
+                                m_paused = nextPaused;
+                                emit playbackStateChanged();
+                                updatePlayingState();
+                                if (m_streamGeneration > 0 && !m_bridge.isNull()) {
+                                    const std::uint64_t gen = m_streamGeneration;
+                                    m_bridge->withActiveSession([gen, nextPaused](const auto& session) {
+                                        session.player_report_paused(gen, nextPaused);
+                                    });
+                                }
+                            }
+                        }
+                        break;
+                    case kPropTimePos:
+                        if (prop->format == MPV_FORMAT_DOUBLE && prop->data != nullptr) {
+                            const double nextPos = *static_cast<double*>(prop->data);
+                            if (std::isfinite(nextPos) && std::abs(m_position - nextPos) >= 0.05) {
+                                m_position = nextPos;
+                                emit positionChanged();
+                                reportPositionToBridge();
+                            }
+                        }
+                        break;
+                    case kPropDuration:
+                        if (prop->format == MPV_FORMAT_DOUBLE && prop->data != nullptr) {
+                            const double nextDur = *static_cast<double*>(prop->data);
+                            if (std::isfinite(nextDur) && std::abs(m_duration - nextDur) >= 0.05) {
+                                m_duration = nextDur;
+                                emit durationChanged();
+                            }
+                        }
+                        break;
+                    case kPropEofReached:
+                        if (prop->format == MPV_FORMAT_FLAG && prop->data != nullptr) {
+                            const bool nextEof = *static_cast<int*>(prop->data) != 0;
+                            if (m_eofReached != nextEof) {
+                                const bool enteredEof = !m_eofReached && nextEof;
+                                m_eofReached = nextEof;
+                                emit playbackStateChanged();
+                                updatePlayingState();
+                                if (enteredEof && m_streamGeneration > 0 && !m_bridge.isNull()) {
+                                    const std::uint64_t gen = m_streamGeneration;
+                                    m_bridge->withActiveSession(
+                                        [gen](const auto& session) { session.player_report_ended(gen); });
+                                }
+                            }
+                        }
+                        break;
+                    case kPropCoreIdle:
+                        if (prop->format == MPV_FORMAT_FLAG && prop->data != nullptr) {
+                            m_coreIdle = *static_cast<int*>(prop->data) != 0;
+                            updatePlayingState();
+                        }
+                        break;
+                    case kPropPausedForCache:
+                        if (prop->format == MPV_FORMAT_FLAG && prop->data != nullptr) {
+                            const bool nextBuffering = *static_cast<int*>(prop->data) != 0;
+                            if (m_buffering != nextBuffering) {
+                                m_buffering = nextBuffering;
+                                emit playbackStateChanged();
+                            }
+                        }
+                        break;
+                    case kPropVolume:
+                        if (prop->format == MPV_FORMAT_DOUBLE && prop->data != nullptr) {
+                            const double nextVol = *static_cast<double*>(prop->data);
+                            if (std::isfinite(nextVol) && std::abs(m_volume - nextVol) >= 0.5) {
+                                m_volume = nextVol;
+                                emit audioStateChanged();
+                            }
+                        }
+                        break;
+                    case kPropMute:
+                        if (prop->format == MPV_FORMAT_FLAG && prop->data != nullptr) {
+                            const bool nextMuted = *static_cast<int*>(prop->data) != 0;
+                            if (m_muted != nextMuted) {
+                                m_muted = nextMuted;
+                                emit audioStateChanged();
+                            }
+                        }
+                        break;
+                    case kPropSpeed:
+                        if (prop->format == MPV_FORMAT_DOUBLE && prop->data != nullptr) {
+                            const double nextSpeed = *static_cast<double*>(prop->data);
+                            if (std::isfinite(nextSpeed) && std::abs(m_playbackSpeed - nextSpeed) >= 0.01) {
+                                m_playbackSpeed = nextSpeed;
+                                emit playbackStateChanged();
+                            }
+                        }
+                        break;
+                    case kPropAid:
+                        if (prop->format == MPV_FORMAT_INT64 && prop->data != nullptr) {
+                            const int nextAid = static_cast<int>(*static_cast<std::int64_t*>(prop->data));
+                            if (m_activeAudioTrackId != nextAid) {
+                                m_activeAudioTrackId = nextAid;
+                                emit tracksChanged();
+                            }
+                        }
+                        break;
+                    case kPropSid: {
+                        const int nextSid = (prop->format == MPV_FORMAT_INT64 && prop->data != nullptr)
+                                                ? static_cast<int>(*static_cast<std::int64_t*>(prop->data))
+                                                : 0;
+                        if (m_activeSubtitleTrackId != nextSid) {
+                            m_activeSubtitleTrackId = nextSid;
+                            emit tracksChanged();
+                        }
+                        break;
+                    }
+                    case kPropSecondarySid: {
+                        const int nextSecSid = (prop->format == MPV_FORMAT_INT64 && prop->data != nullptr)
+                                                   ? static_cast<int>(*static_cast<std::int64_t*>(prop->data))
+                                                   : 0;
+                        if (m_activeSecondarySubtitleTrackId != nextSecSid) {
+                            m_activeSecondarySubtitleTrackId = nextSecSid;
+                            emit tracksChanged();
+                        }
+                        break;
+                    }
+                    case kPropTrackList:
+                        if (prop->format == MPV_FORMAT_NODE && prop->data != nullptr) {
+                            updateTrackList(prop->data);
+                        }
+                        break;
+                    case kPropHwdecCurrent: {
+                        const QString nextHwdec = (prop->format == MPV_FORMAT_STRING && prop->data != nullptr &&
+                                                   *static_cast<char**>(prop->data) != nullptr)
+                                                      ? QString::fromUtf8(*static_cast<char**>(prop->data))
+                                                      : QString();
+                        if (m_activeHwdec != nextHwdec) {
+                            m_activeHwdec = nextHwdec;
+                            emit diagnosticsChanged();
+                        }
+                        break;
+                    }
+                    case kPropMediaTitle: {
+                        const QString nextTitle = (prop->format == MPV_FORMAT_STRING && prop->data != nullptr &&
+                                                   *static_cast<char**>(prop->data) != nullptr)
+                                                      ? QString::fromUtf8(*static_cast<char**>(prop->data))
+                                                      : QString();
+                        if (m_mediaTitle != nextTitle) {
+                            m_mediaTitle = nextTitle;
+                            emit mediaStateChanged();
+                        }
+                        break;
+                    }
+                    default:
+                        break;
+                }
+                break;
+            }
+            case MPV_EVENT_END_FILE: {
+                auto* endFile = static_cast<mpv_event_end_file*>(event->data);
+                if (endFile != nullptr && endFile->reason == MPV_END_FILE_REASON_ERROR) {
+                    const QString message =
+                        QStringLiteral("Playback error: %1").arg(QString::fromUtf8(mpv_error_string(endFile->error)));
+                    setLastError(message);
+                    if (m_streamGeneration > 0 && !m_bridge.isNull()) {
+                        const std::uint64_t gen = m_streamGeneration;
+                        dispatchString(m_bridge, message, [gen](const auto& session, rust::Str text) {
+                            session.player_report_error(gen, text);
+                        });
+                    }
+                }
+                break;
+            }
+            case MPV_EVENT_LOG_MESSAGE: {
+                auto* msg = static_cast<mpv_event_log_message*>(event->data);
+                if (msg == nullptr || msg->text == nullptr || msg->prefix == nullptr) {
+                    break;
+                }
+                const QString prefix = QString::fromUtf8(msg->prefix);
+                const QString text = sanitizeMpvLogText(QString::fromUtf8(msg->text));
+                if (text.isEmpty() || isBenignNvidiaTextureLog(prefix, text)) {
+                    break;
+                }
+                if (msg->log_level <= MPV_LOG_LEVEL_ERROR) {
+                    qCWarning(lcMpv).noquote() << QStringLiteral("[%1] %2").arg(prefix, text);
+                } else {
+                    qCInfo(lcMpv).noquote() << QStringLiteral("[%1] %2").arg(prefix, text);
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+#endif
+}
+
+} // namespace stremio::qt

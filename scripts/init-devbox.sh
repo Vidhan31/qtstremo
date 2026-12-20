@@ -18,6 +18,36 @@ if [[ ! -d /opt/vcpkg ]]; then
     sudo chmod -R a+rwX /opt/vcpkg
 fi
 
+# Ensure RPM Fusion free full GPLv3 FFmpeg and libmpv codec/network deps are installed
+if ! rpm -q rpmfusion-free-release >/dev/null 2>&1; then
+    printf 'Enabling RPM Fusion free repository...\n'
+    sudo dnf install -y \
+        "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+fi
+
+missing_mpv_deps=()
+for pkg in libcurl-devel libva-devel nv-codec-headers; do
+    if ! rpm -q "$pkg" >/dev/null 2>&1; then
+        missing_mpv_deps+=("$pkg")
+    fi
+done
+if ((${#missing_mpv_deps[@]} > 0)); then
+    sudo dnf install -y "${missing_mpv_deps[@]}"
+fi
+
+if ! rpm -q ffmpeg-devel >/dev/null 2>&1 || rpm -q libavcodec-free-devel >/dev/null 2>&1; then
+    printf 'Installing full GPLv3 FFmpeg from RPM Fusion...\n'
+    if rpm -q ffmpeg-free >/dev/null 2>&1; then
+        sudo dnf swap -y ffmpeg-free ffmpeg --allowerasing
+    fi
+    sudo dnf install -y --allowerasing ffmpeg ffmpeg-devel
+fi
+
+if ! rpm -q mesa-va-drivers-freeworld >/dev/null 2>&1; then
+    printf 'Installing RPM Fusion mesa-va-drivers-freeworld for VAAPI H.264/HEVC/HEVC10...\n'
+    sudo dnf install -y --allowerasing mesa-va-drivers-freeworld
+fi
+
 # Build pinned libplacebo + libmpv into /opt/stremio-mpv if missing or outdated
 bash "${SCRIPT_DIR}/build-mpv-linux.sh" --prefix /opt/stremio-mpv
 

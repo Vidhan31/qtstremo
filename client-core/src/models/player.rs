@@ -1,0 +1,2086 @@
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+use chrono::{DateTime, Utc};
+use core_env::DesktopEnv;
+use stremio_core::{
+    constants::CREDITS_THRESHOLD_COEF,
+    models::{
+        common::Loadable,
+        player::{Player, Selected},
+    },
+    runtime::{
+        Runtime, RuntimeAction,
+        msg::{Action, ActionLoad, ActionPlayer},
+    },
+    types::{
+        profile::Settings as ProfileSettings,
+        resource::{MetaItem, SeriesInfo, StreamSource, Subtitles},
+        streams::ConvertedStreamSource,
+    },
+};
+use url::Url;
+
+use crate::{
+    app_model::{AppModel, AppModelField},
+    config,
+    media_session::{MediaControlEvent, MediaSession, PlaybackStatus, SeekDirection},
+    navigation::{NavigationController, NavigationIntent},
+    player_features::{self, SleepMode},
+    secure_settings,
+    theintrodb::{self, TidbSegment},
+    ui::{
+        EpisodeItemView, PlayerEpisodeSelectorView, PlayerHttpHeaderView, PlayerLoadMediaView,
+        PlayerMediaCommand, PlayerOpeningView, PlayerSubtitleStyleView, PlayerSubtitleView,
+        UiEvent, UiHandle,
+    },
+};
+
+const DEVICE_NAME: &str = "desktop";
+const PROGRESS_REPORT_INTERVAL_MS: u64 = 1_000;
+const TIDB_MIN_DURATION_SECS: i64 = 10;
+const DEFAULT_MEDIA_SEEK_SECS: f64 = 10.0;
+
+/// Resolved media URL and sanitized direct request headers ready for `libmpv`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ResolvedStream {
+    pub url: String,
+    pub http_headers: Vec<PlayerHttpHeaderView>,
+}
+
+impl std::fmt::Debug for ResolvedStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedStream")
+            .field("url", &core_env::sanitized_url_for_log(&self.url))
+            .field("http_header_count", &self.http_headers.len())
+            .finish()
+    }
+}
+
+/// Errors produced when a selected stream cannot be launched in the built-in player.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StreamResolveError {
+    message: String,
+}
+
+impl StreamResolveError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for StreamResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for StreamResolveError {}
+
+/// Resolves a core [`Selected`] stream into a direct URL and HTTP request headers.
+///
+/// Direct HTTP(S)/Debrid streams bypass `/proxy/` so `libmpv` keeps native HTTP/2 and
+/// HTTP/3 transport and `proxyStreamsEnabled` can remain disabled by default; any
+/// `behavior_hints.proxy_headers.request` headers are passed directly to `libmpv`.
+/// Torrents, archives, FTP(S), NZB, and `YouTube` sources resolve through the embedded
+/// streaming server via `stremio-core`.
+///
+/// # Errors
+///
+/// Returns [`StreamResolveError`] when the stream source is unsupported (external
+/// browser/player links, bare magnet URIs, or empty sources) or requires a running
+/// streaming server that is unavailable.
+pub fn resolve_stream(
+    selected: &Selected,
+    streaming_server_url: Option<&Url>,
+) -> Result<ResolvedStream, StreamResolveError> {
+    match &selected.stream.source {
+        StreamSource::Url { url } if url.scheme() == "magnet" => Err(StreamResolveError::new(
+            "Bare magnet links cannot be streamed without an info hash.",
+        )),
+        StreamSource::Url { url } if matches!(url.scheme(), "ftp" | "ftps") => {
+            convert_via_server(selected, streaming_server_url)
+        }
+        StreamSource::Url { url } => {
+            let http_headers = extract_request_headers(
+                selected
+                    .stream
+                    .behavior_hints
+                    .proxy_headers
+                    .as_ref()
+                    .map(|headers| &headers.request),
+            );
+            Ok(ResolvedStream {
+                url: url.to_string(),
+                http_headers,
+            })
+        }
+        StreamSource::Torrent { .. }
+        | StreamSource::Rar { .. }
+        | StreamSource::Zip { .. }
+        | StreamSource::Zip7 { .. }
+        | StreamSource::Tgz { .. }
+        | StreamSource::Tar { .. }
+        | StreamSource::Nzb { .. }
+        | StreamSource::YouTube { .. } => convert_via_server(selected, streaming_server_url),
+        StreamSource::External { .. } => Err(StreamResolveError::new(
+            "This stream opens in an external app or browser and cannot play in the built-in player.",
+        )),
+        StreamSource::PlayerFrame { .. } => Err(StreamResolveError::new(
+            "Embedded web frame streams are not supported by the built-in player.",
+        )),
+        StreamSource::None => Err(StreamResolveError::new(
+            "This stream has no playable media source.",
+        )),
+    }
+}
+
+fn convert_via_server(
+    selected: &Selected,
+    streaming_server_url: Option<&Url>,
+) -> Result<ResolvedStream, StreamResolveError> {
+    let server_url = streaming_server_url.ok_or_else(|| {
+        StreamResolveError::new(
+            "The local streaming server is not ready yet. Try again in a moment.",
+        )
+    })?;
+    let converted = selected
+        .stream
+        .convert(Some(server_url))
+        .map_err(|error| StreamResolveError::new(error.message()))?;
+    let url = match converted.source {
+        ConvertedStreamSource::Url { url }
+        | ConvertedStreamSource::Torrent { url, .. }
+        | ConvertedStreamSource::YouTube { url, .. } => url,
+        ConvertedStreamSource::External { .. } => {
+            return Err(StreamResolveError::new(
+                "This stream opens externally and cannot play in the built-in player.",
+            ));
+        }
+        ConvertedStreamSource::PlayerFrame { .. } => {
+            return Err(StreamResolveError::new(
+                "Embedded web frame streams are not supported by the built-in player.",
+            ));
+        }
+    };
+    Ok(ResolvedStream {
+        url: url.to_string(),
+        http_headers: Vec::new(),
+    })
+}
+
+fn extract_request_headers(
+    headers: Option<&std::collections::HashMap<String, String>>,
+) -> Vec<PlayerHttpHeaderView> {
+    let Some(headers) = headers else {
+        return Vec::new();
+    };
+    let mut entries: Vec<PlayerHttpHeaderView> = headers
+        .iter()
+        .filter_map(|(name, value)| {
+            let clean_name = name.trim();
+            let clean_value = value.trim();
+            if clean_name.is_empty()
+                || clean_name.contains(['\r', '\n', ':'])
+                || clean_value.contains(['\r', '\n'])
+            {
+                tracing::warn!(
+                    header = %clean_name,
+                    "dropped invalid HTTP request header from stream behavior hints"
+                );
+                return None;
+            }
+            Some(PlayerHttpHeaderView {
+                name: clean_name.to_owned(),
+                value: clean_value.to_owned(),
+            })
+        })
+        .collect();
+    entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    entries
+}
+
+/// Converts seconds to clamped non-negative milliseconds for `stremio-core` player actions.
+#[must_use]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "finite non-negative seconds clamped below u64::MAX convert losslessly to millisecond counters"
+)]
+pub fn secs_to_millis(seconds: f64) -> u64 {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return 0;
+    }
+    let millis = (seconds * 1_000.0).round();
+    if millis >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        millis as u64
+    }
+}
+
+/// Returns the resume start offset in seconds for `selected`, if the active library
+/// item points at the same video and has not crossed the credits threshold.
+#[must_use]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "seek offset precision in seconds is well within f64 mantissa range"
+)]
+pub fn resolve_resume_offset_secs(player: &Player, selected: &Selected) -> f64 {
+    let Some(video_id) = selected
+        .stream_request
+        .as_ref()
+        .map(|req| req.path.id.as_str())
+    else {
+        return 0.0;
+    };
+    let Some(library_item) = player.library_item.as_ref() else {
+        return 0.0;
+    };
+    if library_item.is_live() || library_item.state.video_id.as_deref() != Some(video_id) {
+        return 0.0;
+    }
+    let offset_ms = library_item.state.time_offset;
+    let duration_ms = library_item.state.duration;
+    if offset_ms == 0 {
+        return 0.0;
+    }
+    if duration_ms > 0 && (offset_ms as f64) > (duration_ms as f64) * CREDITS_THRESHOLD_COEF {
+        return 0.0;
+    }
+    offset_ms as f64 / 1_000.0
+}
+
+/// Collects and deduplicates external subtitles from the selected stream and loaded
+/// subtitle addons.
+#[must_use]
+pub fn collect_subtitles(player: &Player) -> Vec<PlayerSubtitleView> {
+    let mut seen_urls = HashSet::new();
+    let mut out = Vec::new();
+    let mut push_sub = |sub: &Subtitles, idx: usize| {
+        let url_str = sub.url.to_string();
+        if url_str.is_empty() || !seen_urls.insert(url_str.clone()) {
+            return;
+        }
+        let label = sub
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map_or_else(
+                || {
+                    if sub.lang.trim().is_empty() {
+                        format!("Subtitle {}", idx + 1)
+                    } else {
+                        sub.lang.trim().to_owned()
+                    }
+                },
+                str::to_owned,
+            );
+        out.push(PlayerSubtitleView {
+            id: sub.id.clone(),
+            lang: sub.lang.trim().to_owned(),
+            label,
+            url: url_str,
+        });
+    };
+
+    if let Some(selected) = player.selected.as_ref() {
+        for (idx, sub) in selected.stream.subtitles.iter().enumerate() {
+            push_sub(sub, idx);
+        }
+    }
+    for resource in &player.subtitles {
+        if let Some(Loadable::Ready(subs)) = resource.content.as_ref() {
+            for (idx, sub) in subs.iter().enumerate() {
+                push_sub(sub, idx);
+            }
+        }
+    }
+    out
+}
+
+/// Projects series episode selector and next-episode metadata from `player`.
+#[must_use]
+pub fn build_episode_selector(
+    player: &Player,
+    now: DateTime<Utc>,
+) -> Option<PlayerEpisodeSelectorView> {
+    let selected = player.selected.as_ref()?;
+    let meta_item = player
+        .meta_item
+        .as_ref()
+        .and_then(|res| res.content.as_ref())
+        .and_then(Loadable::ready)?;
+    if meta_item.preview.r#type != "series" || meta_item.videos.is_empty() {
+        return None;
+    }
+
+    let active_video_id = selected
+        .stream_request
+        .as_ref()
+        .map_or_else(String::new, |req| req.path.id.clone());
+
+    let mut seasons: Vec<i32> = meta_item
+        .videos
+        .iter()
+        .filter_map(|video| video.series_info.as_ref())
+        .filter_map(|info| i32::try_from(info.season).ok())
+        .collect();
+    seasons.sort_unstable();
+    seasons.dedup();
+
+    let active_season = player
+        .series_info
+        .as_ref()
+        .and_then(|info| i32::try_from(info.season).ok())
+        .or_else(|| seasons.iter().copied().find(|&season| season > 0))
+        .or_else(|| seasons.first().copied())
+        .unwrap_or(-1);
+
+    let (episodes, active_episode_idx, active_season_watched) =
+        project_season_episodes(player, meta_item, active_season, &active_video_id, now);
+
+    let next_episode_title = player.next_video.as_ref().map_or_else(String::new, |next| {
+        if let Some(info) = next.series_info.as_ref() {
+            if next.title.trim().is_empty() {
+                format!("S{}E{}", info.season, info.episode)
+            } else {
+                format!("S{}E{} — {}", info.season, info.episode, next.title.trim())
+            }
+        } else {
+            next.title.clone()
+        }
+    });
+
+    Some(PlayerEpisodeSelectorView {
+        meta_id: meta_item.preview.id.clone(),
+        seasons,
+        active_season,
+        episodes,
+        active_episode_idx,
+        active_video_id,
+        has_next_episode: player.next_video.is_some(),
+        next_episode_title,
+        series_name: meta_item.preview.name.clone(),
+        series_runtime: meta_item.preview.runtime.clone().unwrap_or_default(),
+        series_release_year: meta_item.preview.release_info.clone().unwrap_or_default(),
+        series_description: meta_item.preview.description.clone().unwrap_or_default(),
+        series_logo_url: meta_item
+            .preview
+            .logo
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+        active_season_watched,
+    })
+}
+
+fn project_season_episodes(
+    player: &Player,
+    meta_item: &MetaItem,
+    active_season: i32,
+    active_video_id: &str,
+    now: DateTime<Utc>,
+) -> (Vec<EpisodeItemView>, i32, bool) {
+    let mut episodes = Vec::new();
+    let mut active_episode_idx: i32 = -1;
+    let mut watched_in_season = 0usize;
+    let mut aired_in_season = 0usize;
+
+    for video in &meta_item.videos {
+        let Some(info) = video.series_info.as_ref() else {
+            continue;
+        };
+        let Ok(season) = i32::try_from(info.season) else {
+            continue;
+        };
+        if active_season >= 0 && season != active_season {
+            continue;
+        }
+        let episode_num = i32::try_from(info.episode).unwrap_or(0);
+        let is_watched = player
+            .watched
+            .as_ref()
+            .is_some_and(|watched| watched.get_video(&video.id));
+        let is_upcoming = video.released.is_some_and(|released| released > now);
+        if !is_upcoming {
+            aired_in_season += 1;
+            if is_watched {
+                watched_in_season += 1;
+            }
+        }
+        if video.id == active_video_id {
+            active_episode_idx = i32::try_from(episodes.len()).unwrap_or(-1);
+        }
+        episodes.push(EpisodeItemView {
+            id: video.id.clone(),
+            title: video.title.clone(),
+            released: video
+                .released
+                .map_or_else(String::new, |date| date.format("%Y-%m-%d").to_string()),
+            thumbnail_url: video
+                .thumbnail
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            season,
+            episode_num,
+            is_upcoming,
+            is_watched,
+            is_scheduled: video.released.is_some(),
+            progress: 0.0,
+            can_play: !is_upcoming,
+        });
+    }
+
+    let active_season_watched = aired_in_season > 0 && watched_in_season >= aired_in_season;
+    (episodes, active_episode_idx, active_season_watched)
+}
+
+/// Projects subtitle styling, language, and seek preferences from profile settings.
+#[must_use]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "seek step seconds are approximate UI values derived from millisecond settings"
+)]
+pub fn build_subtitle_style(settings: &ProfileSettings) -> PlayerSubtitleStyleView {
+    PlayerSubtitleStyleView {
+        language: settings.subtitles_language.clone().unwrap_or_default(),
+        auto_select: settings.subtitles_auto_select,
+        font: settings.subtitles_font.clone(),
+        size_percent: settings.subtitles_size,
+        bold: settings.subtitles_bold,
+        offset_percent: settings.subtitles_offset,
+        ass_styling: settings.ass_subtitles_styling,
+        text_color_hex: settings.subtitles_text_color.clone(),
+        background_color_hex: settings.subtitles_background_color.clone(),
+        outline_color_hex: settings.subtitles_outline_color.clone(),
+        seek_step_seconds: settings.seek_time_duration as f32 / 1_000.0,
+        short_seek_step_seconds: settings.seek_short_time_duration as f32 / 1_000.0,
+        next_video_popup_seconds: settings.next_video_notification_duration / 1_000,
+        audio_language: settings.audio_language.clone().unwrap_or_default(),
+    }
+}
+
+/// Metadata required to query `TheIntroDB` for the active media item.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TidbTarget {
+    pub id_type: &'static str,
+    pub media_id: String,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+}
+
+/// Extracts the `TheIntroDB` query target from `selected` and optional `series_info`.
+#[must_use]
+pub fn extract_tidb_target(
+    selected: &Selected,
+    series_info: Option<&SeriesInfo>,
+) -> Option<TidbTarget> {
+    let meta_id = selected.meta_request.as_ref()?.path.id.trim();
+    let (id_type, raw_id) = if meta_id.starts_with("tt") {
+        ("imdb_id", meta_id)
+    } else {
+        let rest = meta_id.strip_prefix("tmdb:")?;
+        ("tmdb_id", rest)
+    };
+    if raw_id.is_empty() {
+        return None;
+    }
+    Some(TidbTarget {
+        id_type,
+        media_id: raw_id.to_owned(),
+        season: series_info.map(|info| info.season),
+        episode: series_info.map(|info| info.episode),
+    })
+}
+
+/// Returns whether a `TheIntroDB` segment type is enabled in local app config.
+#[must_use]
+pub fn is_tidb_segment_enabled(segment_type: &str, cfg: &config::AppConfig) -> bool {
+    match segment_type {
+        "intro" => cfg.tidb_show_intro,
+        "recap" => cfg.tidb_show_recap,
+        "credits" => cfg.tidb_show_credits,
+        "preview" => cfg.tidb_show_preview,
+        _ => false,
+    }
+}
+
+/// Human-readable label for a skip-segment button.
+#[must_use]
+pub fn skip_segment_label(segment_type: &str) -> &'static str {
+    match segment_type {
+        "intro" => "Skip Intro",
+        "recap" => "Skip Recap",
+        "credits" => "Skip Credits",
+        "preview" => "Skip Preview",
+        _ => "Skip",
+    }
+}
+
+/// Enforces `stremio-core`'s `TimeChanged` forward-monotonicity vs `Seek` reset contract.
+#[derive(Clone, Debug, Default)]
+pub struct PlaybackProgressTracker {
+    last_time_ms: Option<u64>,
+}
+
+impl PlaybackProgressTracker {
+    pub fn reset(&mut self) {
+        self.last_time_ms = None;
+    }
+
+    /// Evaluates a normal forward playback update; returns `Some(time_ms)` only when
+    /// it advances past the last reported position by at least the throttle interval.
+    #[must_use]
+    pub fn record_time_changed(&mut self, time_ms: u64) -> Option<u64> {
+        match self.last_time_ms {
+            None => {
+                self.last_time_ms = Some(time_ms);
+                Some(time_ms)
+            }
+            Some(prev) if time_ms >= prev.saturating_add(PROGRESS_REPORT_INTERVAL_MS) => {
+                self.last_time_ms = Some(time_ms);
+                Some(time_ms)
+            }
+            Some(_) => None,
+        }
+    }
+
+    /// Records an explicit seek, immediately resetting the baseline so subsequent
+    /// `TimeChanged` reports after a backward seek continue advancing accurately.
+    pub fn record_seek(&mut self, time_ms: u64) {
+        self.last_time_ms = Some(time_ms);
+    }
+}
+
+/// Computed `PlayerController` state held under a single mutex.
+struct PlayerSessionState {
+    generation: u64,
+    last_selected: Option<Selected>,
+    active_video_id: String,
+    active_title: String,
+    active_cover_url: Option<String>,
+    active_fallback_cover_url: Option<String>,
+    last_emitted_meta_key: Option<(String, Option<String>, i64)>,
+    last_emitted_subtitles: Vec<PlayerSubtitleView>,
+    last_emitted_style: Option<PlayerSubtitleStyleView>,
+    last_emitted_episode_key: Option<(String, i32, i32, bool, String, usize, bool)>,
+    last_duration_secs: f64,
+    last_position_secs: f64,
+    last_paused: bool,
+    progress: PlaybackProgressTracker,
+    tidb_target: Option<TidbTarget>,
+    tidb_fetched_key: Option<(u64, String, i64)>,
+    tidb_segments: Vec<TidbSegment>,
+    tidb_task: Option<tokio::task::JoinHandle<()>>,
+    active_skip_segment: Option<TidbSegment>,
+    sleep_mode: Option<SleepMode>,
+    sleep_task: Option<tokio::task::JoinHandle<()>>,
+    sleep_deadline: Option<Instant>,
+    capture_seq: u64,
+    diagnostics_seq: u64,
+}
+
+impl Default for PlayerSessionState {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            last_selected: None,
+            active_video_id: String::new(),
+            active_title: String::new(),
+            active_cover_url: None,
+            active_fallback_cover_url: None,
+            last_emitted_meta_key: None,
+            last_emitted_subtitles: Vec::new(),
+            last_emitted_style: None,
+            last_emitted_episode_key: None,
+            last_duration_secs: 0.0,
+            last_position_secs: 0.0,
+            last_paused: false,
+            progress: PlaybackProgressTracker::default(),
+            tidb_target: None,
+            tidb_fetched_key: None,
+            tidb_segments: Vec::new(),
+            tidb_task: None,
+            active_skip_segment: None,
+            sleep_mode: None,
+            sleep_task: None,
+            sleep_deadline: None,
+            capture_seq: 0,
+            diagnostics_seq: 0,
+        }
+    }
+}
+
+const MAX_DIAGNOSTICS_REPORT_BYTES: usize = 65_536;
+
+fn is_sensitive_diagnostics_key(raw_key: &str) -> bool {
+    let key = raw_key.trim().to_ascii_lowercase();
+    matches!(
+        key.as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "set-cookie"
+            | "x-api-key"
+            | "x-auth-token"
+            | "api-key"
+            | "token"
+            | "password"
+            | "tidb_api_key"
+            | "http-header-fields"
+            | "http_headers"
+    )
+}
+
+fn split_trailing_punct(token: &str) -> (&str, &str) {
+    let trimmed = token.trim_end_matches([',', ';', ')', ']', '}', '"', '\'']);
+    (trimmed, &token[trimmed.len()..])
+}
+
+fn is_windows_abs_path(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
+}
+
+fn sanitize_diagnostics_token(token: &str) -> String {
+    let leading_len = token.len() - token.trim_start_matches(['(', '[', '{', '"', '\'']).len();
+    let (leading, rest) = token.split_at(leading_len);
+    let (core, trailing) = split_trailing_punct(rest);
+    if core.is_empty() {
+        return token.to_owned();
+    }
+    let lower = core.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return format!(
+            "{leading}{}{trailing}",
+            core_env::sanitized_url_for_log(core)
+        );
+    }
+    if lower.starts_with("file://") {
+        return format!("{leading}file://<redacted>{trailing}");
+    }
+    if lower.starts_with("magnet:") {
+        return format!("{leading}magnet:<redacted>{trailing}");
+    }
+    if is_windows_abs_path(core) {
+        let leaf = core
+            .rsplit(['\\', '/'])
+            .find(|segment| !segment.is_empty())
+            .unwrap_or("<redacted>");
+        return format!("{leading}<path>/{leaf}{trailing}");
+    }
+    if core.starts_with('/') && core.matches('/').count() >= 2 {
+        let redacted = core_env::path_for_log(std::path::Path::new(core));
+        return format!("{leading}<path>/{redacted}{trailing}");
+    }
+    token.to_owned()
+}
+
+/// Scrubs URLs, query strings, credentials, header lines, and full local paths
+/// from a player/GPU diagnostic snapshot before copying or exporting to disk.
+#[must_use]
+pub fn sanitize_player_diagnostics_report(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_DIAGNOSTICS_REPORT_BYTES));
+    for line in raw.lines() {
+        let line = line.trim_end_matches('\r');
+        let sanitized_line = if let Some((key, value)) = line.split_once(':')
+            && is_sensitive_diagnostics_key(key)
+            && !value.trim().is_empty()
+        {
+            format!("{key}: <redacted>")
+        } else {
+            line.split_whitespace()
+                .map(sanitize_diagnostics_token)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        if out.len().saturating_add(sanitized_line.len()) + 1 > MAX_DIAGNOSTICS_REPORT_BYTES {
+            out.push_str("\n<truncated>\n");
+            break;
+        }
+        out.push_str(&sanitized_line);
+        out.push('\n');
+    }
+    out
+}
+
+fn write_diagnostics_report(
+    dir: &std::path::Path,
+    snapshot: &str,
+    now: chrono::DateTime<Utc>,
+    seq: u64,
+) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("Could not prepare logs folder: {error}"))?;
+    let filename = format!(
+        "player-diagnostics-{}-{seq}.txt",
+        now.format("%Y%m%dT%H%M%SZ")
+    );
+    let path = dir.join(filename);
+    let sanitized = sanitize_player_diagnostics_report(snapshot);
+    std::fs::write(&path, sanitized)
+        .map_err(|error| format!("Could not write diagnostics report: {error}"))?;
+    Ok(path)
+}
+
+/// Domain coordinator connecting `stremio-core`'s `Player` model, OS media controls,
+/// wake-lock, `TheIntroDB` skip segments, sleep timer, and frame capture paths.
+#[derive(Clone)]
+pub struct PlayerController {
+    runtime: Arc<Runtime<DesktopEnv, AppModel>>,
+    navigation: NavigationController,
+    ui: UiHandle,
+    media_session: Arc<MediaSession>,
+    state: Arc<Mutex<PlayerSessionState>>,
+}
+
+impl_opaque_debug!(PlayerController);
+
+impl PlayerController {
+    #[must_use]
+    pub fn new(
+        runtime: Arc<Runtime<DesktopEnv, AppModel>>,
+        navigation: NavigationController,
+        ui: UiHandle,
+        media_session: Arc<MediaSession>,
+    ) -> Self {
+        Self {
+            runtime,
+            navigation,
+            ui,
+            media_session,
+            state: Arc::new(Mutex::new(PlayerSessionState::default())),
+        }
+    }
+
+    /// Attaches OS media controls (MPRIS on Linux, SMTC on Windows).
+    pub fn attach_media_controls(&self, hwnd: Option<usize>) {
+        self.media_session.attach(hwnd);
+    }
+
+    /// Projects `AppModelField::Player` state changes into UI events and OS media controls.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "coordinates new-load resolution, subtitles, episode selector, and metadata projection atomically under one state snapshot"
+    )]
+    pub fn sync_from_model(
+        &self,
+        player: &Player,
+        streaming_server_url: Option<&Url>,
+        settings: &ProfileSettings,
+    ) {
+        self.sync_subtitle_style(settings);
+
+        let Some(selected) = player.selected.as_ref() else {
+            self.reset_active_session();
+            return;
+        };
+
+        let server_fallback = streaming_server_url
+            .cloned()
+            .or_else(|| Url::parse(&config::load_config().server_url).ok());
+        let subtitles = collect_subtitles(player);
+        let episode_selector = build_episode_selector(player, Utc::now());
+        let meta_preview = player
+            .meta_item
+            .as_ref()
+            .and_then(|res| res.content.as_ref())
+            .and_then(Loadable::ready)
+            .map(|meta| &meta.preview);
+        let title = resolve_display_title(player, selected);
+        let stream_label = selected
+            .stream
+            .description
+            .as_deref()
+            .or(selected.stream.name.as_deref())
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let cover_url = meta_preview
+            .and_then(|preview| preview.poster.as_ref())
+            .map(ToString::to_string);
+        let fallback_cover_url = meta_preview
+            .and_then(|preview| preview.background.as_ref())
+            .map(ToString::to_string);
+        let active_video_id = selected
+            .stream_request
+            .as_ref()
+            .map_or_else(String::new, |req| req.path.id.clone());
+        let is_series = meta_preview.is_some_and(|preview| preview.r#type == "series")
+            || selected
+                .meta_request
+                .as_ref()
+                .is_some_and(|req| req.path.r#type == "series");
+        let tidb_target = extract_tidb_target(selected, player.series_info.as_ref());
+
+        let (
+            new_load_event,
+            resolve_error,
+            emit_subtitles,
+            emit_episode_selector,
+            emit_meta_update,
+            clear_skip,
+        ) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let is_new_load = state.last_selected.as_ref() != Some(selected);
+            let mut new_load_event = None;
+            let mut resolve_error = None;
+            let mut clear_skip = false;
+
+            if is_new_load {
+                if let Some(task) = state.tidb_task.take() {
+                    task.abort();
+                }
+                state.generation = state.generation.saturating_add(1);
+                state.last_selected = Some(selected.clone());
+                state.active_video_id.clone_from(&active_video_id);
+                state.active_title.clone_from(&title);
+                state.active_cover_url.clone_from(&cover_url);
+                state
+                    .active_fallback_cover_url
+                    .clone_from(&fallback_cover_url);
+                state.last_duration_secs = 0.0;
+                state.last_position_secs = 0.0;
+                state.last_paused = false;
+                state.progress.reset();
+                state.tidb_fetched_key = None;
+                state.tidb_segments.clear();
+                state.active_skip_segment = None;
+                state.last_emitted_meta_key = None;
+                state.last_emitted_subtitles.clear();
+                clear_skip = true;
+
+                let resume_offset_secs = resolve_resume_offset_secs(player, selected);
+                if resume_offset_secs > 0.0 {
+                    state
+                        .progress
+                        .record_seek(secs_to_millis(resume_offset_secs));
+                    state.last_position_secs = resume_offset_secs;
+                }
+
+                match resolve_stream(selected, server_fallback.as_ref()) {
+                    Ok(resolved) => {
+                        tracing::info!(
+                            generation = state.generation,
+                            url = %core_env::sanitized_url_for_log(&resolved.url),
+                            headers = resolved.http_headers.len(),
+                            start_offset_secs = resume_offset_secs,
+                            subtitles = subtitles.len(),
+                            "resolved stream for playback"
+                        );
+                        new_load_event = Some(PlayerLoadMediaView {
+                            generation: state.generation,
+                            url: resolved.url,
+                            http_headers: resolved.http_headers,
+                            title,
+                            stream_label,
+                            start_offset_secs: resume_offset_secs,
+                            is_series,
+                            active_video_id,
+                            subtitles: subtitles.clone(),
+                        });
+                    }
+                    Err(error) => {
+                        tracing::warn!(error = %error, "could not resolve stream for playback");
+                        resolve_error = Some(error.message().to_owned());
+                    }
+                }
+            } else {
+                if !title.is_empty() {
+                    state.active_title.clone_from(&title);
+                }
+                if cover_url.is_some() {
+                    state.active_cover_url.clone_from(&cover_url);
+                }
+                if fallback_cover_url.is_some() {
+                    state
+                        .active_fallback_cover_url
+                        .clone_from(&fallback_cover_url);
+                }
+            }
+
+            state.tidb_target = tidb_target;
+
+            let emit_subtitles = if !is_new_load && state.last_emitted_subtitles != subtitles {
+                state.last_emitted_subtitles.clone_from(&subtitles);
+                Some(subtitles)
+            } else {
+                if is_new_load {
+                    state.last_emitted_subtitles = subtitles;
+                }
+                None
+            };
+
+            let episode_key = episode_selector.as_ref().map(|view| {
+                (
+                    view.meta_id.clone(),
+                    view.active_season,
+                    view.active_episode_idx,
+                    view.has_next_episode,
+                    view.next_episode_title.clone(),
+                    view.episodes.len(),
+                    view.active_season_watched,
+                )
+            });
+            let emit_episode_selector = if state.last_emitted_episode_key == episode_key {
+                None
+            } else {
+                state.last_emitted_episode_key = episode_key;
+                Some(episode_selector)
+            };
+
+            let duration_secs_i64 = duration_to_i64(state.last_duration_secs);
+            let meta_key = (
+                state.active_title.clone(),
+                state.active_cover_url.clone(),
+                duration_secs_i64,
+            );
+            let emit_meta_update = if !state.active_title.is_empty()
+                && state.last_emitted_meta_key.as_ref() != Some(&meta_key)
+            {
+                state.last_emitted_meta_key = Some(meta_key);
+                Some((
+                    state.active_title.clone(),
+                    state.active_cover_url.clone(),
+                    state.active_fallback_cover_url.clone(),
+                    duration_secs_i64,
+                ))
+            } else {
+                None
+            };
+
+            (
+                new_load_event,
+                resolve_error,
+                emit_subtitles,
+                emit_episode_selector,
+                emit_meta_update,
+                clear_skip,
+            )
+        };
+
+        if clear_skip {
+            self.ui.emit(UiEvent::PlayerSkipSegment {
+                visible: false,
+                label: String::new(),
+            });
+        }
+        if let Some(load) = new_load_event {
+            self.ui.emit(UiEvent::PlayerLoadMedia(load));
+        }
+        if let Some(error) = resolve_error {
+            self.ui.emit(UiEvent::PlayerError(error));
+        }
+        if let Some(subtitles) = emit_subtitles {
+            self.ui.emit(UiEvent::PlayerSubtitlesUpdated(subtitles));
+        }
+        if let Some(selector) = emit_episode_selector {
+            self.ui.emit(UiEvent::PlayerEpisodeSelectorUpdated(
+                selector.map(Box::new),
+            ));
+        }
+        if let Some((title, cover, fallback_cover, duration_secs)) = emit_meta_update {
+            self.media_session.set_metadata(
+                &title,
+                cover.as_deref(),
+                fallback_cover.as_deref(),
+                duration_secs,
+            );
+        }
+    }
+
+    /// Emits deduplicated subtitle styling, language, and seek preferences to the UI.
+    pub fn sync_subtitle_style(&self, settings: &ProfileSettings) {
+        let style = build_subtitle_style(settings);
+        let should_emit = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.last_emitted_style.as_ref() == Some(&style) {
+                false
+            } else {
+                state.last_emitted_style = Some(style.clone());
+                true
+            }
+        };
+        if should_emit {
+            self.ui.emit(UiEvent::PlayerSubtitleStyleSynced(style));
+        }
+    }
+
+    /// Handles periodic playback position updates from `libmpv`.
+    pub fn report_position(&self, generation: u64, position_secs: f64, duration_secs: f64) {
+        if !position_secs.is_finite() || position_secs < 0.0 {
+            return;
+        }
+        let duration_clean = sanitize_duration_secs(duration_secs);
+        let time_ms = secs_to_millis(position_secs);
+        let duration_ms = secs_to_millis(duration_clean);
+        let cfg = config::load_config();
+
+        let (dispatch_time_ms, tidb_request, skip_update, meta_update) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !is_active_generation(&state, generation) {
+                return;
+            }
+            state.last_position_secs = position_secs;
+            let duration_changed =
+                duration_clean > 0.0 && (duration_clean - state.last_duration_secs).abs() >= 1.0;
+            if duration_clean > 0.0 {
+                state.last_duration_secs = duration_clean;
+            }
+
+            let dispatch_time_ms = state.progress.record_time_changed(time_ms);
+            let duration_i64 = duration_to_i64(state.last_duration_secs);
+            let tidb_request = next_tidb_request(&mut state, duration_i64);
+            let skip_update = update_active_skip_segment(&mut state, position_secs, &cfg);
+            let meta_update = duration_changed
+                .then(|| refresh_meta_update(&mut state, duration_i64))
+                .flatten();
+
+            (dispatch_time_ms, tidb_request, skip_update, meta_update)
+        };
+
+        if let Some(reported_ms) = dispatch_time_ms {
+            self.runtime.dispatch(RuntimeAction {
+                field: Some(AppModelField::Player),
+                action: Action::Player(ActionPlayer::TimeChanged {
+                    time: reported_ms,
+                    duration: duration_ms,
+                    device: DEVICE_NAME.to_owned(),
+                }),
+            });
+        }
+        if let Some((title, cover, fallback_cover, duration_i64)) = meta_update {
+            self.media_session.set_metadata(
+                &title,
+                cover.as_deref(),
+                fallback_cover.as_deref(),
+                duration_i64,
+            );
+        }
+        if skip_update != SkipSegmentChange::Unchanged {
+            emit_skip_segment(&self.ui, skip_update);
+        }
+        if let Some((req_gen, target, duration_i64)) = tidb_request {
+            self.spawn_tidb_fetch(req_gen, target, duration_i64);
+        }
+    }
+
+    /// Handles an explicit user seek, resetting `TimeChanged` monotonicity immediately.
+    pub fn report_seek(&self, generation: u64, position_secs: f64, duration_secs: f64) {
+        if !position_secs.is_finite() || position_secs < 0.0 {
+            return;
+        }
+        let duration_clean = sanitize_duration_secs(duration_secs);
+        let time_ms = secs_to_millis(position_secs);
+        let duration_ms = secs_to_millis(duration_clean);
+        let cfg = config::load_config();
+
+        let (paused, skip_update) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !is_active_generation(&state, generation) {
+                return;
+            }
+            state.last_position_secs = position_secs;
+            if duration_clean > 0.0 {
+                state.last_duration_secs = duration_clean;
+            }
+            state.progress.record_seek(time_ms);
+            let skip_update = update_active_skip_segment(&mut state, position_secs, &cfg);
+            (state.last_paused, skip_update)
+        };
+
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Player),
+            action: Action::Player(ActionPlayer::Seek {
+                time: time_ms,
+                duration: duration_ms,
+                device: DEVICE_NAME.to_owned(),
+            }),
+        });
+        let status = if paused {
+            PlaybackStatus::Paused
+        } else {
+            PlaybackStatus::Playing
+        };
+        self.media_session
+            .set_playback(status, duration_to_i64(position_secs));
+        if skip_update != SkipSegmentChange::Unchanged {
+            emit_skip_segment(&self.ui, skip_update);
+        }
+    }
+
+    /// Handles pause/resume state changes and updates the OS wake lock / media controls.
+    pub fn report_paused(&self, generation: u64, status: PlaybackStatus) {
+        let paused = status == PlaybackStatus::Paused;
+        let position_secs = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !is_active_generation(&state, generation) {
+                return;
+            }
+            state.last_paused = paused;
+            state.last_position_secs
+        };
+
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Player),
+            action: Action::Player(ActionPlayer::PausedChanged { paused }),
+        });
+        self.media_session
+            .set_playback(status, duration_to_i64(position_secs));
+    }
+
+    /// Handles playback reaching EOF, enforcing sleep timers and binge-watching next-episode.
+    pub fn report_ended(&self, generation: u64) {
+        let (active, sleep_action) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.last_selected.is_none() || (generation != 0 && generation != state.generation)
+            {
+                return;
+            }
+            let sleep_action = match state.sleep_mode {
+                Some(SleepMode::EndOfCurrent) => {
+                    state.sleep_mode = None;
+                    state.sleep_deadline = None;
+                    if let Some(task) = state.sleep_task.take() {
+                        task.abort();
+                    }
+                    Some(SleepEofAction::StopAndClose)
+                }
+                Some(SleepMode::EndOfNext) => {
+                    state.sleep_mode = Some(SleepMode::EndOfCurrent);
+                    Some(SleepEofAction::AdvanceToLastEpisode)
+                }
+                Some(SleepMode::After(_)) | None => None,
+            };
+            (true, sleep_action)
+        };
+        if !active {
+            return;
+        }
+
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Player),
+            action: Action::Player(ActionPlayer::Ended),
+        });
+        self.media_session.clear();
+
+        match sleep_action {
+            Some(SleepEofAction::StopAndClose) => {
+                self.ui.emit(UiEvent::PlayerSleepTimerLabel(String::new()));
+                self.ui.emit(UiEvent::PlayerExitPip);
+                self.ui.emit(UiEvent::PlayerCloseRequested {
+                    clear_details_stream_view: false,
+                });
+                return;
+            }
+            Some(SleepEofAction::AdvanceToLastEpisode) => {
+                self.ui.emit(UiEvent::PlayerSleepTimerLabel(
+                    SleepMode::EndOfCurrent.label(),
+                ));
+            }
+            None => {}
+        }
+
+        let should_auto_next = self.runtime.model().is_ok_and(|model| {
+            model.ctx.profile.settings.binge_watching && model.player.next_video.is_some()
+        });
+        if should_auto_next {
+            self.play_next_episode();
+        }
+    }
+
+    /// Handles a fatal playback failure from `libmpv`, keeping resume progress intact.
+    pub fn report_error(&self, generation: u64, message: &str) {
+        let should_dispatch = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.last_selected.is_some() && (generation == 0 || generation == state.generation)
+        };
+        if !should_dispatch {
+            return;
+        }
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Player),
+            action: Action::Player(ActionPlayer::PlaybackFailed),
+        });
+        self.media_session.clear();
+        let trimmed = message.trim();
+        if !trimmed.is_empty() {
+            self.ui.emit(UiEvent::PlayerError(trimmed.to_owned()));
+        }
+    }
+
+    /// Unloads player state, cancels timers/tasks, and releases OS wake locks.
+    pub fn report_unload(&self) {
+        self.reset_active_session();
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Player),
+            action: Action::Unload,
+        });
+    }
+
+    /// Returns the end timestamp of the currently active skip segment, if any.
+    #[must_use]
+    pub fn skip_active_segment(&self) -> Option<f64> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let segment = state.active_skip_segment.take()?;
+        let end_secs = segment.end_secs;
+        drop(state);
+        self.ui.emit(UiEvent::PlayerSkipSegment {
+            visible: false,
+            label: String::new(),
+        });
+        Some(end_secs)
+    }
+
+    /// Advances playback to `player.next_video` / `player.next_stream`, or returns to
+    /// details when no matching stream is available yet.
+    pub fn play_next_episode(&self) {
+        let next_info = self.runtime.model().ok().and_then(|model| {
+            let next_video = model.player.next_video.clone()?;
+            let prev_selected = model.player.selected.clone()?;
+            let meta_id = prev_selected
+                .meta_request
+                .as_ref()
+                .map(|req| req.path.id.clone())
+                .unwrap_or_default();
+            let series_name = model
+                .player
+                .meta_item
+                .as_ref()
+                .and_then(|res| res.content.as_ref())
+                .and_then(Loadable::ready)
+                .map(|meta| meta.preview.name.clone())
+                .unwrap_or_default();
+            let next_stream = model.player.next_stream.clone();
+            Some((next_video, prev_selected, meta_id, series_name, next_stream))
+        });
+
+        let Some((next_video, prev_selected, meta_id, series_name, next_stream)) = next_info else {
+            return;
+        };
+
+        self.runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Player),
+            action: Action::Player(ActionPlayer::NextVideo),
+        });
+
+        let Some(stream) = next_stream else {
+            tracing::info!(
+                meta_id = %meta_id,
+                video_id = %next_video.id,
+                "no binge-matched stream for next episode; falling back to details"
+            );
+            self.ui.emit(UiEvent::PlayerEpisodeFallbackToDetails {
+                episode_idx: -1,
+                clear_episode_selector: true,
+            });
+            let _ = self.navigation.dispatch(NavigationIntent::Back);
+            self.ui
+                .emit(UiEvent::NavigationChanged(self.navigation.snapshot()));
+            return;
+        };
+
+        let mut stream_request = prev_selected.stream_request.clone();
+        if let Some(req) = stream_request.as_mut() {
+            req.path.id.clone_from(&next_video.id);
+        }
+        let mut subtitles_path = prev_selected.subtitles_path.clone();
+        if let Some(path) = subtitles_path.as_mut() {
+            path.id.clone_from(&next_video.id);
+        }
+        let title = if let Some(info) = next_video.series_info.as_ref() {
+            if next_video.title.trim().is_empty() {
+                format!("{series_name} ({}x{})", info.season, info.episode)
+            } else {
+                format!(
+                    "{series_name} - {} ({}x{})",
+                    next_video.title.trim(),
+                    info.season,
+                    info.episode
+                )
+            }
+        } else {
+            next_video.title.clone()
+        };
+        let stream_name = stream
+            .description
+            .as_deref()
+            .or(stream.name.as_deref())
+            .unwrap_or("")
+            .to_owned();
+        let next_selected = Selected {
+            stream,
+            stream_request,
+            meta_request: prev_selected.meta_request,
+            subtitles_path,
+        };
+        self.ui.emit(UiEvent::PlayerOpening(PlayerOpeningView {
+            title,
+            stream_name,
+            is_series: true,
+            active_video_id: next_video.id,
+            clear_menus: true,
+        }));
+        self.runtime.dispatch(RuntimeAction {
+            field: None,
+            action: Action::Load(ActionLoad::Player(Box::new(next_selected))),
+        });
+    }
+
+    /// Configures or cancels the playback sleep timer.
+    pub fn set_sleep_mode(&self, value: i32) {
+        let mode = SleepMode::from_ui_value(value);
+        let label = mode.map_or_else(String::new, SleepMode::label);
+
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(task) = state.sleep_task.take() {
+                task.abort();
+            }
+            state.sleep_mode = mode;
+            state.sleep_deadline = None;
+
+            if let Some(SleepMode::After(duration)) = mode
+                && let Ok(handle) = tokio::runtime::Handle::try_current()
+            {
+                state.sleep_deadline = Some(Instant::now() + duration);
+                let ui = self.ui.clone();
+                let state_ref = Arc::clone(&self.state);
+                let media_session = Arc::clone(&self.media_session);
+                state.sleep_task = Some(handle.spawn(async move {
+                    tokio::time::sleep(duration).await;
+                    {
+                        let mut guard = state_ref
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        guard.sleep_mode = None;
+                        guard.sleep_deadline = None;
+                        guard.sleep_task = None;
+                    }
+                    media_session.clear();
+                    ui.emit(UiEvent::PlayerSleepTimerLabel(String::new()));
+                    ui.emit(UiEvent::PlayerExitPip);
+                    ui.emit(UiEvent::PlayerCloseRequested {
+                        clear_details_stream_view: false,
+                    });
+                }));
+            }
+        }
+
+        self.ui.emit(UiEvent::PlayerSleepTimerLabel(label));
+    }
+
+    /// Creates a unique PNG capture path for `screenshot-to-file`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable error if the captures directory cannot be created.
+    pub fn prepare_capture_path(&self) -> Result<String, String> {
+        let dir = player_features::prepare_capture_directory()
+            .map_err(|error| format!("Could not prepare capture folder: {error}"))?;
+        let (title, episode, seq) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.capture_seq = state.capture_seq.saturating_add(1);
+            let title = if state.active_title.is_empty() {
+                "Stremio".to_owned()
+            } else {
+                state.active_title.clone()
+            };
+            let episode =
+                (!state.active_video_id.is_empty()).then(|| state.active_video_id.clone());
+            (title, episode, state.capture_seq)
+        };
+        let path = player_features::capture_path(&dir, &title, episode.as_deref(), Utc::now(), seq);
+        let path_str = path.to_string_lossy().into_owned();
+        tracing::info!(path = %core_env::path_for_log(&path), "prepared frame capture path");
+        self.ui
+            .emit(UiEvent::PlayerLastCapturePath(path_str.clone()));
+        Ok(path_str)
+    }
+
+    /// Writes a redacted player/GPU diagnostic snapshot into the app logs folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable error if the logs directory is unavailable or writing fails.
+    pub fn export_player_diagnostics(&self, snapshot: &str) -> Result<String, String> {
+        let dir = crate::paths::try_get()
+            .ok_or_else(|| "Application logs folder is not initialized.".to_owned())?
+            .logs()
+            .to_path_buf();
+        let seq = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.diagnostics_seq = state.diagnostics_seq.saturating_add(1);
+            state.diagnostics_seq
+        };
+        let path = write_diagnostics_report(&dir, snapshot, Utc::now(), seq)?;
+        let file_label = core_env::path_for_log(&path);
+        tracing::info!(path = %file_label, "exported redacted player diagnostics report");
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// Translates an OS media-control event (MPRIS/SMTC) into a frontend playback command.
+    pub fn handle_media_control_event(&self, event: &MediaControlEvent) {
+        let command = match event {
+            MediaControlEvent::Play => Some(PlayerMediaCommand::Play),
+            MediaControlEvent::Pause => Some(PlayerMediaCommand::Pause),
+            MediaControlEvent::Toggle => Some(PlayerMediaCommand::TogglePause),
+            MediaControlEvent::Stop => Some(PlayerMediaCommand::Stop),
+            MediaControlEvent::Next => Some(PlayerMediaCommand::Next),
+            MediaControlEvent::Seek(SeekDirection::Forward) => Some(
+                PlayerMediaCommand::SeekRelativeSecs(DEFAULT_MEDIA_SEEK_SECS),
+            ),
+            MediaControlEvent::Seek(SeekDirection::Backward) => Some(
+                PlayerMediaCommand::SeekRelativeSecs(-DEFAULT_MEDIA_SEEK_SECS),
+            ),
+            MediaControlEvent::SeekBy(direction, offset) => {
+                let delta = offset.as_secs_f64();
+                let signed = match direction {
+                    SeekDirection::Forward => delta,
+                    SeekDirection::Backward => -delta,
+                };
+                Some(PlayerMediaCommand::SeekRelativeSecs(signed))
+            }
+            MediaControlEvent::SetPosition(position) => Some(PlayerMediaCommand::SeekAbsoluteSecs(
+                position.0.as_secs_f64(),
+            )),
+            _ => None,
+        };
+        if let Some(cmd) = command {
+            self.ui.emit(UiEvent::PlayerMediaCommand(cmd));
+        }
+    }
+
+    fn reset_active_session(&self) {
+        let had_active = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(task) = state.tidb_task.take() {
+                task.abort();
+            }
+            if let Some(task) = state.sleep_task.take() {
+                task.abort();
+            }
+            let had_active = state.last_selected.is_some();
+            state.last_selected = None;
+            state.active_video_id.clear();
+            state.active_title.clear();
+            state.active_cover_url = None;
+            state.active_fallback_cover_url = None;
+            state.last_emitted_meta_key = None;
+            state.last_emitted_subtitles.clear();
+            state.last_emitted_episode_key = None;
+            state.last_duration_secs = 0.0;
+            state.last_position_secs = 0.0;
+            state.last_paused = false;
+            state.progress.reset();
+            state.tidb_target = None;
+            state.tidb_fetched_key = None;
+            state.tidb_segments.clear();
+            state.active_skip_segment = None;
+            state.sleep_mode = None;
+            state.sleep_deadline = None;
+            had_active
+        };
+        self.media_session.clear();
+        if had_active {
+            self.ui.emit(UiEvent::PlayerSkipSegment {
+                visible: false,
+                label: String::new(),
+            });
+            self.ui.emit(UiEvent::PlayerSleepTimerLabel(String::new()));
+            self.ui.emit(UiEvent::PlayerEpisodeSelectorUpdated(None));
+        }
+    }
+
+    fn spawn_tidb_fetch(&self, generation: u64, target: TidbTarget, duration_secs: i64) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let api_key = secure_settings::tidb_api_key();
+        let state_ref = Arc::clone(&self.state);
+        let ui = self.ui.clone();
+        let task = theintrodb::fetch_segments(
+            &handle,
+            api_key,
+            target.id_type,
+            target.media_id,
+            target.season,
+            target.episode,
+            duration_secs,
+            move |segments| {
+                let cfg = config::load_config();
+                let skip_update = {
+                    let mut state = state_ref
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if state.generation != generation || state.last_selected.is_none() {
+                        return;
+                    }
+                    let pos = state.last_position_secs;
+                    state.tidb_segments = segments;
+                    let next_skip = theintrodb::check_active_segment(pos, &state.tidb_segments)
+                        .filter(|segment| is_tidb_segment_enabled(&segment.segment_type, &cfg))
+                        .cloned();
+                    if next_skip == state.active_skip_segment {
+                        None
+                    } else {
+                        state.active_skip_segment.clone_from(&next_skip);
+                        Some(next_skip)
+                    }
+                };
+                if let Some(Some(seg)) = skip_update {
+                    ui.emit(UiEvent::PlayerSkipSegment {
+                        visible: true,
+                        label: skip_segment_label(&seg.segment_type).to_owned(),
+                    });
+                }
+            },
+        );
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.generation == generation {
+            if let Some(prev) = state.tidb_task.replace(task) {
+                prev.abort();
+            }
+        } else {
+            task.abort();
+        }
+    }
+}
+
+fn sanitize_duration_secs(duration_secs: f64) -> f64 {
+    if duration_secs.is_finite() && duration_secs > 0.0 {
+        duration_secs
+    } else {
+        0.0
+    }
+}
+
+fn is_active_generation(state: &PlayerSessionState, generation: u64) -> bool {
+    state.last_selected.is_some() && (generation == 0 || generation == state.generation)
+}
+
+fn next_tidb_request(
+    state: &mut PlayerSessionState,
+    duration_i64: i64,
+) -> Option<(u64, TidbTarget, i64)> {
+    if duration_i64 < TIDB_MIN_DURATION_SECS {
+        return None;
+    }
+    let target = state.tidb_target.clone()?;
+    let key = (state.generation, target.media_id.clone(), duration_i64);
+    if state.tidb_fetched_key.as_ref() == Some(&key) {
+        return None;
+    }
+    state.tidb_fetched_key = Some(key);
+    Some((state.generation, target, duration_i64))
+}
+
+#[derive(PartialEq)]
+enum SkipSegmentChange {
+    Unchanged,
+    Hidden,
+    Shown(TidbSegment),
+}
+
+fn update_active_skip_segment(
+    state: &mut PlayerSessionState,
+    position_secs: f64,
+    cfg: &config::AppConfig,
+) -> SkipSegmentChange {
+    let next_skip = theintrodb::check_active_segment(position_secs, &state.tidb_segments)
+        .filter(|segment| is_tidb_segment_enabled(&segment.segment_type, cfg))
+        .cloned();
+    if next_skip == state.active_skip_segment {
+        SkipSegmentChange::Unchanged
+    } else {
+        state.active_skip_segment.clone_from(&next_skip);
+        next_skip.map_or(SkipSegmentChange::Hidden, SkipSegmentChange::Shown)
+    }
+}
+
+fn refresh_meta_update(
+    state: &mut PlayerSessionState,
+    duration_i64: i64,
+) -> Option<(String, Option<String>, Option<String>, i64)> {
+    if state.active_title.is_empty() {
+        return None;
+    }
+    let meta_key = (
+        state.active_title.clone(),
+        state.active_cover_url.clone(),
+        duration_i64,
+    );
+    state.last_emitted_meta_key = Some(meta_key);
+    Some((
+        state.active_title.clone(),
+        state.active_cover_url.clone(),
+        state.active_fallback_cover_url.clone(),
+        duration_i64,
+    ))
+}
+
+fn emit_skip_segment(ui: &UiHandle, change: SkipSegmentChange) {
+    match change {
+        SkipSegmentChange::Unchanged => {}
+        SkipSegmentChange::Shown(seg) => ui.emit(UiEvent::PlayerSkipSegment {
+            visible: true,
+            label: skip_segment_label(&seg.segment_type).to_owned(),
+        }),
+        SkipSegmentChange::Hidden => ui.emit(UiEvent::PlayerSkipSegment {
+            visible: false,
+            label: String::new(),
+        }),
+    }
+}
+
+enum SleepEofAction {
+    StopAndClose,
+    AdvanceToLastEpisode,
+}
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "media duration in whole seconds fits comfortably inside i64"
+)]
+fn duration_to_i64(seconds: f64) -> i64 {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        0
+    } else if seconds >= i64::MAX as f64 {
+        i64::MAX
+    } else {
+        seconds.round() as i64
+    }
+}
+
+fn resolve_display_title(player: &Player, selected: &Selected) -> String {
+    let meta_item = player
+        .meta_item
+        .as_ref()
+        .and_then(|res| res.content.as_ref())
+        .and_then(Loadable::ready);
+    if let Some(meta) = meta_item {
+        let base = meta.preview.name.trim();
+        if let Some(info) = player.series_info.as_ref() {
+            let video_id = selected
+                .stream_request
+                .as_ref()
+                .map(|req| req.path.id.as_str());
+            let ep_title = video_id
+                .and_then(|id| meta.videos.iter().find(|v| v.id == id))
+                .map(|v| v.title.trim())
+                .filter(|t| !t.is_empty() && *t != base);
+            if let Some(ep_title) = ep_title {
+                return format!("{base} - {ep_title} ({}x{})", info.season, info.episode);
+            }
+            return format!("{base} ({}x{})", info.season, info.episode);
+        }
+        if !base.is_empty() {
+            return base.to_owned();
+        }
+    }
+    selected
+        .stream
+        .name
+        .as_deref()
+        .or_else(|| player.library_item.as_ref().map(|item| item.name.as_str()))
+        .unwrap_or("")
+        .trim()
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use stremio_core::types::{
+        addon::{ResourcePath, ResourceRequest},
+        library::{LibraryItem, LibraryItemState},
+        resource::{
+            MetaItemBehaviorHints, SeriesInfo, Stream, StreamBehaviorHints, StreamProxyHeaders,
+            StreamSource,
+        },
+        torrent::InfoHash,
+    };
+
+    use super::*;
+
+    fn http_selected(url: &str, headers: Option<HashMap<String, String>>) -> Selected {
+        Selected {
+            stream: Stream {
+                source: StreamSource::Url {
+                    url: Url::parse(url).expect("valid url"),
+                },
+                behavior_hints: StreamBehaviorHints {
+                    proxy_headers: headers.map(|request| StreamProxyHeaders {
+                        request,
+                        response: HashMap::new(),
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            stream_request: None,
+            meta_request: None,
+            subtitles_path: None,
+        }
+    }
+
+    #[test]
+    fn resolve_direct_http_keeps_url_off_proxy_and_forwards_valid_headers() {
+        let mut headers = HashMap::new();
+        headers.insert("Authorization".to_owned(), "Bearer sekrit".to_owned());
+        headers.insert("Bad\r\nHeader".to_owned(), "nope".to_owned());
+        headers.insert("X-Inject".to_owned(), "a\nb".to_owned());
+        headers.insert("Referer".to_owned(), "https://example.com".to_owned());
+
+        let selected = http_selected(
+            "https://cdn.example/video.mkv?token=topsecret",
+            Some(headers),
+        );
+        let server_url = Url::parse("http://127.0.0.1:11470").expect("valid server url");
+        let resolved = resolve_stream(&selected, Some(&server_url)).expect("direct url resolves");
+
+        assert_eq!(
+            resolved.url,
+            "https://cdn.example/video.mkv?token=topsecret"
+        );
+        assert_eq!(resolved.http_headers.len(), 2);
+        assert_eq!(resolved.http_headers[0].name, "Authorization");
+        assert_eq!(resolved.http_headers[1].name, "Referer");
+
+        let debug_str = format!("{resolved:?}");
+        assert!(!debug_str.contains("topsecret"), "{debug_str}");
+        assert!(!debug_str.contains("sekrit"), "{debug_str}");
+    }
+
+    #[test]
+    fn resolve_torrent_uses_local_server_and_requires_server_url() {
+        let selected = Selected {
+            stream: Stream {
+                source: StreamSource::Torrent {
+                    info_hash: [0xAB; 20],
+                    file_idx: Some(2),
+                    announce: vec!["tracker:udp://tracker.example:80".to_owned()],
+                    file_must_include: vec![],
+                },
+                ..Default::default()
+            },
+            stream_request: None,
+            meta_request: None,
+            subtitles_path: None,
+        };
+        assert!(resolve_stream(&selected, None).is_err());
+
+        let server_url = Url::parse("http://127.0.0.1:11470").expect("valid server url");
+        let resolved = resolve_stream(&selected, Some(&server_url)).expect("torrent resolves");
+        assert!(resolved.url.starts_with("http://127.0.0.1:11470/"));
+        assert!(resolved.url.contains("/2"));
+        assert_eq!(resolved.http_headers, []);
+
+        let _ = InfoHash::new([0; 20]);
+    }
+
+    #[test]
+    fn resolve_rejects_external_frame_magnet_and_empty_sources() {
+        let server_url = Url::parse("http://127.0.0.1:11470").expect("valid server url");
+        let cases = [
+            StreamSource::Url {
+                url: Url::parse("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+                    .expect("valid magnet"),
+            },
+            StreamSource::External {
+                external_url: Some(Url::parse("https://example.com").expect("valid url")),
+                android_tv_url: None,
+                tizen_url: None,
+                webos_url: None,
+            },
+            StreamSource::PlayerFrame {
+                player_frame_url: Url::parse("https://example.com/embed").expect("valid url"),
+            },
+            StreamSource::None,
+        ];
+        for source in cases {
+            let selected = Selected {
+                stream: Stream {
+                    source,
+                    ..Default::default()
+                },
+                stream_request: None,
+                meta_request: None,
+                subtitles_path: None,
+            };
+            assert!(resolve_stream(&selected, Some(&server_url)).is_err());
+        }
+    }
+
+    #[test]
+    fn resume_offset_matches_video_id_and_skips_completed_items() {
+        let base = Url::parse("https://v3-cinemeta.strem.io/manifest.json").expect("valid url");
+        let selected = Selected {
+            stream: Stream::default(),
+            stream_request: Some(ResourceRequest::new(
+                base,
+                ResourcePath::without_extra("stream", "series", "tt123:1:2"),
+            )),
+            meta_request: None,
+            subtitles_path: None,
+        };
+        let mut player = Player {
+            library_item: Some(LibraryItem {
+                id: "tt123".to_owned(),
+                name: "Show".to_owned(),
+                r#type: "series".to_owned(),
+                poster: None,
+                poster_shape: stremio_core::types::resource::PosterShape::default(),
+                removed: false,
+                temp: false,
+                ctime: None,
+                mtime: Utc::now(),
+                state: LibraryItemState {
+                    video_id: Some("tt123:1:2".to_owned()),
+                    time_offset: 120_000,
+                    duration: 2_400_000,
+                    ..Default::default()
+                },
+                behavior_hints: MetaItemBehaviorHints::default(),
+            }),
+            ..Default::default()
+        };
+        assert!((resolve_resume_offset_secs(&player, &selected) - 120.0).abs() < 0.001);
+
+        // Wrong episode must start at 0.
+        player.library_item.as_mut().expect("item").state.video_id = Some("tt123:1:1".to_owned());
+        assert_eq!(resolve_resume_offset_secs(&player, &selected), 0.0);
+
+        // Completed item past credits threshold must restart at 0.
+        let state = &mut player.library_item.as_mut().expect("item").state;
+        state.video_id = Some("tt123:1:2".to_owned());
+        state.time_offset = 2_350_000;
+        assert_eq!(resolve_resume_offset_secs(&player, &selected), 0.0);
+    }
+
+    #[test]
+    fn progress_tracker_enforces_forward_monotonicity_and_seek_reset() {
+        let mut tracker = PlaybackProgressTracker::default();
+        assert_eq!(tracker.record_time_changed(0), Some(0));
+        assert_eq!(tracker.record_time_changed(500), None);
+        assert_eq!(tracker.record_time_changed(1_000), Some(1_000));
+        // Backward glitch without seek is ignored.
+        assert_eq!(tracker.record_time_changed(800), None);
+        // Explicit seek resets the floor so forward playback after seeking back reports cleanly.
+        tracker.record_seek(200);
+        assert_eq!(tracker.record_time_changed(700), None);
+        assert_eq!(tracker.record_time_changed(1_200), Some(1_200));
+    }
+
+    #[test]
+    fn collect_subtitles_deduplicates_by_url_and_formats_labels() {
+        let sub_a = Subtitles {
+            id: "1".to_owned(),
+            lang: "eng".to_owned(),
+            url: Url::parse("https://subs.example/a.srt").expect("valid url"),
+            label: Some("English SDH".to_owned()),
+            sub_group: None,
+            sub_group_offset: None,
+            fonts: vec![],
+        };
+        let sub_dup = Subtitles {
+            id: "2".to_owned(),
+            lang: "eng".to_owned(),
+            url: Url::parse("https://subs.example/a.srt").expect("valid url"),
+            label: Some("Duplicate".to_owned()),
+            sub_group: None,
+            sub_group_offset: None,
+            fonts: vec![],
+        };
+        let sub_b = Subtitles {
+            id: "3".to_owned(),
+            lang: "spa".to_owned(),
+            url: Url::parse("https://subs.example/b.srt").expect("valid url"),
+            label: None,
+            sub_group: None,
+            sub_group_offset: None,
+            fonts: vec![],
+        };
+        let base = Url::parse("https://example.com/manifest.json").expect("valid url");
+        let player = Player {
+            selected: Some(Selected {
+                stream: Stream {
+                    subtitles: vec![sub_a],
+                    ..Default::default()
+                },
+                stream_request: None,
+                meta_request: None,
+                subtitles_path: None,
+            }),
+            subtitles: vec![stremio_core::models::common::ResourceLoadable {
+                request: ResourceRequest::new(
+                    base,
+                    ResourcePath::without_extra("subtitles", "movie", "tt1"),
+                ),
+                content: Some(Loadable::Ready(vec![sub_dup, sub_b])),
+            }],
+            ..Default::default()
+        };
+
+        let collected = collect_subtitles(&player);
+        assert_eq!(collected.len(), 2);
+        assert_eq!(collected[0].label, "English SDH");
+        assert_eq!(collected[1].label, "spa");
+    }
+
+    #[test]
+    fn tidb_target_parses_imdb_and_tmdb_ids() {
+        let base = Url::parse("https://example.com/manifest.json").expect("valid url");
+        let imdb_sel = Selected {
+            stream: Stream::default(),
+            stream_request: None,
+            meta_request: Some(ResourceRequest::new(
+                base.clone(),
+                ResourcePath::without_extra("meta", "series", "tt0944947"),
+            )),
+            subtitles_path: None,
+        };
+        let target = extract_tidb_target(
+            &imdb_sel,
+            Some(&SeriesInfo {
+                season: 1,
+                episode: 3,
+            }),
+        )
+        .expect("imdb target");
+        assert_eq!(target.id_type, "imdb_id");
+        assert_eq!(target.media_id, "tt0944947");
+        assert_eq!(target.season, Some(1));
+        assert_eq!(target.episode, Some(3));
+
+        let tmdb_sel = Selected {
+            stream: Stream::default(),
+            stream_request: None,
+            meta_request: Some(ResourceRequest::new(
+                base,
+                ResourcePath::without_extra("meta", "movie", "tmdb:550"),
+            )),
+            subtitles_path: None,
+        };
+        let tmdb_target = extract_tidb_target(&tmdb_sel, None).expect("tmdb target");
+        assert_eq!(tmdb_target.id_type, "tmdb_id");
+        assert_eq!(tmdb_target.media_id, "550");
+        assert_eq!(skip_segment_label("credits"), "Skip Credits");
+    }
+
+    #[test]
+    fn diagnostics_report_redacts_urls_headers_and_local_paths() {
+        let raw = concat!(
+            "renderer: gpu-next\n",
+            "hwdec: vaapi,vaapi-copy\n",
+            "stream: https://user:pass@cdn.example.com/private/movie.mkv?token=secret123\n",
+            "local: file:///home/alice/Videos/secret.mkv\n",
+            "raw_path: /home/alice/Movies/test.mkv\n",
+            "win_path: C:\\Users\\Alice\\Videos\\clip.mkv\n",
+            "Authorization: Bearer supersecret\n",
+            "Cookie: session=abc\n",
+            "magnet: magnet:?xt=urn:btih:deadbeef\n",
+        );
+        let scrubbed = sanitize_player_diagnostics_report(raw);
+        assert!(scrubbed.contains("renderer: gpu-next"), "{scrubbed}");
+        assert!(scrubbed.contains("hwdec: vaapi,vaapi-copy"), "{scrubbed}");
+        assert!(!scrubbed.contains("secret123"), "{scrubbed}");
+        assert!(!scrubbed.contains("pass@"), "{scrubbed}");
+        assert!(!scrubbed.contains("/home/alice"), "{scrubbed}");
+        assert!(!scrubbed.contains("C:\\Users\\Alice"), "{scrubbed}");
+        assert!(!scrubbed.contains("supersecret"), "{scrubbed}");
+        assert!(!scrubbed.contains("session=abc"), "{scrubbed}");
+        assert!(!scrubbed.contains("deadbeef"), "{scrubbed}");
+        assert!(
+            scrubbed.contains("https://cdn.example.com/<redacted>"),
+            "{scrubbed}"
+        );
+        assert!(scrubbed.contains("file://<redacted>"), "{scrubbed}");
+        assert!(scrubbed.contains("Authorization: <redacted>"), "{scrubbed}");
+        assert!(scrubbed.contains("Cookie: <redacted>"), "{scrubbed}");
+        assert!(scrubbed.contains("magnet:<redacted>"), "{scrubbed}");
+    }
+
+    #[test]
+    fn write_diagnostics_report_persists_redacted_file() {
+        let dir =
+            std::env::temp_dir().join(format!("stremio-player-diag-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let now = chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("valid timestamp");
+        let path = write_diagnostics_report(
+            &dir,
+            "renderer: gpu-next\nurl: https://cdn.example.com/a/b?k=secret\n",
+            now,
+            1,
+        )
+        .expect("diagnostics write should succeed");
+        let body = std::fs::read_to_string(&path).expect("diagnostics file should be readable");
+        assert!(body.contains("renderer: gpu-next"));
+        assert!(!body.contains("secret"));
+        assert!(
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("player-diagnostics-"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

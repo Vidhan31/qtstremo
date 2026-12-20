@@ -828,6 +828,128 @@ Item {
 
                             SettingsCard {
                                 Layout.fillWidth: true
+                                title: qsTr("Video engine & diagnostics")
+
+                                SettingsRow {
+                                    title: qsTr("Video renderer")
+                                    description: qsTr(
+                                                     "Default gpu-next handles HDR10, HDR10+, and Dolby Vision. Legacy gpu breaks Dolby Vision Profile 5.")
+
+                                    AppComboBox {
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.videoRendererOptions
+                                        currentIndex: Math.max(0, SettingsController.videoRendererOptions.indexOf(
+                                                                   SettingsController.videoRenderer))
+                                        objectName: "settingsVideoRendererCombo"
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.videoRendererOptions.length) {
+                                                SettingsController.changeVideoRenderer(
+                                                            SettingsController.videoRendererOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Hardware decoder")
+                                    description: qsTr(
+                                                     "Auto selects zero-copy vaapi/nvdec with copy fallback. Disabled automatically on software OpenGL renderers.")
+
+                                    AppComboBox {
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.hwdecOverrideOptions
+                                        currentIndex: Math.max(0, SettingsController.hwdecOverrideOptions.indexOf(
+                                                                   SettingsController.hwdecOverride))
+                                        objectName: "settingsHwdecOverrideCombo"
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.hwdecOverrideOptions.length) {
+                                                SettingsController.changeHwdecOverride(
+                                                            SettingsController.hwdecOverrideOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Display-resampled sync")
+                                    description: qsTr(
+                                                     "Off (audio sync) is recommended for 120Hz+, VRR, battery, and HDMI passthrough. Enable to lock frames to monitor refresh rate.")
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchDisplayResampleSync"
+                                        checked: SettingsController.displayResampleSync
+                                        onToggled: SettingsController.setDisplayResampleSync(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Motion interpolation")
+                                    description: qsTr(
+                                                     "Smooths frame-rate mismatch with temporal oversampling. Requires display-resampled sync.")
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchMotionInterpolation"
+                                        enabled: SettingsController.displayResampleSync
+                                        checked: SettingsController.motionInterpolation
+                                        onToggled: SettingsController.setMotionInterpolation(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Dolby Vision Profile 7 fallback")
+                                    description: qsTr(
+                                                     "Discard the Profile 7 enhancement layer and play the base layer cleanly for problematic remuxes.")
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchDvP7ElFallback"
+                                        checked: SettingsController.dvP7ElFallback
+                                        onToggled: SettingsController.setDvP7ElFallback(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Battery-friendly scaling")
+                                    description: qsTr(
+                                                     "Use lighter bilinear scaling to reduce GPU power without disabling dithering or HDR/Dolby Vision tone-mapping.")
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchBatteryScalingProfile"
+                                        checked: SettingsController.batteryScalingProfile
+                                        onToggled: SettingsController.setBatteryScalingProfile(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Player & GPU diagnostics")
+                                    description: MpvPlayerController.diagnosticsExportStatus.length > 0
+                                                 ? MpvPlayerController.diagnosticsExportStatus : qsTr(
+                                                       "Copy or save a redacted renderer, GPU, hwdec, and sync report.")
+                                    showDivider: false
+
+                                    RowLayout {
+                                        spacing: Theme.spaceSm
+
+                                        AppButton {
+                                            objectName: "settingsCopyPlayerDiagnosticsButton"
+                                            variant: "secondary"
+                                            buttonRadius: Theme.radiusPill
+                                            text: qsTr("Copy")
+                                            onClicked: MpvPlayerController.copyDiagnostics()
+                                        }
+
+                                        AppButton {
+                                            objectName: "settingsExportPlayerDiagnosticsButton"
+                                            variant: "secondary"
+                                            buttonRadius: Theme.radiusPill
+                                            text: qsTr("Export report")
+                                            onClicked: MpvPlayerController.exportDiagnostics()
+                                        }
+                                    }
+                                }
+                            }
+
+                            SettingsCard {
+                                Layout.fillWidth: true
                                 title: qsTr("Integrations")
 
                                 SettingsRow {

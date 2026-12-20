@@ -314,6 +314,7 @@ pub fn start_event_loop(
     navigation: NavigationController,
     discord_rpc: Arc<DiscordRpc>,
     community_addons: crate::community_addons::CommunityAddonsController,
+    player: Arc<models::player::PlayerController>,
 ) -> tokio::task::JoinHandle<RuntimeEventReceiver> {
     tokio::spawn(async move {
         let mut first_render = true;
@@ -823,18 +824,12 @@ pub fn start_event_loop(
                     let player_cloned = player_sync_needed.then(|| {
                         (
                             model.player.clone(),
-                            model.ctx.streams.clone(),
-                            model
-                                .ctx
-                                .profile
-                                .addons
-                                .iter()
-                                .map(|addon| {
-                                    (addon.transport_url.to_string(), addon.manifest.name.clone())
-                                })
-                                .collect::<Vec<_>>(),
+                            model.streaming_server.base_url.clone(),
+                            model.ctx.profile.settings.clone(),
                         )
                     });
+                    let player_style_cloned = (!player_sync_needed && profile_sync_needed)
+                        .then(|| model.ctx.profile.settings.clone());
 
                     drop(clone_span);
                     drop(model);
@@ -857,7 +852,17 @@ pub fn start_event_loop(
 
                     let calendar_refresh_started = calendar_context_refresh_needed
                         && models::calendar::ensure_loaded(&runtime);
-                    let _ = &player_cloned;
+                    if let Some((player_model, streaming_server_url, player_settings)) =
+                        &player_cloned
+                    {
+                        player.sync_from_model(
+                            player_model,
+                            streaming_server_url.as_ref(),
+                            player_settings,
+                        );
+                    } else if let Some(player_settings) = &player_style_cloned {
+                        player.sync_subtitle_style(player_settings);
+                    }
 
                     // A query typed before the local-search index
                     // finished loading dispatched against a missing
@@ -3890,6 +3895,14 @@ mod tests {
         let ui_state = Arc::new(AppUiState::new());
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
 
+        let media_session = Arc::new(crate::media_session::MediaSession::new(Box::new(|_| {})));
+        let navigation = crate::navigation::NavigationController::new(0);
+        let player = Arc::new(crate::models::player::PlayerController::new(
+            Arc::clone(&runtime),
+            navigation.clone(),
+            ui.clone(),
+            media_session,
+        ));
         let handle = super::start_event_loop(
             rx,
             shutdown_rx,
@@ -3897,9 +3910,10 @@ mod tests {
             ui,
             ui_state,
             Arc::new(crate::playback::PlaybackSelections::default()),
-            crate::navigation::NavigationController::new(0),
+            navigation,
             Arc::new(crate::discord::DiscordRpc::new()),
             crate::community_addons::CommunityAddonsController::new(),
+            player,
         );
 
         shutdown_tx

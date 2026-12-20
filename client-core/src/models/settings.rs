@@ -930,6 +930,7 @@ impl SettingsController {
                 show_credits: self.config.tidb_show_credits,
                 show_preview: self.config.tidb_show_preview,
             });
+            emit_video_engine_state(&self.ui, &self.config);
         }
     }
 
@@ -1259,6 +1260,64 @@ impl SettingsController {
         let mut cfg = crate::config::load_config();
         cfg.custom_titlebar = value;
         crate::config::save_config(&cfg);
+    }
+
+    pub fn change_video_renderer(&self, renderer: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_video_renderer(renderer).clone_into(&mut cfg.video_renderer);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_hwdec_override(&self, hwdec: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_hwdec_override(hwdec).clone_into(&mut cfg.hwdec_override);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_display_resample_sync(&self, enabled: bool) {
+        let mut cfg = crate::config::load_config();
+        cfg.display_resample_sync = enabled;
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_motion_interpolation(&self, enabled: bool) {
+        let mut cfg = crate::config::load_config();
+        cfg.motion_interpolation = enabled;
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_dv_p7_el_fallback(&self, enabled: bool) {
+        let mut cfg = crate::config::load_config();
+        cfg.dv_p7_el_fallback = enabled;
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_battery_scaling_profile(&self, enabled: bool) {
+        let mut cfg = crate::config::load_config();
+        cfg.battery_scaling_profile = enabled;
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
     }
 
     #[expect(
@@ -2198,6 +2257,19 @@ fn emit_tidb_state(ui: &UiHandle, cfg: &AppConfig) {
         show_credits: cfg.tidb_show_credits,
         show_preview: cfg.tidb_show_preview,
     });
+}
+
+fn emit_video_engine_state(ui: &UiHandle, cfg: &AppConfig) {
+    ui.emit(UiEvent::VideoEngineSettingsUpdated(
+        crate::ui::VideoEngineSettingsView {
+            video_renderer: crate::config::normalize_video_renderer(&cfg.video_renderer).to_owned(),
+            hwdec_override: crate::config::normalize_hwdec_override(&cfg.hwdec_override).to_owned(),
+            display_resample_sync: cfg.display_resample_sync,
+            motion_interpolation: cfg.motion_interpolation,
+            dv_p7_el_fallback: cfg.dv_p7_el_fallback,
+            battery_scaling_profile: cfg.battery_scaling_profile,
+        },
+    ));
 }
 
 fn current_connector_from(
@@ -4236,6 +4308,61 @@ mod tests {
                     }
                 )
             })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn video_engine_mutators_normalize_and_emit_updated_state() {
+        let runtime = runtime_for_profile(stremio_core::types::profile::Profile::default());
+        let (ui, events) = recording_ui();
+        let controller = controller_for(&runtime, ui, None);
+
+        controller.change_video_renderer("GPU");
+        controller.change_hwdec_override("invalid-value");
+        controller.change_display_resample_sync(true);
+        controller.change_motion_interpolation(true);
+        controller.change_dv_p7_el_fallback(true);
+        controller.change_battery_scaling_profile(true);
+
+        wait_for_events(&events, |events| {
+            let has_gpu = events.iter().any(|event| {
+                matches!(
+                    event,
+                    UiEvent::VideoEngineSettingsUpdated(view) if view.video_renderer == "gpu"
+                )
+            });
+            let has_hwdec = events.iter().any(|event| {
+                matches!(
+                    event,
+                    UiEvent::VideoEngineSettingsUpdated(view) if view.hwdec_override == "auto"
+                )
+            });
+            let has_sync = events.iter().any(|event| {
+                matches!(
+                    event,
+                    UiEvent::VideoEngineSettingsUpdated(view) if view.display_resample_sync
+                )
+            });
+            let has_interp = events.iter().any(|event| {
+                matches!(
+                    event,
+                    UiEvent::VideoEngineSettingsUpdated(view) if view.motion_interpolation
+                )
+            });
+            let has_dv7 = events.iter().any(|event| {
+                matches!(
+                    event,
+                    UiEvent::VideoEngineSettingsUpdated(view) if view.dv_p7_el_fallback
+                )
+            });
+            let has_battery = events.iter().any(|event| {
+                matches!(
+                    event,
+                    UiEvent::VideoEngineSettingsUpdated(view) if view.battery_scaling_profile
+                )
+            });
+            has_gpu && has_hwdec && has_sync && has_interp && has_dv7 && has_battery
         })
         .await;
     }
