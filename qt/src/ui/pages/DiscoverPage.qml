@@ -297,6 +297,11 @@ Item {
                     visible: discoverPageRoot.showLoadingSkeleton
                     landscape: discoverGrid.isLandscape
                     square: discoverGrid.isSquare
+                    onVisibleChanged: {
+                        if (visible && discoverPageRoot.visible) {
+                            A11y.say(catalogLoadingState, qsTr("Loading catalog"), false);
+                        }
+                    }
                 }
 
                 // Error state

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Effects
 import Stremio
 
 Rectangle {
@@ -17,7 +18,26 @@ Rectangle {
                                                                                                "transparent")
     border.width: (skeletonBlockRoot.glassy || Theme.highContrast) ? Theme.borderWidth : 0
     clip: true
+    // Item.clip only clips to the bounding rectangle, so a rectangular
+    // shimmer band paints into the square corners outside a rounded
+    // block. Mask the animated layer to the rounded outline instead.
+    layer.enabled: skeletonBlockRoot.animating && skeletonBlockRoot.radius > 0
+    layer.effect: MultiEffect {
+        maskEnabled: true
+        maskSource: shimmerMask
+    }
     Accessible.ignored: true
+
+    Rectangle {
+        id: shimmerMask
+
+        anchors.fill: parent
+        radius: skeletonBlockRoot.radius
+        color: "white"
+        visible: false
+        layer.enabled: true
+        Accessible.ignored: true
+    }
 
     Rectangle {
         id: shimmerBand

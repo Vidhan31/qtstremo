@@ -270,6 +270,7 @@ Item {
                 anchors.fill: parent
                 radius: 0
                 visible: spotlightBackdropImage.status !== Image.Ready
+                shimmerEnabled: spotlightBackdropImage.status === Image.Loading
             }
 
             Image {

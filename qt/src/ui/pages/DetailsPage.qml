@@ -157,6 +157,7 @@ Item {
             anchors.fill: parent
             radius: 0
             visible: detailsBackdropImage.status !== Image.Ready
+            shimmerEnabled: detailsBackdropImage.status === Image.Loading
         }
 
         Image {

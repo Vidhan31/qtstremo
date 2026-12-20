@@ -254,6 +254,11 @@ Item {
                                                                                                                               boardPageRoot.effectiveViewportHeight
                                                                                                                               * (boardPageRoot.expandedHeroLayout
                                                                                                                                  ? 0.72 : 0.60))))
+                onVisibleChanged: {
+                    if (visible && boardPageRoot.visible) {
+                        A11y.say(boardPageRoot, qsTr("Loading your catalogs"), false);
+                    }
+                }
             }
 
             PageState {
