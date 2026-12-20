@@ -124,6 +124,11 @@ QtObject {
     readonly property color info: "#3b82f6"
     readonly property color imdbYellow: "#f5c518"
     readonly property color playerBackdrop: "#000000"
+    readonly property color playerScrimTop: theme.highContrast ? "#ff000000" : "#cc000000"
+    readonly property color playerScrimTopMid: theme.highContrast ? "#d9000000" : "#66000000"
+    readonly property color playerScrimBottomMid: theme.highContrast ? "#d9000000" : "#80000000"
+    readonly property color playerScrimBottom: theme.highContrast ? "#ff000000" : "#d9000000"
+    readonly property color playerBufferBar: "#66a8abbe"
 
     // Typography (modular scale). The in-app interface scale compounds
     // with the OS font scale so system text-size settings take effect.

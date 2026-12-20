@@ -14,11 +14,12 @@ use stremio_core::{
     },
     runtime::{
         Runtime, RuntimeAction,
-        msg::{Action, ActionLoad, ActionPlayer},
+        msg::{Action, ActionLoad, ActionPlayer, ActionStreamingServer},
     },
     types::{
         profile::Settings as ProfileSettings,
         resource::{MetaItem, SeriesInfo, StreamSource, Subtitles},
+        streaming_server::StatisticsRequest,
         streams::ConvertedStreamSource,
     },
 };
@@ -86,6 +87,27 @@ impl std::fmt::Display for StreamResolveError {
 }
 
 impl std::error::Error for StreamResolveError {}
+
+fn statistics_request_for_selected(selected: &Selected) -> Option<StatisticsRequest> {
+    match &selected.stream.source {
+        StreamSource::Torrent {
+            info_hash,
+            file_idx,
+            ..
+        } => {
+            use std::fmt::Write as _;
+            let mut hex_hash = String::with_capacity(info_hash.len() * 2);
+            for byte in info_hash {
+                let _ = write!(hex_hash, "{byte:02x}");
+            }
+            Some(StatisticsRequest {
+                info_hash: hex_hash,
+                file_idx: *file_idx,
+            })
+        }
+        _ => None,
+    }
+}
 
 /// Resolves a core [`Selected`] stream into a direct URL and HTTP request headers.
 ///
@@ -837,6 +859,7 @@ impl PlayerController {
             emit_episode_selector,
             emit_meta_update,
             clear_skip,
+            initial_stats_request,
         ) = {
             let mut state = self
                 .state
@@ -969,6 +992,12 @@ impl PlayerController {
                 None
             };
 
+            let initial_stats_request = if is_new_load {
+                statistics_request_for_selected(selected)
+            } else {
+                None
+            };
+
             (
                 new_load_event,
                 resolve_error,
@@ -976,6 +1005,7 @@ impl PlayerController {
                 emit_episode_selector,
                 emit_meta_update,
                 clear_skip,
+                initial_stats_request,
             )
         };
 
@@ -987,6 +1017,12 @@ impl PlayerController {
         }
         if let Some(load) = new_load_event {
             self.ui.emit(UiEvent::PlayerLoadMedia(load));
+        }
+        if let Some(request) = initial_stats_request {
+            self.runtime.dispatch(RuntimeAction {
+                field: Some(AppModelField::StreamingServer),
+                action: Action::StreamingServer(ActionStreamingServer::GetStatistics(request)),
+            });
         }
         if let Some(error) = resolve_error {
             self.ui.emit(UiEvent::PlayerError(error));
@@ -1039,7 +1075,7 @@ impl PlayerController {
         let duration_ms = secs_to_millis(duration_clean);
         let cfg = config::load_config();
 
-        let (dispatch_time_ms, tidb_request, skip_update, meta_update) = {
+        let (dispatch_time_ms, stats_request, tidb_request, skip_update, meta_update) = {
             let mut state = self
                 .state
                 .lock()
@@ -1055,6 +1091,9 @@ impl PlayerController {
             }
 
             let dispatch_time_ms = state.progress.record_time_changed(time_ms);
+            let stats_request = dispatch_time_ms
+                .and_then(|_| state.last_selected.as_ref())
+                .and_then(statistics_request_for_selected);
             let duration_i64 = duration_to_i64(state.last_duration_secs);
             let tidb_request = next_tidb_request(&mut state, duration_i64);
             let skip_update = update_active_skip_segment(&mut state, position_secs, &cfg);
@@ -1062,7 +1101,13 @@ impl PlayerController {
                 .then(|| refresh_meta_update(&mut state, duration_i64))
                 .flatten();
 
-            (dispatch_time_ms, tidb_request, skip_update, meta_update)
+            (
+                dispatch_time_ms,
+                stats_request,
+                tidb_request,
+                skip_update,
+                meta_update,
+            )
         };
 
         if let Some(reported_ms) = dispatch_time_ms {
@@ -1073,6 +1118,12 @@ impl PlayerController {
                     duration: duration_ms,
                     device: DEVICE_NAME.to_owned(),
                 }),
+            });
+        }
+        if let Some(request) = stats_request {
+            self.runtime.dispatch(RuntimeAction {
+                field: Some(AppModelField::StreamingServer),
+                action: Action::StreamingServer(ActionStreamingServer::GetStatistics(request)),
             });
         }
         if let Some((title, cover, fallback_cover, duration_i64)) = meta_update {

@@ -396,7 +396,7 @@ T.ApplicationWindow {
                 objectName: "playerCustomTitleBar"
                 targetWindow: window
                 showBrand: true
-                fillColor: Theme.scrim
+                fillColor: "transparent"
                 height: Theme.titleBarHeight
             }
         }

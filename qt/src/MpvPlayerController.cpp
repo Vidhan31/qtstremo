@@ -96,6 +96,27 @@ QString toMpvColorHex(const QString& rawHex) {
 }
 #endif
 
+QString flattenLinesForTitle(const QString& raw) {
+    QStringList parts;
+    for (const QString& line : raw.split(QLatin1Char('\n'))) {
+        const QString trimmed = line.trimmed();
+        if (!trimmed.isEmpty()) {
+            parts.append(trimmed);
+        }
+    }
+    return parts.join(QStringLiteral(" · "));
+}
+
+QString firstNonEmptyLine(const QString& raw) {
+    for (const QString& line : raw.split(QLatin1Char('\n'))) {
+        const QString trimmed = line.trimmed();
+        if (!trimmed.isEmpty()) {
+            return trimmed;
+        }
+    }
+    return {};
+}
+
 QString formatAddonSubtitleLabel(const PlayerSubtitleEntry& sub) {
     QStringList parts;
     const QString trimmedLabel = sub.label.trimmed();
@@ -1043,6 +1064,11 @@ void MpvPlayerController::stop() {
 }
 
 void MpvPlayerController::togglePause() {
+    if (m_eofReached) {
+        seekAbsolute(0.0);
+        setPaused(false);
+        return;
+    }
     setPaused(!m_paused);
 }
 
@@ -1620,8 +1646,8 @@ void MpvPlayerController::handleBackendDiagnosticsChanged() {
 void MpvPlayerController::handlePlayerOpening(const PlayerOpeningEntry& data) {
     clearError();
     clearStatusMessage();
-    m_openingTitle = data.title;
-    m_streamLabel = data.streamName;
+    m_openingTitle = flattenLinesForTitle(data.title);
+    m_streamLabel = firstNonEmptyLine(data.streamName);
     m_skipSegmentVisible = false;
     m_skipSegmentLabel.clear();
     emit mediaStateChanged();
@@ -1630,10 +1656,10 @@ void MpvPlayerController::handlePlayerOpening(const PlayerOpeningEntry& data) {
 
 void MpvPlayerController::handlePlayerLoadMedia(const PlayerLoadMediaEntry& data) {
     if (!data.title.isEmpty()) {
-        m_openingTitle = data.title;
+        m_openingTitle = flattenLinesForTitle(data.title);
     }
     if (!data.streamLabel.isEmpty()) {
-        m_streamLabel = data.streamLabel;
+        m_streamLabel = firstNonEmptyLine(data.streamLabel);
     }
     emit mediaStateChanged();
     loadResolvedMedia(data.url, data.httpHeaders, data.startOffsetSecs, data.subtitles, data.generation);

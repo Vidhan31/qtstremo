@@ -14,6 +14,7 @@ Item {
     id: playerPageRoot
 
     property bool controlsVisible: true
+    property bool statsVisible: false
     property bool isFullscreen: false
     property int titleBarInset: 0
     property real animatedSubMargin: 22
@@ -22,10 +23,17 @@ Item {
     readonly property bool isSeeking: seekSlider.pressed
     readonly property bool anyPopupOpen: volumePopup.visible || audioPopup.visible || subtitlePopup.visible
                                          || speedPopup.visible || sleepPopup.visible
-    readonly property string nextRenderer: MpvPlayerController.activeRenderer === "gpu" ? "gpu-next" : "gpu"
+    readonly property real maxPopupHeight: Math.max(180, playerPageRoot.height - playerPageRoot.titleBarInset - Theme.topBarHeight
+                                                    - bottomBar.height - Theme.spaceLg)
     readonly property string mediaDisplayTitle: MpvPlayerController.openingTitle.length > 0
                                                 ? MpvPlayerController.openingTitle : MpvPlayerController.mediaTitle
     readonly property string mediaStreamLabel: MpvPlayerController.streamLabel
+    readonly property string volumeIconName: MpvPlayerController.muted || MpvPlayerController.volume <= 0
+                                             ? "volume-mute" : (MpvPlayerController.volume < 50 ? "volume-low" :
+                                                                                                  "volume-high")
+    readonly property bool nonDefaultSpeed: Math.abs(MpvPlayerController.playbackSpeed - 1.0) >= 0.01
+    readonly property bool hasActiveSubtitle: MpvPlayerController.activeSubtitleTrackId > 0
+                                              || MpvPlayerController.activeSecondarySubtitleTrackId > 0
     readonly property int targetSubMargin: (MpvPlayerController.hasMedia && playerPageRoot.controlsVisible
                                             && playerPageRoot.height > 0) ? Math.max(22, Math.min(160, Math.round((
                                                                                                                       bottomBar.height
@@ -114,8 +122,9 @@ Item {
             return "";
         }
         let text = "";
-        if (MpvPlayerController.streamProgress > 0) {
-            text = Math.round(MpvPlayerController.streamProgress) + "%";
+        if (MpvPlayerController.streamProgress >= 0) {
+            const pct = Math.max(0, Math.min(100, Math.round(MpvPlayerController.streamProgress)));
+            text = pct + "%";
         }
         if (MpvPlayerController.streamDownloadSpeed.length > 0) {
             text = text.length > 0 ? text + " • " + MpvPlayerController.streamDownloadSpeed :
@@ -164,6 +173,71 @@ Item {
             return;
         }
         NavigationState.back();
+    }
+
+    // Minimalist menu row shared across Audio, Subtitle, Speed, and Sleep popups.
+    component MenuOptionRow: T.AbstractButton {
+        id: rowRoot
+
+        property bool selected: false
+        property string labelText: ""
+
+        Layout.fillWidth: true
+        implicitHeight: Math.max(Theme.touchTargetMin, Math.round(36 * Theme.uiScale))
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Accessible.role: Accessible.MenuItem
+        Accessible.name: labelText
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: !rowRoot.enabled ? "transparent" : (rowRoot.down ? Theme.overlayPressed : (rowRoot.hovered
+                                                                                              ? Theme.overlayHover : (
+                                                                                                    rowRoot.selected
+                                                                                                    ? Theme.accentSoft :
+                                                                                                      "transparent")))
+            border.color: rowRoot.visualFocus ? Theme.focusRingColor : "transparent"
+            border.width: rowRoot.visualFocus ? Theme.focusRingWidth : 0
+        }
+
+        contentItem: RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Theme.spaceMd
+            anchors.rightMargin: Theme.spaceSm
+            spacing: Theme.spaceSm
+
+            Text {
+                Layout.fillWidth: true
+                text: rowRoot.labelText
+                textFormat: Text.PlainText
+                color: !rowRoot.enabled ? Theme.textMuted : (rowRoot.selected ? Theme.accentBright : Theme.textPrimary)
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontCaption
+                font.weight: rowRoot.selected ? Font.DemiBold : Font.Normal
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                verticalAlignment: Text.AlignVCenter
+            }
+
+            AppIcon {
+                visible: rowRoot.selected
+                iconName: "checkmark"
+                iconSize: Theme.iconSm
+                tintColor: Theme.accentBright
+            }
+        }
+    }
+
+    component MenuSectionLabel: Text {
+        color: Theme.textMuted
+        font.family: Theme.fontFamily
+        font.pixelSize: Math.max(10, Math.round(11 * Theme.uiScale))
+        font.weight: Font.DemiBold
+        font.letterSpacing: Theme.trackingEyebrow
+        font.capitalization: Font.AllUppercase
+        leftPadding: Theme.spaceMd
+        topPadding: Theme.spaceXxs
+        bottomPadding: Theme.spaceXxs
     }
 
     onTargetSubMarginChanged: {
@@ -247,9 +321,30 @@ Item {
             playerPageRoot.fullscreenToggleRequested();
             playerPageRoot.revealControls();
             event.accepted = true;
+        } else if (event.key === Qt.Key_K && MpvPlayerController.hasMedia) {
+            MpvPlayerController.togglePause();
+            playerPageRoot.revealControls();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_J && MpvPlayerController.hasMedia) {
+            MpvPlayerController.seekRelative(-MpvPlayerController.seekStepSeconds);
+            playerPageRoot.revealControls();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_L && MpvPlayerController.hasMedia) {
+            MpvPlayerController.seekRelative(MpvPlayerController.seekStepSeconds);
+            playerPageRoot.revealControls();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_I) {
+            playerPageRoot.statsVisible = !playerPageRoot.statsVisible;
+            if (playerPageRoot.statsVisible) {
+                playerPageRoot.revealControls();
+            }
+            event.accepted = true;
         } else if (event.key === Qt.Key_S && MpvPlayerController.skipSegmentVisible) {
             MpvPlayerController.skipActiveSegment();
             playerPageRoot.revealControls();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_N && MpvPlayerController.hasNextEpisode) {
+            MpvPlayerController.playNextEpisode();
             event.accepted = true;
         }
     }
@@ -294,6 +389,14 @@ Item {
                 volumeSlider.value = MpvPlayerController.volume;
             }
         }
+
+        function onStatusMessageChanged(): void {
+            if (MpvPlayerController.statusMessage.length > 0) {
+                statusDismissTimer.restart();
+            } else {
+                statusDismissTimer.stop();
+            }
+        }
     }
 
     Timer {
@@ -307,6 +410,15 @@ Item {
                 playerPageRoot.controlsVisible = false;
             }
         }
+    }
+
+    Timer {
+        id: statusDismissTimer
+
+        interval: 4000
+        repeat: false
+        running: false
+        onTriggered: MpvPlayerController.clearStatusMessage()
     }
 
     HoverHandler {
@@ -331,52 +443,118 @@ Item {
                 }
             }
         }
+
+        onDoubleTapped: {
+            if (MpvPlayerController.hasMedia && !playerPageRoot.anyPopupOpen) {
+                playerPageRoot.fullscreenToggleRequested();
+                playerPageRoot.revealControls();
+            }
+        }
     }
 
-    // Floating top HUD bar (completely hidden when auto-hidden during playback)
+    WheelHandler {
+        enabled: MpvPlayerController.hasMedia && !playerPageRoot.anyPopupOpen
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: function (wheel: WheelEvent) {
+            const deltaY = wheel.angleDelta.y;
+            if (deltaY !== 0) {
+                MpvPlayerController.setVolume(MpvPlayerController.volume + (deltaY > 0 ? 5 : -5));
+                playerPageRoot.revealControls();
+            }
+        }
+    }
+
+    // Center buffering indicator (remains visible even when HUD is auto-hidden)
+    ColumnLayout {
+        anchors.centerIn: parent
+        spacing: Theme.spaceSm
+        visible: MpvPlayerController.hasMedia && MpvPlayerController.buffering
+
+        AppBusyIndicator {
+            Layout.alignment: Qt.AlignHCenter
+            implicitWidth: 44
+            implicitHeight: 44
+            indicatorColor: Theme.textPrimary
+            accessibleLabel: qsTr("Buffering")
+        }
+
+        Text {
+            Layout.alignment: Qt.AlignHCenter
+            visible: !playerPageRoot.controlsVisible && playerPageRoot.bufferingBadgeText().length > 0
+            text: playerPageRoot.bufferingBadgeText()
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontCaption
+            font.weight: Font.Medium
+        }
+    }
+
+    // Floating top HUD bar with smooth gradient scrim (starts behind titleBarInset
+    // so the transparent CustomTitleBar blends with zero seam).
     Item {
         id: topBar
 
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.topMargin: playerPageRoot.titleBarInset
-        height: Theme.topBarHeight
+        height: playerPageRoot.titleBarInset + Theme.topBarHeight + Theme.spaceXl
         visible: playerPageRoot.controlsVisible
 
         Rectangle {
             anchors.fill: parent
-            color: Theme.scrim
             Accessible.ignored: true
+
+            gradient: Gradient {
+                GradientStop {
+                    position: 0.0
+                    color: Theme.playerScrimTop
+                }
+                GradientStop {
+                    position: 0.55
+                    color: Theme.playerScrimTopMid
+                }
+                GradientStop {
+                    position: 1.0
+                    color: "transparent"
+                }
+            }
         }
 
+        // Absorb taps on empty header space so they don't hide controls.
+        TapHandler {}
+
         RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: Theme.spaceXl
-            anchors.rightMargin: Theme.spaceXl
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.topMargin: playerPageRoot.titleBarInset
+            anchors.leftMargin: Theme.spaceLg
+            anchors.rightMargin: Theme.spaceLg
+            height: Theme.topBarHeight
             spacing: Theme.spaceMd
 
             AppIconButton {
                 iconName: "chevron-back"
                 iconSize: Theme.iconLg
                 buttonSize: Theme.touchTargetMin
-                fillColor: Theme.controlBackground
                 tooltipText: qsTr("Close Player")
                 onClicked: NavigationState.back()
             }
 
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: Theme.spaceXxs
+                spacing: 2
 
                 Text {
                     Layout.fillWidth: true
                     text: playerPageRoot.mediaDisplayTitle.length > 0 ? playerPageRoot.mediaDisplayTitle : qsTr(
                                                                             "Player")
+                    textFormat: Text.PlainText
                     color: Theme.textPrimary
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
+                    font.pixelSize: Theme.fontBodyLg
                     font.weight: Font.DemiBold
+                    maximumLineCount: 1
                     elide: Text.ElideRight
                 }
 
@@ -384,9 +562,11 @@ Item {
                     visible: playerPageRoot.mediaStreamLabel.length > 0
                     Layout.fillWidth: true
                     text: playerPageRoot.mediaStreamLabel
+                    textFormat: Text.PlainText
                     color: Theme.textSecondary
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontCaption
+                    font.pixelSize: Theme.fontMicro
+                    maximumLineCount: 1
                     elide: Text.ElideRight
                 }
             }
@@ -406,49 +586,62 @@ Item {
                 text: MpvPlayerController.sleepTimerLabel
             }
 
-            Text {
-                visible: playerPageRoot.diagnosticsLabel.length > 0
+            AppBadge {
+                visible: playerPageRoot.statsVisible && playerPageRoot.diagnosticsLabel.length > 0
                 text: playerPageRoot.diagnosticsLabel
-                color: Theme.textSecondary
-                font.family: Theme.fontMono
-                font.pixelSize: Theme.fontMicro
             }
         }
     }
 
-    // Renderer fallback, playback error, or transient status notice
+    // Playback error, fallback warning, or auto-dismissing status notice
     Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        anchors.topMargin: playerPageRoot.titleBarInset + Theme.topBarHeight + Theme.spaceMd
-        visible: playerPageRoot.controlsVisible && (MpvPlayerController.fallbackWarning.length > 0
-                                                    || MpvPlayerController.lastError.length > 0
-                                                    || MpvPlayerController.statusMessage.length > 0)
+        anchors.topMargin: playerPageRoot.titleBarInset + Theme.topBarHeight + Theme.spaceSm
+        visible: (MpvPlayerController.lastError.length > 0 || MpvPlayerController.statusMessage.length > 0) || (
+                     playerPageRoot.controlsVisible && MpvPlayerController.fallbackWarning.length > 0)
         color: Theme.panelScrim
         border.width: Theme.borderWidth
         border.color: MpvPlayerController.lastError.length > 0 ? Theme.danger : (
                                                                      MpvPlayerController.fallbackWarning.length > 0
+                                                                     && MpvPlayerController.statusMessage.length === 0
                                                                      ? Theme.warningBorder : Theme.borderSubtle)
         radius: Theme.radiusMd
-        implicitWidth: Math.min(parent.width - Theme.spaceXl * 2, noticeText.implicitWidth + Theme.spaceLg * 2)
-        implicitHeight: noticeText.implicitHeight + Theme.spaceSm * 2
+        implicitWidth: Math.min(parent.width - Theme.spaceXl * 2, noticeRow.implicitWidth + Theme.spaceLg * 2)
+        implicitHeight: Math.max(Theme.touchTargetMin, noticeRow.implicitHeight + Theme.spaceXs * 2)
 
-        Text {
-            id: noticeText
+        RowLayout {
+            id: noticeRow
 
             anchors.centerIn: parent
-            width: Math.min(parent.width - Theme.spaceLg * 2, implicitWidth)
-            text: MpvPlayerController.lastError.length > 0 ? MpvPlayerController.lastError : (
-                                                                 MpvPlayerController.fallbackWarning.length > 0
-                                                                 ? MpvPlayerController.fallbackWarning :
-                                                                   MpvPlayerController.statusMessage)
-            color: MpvPlayerController.lastError.length > 0 ? Theme.danger : (
-                                                                  MpvPlayerController.fallbackWarning.length > 0
-                                                                  ? Theme.warning : Theme.textPrimary)
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontCaption
-            wrapMode: Text.Wrap
-            horizontalAlignment: Text.AlignHCenter
+            width: Math.min(playerPageRoot.width - Theme.spaceXl * 2 - Theme.spaceLg * 2, implicitWidth)
+            spacing: Theme.spaceSm
+
+            Text {
+                Layout.fillWidth: true
+                text: MpvPlayerController.lastError.length > 0 ? MpvPlayerController.lastError : (
+                                                                     MpvPlayerController.statusMessage.length > 0
+                                                                     ? MpvPlayerController.statusMessage :
+                                                                       MpvPlayerController.fallbackWarning)
+                textFormat: Text.PlainText
+                color: MpvPlayerController.lastError.length > 0 ? Theme.danger : (
+                                                                      MpvPlayerController.statusMessage.length === 0
+                                                                      && MpvPlayerController.fallbackWarning.length > 0
+                                                                      ? Theme.warning : Theme.textPrimary)
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontCaption
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+            }
+
+            AppIconButton {
+                visible: MpvPlayerController.lastError.length > 0
+                iconName: "close"
+                iconSize: Theme.iconSm
+                buttonSize: Theme.touchTargetMin
+                tooltipText: qsTr("Dismiss error")
+                onClicked: MpvPlayerController.clearError()
+            }
         }
     }
 
@@ -458,7 +651,7 @@ Item {
         anchors.rightMargin: Theme.spaceXl
         anchors.bottom: parent.bottom
         anchors.bottomMargin: (playerPageRoot.controlsVisible && MpvPlayerController.hasMedia ? bottomBar.height
-                                                                                                + Theme.spaceLg :
+                                                                                                + Theme.spaceSm :
                                                                                                 Theme.space2xl)
         spacing: Theme.spaceSm
         visible: MpvPlayerController.hasMedia && (MpvPlayerController.skipSegmentVisible || (
@@ -556,26 +749,83 @@ Item {
         }
     }
 
-    // Floating bottom playback controls (hidden completely when auto-hidden)
-    Rectangle {
+    // Floating bottom playback controls with smooth gradient scrim (completely hidden when idle)
+    Item {
         id: bottomBar
 
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         visible: MpvPlayerController.hasMedia && playerPageRoot.controlsVisible
-        height: bottomColumn.implicitHeight + Theme.spaceMd * 2
-        color: Theme.scrim
+        height: bottomColumn.implicitHeight + Theme.spaceXl + Theme.spaceMd
+
+        Rectangle {
+            anchors.fill: parent
+            Accessible.ignored: true
+
+            gradient: Gradient {
+                GradientStop {
+                    position: 0.0
+                    color: "transparent"
+                }
+                GradientStop {
+                    position: 0.45
+                    color: Theme.playerScrimBottomMid
+                }
+                GradientStop {
+                    position: 1.0
+                    color: Theme.playerScrimBottom
+                }
+            }
+        }
+
+        // Absorb taps on empty control bar space so they don't hide controls.
+        TapHandler {}
+
+        // Seekbar hover timestamp preview pill
+        Rectangle {
+            id: seekPreviewPill
+
+            readonly property real previewRatio: seekHover.hovered && seekSlider.availableWidth > 0 ? Math.max(0, Math.min(
+                                                                                                                   1, (seekHover.point.position.x
+                                                                                                                       - seekSlider.leftPadding)
+                                                                                                                   / seekSlider.availableWidth)) :
+                                                                                                      0
+            readonly property real previewSeconds: previewRatio * MpvPlayerController.duration
+
+            visible: seekHover.hovered && !seekSlider.pressed && MpvPlayerController.duration > 0
+            x: Math.max(Theme.spaceMd, Math.min(bottomBar.width - width - Theme.spaceMd, bottomColumn.x + seekSlider.x
+                                                + seekHover.point.position.x - width / 2))
+            y: bottomColumn.y - height - Theme.spaceXxs
+            radius: Theme.radiusSm
+            color: Theme.panelScrim
+            border.width: Theme.borderWidth
+            border.color: Theme.borderSubtle
+            implicitWidth: seekPreviewText.implicitWidth + Theme.spaceSm * 2
+            implicitHeight: seekPreviewText.implicitHeight + Theme.spaceXxs * 2
+            Accessible.ignored: true
+
+            Text {
+                id: seekPreviewText
+
+                anchors.centerIn: parent
+                text: playerPageRoot.formatTime(seekPreviewPill.previewSeconds)
+                color: Theme.textPrimary
+                font.family: Theme.fontMono
+                font.pixelSize: Theme.fontMicro
+            }
+        }
 
         ColumnLayout {
             id: bottomColumn
 
-            anchors.fill: parent
-            anchors.leftMargin: Theme.spaceXl
-            anchors.rightMargin: Theme.spaceXl
-            anchors.topMargin: Theme.spaceSm
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: Theme.spaceLg
+            anchors.rightMargin: Theme.spaceLg
             anchors.bottomMargin: Theme.spaceMd
-            spacing: Theme.spaceXs
+            spacing: Theme.spaceXxs
 
             RowLayout {
                 Layout.fillWidth: true
@@ -586,7 +836,8 @@ Item {
                                                                          MpvPlayerController.position)
                     color: Theme.textPrimary
                     font.family: Theme.fontMono
-                    font.pixelSize: Theme.fontCaption
+                    font.pixelSize: Theme.fontMicro
+                    font.weight: Font.Medium
                 }
 
                 T.Slider {
@@ -597,6 +848,7 @@ Item {
                     from: 0
                     to: Math.max(1, MpvPlayerController.duration)
                     enabled: MpvPlayerController.duration > 0
+                    Accessible.name: qsTr("Seek position")
                     Component.onCompleted: seekSlider.value = MpvPlayerController.duration > 0
                                            ? MpvPlayerController.position : 0
                     onPressedChanged: {
@@ -608,11 +860,17 @@ Item {
                         }
                     }
 
+                    HoverHandler {
+                        id: seekHover
+
+                        cursorShape: seekSlider.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    }
+
                     background: Item {
                         x: seekSlider.leftPadding
                         y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
                         width: seekSlider.availableWidth
-                        height: Theme.spaceXxs
+                        height: (seekHover.hovered || seekSlider.pressed) ? Theme.spaceXxs + 2 : Theme.spaceXxs
 
                         Rectangle {
                             anchors.fill: parent
@@ -627,8 +885,7 @@ Item {
                                                                       * parent.width : 0
                             height: parent.height
                             radius: Theme.radiusXs
-                            color: Theme.textSecondary
-                            opacity: 0.4
+                            color: Theme.playerBufferBar
                         }
 
                         Rectangle {
@@ -640,10 +897,13 @@ Item {
                     }
 
                     handle: Rectangle {
+                        readonly property int handleSize: (seekHover.hovered || seekSlider.pressed) ? Theme.iconSm + 2 :
+                                                                                                      Theme.iconSm - 2
+
                         x: seekSlider.leftPadding + seekSlider.visualPosition * (seekSlider.availableWidth - width)
                         y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
-                        implicitWidth: Theme.iconSm
-                        implicitHeight: Theme.iconSm
+                        implicitWidth: handleSize
+                        implicitHeight: handleSize
                         radius: Theme.radiusPill
                         color: seekSlider.pressed ? Theme.accentHover : Theme.textPrimary
                     }
@@ -654,68 +914,70 @@ Item {
                                                              "--:--"
                     color: Theme.textSecondary
                     font.family: Theme.fontMono
-                    font.pixelSize: Theme.fontCaption
-                }
-
-                Text {
-                    visible: MpvPlayerController.duration > 0 && MpvPlayerController.bufferedPosition
-                             > MpvPlayerController.position + 1
-                    text: qsTr("• %1").arg(playerPageRoot.formatTime(Math.min(MpvPlayerController.duration,
-                                                                              MpvPlayerController.bufferedPosition)))
-                    color: Theme.textSecondary
-                    opacity: 0.75
-                    font.family: Theme.fontMono
-                    font.pixelSize: Theme.fontCaption
+                    font.pixelSize: Theme.fontMicro
                 }
             }
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: Theme.spaceSm
+                spacing: Theme.spaceXxs
 
                 AppIconButton {
                     iconName: MpvPlayerController.paused || MpvPlayerController.eofReached ? "play" : "pause"
-                    iconSize: Theme.iconLg
-                    buttonSize: Theme.touchTargetMin
-                    fillColor: Theme.controlBackground
-                    tooltipText: MpvPlayerController.paused ? qsTr("Play") : qsTr("Pause")
+                    iconSize: Theme.iconXl
+                    buttonSize: 42
+                    tooltipText: MpvPlayerController.eofReached ? qsTr("Replay") : (MpvPlayerController.paused ? qsTr(
+                                                                                                                     "Play") : qsTr(
+                                                                                                                     "Pause"))
                     onClicked: {
                         MpvPlayerController.togglePause();
                         playerPageRoot.revealControls();
                     }
                 }
 
-                AppButton {
-                    variant: "ghost"
-                    buttonRadius: Theme.radiusPill
-                    text: qsTr("-%1s").arg(Math.round(MpvPlayerController.shortSeekStepSeconds))
+                AppIconButton {
+                    iconName: "seek-back"
+                    iconSize: Theme.iconMd
+                    buttonSize: Theme.touchTargetMin
+                    tooltipText: qsTr("Back %1s").arg(Math.round(MpvPlayerController.shortSeekStepSeconds))
+                    accessibleName: qsTr("Seek back %1 seconds").arg(Math.round(
+                                                                         MpvPlayerController.shortSeekStepSeconds))
                     onClicked: {
                         MpvPlayerController.seekRelative(-MpvPlayerController.shortSeekStepSeconds);
                         playerPageRoot.revealControls();
                     }
                 }
 
-                AppButton {
-                    variant: "ghost"
-                    buttonRadius: Theme.radiusPill
-                    text: qsTr("+%1s").arg(Math.round(MpvPlayerController.shortSeekStepSeconds))
+                AppIconButton {
+                    iconName: "seek-forward"
+                    iconSize: Theme.iconMd
+                    buttonSize: Theme.touchTargetMin
+                    tooltipText: qsTr("Forward %1s").arg(Math.round(MpvPlayerController.shortSeekStepSeconds))
+                    accessibleName: qsTr("Seek forward %1 seconds").arg(Math.round(
+                                                                            MpvPlayerController.shortSeekStepSeconds))
                     onClicked: {
                         MpvPlayerController.seekRelative(MpvPlayerController.shortSeekStepSeconds);
                         playerPageRoot.revealControls();
                     }
                 }
 
-                AppButton {
+                AppIconButton {
                     id: volumeButton
 
-                    variant: "ghost"
-                    buttonRadius: Theme.radiusPill
-                    text: MpvPlayerController.muted ? qsTr("Muted") : qsTr("%1%").arg(Math.round(
-                                                                                          MpvPlayerController.volume))
-
+                    iconName: playerPageRoot.volumeIconName
+                    iconSize: Theme.iconLg
+                    buttonSize: Theme.touchTargetMin
+                    iconColor: volumePopup.visible ? Theme.accentBright : Theme.textPrimary
+                    tooltipText: MpvPlayerController.muted ? qsTr("Muted") : qsTr("Volume %1%").arg(Math.round(
+                                                                                                        MpvPlayerController.volume))
+                    accessibleName: qsTr("Volume")
                     onClicked: {
-                        playerPageRoot.closeAllPopups();
-                        volumePopup.open();
+                        if (volumePopup.visible) {
+                            volumePopup.close();
+                        } else {
+                            playerPageRoot.closeAllPopups();
+                            volumePopup.open();
+                        }
                     }
                 }
 
@@ -723,73 +985,93 @@ Item {
                     Layout.fillWidth: true
                 }
 
-                AppButton {
+                AppIconButton {
                     id: audioButton
 
-                    variant: "ghost"
-                    buttonRadius: Theme.radiusPill
+                    iconName: "audio-track"
+                    iconSize: Theme.iconMd
+                    buttonSize: Theme.touchTargetMin
                     visible: MpvPlayerController.audioTrackIds.length > 0
-                    text: qsTr("Audio")
+                    iconColor: audioPopup.visible ? Theme.accentBright : Theme.textPrimary
+                    tooltipText: qsTr("Audio tracks")
                     onClicked: {
-                        playerPageRoot.closeAllPopups();
-                        audioPopup.open();
+                        if (audioPopup.visible) {
+                            audioPopup.close();
+                        } else {
+                            playerPageRoot.closeAllPopups();
+                            audioPopup.open();
+                        }
                     }
                 }
 
-                AppButton {
+                AppIconButton {
                     id: subtitleButton
 
-                    variant: "ghost"
-                    buttonRadius: Theme.radiusPill
-                    text: qsTr("Subtitles")
+                    iconName: "subtitles"
+                    iconSize: Theme.iconLg
+                    buttonSize: Theme.touchTargetMin
+                    iconColor: (subtitlePopup.visible || playerPageRoot.hasActiveSubtitle) ? Theme.accentBright :
+                                                                                             Theme.textPrimary
+                    tooltipText: qsTr("Subtitles")
                     onClicked: {
-                        playerPageRoot.closeAllPopups();
-                        subtitlePopup.open();
+                        if (subtitlePopup.visible) {
+                            subtitlePopup.close();
+                        } else {
+                            playerPageRoot.closeAllPopups();
+                            subtitlePopup.open();
+                        }
                     }
                 }
 
-                AppButton {
+                AppIconButton {
                     id: speedButton
 
-                    variant: "ghost"
-                    buttonRadius: Theme.radiusPill
-                    text: qsTr("%1x").arg(MpvPlayerController.playbackSpeed)
+                    iconName: "speed"
+                    iconSize: Theme.iconMd
+                    buttonSize: Theme.touchTargetMin
+                    iconColor: (speedPopup.visible || playerPageRoot.nonDefaultSpeed) ? Theme.accentBright :
+                                                                                        Theme.textPrimary
+                    tooltipText: qsTr("Speed (%1×)").arg(MpvPlayerController.playbackSpeed)
+                    accessibleName: qsTr("Playback speed")
                     onClicked: {
-                        playerPageRoot.closeAllPopups();
-                        speedPopup.open();
+                        if (speedPopup.visible) {
+                            speedPopup.close();
+                        } else {
+                            playerPageRoot.closeAllPopups();
+                            speedPopup.open();
+                        }
                     }
                 }
 
-                AppButton {
+                AppIconButton {
                     id: sleepButton
 
-                    variant: "ghost"
-                    buttonRadius: Theme.radiusPill
-                    text: MpvPlayerController.sleepTimerLabel.length > 0 ? MpvPlayerController.sleepTimerLabel : qsTr(
-                                                                               "Sleep")
+                    iconName: "sleep-timer"
+                    iconSize: Theme.iconMd
+                    buttonSize: Theme.touchTargetMin
+                    iconColor: (sleepPopup.visible || MpvPlayerController.sleepTimerLabel.length > 0)
+                               ? Theme.accentBright : Theme.textPrimary
+                    tooltipText: MpvPlayerController.sleepTimerLabel.length > 0 ? qsTr("Sleep (%1)").arg(
+                                                                                      MpvPlayerController.sleepTimerLabel) :
+                                                                                  qsTr("Sleep timer")
+                    accessibleName: qsTr("Sleep timer")
                     onClicked: {
-                        playerPageRoot.closeAllPopups();
-                        sleepPopup.open();
+                        if (sleepPopup.visible) {
+                            sleepPopup.close();
+                        } else {
+                            playerPageRoot.closeAllPopups();
+                            sleepPopup.open();
+                        }
                     }
                 }
 
-                AppButton {
-                    variant: "ghost"
-                    buttonRadius: Theme.radiusPill
-                    text: qsTr("Capture")
+                AppIconButton {
+                    iconName: "camera"
+                    iconSize: Theme.iconMd
+                    buttonSize: Theme.touchTargetMin
+                    tooltipText: qsTr("Capture screenshot")
                     onClicked: {
                         MpvPlayerController.captureFrame();
-                        playerPageRoot.revealControls();
-                    }
-                }
-
-                AppButton {
-                    variant: "secondary"
-                    buttonRadius: Theme.radiusPill
-                    text: qsTr("Switch to %1").arg(playerPageRoot.nextRenderer)
-                    enabled: MpvPlayerController.backendAvailable
-                    onClicked: {
-                        MpvPlayerController.switchRenderer(playerPageRoot.nextRenderer);
                         playerPageRoot.revealControls();
                     }
                 }
@@ -798,7 +1080,6 @@ Item {
                     iconName: playerPageRoot.isFullscreen ? "window-restore" : "window-maximize"
                     iconSize: Theme.iconMd
                     buttonSize: Theme.touchTargetMin
-                    fillColor: Theme.controlBackground
                     tooltipText: playerPageRoot.isFullscreen ? qsTr("Exit Fullscreen") : qsTr("Fullscreen")
                     onClicked: playerPageRoot.fullscreenToggleRequested()
                 }
@@ -810,20 +1091,36 @@ Item {
     T.Popup {
         id: volumePopup
 
-        x: Math.max(Theme.spaceMd, Math.min(playerPageRoot.width - width - Theme.spaceMd, bottomBar.x + volumeButton.x
-                                            + Theme.spaceXl))
-        y: Math.max(Theme.spaceMd, bottomBar.y - height - Theme.spaceSm)
-        width: Math.round(240 * Theme.uiScale)
-        padding: Theme.spaceMd
+        readonly property real popupContentWidth: Math.round(240 * Theme.uiScale)
+        readonly property real popupContentHeight: volumeContent.implicitHeight + padding * 2
+
+        parent: playerPageRoot
+        x: Math.max(Theme.spaceMd, Math.min(playerPageRoot.width - width - Theme.spaceMd, bottomColumn.x
+                                            + volumeButton.x - (width - volumeButton.width) / 2))
+        y: Math.max(playerPageRoot.titleBarInset + Theme.topBarHeight + Theme.spaceSm, bottomBar.y + bottomColumn.y
+                    - height - Theme.spaceSm)
+        width: popupContentWidth
+        height: Math.min(playerPageRoot.maxPopupHeight, Math.max(Theme.touchTargetMin + padding * 2,
+                                                                 popupContentHeight))
+
+        padding: Theme.spaceSm
+        focus: true
+        closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
         background: PopupPanel {}
 
+        onOpened: volumeSlider.value = MpvPlayerController.volume
+
         contentItem: RowLayout {
+            id: volumeContent
+
             spacing: Theme.spaceSm
 
-            AppButton {
-                variant: MpvPlayerController.muted ? "primary" : "ghost"
-                buttonRadius: Theme.radiusPill
-                text: MpvPlayerController.muted ? qsTr("Unmute") : qsTr("Mute")
+            AppIconButton {
+                iconName: playerPageRoot.volumeIconName
+                iconSize: Theme.iconMd
+                buttonSize: Theme.touchTargetMin
+                iconColor: MpvPlayerController.muted ? Theme.danger : Theme.textPrimary
+                tooltipText: MpvPlayerController.muted ? qsTr("Unmute") : qsTr("Mute")
                 onClicked: MpvPlayerController.toggleMute()
             }
 
@@ -834,6 +1131,7 @@ Item {
                 implicitHeight: Theme.touchTargetMin
                 from: 0
                 to: 150
+                Accessible.name: qsTr("Volume level")
                 Component.onCompleted: volumeSlider.value = MpvPlayerController.volume
                 onMoved: MpvPlayerController.setVolume(value)
 
@@ -860,11 +1158,20 @@ Item {
                 handle: Rectangle {
                     x: volumeSlider.leftPadding + volumeSlider.visualPosition * (volumeSlider.availableWidth - width)
                     y: volumeSlider.topPadding + volumeSlider.availableHeight / 2 - height / 2
-                    implicitWidth: Theme.iconSm
-                    implicitHeight: Theme.iconSm
+                    implicitWidth: Theme.iconSm - 1
+                    implicitHeight: Theme.iconSm - 1
                     radius: Theme.radiusPill
                     color: Theme.textPrimary
                 }
+            }
+
+            Text {
+                Layout.preferredWidth: Math.round(38 * Theme.uiScale)
+                horizontalAlignment: Text.AlignRight
+                text: MpvPlayerController.muted ? qsTr("0%") : qsTr("%1%").arg(Math.round(MpvPlayerController.volume))
+                color: Theme.textSecondary
+                font.family: Theme.fontMono
+                font.pixelSize: Theme.fontMicro
             }
         }
     }
@@ -873,75 +1180,113 @@ Item {
     T.Popup {
         id: audioPopup
 
-        x: Math.max(Theme.spaceMd, Math.min(playerPageRoot.width - width - Theme.spaceMd, bottomBar.x + audioButton.x
-                                            + Theme.spaceXl))
-        y: Math.max(Theme.spaceMd, bottomBar.y - height - Theme.spaceSm)
-        width: Theme.dialogWidthSm
-        padding: Theme.spaceMd
+        readonly property real listHeight: Math.min(Math.round(280 * Theme.uiScale), audioListColumn.implicitHeight)
+
+        parent: playerPageRoot
+        x: Math.max(Theme.spaceMd, Math.min(playerPageRoot.width - width - Theme.spaceMd, bottomColumn.x
+                                            + audioButton.x + audioButton.width - width))
+        y: Math.max(playerPageRoot.titleBarInset + Theme.topBarHeight + Theme.spaceSm, bottomBar.y + bottomColumn.y
+                    - height - Theme.spaceSm)
+        width: Math.round(300 * Theme.uiScale)
+        height: Math.min(playerPageRoot.maxPopupHeight, audioHeader.implicitHeight + Theme.spaceXxs + listHeight
+                         + padding * 2)
+        padding: Theme.spaceSm
+        focus: true
+        closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
         background: PopupPanel {}
 
         contentItem: ColumnLayout {
             spacing: Theme.spaceXxs
 
-            Text {
-                text: qsTr("Audio Tracks")
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontMicro
-                font.weight: Font.Bold
+            MenuSectionLabel {
+                id: audioHeader
+
+                text: qsTr("Audio")
             }
 
-            Repeater {
-                model: MpvPlayerController.audioTrackLabels
+            Flickable {
+                Layout.fillWidth: true
+                Layout.preferredHeight: audioPopup.listHeight
+                contentHeight: audioListColumn.implicitHeight
+                clip: true
 
-                delegate: AppButton {
-                    id: audioTrackBtn
+                ColumnLayout {
+                    id: audioListColumn
 
-                    required property int index
-                    required property string modelData
-                    readonly property int trackId: (index >= 0 && index < MpvPlayerController.audioTrackIds.length)
-                                                   ? MpvPlayerController.audioTrackIds[index] : -1
+                    width: parent.width
+                    spacing: 2
 
-                    Layout.fillWidth: true
-                    variant: MpvPlayerController.activeAudioTrackId === trackId ? "primary" : "ghost"
-                    text: modelData
-                    onClicked: {
-                        if (trackId >= 0) {
-                            MpvPlayerController.selectAudioTrack(trackId);
+                    Repeater {
+                        model: MpvPlayerController.audioTrackLabels
+
+                        delegate: MenuOptionRow {
+                            required property int index
+                            required property string modelData
+                            readonly property int trackId: (index >= 0 && index
+                                                            < MpvPlayerController.audioTrackIds.length)
+                                                           ? MpvPlayerController.audioTrackIds[index] : -1
+
+                            labelText: modelData
+                            selected: MpvPlayerController.activeAudioTrackId === trackId
+                            onClicked: {
+                                if (trackId >= 0) {
+                                    MpvPlayerController.selectAudioTrack(trackId);
+                                }
+                                audioPopup.close();
+                            }
                         }
-                        audioPopup.close();
                     }
                 }
             }
         }
     }
 
-    // Subtitle Track Popup
+    // Subtitle Track Popup (Primary & optional Secondary)
     T.Popup {
         id: subtitlePopup
 
-        x: Math.max(Theme.spaceMd, Math.min(playerPageRoot.width - width - Theme.spaceMd, bottomBar.x
-                                            + subtitleButton.x + Theme.spaceXl))
-        y: Math.max(Theme.spaceMd, bottomBar.y - height - Theme.spaceSm)
-        width: Theme.dialogWidthSm
-        padding: Theme.spaceMd
+        readonly property bool hasSubtitles: MpvPlayerController.subtitleTrackIds.length > 0
+        readonly property bool hasSecondaryChoice: MpvPlayerController.subtitleTrackIds.length > 1
+        readonly property real primaryListHeight: hasSubtitles ? Math.min(Math.round(220 * Theme.uiScale),
+                                                                          subListColumn.implicitHeight) : 0
+        readonly property real secondaryListHeight: hasSecondaryChoice ? Math.min(Math.round(140 * Theme.uiScale),
+                                                                                  secondarySubListColumn.implicitHeight) :
+                                                                         0
+        readonly property real computedHeight: subtitleHeader.implicitHeight + Theme.touchTargetMin + (hasSubtitles
+                                                                                                       ? primaryListHeight
+                                                                                                         + Theme.spaceXxs :
+                                                                                                         subtitleEmptyText.implicitHeight
+                                                                                                         + Theme.spaceXs)
+                                               + (hasSecondaryChoice ? Theme.borderWidth
+                                                                       + secondaryHeader.implicitHeight
+                                                                       + Theme.touchTargetMin + secondaryListHeight
+                                                                       + Theme.spaceSm * 2 : 0) + padding * 2
+                                               + Theme.spaceSm
+
+        parent: playerPageRoot
+        x: Math.max(Theme.spaceMd, Math.min(playerPageRoot.width - width - Theme.spaceMd, bottomColumn.x
+                                            + subtitleButton.x + subtitleButton.width - width))
+        y: Math.max(playerPageRoot.titleBarInset + Theme.topBarHeight + Theme.spaceSm, bottomBar.y + bottomColumn.y
+                    - height - Theme.spaceSm)
+        width: Math.round(300 * Theme.uiScale)
+        height: Math.min(playerPageRoot.maxPopupHeight, computedHeight)
+        padding: Theme.spaceSm
+        focus: true
+        closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
         background: PopupPanel {}
 
         contentItem: ColumnLayout {
-            spacing: Theme.spaceXxs
+            spacing: 2
 
-            Text {
+            MenuSectionLabel {
+                id: subtitleHeader
+
                 text: qsTr("Subtitles")
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontMicro
-                font.weight: Font.Bold
             }
 
-            AppButton {
-                Layout.fillWidth: true
-                variant: MpvPlayerController.activeSubtitleTrackId <= 0 ? "primary" : "ghost"
-                text: qsTr("Off")
+            MenuOptionRow {
+                labelText: qsTr("Off")
+                selected: MpvPlayerController.activeSubtitleTrackId <= 0
                 onClicked: {
                     MpvPlayerController.selectSubtitleTrack(0);
                     subtitlePopup.close();
@@ -950,31 +1295,29 @@ Item {
 
             Flickable {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(Math.round(280 * Theme.uiScale), subListColumn.implicitHeight)
+                Layout.preferredHeight: subtitlePopup.primaryListHeight
                 contentHeight: subListColumn.implicitHeight
                 clip: true
+                visible: subtitlePopup.hasSubtitles
 
                 ColumnLayout {
                     id: subListColumn
 
                     width: parent.width
-                    spacing: Theme.spaceXxs
+                    spacing: 2
 
                     Repeater {
                         model: MpvPlayerController.subtitleTrackLabels
 
-                        delegate: AppButton {
-                            id: subTrackBtn
-
+                        delegate: MenuOptionRow {
                             required property int index
                             required property string modelData
                             readonly property int trackId: (index >= 0 && index
                                                             < MpvPlayerController.subtitleTrackIds.length)
                                                            ? MpvPlayerController.subtitleTrackIds[index] : 0
 
-                            Layout.fillWidth: true
-                            variant: MpvPlayerController.activeSubtitleTrackId === trackId ? "primary" : "ghost"
-                            text: modelData
+                            labelText: modelData
+                            selected: MpvPlayerController.activeSubtitleTrackId === trackId
                             onClicked: {
                                 if (trackId !== 0) {
                                     MpvPlayerController.selectSubtitleTrack(trackId);
@@ -986,8 +1329,77 @@ Item {
                 }
             }
 
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Theme.borderWidth
+                Layout.topMargin: Theme.spaceXxs
+                Layout.bottomMargin: Theme.spaceXxs
+                color: Theme.popupDivider
+                visible: subtitlePopup.hasSecondaryChoice
+                Accessible.ignored: true
+            }
+
+            MenuSectionLabel {
+                id: secondaryHeader
+
+                visible: subtitlePopup.hasSecondaryChoice
+                text: qsTr("Secondary")
+            }
+
+            MenuOptionRow {
+                visible: subtitlePopup.hasSecondaryChoice
+                labelText: qsTr("Off")
+                selected: MpvPlayerController.activeSecondarySubtitleTrackId <= 0
+                onClicked: {
+                    MpvPlayerController.selectSecondarySubtitleTrack(0);
+                    subtitlePopup.close();
+                }
+            }
+
+            Flickable {
+                Layout.fillWidth: true
+                Layout.preferredHeight: subtitlePopup.secondaryListHeight
+                contentHeight: secondarySubListColumn.implicitHeight
+                clip: true
+                visible: subtitlePopup.hasSecondaryChoice
+
+                ColumnLayout {
+                    id: secondarySubListColumn
+
+                    width: parent.width
+                    spacing: 2
+
+                    Repeater {
+                        model: MpvPlayerController.subtitleTrackLabels
+
+                        delegate: MenuOptionRow {
+                            required property int index
+                            required property string modelData
+                            readonly property int trackId: (index >= 0 && index
+                                                            < MpvPlayerController.subtitleTrackIds.length)
+                                                           ? MpvPlayerController.subtitleTrackIds[index] : 0
+
+                            enabled: trackId !== MpvPlayerController.activeSubtitleTrackId
+                            labelText: modelData
+                            selected: MpvPlayerController.activeSecondarySubtitleTrackId === trackId
+                            onClicked: {
+                                if (trackId !== 0) {
+                                    MpvPlayerController.selectSecondarySubtitleTrack(trackId);
+                                }
+                                subtitlePopup.close();
+                            }
+                        }
+                    }
+                }
+            }
+
             Text {
-                visible: MpvPlayerController.subtitleTrackIds.length === 0
+                id: subtitleEmptyText
+
+                visible: !subtitlePopup.hasSubtitles
+                leftPadding: Theme.spaceMd
+                topPadding: Theme.spaceXxs
+                bottomPadding: Theme.spaceXxs
                 text: qsTr("No subtitle tracks loaded.")
                 color: Theme.textMuted
                 font.family: Theme.fontFamily
@@ -1000,28 +1412,48 @@ Item {
     T.Popup {
         id: speedPopup
 
-        x: Math.max(Theme.spaceMd, Math.min(playerPageRoot.width - width - Theme.spaceMd, bottomBar.x + speedButton.x
-                                            + Theme.spaceXl))
-        y: Math.max(Theme.spaceMd, bottomBar.y - height - Theme.spaceSm)
-        width: Math.round(160 * Theme.uiScale)
-        padding: Theme.spaceMd
+        readonly property real computedHeight: speedHeader.implicitHeight + speedColumn.implicitHeight + padding * 2
+                                               + Theme.spaceXs
+
+        parent: playerPageRoot
+        x: Math.max(Theme.spaceMd, Math.min(playerPageRoot.width - width - Theme.spaceMd, bottomColumn.x
+                                            + speedButton.x + speedButton.width - width))
+        y: Math.max(playerPageRoot.titleBarInset + Theme.topBarHeight + Theme.spaceSm, bottomBar.y + bottomColumn.y
+                    - height - Theme.spaceSm)
+        width: Math.round(168 * Theme.uiScale)
+        height: Math.min(playerPageRoot.maxPopupHeight, computedHeight)
+        padding: Theme.spaceSm
+        focus: true
+        closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
         background: PopupPanel {}
 
         contentItem: ColumnLayout {
-            spacing: Theme.spaceXxs
+            spacing: 2
 
-            Repeater {
-                model: playerPageRoot.speedOptions
+            MenuSectionLabel {
+                id: speedHeader
 
-                delegate: AppButton {
-                    required property real modelData
+                text: qsTr("Speed")
+            }
 
-                    Layout.fillWidth: true
-                    variant: Math.abs(MpvPlayerController.playbackSpeed - modelData) < 0.01 ? "primary" : "ghost"
-                    text: qsTr("%1x").arg(modelData)
-                    onClicked: {
-                        MpvPlayerController.setPlaybackSpeed(modelData);
-                        speedPopup.close();
+            ColumnLayout {
+                id: speedColumn
+
+                Layout.fillWidth: true
+                spacing: 2
+
+                Repeater {
+                    model: playerPageRoot.speedOptions
+
+                    delegate: MenuOptionRow {
+                        required property real modelData
+
+                        labelText: modelData === 1.0 ? qsTr("Normal (1×)") : qsTr("%1×").arg(modelData)
+                        selected: Math.abs(MpvPlayerController.playbackSpeed - modelData) < 0.01
+                        onClicked: {
+                            MpvPlayerController.setPlaybackSpeed(modelData);
+                            speedPopup.close();
+                        }
                     }
                 }
             }
@@ -1032,32 +1464,50 @@ Item {
     T.Popup {
         id: sleepPopup
 
-        x: Math.max(Theme.spaceMd, Math.min(playerPageRoot.width - width - Theme.spaceMd, bottomBar.x + sleepButton.x
-                                            + Theme.spaceXl))
-        y: Math.max(Theme.spaceMd, bottomBar.y - height - Theme.spaceSm)
-        width: Math.round(220 * Theme.uiScale)
-        padding: Theme.spaceMd
+        readonly property real computedHeight: sleepHeader.implicitHeight + sleepColumn.implicitHeight + padding * 2
+                                               + Theme.spaceXs
+
+        parent: playerPageRoot
+        x: Math.max(Theme.spaceMd, Math.min(playerPageRoot.width - width - Theme.spaceMd, bottomColumn.x
+                                            + sleepButton.x + sleepButton.width - width))
+        y: Math.max(playerPageRoot.titleBarInset + Theme.topBarHeight + Theme.spaceSm, bottomBar.y + bottomColumn.y
+                    - height - Theme.spaceSm)
+        width: Math.round(230 * Theme.uiScale)
+        height: Math.min(playerPageRoot.maxPopupHeight, computedHeight)
+        padding: Theme.spaceSm
+        focus: true
+        closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
         background: PopupPanel {}
 
         contentItem: ColumnLayout {
-            spacing: Theme.spaceXxs
+            spacing: 2
 
-            Repeater {
-                model: playerPageRoot.sleepLabels
+            MenuSectionLabel {
+                id: sleepHeader
 
-                delegate: AppButton {
-                    id: sleepOptionBtn
+                text: qsTr("Sleep timer")
+            }
 
-                    required property int index
-                    required property string modelData
-                    readonly property int modeValue: playerPageRoot.sleepValues[index]
+            ColumnLayout {
+                id: sleepColumn
 
-                    Layout.fillWidth: true
-                    variant: MpvPlayerController.sleepTimerMode === modeValue ? "primary" : "ghost"
-                    text: modelData
-                    onClicked: {
-                        MpvPlayerController.setSleepMode(modeValue);
-                        sleepPopup.close();
+                Layout.fillWidth: true
+                spacing: 2
+
+                Repeater {
+                    model: playerPageRoot.sleepLabels
+
+                    delegate: MenuOptionRow {
+                        required property int index
+                        required property string modelData
+                        readonly property int modeValue: playerPageRoot.sleepValues[index]
+
+                        labelText: modelData
+                        selected: MpvPlayerController.sleepTimerMode === modeValue
+                        onClicked: {
+                            MpvPlayerController.setSleepMode(modeValue);
+                            sleepPopup.close();
+                        }
                     }
                 }
             }
