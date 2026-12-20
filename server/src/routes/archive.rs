@@ -765,3 +765,363 @@ async fn stream_file(
         StatusCode::INTERNAL_SERVER_ERROR
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routes::system::ServerSettings;
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut table = [0_u32; 256];
+        for (index, entry) in table.iter_mut().enumerate() {
+            let mut crc = u32::try_from(index).expect("crc table index fits in u32");
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    0xEDB8_8320 ^ (crc >> 1)
+                } else {
+                    crc >> 1
+                };
+            }
+            *entry = crc;
+        }
+        let mut crc = 0xFFFF_FFFF_u32;
+        for byte in data {
+            let index = usize::try_from((crc ^ u32::from(*byte)) & 0xFF).unwrap_or_default();
+            crc = table[index] ^ (crc >> 8);
+        }
+        crc ^ 0xFFFF_FFFF
+    }
+
+    fn stored_zip(entry_name: &str, content: &[u8]) -> Vec<u8> {
+        let crc = crc32(content);
+        let name = entry_name.as_bytes();
+        let size = u32::try_from(content.len()).expect("entry fits in u32");
+        let name_len = u16::try_from(name.len()).expect("name fits in u16");
+
+        let mut local = Vec::new();
+        local.extend_from_slice(&0x0403_4B50_u32.to_le_bytes());
+        local.extend_from_slice(&20_u16.to_le_bytes());
+        local.extend_from_slice(&0_u16.to_le_bytes());
+        local.extend_from_slice(&0_u16.to_le_bytes());
+        local.extend_from_slice(&0_u16.to_le_bytes());
+        local.extend_from_slice(&0_u16.to_le_bytes());
+        local.extend_from_slice(&crc.to_le_bytes());
+        local.extend_from_slice(&size.to_le_bytes());
+        local.extend_from_slice(&size.to_le_bytes());
+        local.extend_from_slice(&name_len.to_le_bytes());
+        local.extend_from_slice(&0_u16.to_le_bytes());
+        local.extend_from_slice(name);
+        local.extend_from_slice(content);
+
+        let central_offset = u32::try_from(local.len()).expect("archive fits in u32");
+        let mut central = Vec::new();
+        central.extend_from_slice(&0x0201_4B50_u32.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u32.to_le_bytes());
+        central.extend_from_slice(&0_u32.to_le_bytes());
+        central.extend_from_slice(name);
+
+        let central_size = u32::try_from(central.len()).expect("central dir fits in u32");
+        local.extend_from_slice(&central);
+        local.extend_from_slice(&0x0605_4B50_u32.to_le_bytes());
+        local.extend_from_slice(&0_u16.to_le_bytes());
+        local.extend_from_slice(&0_u16.to_le_bytes());
+        local.extend_from_slice(&1_u16.to_le_bytes());
+        local.extend_from_slice(&1_u16.to_le_bytes());
+        local.extend_from_slice(&central_size.to_le_bytes());
+        local.extend_from_slice(&central_offset.to_le_bytes());
+        local.extend_from_slice(&0_u16.to_le_bytes());
+        local
+    }
+
+    async fn spawn_archive_router(state: AppState) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let app = router().with_state(state);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}")
+    }
+
+    async fn test_state(temp: &tempfile::TempDir) -> AppState {
+        let settings = ServerSettings {
+            cache_root: temp.path().join("cache").to_string_lossy().into_owned(),
+            ..ServerSettings::default()
+        };
+        AppState::test_app_state(
+            temp.path().join("engine"),
+            settings,
+            temp.path().join("config"),
+        )
+        .await
+    }
+
+    #[test]
+    fn percent_decode_bytes_handles_plus_hex_case_raw_bytes_and_malformed_escapes() {
+        assert_eq!(percent_decode_bytes("a+b%20c"), b"a b c");
+        assert_eq!(percent_decode_bytes("%e9%E9%00"), [0xE9, 0xE9, 0x00]);
+        assert_eq!(percent_decode_bytes("%ZZ%A%"), b"%ZZ%A%");
+        assert_eq!(percent_decode_bytes("100%"), b"100%");
+        assert_eq!(percent_decode_bytes("%2"), b"%2");
+    }
+
+    #[test]
+    fn parse_stream_params_first_key_wins_and_preserves_archive_bytes() {
+        assert!(parse_stream_params(None).key.is_none());
+
+        let params = parse_stream_params(Some(
+            "bare&unknown=1&key=first&key=second&archive=%E9.zip&archive=second.zip&file=a+b.txt&file=ignored.txt",
+        ));
+        assert_eq!(params.key.as_deref(), Some("first"));
+        assert_eq!(params.archive.as_deref(), Some(&b"\xE9.zip"[..]));
+        assert_eq!(params.file.as_deref(), Some("a b.txt"));
+    }
+
+    #[test]
+    fn parse_create_request_covers_shapes_precedence_and_errors() {
+        assert!(parse_create_request(None, &axum::body::Bytes::new()).is_err());
+        assert!(parse_create_request(None, &axum::body::Bytes::from_static(b"{bad")).is_err());
+        assert!(
+            parse_create_request(Some("!!!not-lz!!!".to_owned()), &axum::body::Bytes::new())
+                .is_err()
+        );
+
+        // Array shape: string, {url}, nested array (first item wins), empty nested array dropped.
+        let arr_body = axum::body::Bytes::from_static(
+            br#"["/a.zip", {"url": "/b.zip"}, ["/c.zip", "/mirror.zip"], []]"#,
+        );
+        let parsed = parse_create_request(None, &arr_body).expect("array payload");
+        assert_eq!(parsed.urls, vec!["/a.zip", "/b.zip", "/c.zip"]);
+        assert_eq!(parsed.file_idx, None);
+        assert_eq!(parsed.file_must_include, Vec::<String>::new());
+
+        // Object with both urls and url: non-empty urls wins.
+        let obj_both = axum::body::Bytes::from_static(
+            br#"{"url":"/fallback.zip","urls":["/primary.zip"],"fileIdx":2,"fileMustInclude":[".mkv"]}"#,
+        );
+        let parsed = parse_create_request(None, &obj_both).expect("object payload");
+        assert_eq!(parsed.urls, vec!["/primary.zip"]);
+        assert_eq!(parsed.file_idx, Some(2));
+        assert_eq!(parsed.file_must_include, vec![".mkv"]);
+
+        // Object with empty urls falls back to url.
+        let obj_fallback = axum::body::Bytes::from_static(br#"{"url":"/fallback.zip","urls":[]}"#);
+        let parsed = parse_create_request(None, &obj_fallback).expect("fallback payload");
+        assert_eq!(parsed.urls, vec!["/fallback.zip"]);
+
+        // lz query overrides non-empty invalid body.
+        let compressed = lz_str::compress_to_encoded_uri_component(r#"["/from-lz.zip"]"#);
+        let parsed = parse_create_request(Some(compressed), &axum::body::Bytes::from_static(b"{"))
+            .expect("lz payload");
+        assert_eq!(parsed.urls, vec!["/from-lz.zip"]);
+    }
+
+    #[test]
+    fn archive_url_for_log_strips_secrets_and_encode_path_segments_keeps_slashes() {
+        assert_eq!(
+            archive_url_for_log("https://user:pass@example.com:8443/path/a.zip?token=secret#frag"),
+            "https://example.com:8443"
+        );
+        assert_eq!(archive_url_for_log("not a url"), "<invalid-url>");
+        assert_eq!(
+            encode_path_segments("dir name/file #1?.txt"),
+            "dir%20name/file%20%231%3F.txt"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_or_create_archive_session_reuses_key_and_refreshes_last_accessed() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file_path = temp.path().join("reuse.zip");
+        std::fs::write(&file_path, stored_zip("a.txt", b"abc")).expect("write zip");
+        let state = test_state(&temp).await;
+
+        let first_key =
+            get_or_create_archive_session(&state, file_path.clone()).expect("first key");
+        let old_ts = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(60))
+            .expect("old instant");
+        state
+            .archive_cache
+            .get_mut(&first_key)
+            .expect("session exists")
+            .last_accessed = old_ts;
+
+        let second_key = get_or_create_archive_session(&state, file_path).expect("second key");
+        assert_eq!(first_key, second_key);
+        let updated_ts = state
+            .archive_cache
+            .get(&first_key)
+            .expect("session exists")
+            .last_accessed;
+        assert!(updated_ts > old_ts);
+    }
+
+    #[tokio::test]
+    async fn archive_router_rejects_bad_create_and_torrent_keys() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = test_state(&temp).await;
+        let base = spawn_archive_router(state).await;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("http client");
+
+        // Multi-volume /create -> 501.
+        let mv = client
+            .post(format!("{base}/create"))
+            .body(r#"["/a.zip","/b.zip"]"#)
+            .send()
+            .await
+            .expect("multi-volume");
+        assert_eq!(mv.status(), reqwest::StatusCode::NOT_IMPLEMENTED);
+
+        // Empty urls /create -> 400.
+        let empty_urls = client
+            .post(format!("{base}/create"))
+            .body(r#"{"urls":[]}"#)
+            .send()
+            .await
+            .expect("empty urls");
+        assert_eq!(empty_urls.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // torrent: key missing '/' -> 400.
+        let bad_torrent = client
+            .get(format!("{base}/stream?key=torrent:deadbeef&file=a.txt"))
+            .send()
+            .await
+            .expect("bad torrent key");
+        assert_eq!(bad_torrent.status(), reqwest::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn archive_router_handles_ranges_empty_entries_and_redirects() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = test_state(&temp).await;
+        let zip_path = temp.path().join("sample.zip");
+        let empty_zip_path = temp.path().join("empty_entry.zip");
+        let entry_name = "dir/my file#1.txt";
+        std::fs::write(&zip_path, stored_zip(entry_name, b"hello archive")).expect("write zip");
+        std::fs::write(&empty_zip_path, stored_zip("zero.txt", b"")).expect("write empty zip");
+
+        let base = spawn_archive_router(state).await;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("http client");
+
+        // POST /create/{key} then GET /stream/{key} redirects with encoded segments.
+        let body = serde_json::json!([zip_path.to_string_lossy()]).to_string();
+        let created = client
+            .post(format!("{base}/create/my%20key"))
+            .body(body)
+            .send()
+            .await
+            .expect("create with key");
+        assert_eq!(created.status(), reqwest::StatusCode::OK);
+        let redir = client
+            .get(format!("{base}/stream/my%20key"))
+            .send()
+            .await
+            .expect("stream redirect");
+        assert_eq!(redir.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            redir
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("./my%20key/dir/my%20file%231.txt")
+        );
+
+        // Valid Range returns 206 + exact Content-Range + exact slice.
+        let partial = client
+            .get(format!("{base}/stream/my%20key/dir/my%20file%231.txt"))
+            .header(reqwest::header::RANGE, "bytes=2-5")
+            .send()
+            .await
+            .expect("range request");
+        assert_eq!(partial.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            partial
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes 2-5/13")
+        );
+        assert_eq!(
+            partial
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some("4")
+        );
+        assert_eq!(partial.text().await.expect("partial body"), "llo ");
+
+        // Invalid/unsatisfiable Range serves full entry with 200.
+        let bad_range = client
+            .get(format!("{base}/stream/my%20key/dir/my%20file%231.txt"))
+            .header(reqwest::header::RANGE, "bytes=999-1000")
+            .send()
+            .await
+            .expect("invalid range");
+        assert_eq!(bad_range.status(), reqwest::StatusCode::OK);
+        assert_eq!(bad_range.text().await.expect("full body"), "hello archive");
+
+        // Zero-size entry returns 200 with Content-Length: 0 and empty body.
+        let zero = client
+            .get(format!(
+                "{base}/stream?archive={}&file=zero.txt",
+                urlencoding::encode(&empty_zip_path.to_string_lossy())
+            ))
+            .send()
+            .await
+            .expect("zero entry");
+        assert_eq!(zero.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            zero.headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some("0")
+        );
+        assert!(zero.bytes().await.expect("zero body").is_empty());
+
+        // GET /create?lz=... redirects to ./stream/{key}/{encoded_file}.
+        let lz_payload = serde_json::json!([zip_path.to_string_lossy()]).to_string();
+        let lz = lz_str::compress_to_encoded_uri_component(&lz_payload);
+        let get_created = client
+            .get(format!("{base}/create?lz={lz}"))
+            .send()
+            .await
+            .expect("get create lz");
+        assert_eq!(
+            get_created.status(),
+            reqwest::StatusCode::TEMPORARY_REDIRECT
+        );
+        let loc = get_created
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .expect("location header");
+        assert!(loc.starts_with("./stream/"), "unexpected location: {loc}");
+        assert!(
+            loc.ends_with("/dir/my%20file%231.txt"),
+            "unexpected location: {loc}"
+        );
+    }
+}

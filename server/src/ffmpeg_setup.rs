@@ -308,3 +308,135 @@ fn add_to_path(path: &Path) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = std::fs::File::create(path).expect("create zip");
+        let mut writer = zip::ZipWriter::new(file);
+        for (name, data) in entries {
+            if name.ends_with('/') {
+                writer
+                    .add_directory(*name, SimpleFileOptions::default())
+                    .expect("add dir");
+            } else {
+                writer
+                    .start_file(*name, SimpleFileOptions::default())
+                    .expect("start file");
+                writer.write_all(data).expect("write zip entry");
+            }
+        }
+        writer.finish().expect("finish zip");
+    }
+
+    #[test]
+    fn dedupe_paths_preserves_first_seen_order() {
+        let input = vec![
+            PathBuf::from("/b"),
+            PathBuf::from("/a"),
+            PathBuf::from("/b"),
+            PathBuf::from("/c"),
+            PathBuf::from("/a"),
+        ];
+        assert_eq!(
+            dedupe_paths(input),
+            vec![
+                PathBuf::from("/b"),
+                PathBuf::from("/a"),
+                PathBuf::from("/c")
+            ]
+        );
+    }
+
+    #[test]
+    fn select_writable_install_dir_skips_unwritable_and_cleans_probe_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let blocker = temp.path().join("not-a-dir");
+        std::fs::write(&blocker, b"file").expect("create blocker");
+        let nested = temp.path().join("writable/sub");
+
+        let selected =
+            select_writable_install_dir(&[blocker.clone(), nested.clone()]).expect("select");
+        assert_eq!(selected, nested);
+        let probe_leftovers: Vec<_> = std::fs::read_dir(&nested).expect("read nested").collect();
+        assert!(
+            probe_leftovers.is_empty(),
+            "write probe temp file must be removed"
+        );
+
+        let err = select_writable_install_dir(&[blocker]).expect_err("all unwritable");
+        assert!(err.to_string().contains("not-a-dir"));
+    }
+
+    #[test]
+    fn ffmpeg_tools_exist_requires_both_binaries() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        assert!(!ffmpeg_tools_exist(temp.path()));
+        std::fs::write(temp.path().join("ffmpeg.exe"), b"bin").expect("write ffmpeg");
+        assert!(!ffmpeg_tools_exist(temp.path()));
+        std::fs::write(temp.path().join("ffprobe.exe"), b"bin").expect("write ffprobe");
+        assert!(ffmpeg_tools_exist(temp.path()));
+    }
+
+    #[test]
+    fn extract_ffmpeg_flattens_targets_ignores_unrelated_and_blocks_traversal() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let zip_path = temp.path().join("ffmpeg.zip");
+        let target = temp.path().join("install");
+        write_zip(
+            &zip_path,
+            &[
+                ("ffmpeg-7.1/bin/", b""),
+                ("ffmpeg.exe", b"FFMPEG"),
+                ("ffmpeg-7.1/bin/ffprobe.exe", b"FFPROBE"),
+                ("ffmpeg-7.1/bin/helper.txt", b"IN_BIN"),
+                ("ffmpeg-7.1/README.txt", b"IGNORE"),
+                ("../../evil.dll", b"DLL"),
+            ],
+        );
+
+        extract_ffmpeg(&zip_path, &target).expect("extract ok");
+        let bin = target.join("bin");
+        assert_eq!(
+            std::fs::read(bin.join("ffmpeg.exe")).expect("ffmpeg"),
+            b"FFMPEG"
+        );
+        assert_eq!(
+            std::fs::read(bin.join("ffprobe.exe")).expect("ffprobe"),
+            b"FFPROBE"
+        );
+        assert_eq!(
+            std::fs::read(bin.join("helper.txt")).expect("in bin"),
+            b"IN_BIN"
+        );
+        assert_eq!(
+            std::fs::read(bin.join("evil.dll")).expect("flattened dll"),
+            b"DLL"
+        );
+        assert!(!bin.join("README.txt").exists());
+        assert!(!temp.path().join("evil.dll").exists());
+    }
+
+    #[test]
+    fn extract_ffmpeg_rejects_archive_missing_either_binary() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let missing_probe = temp.path().join("no_probe.zip");
+        let missing_ffmpeg = temp.path().join("no_ffmpeg.zip");
+        write_zip(
+            &missing_probe,
+            &[("bin/ffmpeg.exe", b"1"), ("bin/helper.txt", b"x")],
+        );
+        write_zip(&missing_ffmpeg, &[("bin/ffprobe.exe", b"2")]);
+
+        let err1 = extract_ffmpeg(&missing_probe, &temp.path().join("out1")).expect_err("no probe");
+        assert!(err1.to_string().contains("ffprobe=false"));
+
+        let err2 =
+            extract_ffmpeg(&missing_ffmpeg, &temp.path().join("out2")).expect_err("no ffmpeg");
+        assert!(err2.to_string().contains("ffmpeg=false"));
+    }
+}

@@ -923,6 +923,54 @@ pub(crate) async fn set_settings(
     Ok(Json(SuccessResponse { success: true }))
 }
 
+pub(crate) async fn refresh_trackers(
+    State(state): State<AppState>,
+    crate::state::PeerAddr(peer): crate::state::PeerAddr,
+) -> axum::response::Response {
+    if !peer.is_some_and(|addr| addr.ip().is_loopback()) {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "success": false,
+                "error": "tracker refresh endpoint is local-only"
+            })),
+        )
+            .into_response();
+    }
+
+    if let Err(err) = state.engine.refresh_trackers().await {
+        tracing::warn!(error = %err, "Manual tracker refresh failed for primary engine");
+        return (
+            axum::http::StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({
+                "success": false,
+                "error": "Failed to refresh trackers"
+            })),
+        )
+            .into_response();
+    }
+
+    if !std::sync::Arc::ptr_eq(&state.engine, &state.download_engine)
+        && let Err(err) = state.download_engine.refresh_trackers().await
+    {
+        tracing::warn!(error = %err, "Manual tracker refresh failed for download engine");
+        return (
+            axum::http::StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({
+                "success": false,
+                "error": "Failed to refresh trackers"
+            })),
+        )
+            .into_response();
+    }
+
+    (
+        axum::http::StatusCode::OK,
+        Json(SuccessResponse { success: true }),
+    )
+        .into_response()
+}
+
 pub(crate) async fn get_device_info() -> Json<DeviceInfoResponse> {
     let profiles = probe_hwaccel().await;
     Json(DeviceInfoResponse {
@@ -1532,6 +1580,84 @@ mod tests {
                 state.download_engine.get_engine(malformed).await.is_none(),
                 "no engine may be created for malformed hash {malformed}"
             );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refresh_trackers_requires_loopback_peer_and_succeeds_locally() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = socket.read(&mut buf).await;
+                let body = "udp://local.example:1337\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let settings = Arc::new(tokio::sync::RwLock::new(ServerSettings {
+            trackers_source_url: format!("http://{addr}/trackers.txt"),
+            ..settings_with("/cache")
+        }));
+        let update_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let storage = Arc::new(crate::state::TrackerStorageBridge::new(
+            Arc::clone(&settings),
+            config_dir.path().join("settings.json"),
+            Arc::clone(&update_lock),
+        ));
+        let engine = Arc::new(
+            enginefs::EngineFS::new_with_storage(
+                engine_root.path().to_path_buf(),
+                enginefs::backend::BackendConfig::default(),
+                Some(storage),
+            )
+            .await
+            .expect("engine with storage"),
+        );
+        let state = AppState {
+            settings_update_lock: update_lock,
+            ..AppState::new_with_shared_settings(engine, settings, config_dir.path().to_path_buf())
+        };
+
+        // Missing and non-loopback peers fail closed with 403.
+        for peer in [
+            None,
+            Some(std::net::SocketAddr::from(([192, 0, 2, 1], 1234))),
+        ] {
+            let resp = refresh_trackers(State(state.clone()), crate::state::PeerAddr(peer)).await;
+            assert_eq!(resp.status(), axum::http::StatusCode::FORBIDDEN);
+        }
+
+        // Loopback peer succeeds and refreshes through TrackerStorageBridge.
+        let ok = refresh_trackers(
+            State(state.clone()),
+            crate::state::PeerAddr(Some(std::net::SocketAddr::from(([127, 0, 0, 1], 5555)))),
+        )
+        .await;
+        assert_eq!(ok.status(), axum::http::StatusCode::OK);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if state.settings.read().await.cached_trackers == ["udp://local.example:1337"] {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "tracker refresh never persisted to settings"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }
 }

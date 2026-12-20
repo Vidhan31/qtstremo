@@ -961,3 +961,150 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
         self.wait_for_piece_ready(file_idx, offset, timeout, intent)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIB: u64 = 1024 * 1024;
+
+    #[test]
+    fn disk_readiness_target_pieces_respects_storage_mode_intent_and_boundaries() {
+        // Non-disk-backed storage always targets a single piece.
+        assert_eq!(
+            LibtorrentTorrentHandle::disk_readiness_target_pieces(
+                PlaybackIntent::DirectInitial,
+                0,
+                100,
+                MIB,
+                LibtorrentStorageMode::MemoryOnly,
+            ),
+            1
+        );
+        // Zero piece length avoids division by zero and targets 1.
+        assert_eq!(
+            LibtorrentTorrentHandle::disk_readiness_target_pieces(
+                PlaybackIntent::DirectInitial,
+                0,
+                100,
+                0,
+                LibtorrentStorageMode::DiskBacked,
+            ),
+            1
+        );
+        // Non-streaming intents target 1 even on disk-backed storage.
+        for intent in [
+            PlaybackIntent::ContainerMetadata,
+            PlaybackIntent::InternalProbe,
+            PlaybackIntent::Background,
+            PlaybackIntent::DownloadFull,
+            PlaybackIntent::DownloadRange,
+        ] {
+            assert_eq!(
+                LibtorrentTorrentHandle::disk_readiness_target_pieces(
+                    intent,
+                    0,
+                    100,
+                    MIB,
+                    LibtorrentStorageMode::DiskBacked,
+                ),
+                1,
+                "intent {intent:?}"
+            );
+        }
+        // All streaming intents buffer up to 8 MiB, clamped to 4 pieces and rounded up.
+        for intent in [
+            PlaybackIntent::DirectInitial,
+            PlaybackIntent::DirectSeek,
+            PlaybackIntent::DirectSequential,
+            PlaybackIntent::HlsInitial,
+            PlaybackIntent::HlsSeek,
+            PlaybackIntent::HlsSequential,
+        ] {
+            assert_eq!(
+                LibtorrentTorrentHandle::disk_readiness_target_pieces(
+                    intent,
+                    0,
+                    100,
+                    MIB,
+                    LibtorrentStorageMode::DiskBacked,
+                ),
+                4,
+                "1 MiB pieces clamp 8 -> 4 for {intent:?}"
+            );
+        }
+        assert_eq!(
+            LibtorrentTorrentHandle::disk_readiness_target_pieces(
+                PlaybackIntent::DirectInitial,
+                0,
+                100,
+                2 * MIB,
+                LibtorrentStorageMode::DiskBacked,
+            ),
+            4
+        );
+        // div_ceil rounds 8 MiB / (4 MiB - 1) up to 3, not 2.
+        assert_eq!(
+            LibtorrentTorrentHandle::disk_readiness_target_pieces(
+                PlaybackIntent::DirectInitial,
+                0,
+                100,
+                4 * MIB - 1,
+                LibtorrentStorageMode::DiskBacked,
+            ),
+            3
+        );
+        assert_eq!(
+            LibtorrentTorrentHandle::disk_readiness_target_pieces(
+                PlaybackIntent::DirectInitial,
+                0,
+                100,
+                4 * MIB,
+                LibtorrentStorageMode::DiskBacked,
+            ),
+            2
+        );
+        assert_eq!(
+            LibtorrentTorrentHandle::disk_readiness_target_pieces(
+                PlaybackIntent::DirectInitial,
+                0,
+                100,
+                16 * MIB,
+                LibtorrentStorageMode::DiskBacked,
+            ),
+            1
+        );
+        // Clamped by remaining pieces near end of file (inclusive of last_piece).
+        assert_eq!(
+            LibtorrentTorrentHandle::disk_readiness_target_pieces(
+                PlaybackIntent::DirectInitial,
+                98,
+                100,
+                MIB,
+                LibtorrentStorageMode::DiskBacked,
+            ),
+            3
+        );
+        assert_eq!(
+            LibtorrentTorrentHandle::disk_readiness_target_pieces(
+                PlaybackIntent::DirectInitial,
+                100,
+                100,
+                MIB,
+                LibtorrentStorageMode::DiskBacked,
+            ),
+            1
+        );
+        // Past-the-end piece clamps remaining to 1.
+        assert_eq!(
+            LibtorrentTorrentHandle::disk_readiness_target_pieces(
+                PlaybackIntent::DirectInitial,
+                105,
+                100,
+                MIB,
+                LibtorrentStorageMode::DiskBacked,
+            ),
+            1
+        );
+    }
+}

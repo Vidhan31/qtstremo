@@ -1607,6 +1607,15 @@ impl BackendEngineFS<LibtorrentBackend> {
         self.backend.update_session_settings(profile, privacy).await;
     }
 
+    /// Forces an immediate refresh and re-ranking of the cached tracker list.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if fetching or parsing the configured tracker list fails.
+    pub async fn refresh_trackers(&self) -> Result<()> {
+        self.tracker_manager.force_refresh().await
+    }
+
     /// Updates the seeding policy for active and future torrents.
     pub fn set_seeding_enabled(&self, policy: impl Into<crate::backend::SeedingPolicy>) {
         let policy = policy.into();
