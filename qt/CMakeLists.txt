@@ -403,7 +403,7 @@ set(STREMIO_QML_FILES
     src/ui/pages/DiscoverPage.qml
     src/ui/pages/LibraryPage.qml
     src/ui/pages/PlaceholderTabPage.qml
-    src/ui/pages/PlayerPlaceholderPage.qml
+    src/ui/pages/PlayerPage.qml
     src/ui/pages/SearchPage.qml
     src/ui/pages/SettingsPage.qml
     src/ui/pages/StartupSplashPage.qml

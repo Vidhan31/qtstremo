@@ -4056,10 +4056,25 @@ private slots:
         bridge->setForcedDispatchResultForTest(true);
         player->attachBridge(bridge);
 
-        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/PlayerPlaceholderPage.qml")));
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/PlayerPage.qml")));
         QVERIFY2(component.isReady(), qPrintable(component.errorString()));
         QScopedPointer<QQuickItem> page(qobject_cast<QQuickItem*>(component.create(engine.rootContext())));
         QVERIFY(!page.isNull());
+
+        // shouldUseFfmpegStream routes only local streaming server HTTP(S) URLs through ffmpeg://.
+        QVERIFY(stremio::qt::MpvPlayerController::shouldUseFfmpegStream(
+            QStringLiteral("http://127.0.0.1:11470/infohash/0"), QString()));
+        QVERIFY(stremio::qt::MpvPlayerController::shouldUseFfmpegStream(
+            QStringLiteral("http://localhost:11470/infohash/0"), QString()));
+        QVERIFY(stremio::qt::MpvPlayerController::shouldUseFfmpegStream(QStringLiteral("http://[::1]:11470/infohash/0"),
+                                                                        QString()));
+        QVERIFY(stremio::qt::MpvPlayerController::shouldUseFfmpegStream(
+            QStringLiteral("http://192.168.1.50:11470/infohash/0"), QStringLiteral("http://192.168.1.50:11470/")));
+        QVERIFY(!stremio::qt::MpvPlayerController::shouldUseFfmpegStream(
+            QStringLiteral("https://cdn.debrid.example/movie.mkv"), QStringLiteral("http://127.0.0.1:11470/")));
+        QVERIFY(!stremio::qt::MpvPlayerController::shouldUseFfmpegStream(
+            QStringLiteral("https://192.168.1.50:11470/movie.mkv"), QStringLiteral("http://192.168.1.50:11470/")));
+        QVERIFY(!stremio::qt::MpvPlayerController::shouldUseFfmpegStream(QStringLiteral("/tmp/movie.mkv"), QString()));
 
         const auto callFormatTime = [&page](double seconds) {
             QString result;
@@ -4073,6 +4088,37 @@ private slots:
         QCOMPARE(callFormatTime(9.9), QStringLiteral("0:09"));
         QCOMPARE(callFormatTime(65.0), QStringLiteral("1:05"));
         QCOMPARE(callFormatTime(3661.0), QStringLiteral("1:01:01"));
+
+        const auto callFormatAccessibleTime = [&page](double seconds) {
+            QString result;
+            QMetaObject::invokeMethod(page.data(), "formatAccessibleTime", Q_RETURN_ARG(QString, result),
+                                      Q_ARG(double, seconds));
+            return result;
+        };
+        QCOMPARE(callFormatAccessibleTime(-5.0), QStringLiteral("0 seconds"));
+        QCOMPARE(callFormatAccessibleTime(0.0), QStringLiteral("0 seconds"));
+        QCOMPARE(callFormatAccessibleTime(1.0), QStringLiteral("1 second"));
+        QCOMPARE(callFormatAccessibleTime(860.0), QStringLiteral("14 minutes 20 seconds"));
+        QCOMPARE(callFormatAccessibleTime(3661.0), QStringLiteral("1 hour 1 minute 1 second"));
+        QCOMPARE(callFormatAccessibleTime(7200.0), QStringLiteral("2 hours"));
+
+        // Opening a stream before hasMedia becomes true shows the loading state rather than the empty card.
+        QCOMPARE(page->property("isOpeningStream").toBool(), false);
+        stremio::qt::PlayerOpeningEntry opening;
+        opening.title = QStringLiteral("Test Movie");
+        emit bridge->playerOpening(opening);
+        QCOMPARE(page->property("isOpeningStream").toBool(), true);
+        emit bridge->playerErrorReceived(QStringLiteral("Stream failed"));
+        QCOMPARE(page->property("isOpeningStream").toBool(), false);
+        player->clearError();
+
+        // Toggling keepControlsVisible pins controls on screen.
+        QCOMPARE(page->property("keepControlsVisible").toBool(), false);
+        QMetaObject::invokeMethod(page.data(), "toggleKeepControlsVisible");
+        QCOMPARE(page->property("keepControlsVisible").toBool(), true);
+        QCOMPARE(page->property("controlsVisible").toBool(), true);
+        QMetaObject::invokeMethod(page.data(), "toggleKeepControlsVisible");
+        QCOMPARE(page->property("keepControlsVisible").toBool(), false);
 
         const auto callFormatSpeed = [&page](double bytesPerSec) {
             QString result;

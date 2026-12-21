@@ -15,6 +15,7 @@
 #include <QQmlEngine>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QUrl>
 
 #if defined(Q_OS_LINUX) && defined(STREMIO_HAS_DBUS) && STREMIO_HAS_DBUS
 #include <QDBusConnection>
@@ -202,6 +203,39 @@ MpvPlayerController* MpvPlayerController::create(QQmlEngine* qmlEngine, QJSEngin
     Q_UNUSED(qmlEngine);
     Q_UNUSED(jsEngine);
     return new MpvPlayerController();
+}
+
+bool MpvPlayerController::debugMediaInputEnabled() const {
+#if !defined(NDEBUG)
+    return true;
+#else
+    return qEnvironmentVariableIsSet("STREMIO_DEBUG_PLAYER_INPUT");
+#endif
+}
+
+bool MpvPlayerController::shouldUseFfmpegStream(const QString& url, const QString& serverUrl) {
+    const QUrl parsed(url);
+    const QString scheme = parsed.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) {
+        return false;
+    }
+    const QString host = parsed.host().toLower();
+    if (host == QLatin1String("127.0.0.1") || host == QLatin1String("localhost") || host == QLatin1String("::1") ||
+        host.endsWith(QLatin1String(".localhost"))) {
+        return true;
+    }
+    if (!serverUrl.isEmpty()) {
+        const QUrl server(serverUrl);
+        if (server.isValid() && !server.host().isEmpty()) {
+            const int targetPort = parsed.port(scheme == QLatin1String("https") ? 443 : 80);
+            const QString serverScheme = server.scheme().toLower();
+            const int serverPort = server.port(serverScheme == QLatin1String("https") ? 443 : 80);
+            if (scheme == serverScheme && host == server.host().toLower() && targetPort == serverPort) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 bool MpvPlayerController::backendAvailable() const {
@@ -726,13 +760,13 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
                                    .arg(startOffsetSecs > 0.5 ? startOffsetSecs : 0.0, 0, 'f', 1)
                                    .arg(subtitles.size());
 
-    // Bypass libmpv's stream_curl backend for HTTP(S) streams: stream_curl
-    // stalls for 30s per retry without re-sending Range requests after a seek
-    // disconnect against the local streaming server. FFmpeg's stream_lavf HTTP
-    // client handles Range seeks and reconnects reliably.
-    const bool isHttpUrl = trimmed.startsWith(QLatin1String("http://"), Qt::CaseInsensitive) ||
-                           trimmed.startsWith(QLatin1String("https://"), Qt::CaseInsensitive);
-    const QString loadTarget = isHttpUrl ? QStringLiteral("ffmpeg://") + trimmed : trimmed;
+    // Route local streaming server HTTP(S) URLs through FFmpeg's stream_lavf
+    // backend: libmpv's stream_curl stalls for 30s per retry without re-sending
+    // Range requests after a seek disconnect against the local server. Remote
+    // HTTP(S) streams stay on stream_curl to preserve HTTP/2 and HTTP/3 seeking.
+    const QString serverUrl = m_bridge.isNull() ? QString() : m_bridge->serverUrl();
+    const QString loadTarget =
+        shouldUseFfmpegStream(trimmed, serverUrl) ? QStringLiteral("ffmpeg://") + trimmed : trimmed;
     const QByteArray targetUtf8 = loadTarget.toUtf8();
     const char* cmd[] = {"loadfile", targetUtf8.constData(), "replace", nullptr};
     const int err = mpv_command_async(m_mpv, 0, cmd);
@@ -2141,28 +2175,5 @@ void MpvPlayerController::drainEvents() {
     }
 #endif
 }
-
-#if defined(Q_OS_WIN)
-class WindowsPowerEventFilter final : public QAbstractNativeEventFilter {
-public:
-    explicit WindowsPowerEventFilter(std::function<void()> onSuspend)
-        : m_onSuspend(std::move(onSuspend)) { }
-
-    bool nativeEventFilter(const QByteArray& eventType, void* message, qintptr* /*result*/) override {
-        if (eventType != QByteArrayLiteral("windows_generic_MSG") &&
-            eventType != QByteArrayLiteral("windows_dispatcher_MSG")) {
-            return false;
-        }
-        const auto* msg = static_cast<const MSG*>(message);
-        if (msg != nullptr && msg->message == WM_POWERBROADCAST && msg->wParam == PBT_APMSUSPEND && m_onSuspend) {
-            m_onSuspend();
-        }
-        return false;
-    }
-
-private:
-    std::function<void()> m_onSuspend;
-};
-#endif
 
 } // namespace stremio::qt

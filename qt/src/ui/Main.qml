@@ -369,7 +369,7 @@ T.ApplicationWindow {
         active: window.inPlayerRoute
 
         sourceComponent: Component {
-            PlayerPlaceholderPage {
+            PlayerPage {
                 anchors.fill: parent
                 enabled: !window.profilePickerActive
                 isFullscreen: window.visibility === Window.FullScreen

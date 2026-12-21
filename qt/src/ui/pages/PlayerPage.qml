@@ -14,12 +14,20 @@ Item {
     id: playerPageRoot
 
     property bool controlsVisible: true
+    property bool keepControlsVisible: false
     property bool statsVisible: false
     property bool isFullscreen: false
     property int titleBarInset: 0
     property real animatedSubMargin: 22
+    property bool lastAnnouncedPaused: false
+    property bool lastAnnouncedMuted: false
+    property real lastAnnouncedSpeed: 1.0
+    property real lastAnnouncedVolume: -1
+    property bool hasAnnouncedMediaState: false
     signal fullscreenToggleRequested
 
+    readonly property bool isOpeningStream: !MpvPlayerController.hasMedia && MpvPlayerController.openingTitle.length
+                                            > 0 && MpvPlayerController.lastError.length === 0
     readonly property bool isSeeking: seekSlider.pressed
     readonly property bool anyPopupOpen: volumePopup.visible || audioPopup.visible || subtitlePopup.visible
                                          || speedPopup.visible || sleepPopup.visible
@@ -86,6 +94,29 @@ Item {
         return m + ":" + ss;
     }
 
+    function formatAccessibleTime(seconds: real): string {
+        if (!(seconds >= 0) || seconds === Infinity) {
+            return qsTr("0 seconds");
+        }
+        const total = Math.floor(seconds);
+        const h = Math.floor(total / 3600);
+        const m = Math.floor((total % 3600) / 60);
+        const s = total % 60;
+        let text = "";
+        if (h > 0) {
+            text = h === 1 ? qsTr("1 hour") : qsTr("%1 hours").arg(h);
+        }
+        if (m > 0) {
+            const mText = m === 1 ? qsTr("1 minute") : qsTr("%1 minutes").arg(m);
+            text = text.length > 0 ? text + " " + mText : mText;
+        }
+        if (s > 0 || text.length === 0) {
+            const sText = s === 1 ? qsTr("1 second") : qsTr("%1 seconds").arg(s);
+            text = text.length > 0 ? text + " " + sText : sText;
+        }
+        return text;
+    }
+
     function formatSpeed(bytesPerSec: real): string {
         if (!(bytesPerSec > 0)) {
             return "";
@@ -139,11 +170,18 @@ Item {
 
     function revealControls(): void {
         playerPageRoot.controlsVisible = true;
-        if (MpvPlayerController.playing && !playerPageRoot.isSeeking && !playerPageRoot.anyPopupOpen) {
+        if (MpvPlayerController.playing && !playerPageRoot.keepControlsVisible && !playerPageRoot.isSeeking &&
+                !playerPageRoot.anyPopupOpen) {
             autoHideTimer.restart();
         } else {
             autoHideTimer.stop();
         }
+    }
+
+    function toggleKeepControlsVisible(): void {
+        playerPageRoot.keepControlsVisible = !playerPageRoot.keepControlsVisible;
+        A11y.say(playerPageRoot, playerPageRoot.keepControlsVisible ? qsTr("Controls pinned visible") : qsTr(
+                                                                          "Controls auto-hide enabled"), false);
     }
 
     function closeAllPopups(): void {
@@ -256,6 +294,15 @@ Item {
         MpvPlayerController.setSubtitleBottomMargin(Math.round(playerPageRoot.animatedSubMargin));
     }
 
+    onKeepControlsVisibleChanged: {
+        if (playerPageRoot.keepControlsVisible) {
+            autoHideTimer.stop();
+            playerPageRoot.controlsVisible = true;
+        } else {
+            playerPageRoot.revealControls();
+        }
+    }
+
     onAnyPopupOpenChanged: {
         if (playerPageRoot.anyPopupOpen) {
             autoHideTimer.stop();
@@ -272,6 +319,11 @@ Item {
         forceActiveFocus();
         playerPageRoot.animatedSubMargin = playerPageRoot.targetSubMargin;
         MpvPlayerController.setSubtitleBottomMargin(playerPageRoot.targetSubMargin);
+        playerPageRoot.lastAnnouncedPaused = MpvPlayerController.paused;
+        playerPageRoot.lastAnnouncedMuted = MpvPlayerController.muted;
+        playerPageRoot.lastAnnouncedSpeed = MpvPlayerController.playbackSpeed;
+        playerPageRoot.lastAnnouncedVolume = Math.round(MpvPlayerController.volume);
+        playerPageRoot.hasAnnouncedMediaState = MpvPlayerController.hasMedia;
         const title = playerPageRoot.mediaDisplayTitle;
         A11y.say(playerPageRoot, title.length > 0 ? qsTr("%1 — player opened.").arg(title) : qsTr("Player opened."),
                  false);
@@ -361,12 +413,38 @@ Item {
     Connections {
         target: MpvPlayerController
 
+        function onMediaStateChanged(): void {
+            if (MpvPlayerController.hasMedia) {
+                if (!playerPageRoot.hasAnnouncedMediaState) {
+                    playerPageRoot.lastAnnouncedPaused = MpvPlayerController.paused;
+                    playerPageRoot.lastAnnouncedSpeed = MpvPlayerController.playbackSpeed;
+                    playerPageRoot.lastAnnouncedMuted = MpvPlayerController.muted;
+                    playerPageRoot.lastAnnouncedVolume = Math.round(MpvPlayerController.volume);
+                    playerPageRoot.hasAnnouncedMediaState = true;
+                }
+            } else {
+                playerPageRoot.hasAnnouncedMediaState = false;
+                volumeAnnounceTimer.stop();
+            }
+        }
+
         function onPlaybackStateChanged(): void {
-            if (MpvPlayerController.playing && !playerPageRoot.isSeeking && !playerPageRoot.anyPopupOpen) {
+            if (MpvPlayerController.playing && !playerPageRoot.keepControlsVisible && !playerPageRoot.isSeeking &&
+                    !playerPageRoot.anyPopupOpen) {
                 autoHideTimer.restart();
             } else {
                 autoHideTimer.stop();
                 playerPageRoot.controlsVisible = true;
+            }
+            if (MpvPlayerController.hasMedia && playerPageRoot.hasAnnouncedMediaState) {
+                if (MpvPlayerController.paused !== playerPageRoot.lastAnnouncedPaused) {
+                    playerPageRoot.lastAnnouncedPaused = MpvPlayerController.paused;
+                    A11y.say(playerPageRoot, MpvPlayerController.paused ? qsTr("Paused") : qsTr("Playing"), false);
+                }
+                if (Math.abs(MpvPlayerController.playbackSpeed - playerPageRoot.lastAnnouncedSpeed) >= 0.01) {
+                    playerPageRoot.lastAnnouncedSpeed = MpvPlayerController.playbackSpeed;
+                    A11y.say(playerPageRoot, qsTr("Playback speed %1×").arg(MpvPlayerController.playbackSpeed), false);
+                }
             }
         }
 
@@ -388,6 +466,16 @@ Item {
             if (!volumeSlider.pressed) {
                 volumeSlider.value = MpvPlayerController.volume;
             }
+            if (MpvPlayerController.muted !== playerPageRoot.lastAnnouncedMuted) {
+                playerPageRoot.lastAnnouncedMuted = MpvPlayerController.muted;
+                volumeAnnounceTimer.stop();
+                A11y.say(playerPageRoot, MpvPlayerController.muted ? qsTr("Muted") : qsTr("Unmuted"), false);
+                return;
+            }
+            const roundedVolume = Math.round(MpvPlayerController.volume);
+            if (roundedVolume !== playerPageRoot.lastAnnouncedVolume && !MpvPlayerController.muted) {
+                volumeAnnounceTimer.restart();
+            }
         }
 
         function onStatusMessageChanged(): void {
@@ -406,8 +494,24 @@ Item {
         repeat: false
         running: false
         onTriggered: {
-            if (MpvPlayerController.playing && !playerPageRoot.isSeeking && !playerPageRoot.anyPopupOpen) {
+            if (MpvPlayerController.playing && !playerPageRoot.keepControlsVisible && !playerPageRoot.isSeeking &&
+                    !playerPageRoot.anyPopupOpen) {
                 playerPageRoot.controlsVisible = false;
+            }
+        }
+    }
+
+    Timer {
+        id: volumeAnnounceTimer
+
+        interval: 250
+        repeat: false
+        running: false
+        onTriggered: {
+            const roundedVolume = Math.round(MpvPlayerController.volume);
+            if (roundedVolume !== playerPageRoot.lastAnnouncedVolume && !MpvPlayerController.muted) {
+                playerPageRoot.lastAnnouncedVolume = roundedVolume;
+                A11y.say(playerPageRoot, qsTr("Volume %1 percent").arg(roundedVolume), false);
             }
         }
     }
@@ -435,7 +539,8 @@ Item {
                 return;
             }
             if (MpvPlayerController.hasMedia) {
-                if (playerPageRoot.controlsVisible && MpvPlayerController.playing) {
+                if (playerPageRoot.controlsVisible && MpvPlayerController.playing &&
+                        !playerPageRoot.keepControlsVisible) {
                     autoHideTimer.stop();
                     playerPageRoot.controlsVisible = false;
                 } else {
@@ -682,10 +787,48 @@ Item {
         }
     }
 
-    // Manual empty-state launcher (local testing when no stream is active)
+    // Clean opening/loading state while a stream resolves before libmpv starts
+    ColumnLayout {
+        anchors.centerIn: parent
+        spacing: Theme.spaceMd
+        visible: playerPageRoot.isOpeningStream
+
+        AppBusyIndicator {
+            Layout.alignment: Qt.AlignHCenter
+            implicitWidth: 44
+            implicitHeight: 44
+            indicatorColor: Theme.textPrimary
+            accessibleLabel: qsTr("Opening stream")
+        }
+
+        Text {
+            Layout.alignment: Qt.AlignHCenter
+            Layout.maximumWidth: Math.max(200, playerPageRoot.width - Theme.spaceXl * 2)
+            text: playerPageRoot.mediaDisplayTitle
+            textFormat: Text.PlainText
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontBodyLg
+            font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            maximumLineCount: 1
+        }
+
+        Text {
+            Layout.alignment: Qt.AlignHCenter
+            text: qsTr("Opening stream…")
+            color: Theme.textSecondary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontCaption
+            horizontalAlignment: Text.AlignHCenter
+        }
+    }
+
+    // Empty-state card (manual URL test launcher gated to debug builds or env opt-in)
     Rectangle {
         anchors.centerIn: parent
-        visible: !MpvPlayerController.hasMedia
+        visible: !MpvPlayerController.hasMedia && !playerPageRoot.isOpeningStream
         width: Math.min(parent.width - Theme.spaceXl * 2, Theme.dialogWidthLg)
         implicitHeight: emptyContent.implicitHeight + Theme.spaceXl * 2
         color: Theme.modalBackground
@@ -715,8 +858,9 @@ Item {
 
             Text {
                 Layout.fillWidth: true
-                text: MpvPlayerController.backendAvailable ? qsTr(
-                                                                 "Waiting for stream launch, or enter a local video path / HTTP(S) URL.") :
+                text: MpvPlayerController.backendAvailable ? (MpvPlayerController.debugMediaInputEnabled ? qsTr(
+                                                                                                               "Waiting for stream launch, or enter a local video path / HTTP(S) URL.") :
+                                                                                                           qsTr("Waiting for stream launch.")) :
                                                              qsTr("The embedded video backend is not enabled on this platform yet.")
                 color: Theme.textSecondary
                 font.family: Theme.fontFamily
@@ -727,7 +871,7 @@ Item {
 
             RowLayout {
                 Layout.fillWidth: true
-                visible: MpvPlayerController.backendAvailable
+                visible: MpvPlayerController.backendAvailable && MpvPlayerController.debugMediaInputEnabled
                 spacing: Theme.spaceSm
 
                 AppTextField {
@@ -849,6 +993,14 @@ Item {
                     to: Math.max(1, MpvPlayerController.duration)
                     enabled: MpvPlayerController.duration > 0
                     Accessible.name: qsTr("Seek position")
+                    Accessible.description: MpvPlayerController.duration > 0 ? qsTr("%1 of %2").arg(
+                                                                                   playerPageRoot.formatAccessibleTime(
+                                                                                       seekSlider.pressed
+                                                                                       ? seekSlider.value :
+                                                                                         MpvPlayerController.position)).arg(
+                                                                                   playerPageRoot.formatAccessibleTime(
+                                                                                       MpvPlayerController.duration)) :
+                                                                               qsTr("Duration unavailable")
                     Component.onCompleted: seekSlider.value = MpvPlayerController.duration > 0
                                            ? MpvPlayerController.position : 0
                     onPressedChanged: {
@@ -1063,6 +1215,19 @@ Item {
                             sleepPopup.open();
                         }
                     }
+                }
+
+                AppIconButton {
+                    iconName: playerPageRoot.keepControlsVisible ? "eye" : "eye-off"
+                    iconSize: Theme.iconMd
+                    buttonSize: Theme.touchTargetMin
+                    iconColor: playerPageRoot.keepControlsVisible ? Theme.accentBright : Theme.textPrimary
+                    tooltipText: playerPageRoot.keepControlsVisible ? qsTr("Auto-hide controls") : qsTr(
+                                                                          "Keep controls visible")
+                    accessibleName: playerPageRoot.keepControlsVisible ? qsTr(
+                                                                             "Controls pinned visible. Activate to enable auto-hide") :
+                                                                         qsTr("Controls auto-hide enabled. Activate to keep controls visible")
+                    onClicked: playerPageRoot.toggleKeepControlsVisible()
                 }
 
                 AppIconButton {

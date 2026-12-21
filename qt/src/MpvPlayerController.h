@@ -37,6 +37,7 @@ class MpvPlayerController : public QObject {
     QML_SINGLETON
 
     Q_PROPERTY(bool backendAvailable READ backendAvailable CONSTANT FINAL)
+    Q_PROPERTY(bool debugMediaInputEnabled READ debugMediaInputEnabled CONSTANT FINAL)
     Q_PROPERTY(bool active READ active NOTIFY activeChanged FINAL)
     Q_PROPERTY(bool hasMedia READ hasMedia NOTIFY mediaStateChanged FINAL)
     Q_PROPERTY(bool playing READ playing NOTIFY playbackStateChanged FINAL)
@@ -97,8 +98,10 @@ public:
     Q_DISABLE_COPY_MOVE(MpvPlayerController)
 
     static MpvPlayerController* create(QQmlEngine* qmlEngine, QJSEngine* jsEngine);
+    static bool shouldUseFfmpegStream(const QString& url, const QString& serverUrl);
 
     bool backendAvailable() const;
+    bool debugMediaInputEnabled() const;
     bool active() const;
     bool hasMedia() const;
     bool playing() const;
