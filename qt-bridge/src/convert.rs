@@ -1348,10 +1348,11 @@ mod tests {
             BoardSectionView, BoardSyncView, CalendarCellView, CalendarMediaItemView,
             CalendarRowView, CalendarSyncView, ContentSettingsItemView, ContentSettingsSyncView,
             DetailsSyncView, DetailsUserRatingView, DiscoverFilterOptionView, DiscoverSyncView,
-            EpisodeItemView, LibrarySyncView, MediaCardView, PlayerHttpHeaderView,
-            PlayerLoadMediaView, PlayerMediaCommand, PlayerOpeningView, PlayerSubtitleStyleView,
-            PlayerSubtitleView, RecentSearchView, SearchResultsSyncView, SearchSuggestionView,
-            SettingsSyncView, SpotlightItemView, StreamLinkView, UiEvent, UiHandle,
+            EpisodeItemView, LibrarySyncView, MediaCardView, PlayerEpisodeSelectorView,
+            PlayerHttpHeaderView, PlayerLoadMediaView, PlayerMediaCommand, PlayerOpeningView,
+            PlayerSubtitleStyleView, PlayerSubtitleView, RecentSearchView, SearchResultsSyncView,
+            SearchSuggestionView, SettingsSyncView, SpotlightItemView, StreamLinkView, UiEvent,
+            UiHandle,
         },
     };
 
@@ -1929,7 +1930,13 @@ mod tests {
         });
         assert_eq!(load_media.generation, 7);
         assert_eq!(load_media.http_headers.len(), 1);
+        assert_eq!(load_media.http_headers[0].name, "Authorization");
+        assert_eq!(load_media.http_headers[0].value, "Bearer token");
         assert_eq!(load_media.subtitles.len(), 1);
+        assert_eq!(load_media.subtitles[0].id, "s1");
+        assert_eq!(load_media.subtitles[0].lang, "eng");
+        assert_eq!(load_media.subtitles[0].label, "English");
+        assert_eq!(load_media.subtitles[0].url, "https://subs.example/en.srt");
 
         let style = to_player_subtitle_style(PlayerSubtitleStyleView {
             language: "eng".to_owned(),
@@ -1950,12 +1957,66 @@ mod tests {
         assert_eq!(style.size_percent, 110);
         assert!(style.ass_styling);
 
-        let ep_summary = to_player_episode_summary(None);
-        assert!(!ep_summary.has_episode_selector);
-        assert!(!ep_summary.has_next_episode);
+        let ep_summary_none = to_player_episode_summary(None);
+        assert!(!ep_summary_none.has_episode_selector);
+        assert!(!ep_summary_none.has_next_episode);
+        assert_eq!(ep_summary_none.active_season, -1);
+        assert_eq!(ep_summary_none.active_episode_idx, -1);
+        assert_eq!(ep_summary_none.meta_id, "");
+
+        let ep_summary_some =
+            to_player_episode_summary(Some(Box::new(PlayerEpisodeSelectorView {
+                meta_id: "tt1234".to_owned(),
+                seasons: Vec::new(),
+                active_season: 2,
+                episodes: Vec::new(),
+                active_episode_idx: 4,
+                active_video_id: "tt1234:2:5".to_owned(),
+                has_next_episode: true,
+                next_episode_title: "S2E6 — Finale".to_owned(),
+                series_name: "Test Show".to_owned(),
+                series_runtime: String::new(),
+                series_release_year: String::new(),
+                series_description: String::new(),
+                series_logo_url: String::new(),
+                active_season_watched: false,
+            })));
+        assert!(ep_summary_some.has_episode_selector);
+        assert_eq!(ep_summary_some.meta_id, "tt1234");
+        assert_eq!(ep_summary_some.active_season, 2);
+        assert_eq!(ep_summary_some.active_episode_idx, 4);
+        assert_eq!(ep_summary_some.active_video_id, "tt1234:2:5");
+        assert!(ep_summary_some.has_next_episode);
+        assert_eq!(ep_summary_some.next_episode_title, "S2E6 — Finale");
+        assert_eq!(ep_summary_some.series_name, "Test Show");
+
+        assert_eq!(
+            to_player_media_command(PlayerMediaCommand::Play),
+            ("play", 0.0)
+        );
+        assert_eq!(
+            to_player_media_command(PlayerMediaCommand::Pause),
+            ("pause", 0.0)
+        );
+        assert_eq!(
+            to_player_media_command(PlayerMediaCommand::TogglePause),
+            ("toggle-pause", 0.0)
+        );
+        assert_eq!(
+            to_player_media_command(PlayerMediaCommand::Stop),
+            ("stop", 0.0)
+        );
+        assert_eq!(
+            to_player_media_command(PlayerMediaCommand::Next),
+            ("next", 0.0)
+        );
         assert_eq!(
             to_player_media_command(PlayerMediaCommand::SeekRelativeSecs(-10.0)),
             ("seek-relative", -10.0)
+        );
+        assert_eq!(
+            to_player_media_command(PlayerMediaCommand::SeekAbsoluteSecs(123.5)),
+            ("seek-absolute", 123.5)
         );
 
         let library = to_library_sync(LibrarySyncView {

@@ -1660,4 +1660,58 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refresh_trackers_returns_bad_gateway_on_upstream_failure_and_keeps_existing_cache() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = socket.read(&mut buf).await;
+                let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let existing = vec!["udp://keep.example:1337".to_owned()];
+        let settings = Arc::new(tokio::sync::RwLock::new(ServerSettings {
+            trackers_source_url: format!("http://{addr}/trackers.txt"),
+            cached_trackers: existing.clone(),
+            ..settings_with("/cache")
+        }));
+        let update_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let storage = Arc::new(crate::state::TrackerStorageBridge::new(
+            Arc::clone(&settings),
+            config_dir.path().join("settings.json"),
+            Arc::clone(&update_lock),
+        ));
+        let engine = Arc::new(
+            enginefs::EngineFS::new_with_storage(
+                engine_root.path().to_path_buf(),
+                enginefs::backend::BackendConfig::default(),
+                Some(storage),
+            )
+            .await
+            .expect("engine with storage"),
+        );
+        let state = AppState {
+            settings_update_lock: update_lock,
+            ..AppState::new_with_shared_settings(engine, settings, config_dir.path().to_path_buf())
+        };
+
+        let resp = refresh_trackers(
+            State(state.clone()),
+            crate::state::PeerAddr(Some(std::net::SocketAddr::from(([127, 0, 0, 1], 5555)))),
+        )
+        .await;
+        assert_eq!(resp.status(), axum::http::StatusCode::BAD_GATEWAY);
+        assert_eq!(state.settings.read().await.cached_trackers, existing);
+    }
 }

@@ -367,11 +367,7 @@ impl LibtorrentDiskFileStream {
         self.last_blocked_replan = Instant::now();
 
         let priority_intent = self.priority_intent();
-        let mut assignments = vec![super::playback::LibtorrentPiecePriority {
-            piece,
-            priority: 7,
-            deadline_ms: Some(0),
-        }];
+        let mut assignments = blocked_piece_assignments(piece);
         let pinned_missing = self.pinned_metadata_missing();
         self.extend_with_pinned_metadata(&mut assignments, &pinned_missing);
         self.playback_permit.replace_priority_window(assignments);
@@ -831,9 +827,19 @@ impl Drop for LibtorrentDiskFileStream {
     }
 }
 
+fn blocked_piece_assignments(piece: i32) -> Vec<super::playback::LibtorrentPiecePriority> {
+    vec![super::playback::LibtorrentPiecePriority {
+        piece,
+        priority: 7,
+        deadline_ms: Some(0),
+    }]
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{broker_slice_bounds, forward_window_end, piece_is_missing};
+    use super::{
+        blocked_piece_assignments, broker_slice_bounds, forward_window_end, piece_is_missing,
+    };
 
     #[test]
     fn broker_slices_a_file_that_starts_inside_a_shared_piece() {
@@ -886,5 +892,14 @@ mod tests {
         assert!(piece_is_missing(&presence, 10, 9));
         assert!(piece_is_missing(&presence, 10, 13));
         assert!(piece_is_missing(&[], 10, 10));
+    }
+
+    #[test]
+    fn blocked_piece_escalation_targets_only_blocking_piece_with_urgent_deadline() {
+        let assignments = blocked_piece_assignments(42);
+        assert_eq!(assignments.len(), 1);
+        assert_eq!(assignments[0].piece, 42);
+        assert_eq!(assignments[0].priority, 7);
+        assert_eq!(assignments[0].deadline_ms, Some(0));
     }
 }

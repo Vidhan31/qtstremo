@@ -155,6 +155,26 @@ public:
     void attachBridge(BridgeClient* bridge);
     void shutdown();
 
+    void seedRecoveryStateForTest(bool active, bool hasMedia, double position, bool paused) {
+        m_active = active;
+        m_hasMedia = hasMedia;
+        m_position = position;
+        m_paused = paused;
+    }
+    void triggerContextInvalidatedForTest() { handleBackendContextInvalidated(); }
+    void triggerSystemSuspendingForTest() { handleSystemSuspending(); }
+    void triggerContextRecoveryForTest(VideoRendererActive activeRenderer) {
+        tryRestoreAfterContextRecovery(activeRenderer);
+    }
+    bool resumeRecoveryPendingForTest() const { return m_resumeRecoveryPending; }
+    double resumeRecoveryPositionForTest() const { return m_resumeRecoveryPosition; }
+    bool resumeRecoveryWasPausedForTest() const { return m_resumeRecoveryWasPaused; }
+    void markAddonSubtitleRequestedForTest(const QString& url) {
+        m_requestedAddonUrls.insert(url);
+        rebuildSubtitleTrackList();
+    }
+    void updateTrackListForTest(const void* mpvNodePtr) { updateTrackList(mpvNodePtr); }
+
     Q_INVOKABLE void setActive(bool active);
     Q_INVOKABLE void loadMedia(const QString& urlOrPath);
     Q_INVOKABLE void stop();

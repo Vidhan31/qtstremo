@@ -49,6 +49,9 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QtTest/QTest>
+#if STREMIO_HAS_LIBMPV
+#include <mpv/client.h>
+#endif
 
 #include <algorithm>
 #include <climits>
@@ -2972,6 +2975,10 @@ private slots:
              &stremio::qt::SettingsController::boardSpotlightShowCatalogRows, 0},
             {"settingsSwitchHardwareAcceleration", &stremio::qt::SettingsController::hardwareAcceleration, 1},
             {"settingsSwitchBingeWatching", &stremio::qt::SettingsController::bingeWatching, 1},
+            {"settingsSwitchDisplayResampleSync", &stremio::qt::SettingsController::displayResampleSync, 1},
+            {"settingsSwitchMotionInterpolation", &stremio::qt::SettingsController::motionInterpolation, 1},
+            {"settingsSwitchDvP7ElFallback", &stremio::qt::SettingsController::dvP7ElFallback, 1},
+            {"settingsSwitchBatteryScalingProfile", &stremio::qt::SettingsController::batteryScalingProfile, 1},
             {"settingsSwitchDiscordRpcEnabled", &stremio::qt::SettingsController::discordRpcEnabled, 1},
             {"settingsSwitchTidbShowIntro", &stremio::qt::SettingsController::tidbShowIntro, 1},
             {"settingsSwitchTidbShowRecap", &stremio::qt::SettingsController::tidbShowRecap, 1},
@@ -3870,6 +3877,232 @@ private slots:
         QVERIFY(controller.sleepTimerLabel().isEmpty());
 
         controller.shutdown();
+    }
+
+    void mpvTracksAndResumeRecoveryStateTransitions() {
+        using namespace stremio::qt;
+
+        BridgeClient bridge;
+        MpvPlayerController controller;
+        controller.attachBridge(&bridge);
+
+        // 1. Addon subtitles assign negative IDs preserving list index, skip empty URLs,
+        //    format labels, and suppress spurious tracksChanged on identical re-emits.
+        QSignalSpy tracksSpy(&controller, &MpvPlayerController::tracksChanged);
+        const QVector<PlayerSubtitleEntry> subs {
+            PlayerSubtitleEntry {
+                .id = QStringLiteral("s1"),
+                .lang = QStringLiteral("eng"),
+                .label = QStringLiteral("English"),
+                .url = QStringLiteral("https://subs.example/en.srt"),
+            },
+            PlayerSubtitleEntry {
+                .id = QStringLiteral("s2"),
+                .lang = QStringLiteral("fra"),
+                .label = QStringLiteral("French"),
+                .url = QString(),
+            },
+            PlayerSubtitleEntry {
+                .id = QStringLiteral("s3"),
+                .lang = QStringLiteral("jpn"),
+                .label = QStringLiteral("Japanese"),
+                .url = QStringLiteral("https://subs.example/ja.srt"),
+            },
+        };
+        emit bridge.playerSubtitlesUpdated(subs);
+        QCOMPARE(tracksSpy.count(), 1);
+        QCOMPARE(controller.subtitleTrackIds(), (QList<int> {-1, -3}));
+        QCOMPARE(controller.subtitleTrackLabels(),
+                 (QStringList {QStringLiteral("English • Addon"), QStringLiteral("Japanese • JPN • Addon")}));
+
+        emit bridge.playerSubtitlesUpdated(subs);
+        QCOMPARE(tracksSpy.count(), 1);
+
+        // Marking an addon URL as already requested drops it from the pending list.
+        controller.markAddonSubtitleRequestedForTest(QStringLiteral("https://subs.example/en.srt"));
+        QCOMPARE(tracksSpy.count(), 2);
+        QCOMPARE(controller.subtitleTrackIds(), (QList<int> {-3}));
+
+#if STREMIO_HAS_LIBMPV
+        // 2. updateTrackList parses valid audio/sub nodes, ignores video/negative IDs,
+        //    and appends remaining pending addon subtitles after embedded ones.
+        auto makeStr = [](const char* value) {
+            mpv_node node {};
+            node.format = MPV_FORMAT_STRING;
+            node.u.string = const_cast<char*>(value);
+            return node;
+        };
+        auto makeInt = [](std::int64_t value) {
+            mpv_node node {};
+            node.format = MPV_FORMAT_INT64;
+            node.u.int64 = value;
+            return node;
+        };
+        auto makeFlag = [](int value) {
+            mpv_node node {};
+            node.format = MPV_FORMAT_FLAG;
+            node.u.flag = value;
+            return node;
+        };
+        auto makeMap = [](char** keys, mpv_node* values, int count, mpv_node_list* list) {
+            list->num = count;
+            list->keys = keys;
+            list->values = values;
+            mpv_node node {};
+            node.format = MPV_FORMAT_NODE_MAP;
+            node.u.list = list;
+            return node;
+        };
+
+        char* audioKeys[] = {const_cast<char*>("type"), const_cast<char*>("id"), const_cast<char*>("title"),
+                             const_cast<char*>("lang"), const_cast<char*>("codec")};
+        mpv_node audioVals[] = {makeStr("audio"), makeInt(1), makeStr("Main"), makeStr("eng"), makeStr("eac3")};
+        mpv_node_list audioList {};
+
+        char* videoKeys[] = {const_cast<char*>("type"), const_cast<char*>("id")};
+        mpv_node videoVals[] = {makeStr("video"), makeInt(1)};
+        mpv_node_list videoList {};
+
+        char* badSubKeys[] = {const_cast<char*>("type"), const_cast<char*>("id")};
+        mpv_node badSubVals[] = {makeStr("sub"), makeInt(-1)};
+        mpv_node_list badSubList {};
+
+        char* extSubKeys[] = {const_cast<char*>("type"), const_cast<char*>("id"), const_cast<char*>("title"),
+                              const_cast<char*>("lang"), const_cast<char*>("external")};
+        mpv_node extSubVals[] = {makeStr("sub"), makeInt(2), makeStr("English"), makeStr("eng"), makeFlag(1)};
+        mpv_node_list extSubList {};
+
+        mpv_node entries[] = {
+            makeMap(audioKeys, audioVals, 5, &audioList),
+            makeMap(videoKeys, videoVals, 2, &videoList),
+            makeMap(badSubKeys, badSubVals, 2, &badSubList),
+            makeMap(extSubKeys, extSubVals, 5, &extSubList),
+        };
+        mpv_node_list rootList {};
+        rootList.num = 4;
+        rootList.values = entries;
+        mpv_node root {};
+        root.format = MPV_FORMAT_NODE_ARRAY;
+        root.u.list = &rootList;
+
+        const int beforeTrackUpdate = tracksSpy.count();
+        controller.updateTrackListForTest(&root);
+        QVERIFY(tracksSpy.count() > beforeTrackUpdate);
+        QCOMPARE(controller.audioTrackIds(), (QList<int> {1}));
+        QCOMPARE(controller.audioTrackLabels(), (QStringList {QStringLiteral("Main • ENG • EAC3")}));
+        QCOMPARE(controller.subtitleTrackIds(), (QList<int> {2, -3}));
+        QCOMPARE(controller.subtitleTrackLabels(),
+                 (QStringList {QStringLiteral("English • Addon"), QStringLiteral("Japanese • JPN • Addon")}));
+
+        // Identical track list must not emit a duplicate tracksChanged signal.
+        const int afterTrackUpdate = tracksSpy.count();
+        controller.updateTrackListForTest(&root);
+        QCOMPARE(tracksSpy.count(), afterTrackUpdate);
+#endif
+
+        // stop() clears embedded and pending addon subtitle tracks.
+        controller.stop();
+        QVERIFY(controller.subtitleTrackIds().isEmpty());
+        QVERIFY(controller.subtitleTrackLabels().isEmpty());
+
+        // 3. Resume recovery snapshot ignores inactive/no-media states, refuses to overwrite
+        //    an already-pending snapshot, and waits for a real active renderer before clearing.
+        controller.seedRecoveryStateForTest(false, false, 10.0, false);
+        controller.triggerContextInvalidatedForTest();
+        QVERIFY(!controller.resumeRecoveryPendingForTest());
+
+        controller.seedRecoveryStateForTest(true, true, 42.5, false);
+        controller.triggerContextInvalidatedForTest();
+        QVERIFY(controller.resumeRecoveryPendingForTest());
+        QCOMPARE(controller.resumeRecoveryPositionForTest(), 42.5);
+        QCOMPARE(controller.resumeRecoveryWasPausedForTest(), false);
+
+        // Moving position and suspending while recovery is pending must NOT overwrite the snapshot.
+        controller.seedRecoveryStateForTest(true, true, 99.0, true);
+        controller.triggerContextInvalidatedForTest();
+        QCOMPARE(controller.resumeRecoveryPositionForTest(), 42.5);
+        QCOMPARE(controller.resumeRecoveryWasPausedForTest(), false);
+
+        // VideoRendererActive::None must leave the snapshot pending until the backend recovers.
+        controller.triggerContextRecoveryForTest(VideoRendererActive::None);
+        QVERIFY(controller.resumeRecoveryPendingForTest());
+
+        // A real active renderer consumes the recovery snapshot exactly once.
+        controller.triggerContextRecoveryForTest(VideoRendererActive::GpuNext);
+        QVERIFY(!controller.resumeRecoveryPendingForTest());
+
+        // System suspend saves the snapshot even if playback was running.
+        controller.seedRecoveryStateForTest(true, true, 120.0, false);
+        controller.triggerSystemSuspendingForTest();
+        QVERIFY(controller.resumeRecoveryPendingForTest());
+        QCOMPARE(controller.resumeRecoveryPositionForTest(), 120.0);
+        QCOMPARE(controller.resumeRecoveryWasPausedForTest(), false);
+
+        controller.shutdown();
+    }
+
+    void playerPlaceholderPageFormattingAndEscapePrecedence() {
+        QQmlEngine engine;
+        stremio::qt::registerStremioImageProviders(engine);
+        auto* settings = engine.singletonInstance<stremio::qt::SettingsController*>(
+            QStringLiteral("Stremio"), QStringLiteral("SettingsController"));
+        auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(QStringLiteral("Stremio"),
+                                                                            QStringLiteral("BridgeClient"));
+        auto* player = engine.singletonInstance<stremio::qt::MpvPlayerController*>(
+            QStringLiteral("Stremio"), QStringLiteral("MpvPlayerController"));
+        QVERIFY(settings != nullptr);
+        QVERIFY(bridge != nullptr);
+        QVERIFY(player != nullptr);
+        bridge->setForcedDispatchResultForTest(true);
+        player->attachBridge(bridge);
+
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/PlayerPlaceholderPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QQuickItem> page(qobject_cast<QQuickItem*>(component.create(engine.rootContext())));
+        QVERIFY(!page.isNull());
+
+        const auto callFormatTime = [&page](double seconds) {
+            QString result;
+            QMetaObject::invokeMethod(page.data(), "formatTime", Q_RETURN_ARG(QString, result), Q_ARG(double, seconds));
+            return result;
+        };
+        QCOMPARE(callFormatTime(-5.0), QStringLiteral("0:00"));
+        QCOMPARE(callFormatTime(std::numeric_limits<double>::quiet_NaN()), QStringLiteral("0:00"));
+        QCOMPARE(callFormatTime(std::numeric_limits<double>::infinity()), QStringLiteral("0:00"));
+        QCOMPARE(callFormatTime(0.0), QStringLiteral("0:00"));
+        QCOMPARE(callFormatTime(9.9), QStringLiteral("0:09"));
+        QCOMPARE(callFormatTime(65.0), QStringLiteral("1:05"));
+        QCOMPARE(callFormatTime(3661.0), QStringLiteral("1:01:01"));
+
+        const auto callFormatSpeed = [&page](double bytesPerSec) {
+            QString result;
+            QMetaObject::invokeMethod(page.data(), "formatSpeed", Q_RETURN_ARG(QString, result),
+                                      Q_ARG(double, bytesPerSec));
+            return result;
+        };
+        QCOMPARE(callFormatSpeed(0.0), QString());
+        QCOMPARE(callFormatSpeed(-100.0), QString());
+        QCOMPARE(callFormatSpeed(512.0), QStringLiteral("512 B/s"));
+        QCOMPARE(callFormatSpeed(2048.0), QStringLiteral("2 KB/s"));
+        QCOMPARE(callFormatSpeed(1572864.0), QStringLiteral("1.5 MB/s"));
+
+        // Stream stats text formats clamped progress, download speed, and peer count.
+        emit bridge->streamingStatsUpdated(true, QStringLiteral("4 MB/s"), QString(), 8, 120.0);
+        QString torrentText;
+        QMetaObject::invokeMethod(page.data(), "torrentStatsText", Q_RETURN_ARG(QString, torrentText));
+        QCOMPARE(torrentText, QStringLiteral("100% • 4 MB/s • 8 peers"));
+
+        emit bridge->streamingStatsUpdated(false, QString(), QString(), 0, 0.0);
+        QMetaObject::invokeMethod(page.data(), "torrentStatsText", Q_RETURN_ARG(QString, torrentText));
+        QCOMPARE(torrentText, QString());
+
+        // When fullscreen and escExitFullscreen is enabled, handleBackOrEscape emits
+        // fullscreenToggleRequested rather than navigating back.
+        settings->setEscExitFullscreen(true);
+        page->setProperty("isFullscreen", true);
+        QSignalSpy fullscreenSpy(page.data(), SIGNAL(fullscreenToggleRequested()));
+        QMetaObject::invokeMethod(page.data(), "handleBackOrEscape");
+        QCOMPARE(fullscreenSpy.count(), 1);
     }
 };
 

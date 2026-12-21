@@ -1808,7 +1808,6 @@ mod tests {
             MetaItemBehaviorHints, SeriesInfo, Stream, StreamBehaviorHints, StreamProxyHeaders,
             StreamSource,
         },
-        torrent::InfoHash,
     };
 
     use super::*;
@@ -1885,8 +1884,6 @@ mod tests {
         assert!(resolved.url.starts_with("http://127.0.0.1:11470/"));
         assert!(resolved.url.contains("/2"));
         assert_eq!(resolved.http_headers, []);
-
-        let _ = InfoHash::new([0; 20]);
     }
 
     #[test]

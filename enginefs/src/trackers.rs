@@ -224,6 +224,8 @@ impl TrackerManager {
     async fn fetch_trackers(&self, url: &str) -> anyhow::Result<Vec<String>> {
         let response = reqwest::get(url)
             .await
+            .map_err(|err| anyhow::anyhow!("{}", err.without_url()))?
+            .error_for_status()
             .map_err(|err| anyhow::anyhow!("{}", err.without_url()))?;
         let text = response
             .text()

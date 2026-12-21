@@ -4325,46 +4325,71 @@ mod tests {
         controller.change_dv_p7_el_fallback(true);
         controller.change_battery_scaling_profile(true);
 
+        // In unit tests without the process-global APP_CONFIG OnceLock initialized,
+        // each call starts from AppConfig::default() and emits its own snapshot.
+        // Assert the exact sequence of emitted snapshots so no mutator silently
+        // drops, swaps, or fails to normalize its field, and verify toggling back
+        // to false emits false for each boolean.
+        controller.change_display_resample_sync(false);
+        controller.change_motion_interpolation(false);
+        controller.change_dv_p7_el_fallback(false);
+        controller.change_battery_scaling_profile(false);
+
         wait_for_events(&events, |events| {
-            let has_gpu = events.iter().any(|event| {
-                matches!(
-                    event,
-                    UiEvent::VideoEngineSettingsUpdated(view) if view.video_renderer == "gpu"
-                )
-            });
-            let has_hwdec = events.iter().any(|event| {
-                matches!(
-                    event,
-                    UiEvent::VideoEngineSettingsUpdated(view) if view.hwdec_override == "auto"
-                )
-            });
-            let has_sync = events.iter().any(|event| {
-                matches!(
-                    event,
-                    UiEvent::VideoEngineSettingsUpdated(view) if view.display_resample_sync
-                )
-            });
-            let has_interp = events.iter().any(|event| {
-                matches!(
-                    event,
-                    UiEvent::VideoEngineSettingsUpdated(view) if view.motion_interpolation
-                )
-            });
-            let has_dv7 = events.iter().any(|event| {
-                matches!(
-                    event,
-                    UiEvent::VideoEngineSettingsUpdated(view) if view.dv_p7_el_fallback
-                )
-            });
-            let has_battery = events.iter().any(|event| {
-                matches!(
-                    event,
-                    UiEvent::VideoEngineSettingsUpdated(view) if view.battery_scaling_profile
-                )
-            });
-            has_gpu && has_hwdec && has_sync && has_interp && has_dv7 && has_battery
+            let views: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    UiEvent::VideoEngineSettingsUpdated(view) => Some(view),
+                    _ => None,
+                })
+                .collect();
+            views.len() == 10
         })
         .await;
+
+        let views: Vec<_> = events
+            .lock()
+            .expect("events lock")
+            .iter()
+            .filter_map(|event| match event {
+                UiEvent::VideoEngineSettingsUpdated(view) => Some(view.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(views[0].video_renderer, "gpu");
+        assert_eq!(views[1].hwdec_override, "auto");
+        assert!(views[2].display_resample_sync);
+        assert!(views[3].motion_interpolation);
+        assert!(views[4].dv_p7_el_fallback);
+        assert!(views[5].battery_scaling_profile);
+        assert!(!views[6].display_resample_sync);
+        assert!(!views[7].motion_interpolation);
+        assert!(!views[8].dv_p7_el_fallback);
+        assert!(!views[9].battery_scaling_profile);
+        for view in &views[2..] {
+            assert_eq!(view.video_renderer, "gpu-next");
+            assert_eq!(view.hwdec_override, "auto");
+        }
+        assert!(
+            !views[2].motion_interpolation
+                && !views[2].dv_p7_el_fallback
+                && !views[2].battery_scaling_profile
+        );
+        assert!(
+            !views[3].display_resample_sync
+                && !views[3].dv_p7_el_fallback
+                && !views[3].battery_scaling_profile
+        );
+        assert!(
+            !views[4].display_resample_sync
+                && !views[4].motion_interpolation
+                && !views[4].battery_scaling_profile
+        );
+        assert!(
+            !views[5].display_resample_sync
+                && !views[5].motion_interpolation
+                && !views[5].dv_p7_el_fallback
+        );
     }
 
     #[tokio::test]

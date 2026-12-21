@@ -401,4 +401,58 @@ mod tests {
         assert_eq!(bt_items[0].imdb_id.as_deref(), Some("tt9999999"));
         assert!(matches!(&bt_items[0].path, IndexPath::Torrent(p) if p == "Example.2020.720.mp4"));
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn scan_degrades_gracefully_on_imdb_none_and_timeout() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+
+        std::fs::write(root.join("Unknown.Movie.2021.1080p.mkv"), b"1").expect("none movie");
+        std::fs::write(root.join("Slow.Movie.2022.1080p.mkv"), b"2").expect("timeout movie");
+        std::fs::write(root.join("Fast.Movie.2023.1080p.mkv"), b"3").expect("fast movie");
+
+        let index = LocalIndex::new();
+        scan_with_resolver(
+            root.to_string_lossy().into_owned(),
+            index.clone(),
+            |title, _year, _kind| async move {
+                let lower = title.to_lowercase();
+                if lower.contains("slow") {
+                    std::future::pending::<Option<String>>().await
+                } else if lower.contains("fast") {
+                    Some("tt1111111".to_owned())
+                } else {
+                    None
+                }
+            },
+        )
+        .await;
+
+        let items = index.items.read().expect("items lock");
+        let fast = items
+            .get("local:tt1111111")
+            .expect("fast movie resolves despite sibling timeout");
+        assert_eq!(fast.len(), 1);
+        assert_eq!(fast[0].imdb_id.as_deref(), Some("tt1111111"));
+
+        let all_items: Vec<&IndexItem> = items.values().flat_map(|v| v.iter()).collect();
+        assert_eq!(all_items.len(), 3, "all three files must still be indexed");
+        let unresolved: Vec<&IndexItem> = all_items
+            .into_iter()
+            .filter(|item| item.imdb_id.is_none())
+            .collect();
+        assert_eq!(
+            unresolved.len(),
+            2,
+            "both None and timed-out lookups must degrade to imdb_id=None"
+        );
+        for item in unresolved {
+            assert!(
+                !item.id.starts_with("local:tt"),
+                "unresolved item must not receive a fabricated local:tt id: {}",
+                item.id
+            );
+            assert!(item.metadata.imdb_id.is_none());
+        }
+    }
 }
