@@ -345,9 +345,33 @@ struct VideoEngineSettingsState {
     QString videoRenderer = QStringLiteral("gpu-next");
     QString hwdecOverride = QStringLiteral("auto");
     bool displayResampleSync = false;
-    bool motionInterpolation = false;
+    QString interpolationMode = QStringLiteral("off");
+    float motionStrength = 0.0F;
     bool dvP7ElFallback = false;
-    bool batteryScalingProfile = false;
+    QString toneMapping = QStringLiteral("auto");
+    QString targetPeak = QStringLiteral("auto");
+    QString debandPreset = QStringLiteral("off");
+    QString deinterlaceMode = QStringLiteral("auto");
+    QString scalingProfile = QStringLiteral("balanced");
+    QString audioDevice = QStringLiteral("auto");
+    bool audioPassthroughEnabled = false;
+    QStringList audioPassthroughCodecs = {QStringLiteral("ac3"), QStringLiteral("eac3"), QStringLiteral("dts"),
+                                          QStringLiteral("dts-hd"), QStringLiteral("truehd")};
+    QString audioChannels = QStringLiteral("auto-safe");
+    bool audioNormalizeDownmix = false;
+    QString audioLoudnessPreset = QStringLiteral("off");
+    std::uint16_t volumeMax = 150;
+    bool audioPitchCorrection = true;
+    QString subAssOverride = QStringLiteral("auto");
+    float secondarySubScale = 1.0F;
+    std::uint8_t secondarySubPos = 0;
+    QString subHdrPeak = QStringLiteral("auto");
+    bool subFixTiming = false;
+    QString cachePreset = QStringLiteral("balanced");
+    QString seekPrecision = QStringLiteral("exact");
+    QString screenshotFormat = QStringLiteral("png");
+    QStringList customShaderPaths;
+    QStringList advancedMpvOptions;
 };
 
 struct SettingsBootstrapState {

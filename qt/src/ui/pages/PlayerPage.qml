@@ -30,7 +30,7 @@ Item {
                                             > 0 && MpvPlayerController.lastError.length === 0
     readonly property bool isSeeking: seekSlider.pressed
     readonly property bool anyPopupOpen: volumePopup.visible || audioPopup.visible || subtitlePopup.visible
-                                         || speedPopup.visible || sleepPopup.visible
+                                         || speedPopup.visible || sleepPopup.visible || morePopup.visible
     readonly property real maxPopupHeight: Math.max(180, playerPageRoot.height - playerPageRoot.titleBarInset - Theme.topBarHeight
                                                     - bottomBar.height - Theme.spaceLg)
     readonly property string mediaDisplayTitle: MpvPlayerController.openingTitle.length > 0
@@ -49,7 +49,17 @@ Item {
                                                                                                                   * 720.0)
                                                                                                   + 18)) : 22
     readonly property list<real> speedOptions: [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+    readonly property list<string> aspectRatioOptions: ["auto", "16:9", "21:9", "4:3", "stretch"]
+    readonly property list<string> aspectRatioLabels: [qsTr("Auto"), qsTr("16:9"), qsTr("21:9"), qsTr("4:3"), qsTr(
+            "Stretch")]
+    readonly property list<int> rotationOptions: [0, 90, 180, 270]
     readonly property list<int> sleepValues: [0, 15, 30, 45, 60, 120, -1, -2]
+    readonly property bool nonDefaultSessionControls: MpvPlayerController.aspectRatioOverride !== "auto" || Math.abs(
+                                                          MpvPlayerController.panscan) > 0.001
+                                                      || MpvPlayerController.videoRotation !== 0 || Math.abs(
+                                                          MpvPlayerController.audioDelaySecs) > 0.001 || Math.abs(
+                                                          MpvPlayerController.subDelaySecs) > 0.001
+                                                      || MpvPlayerController.sessionDeinterlaceOverride.length > 0
     readonly property list<string> sleepLabels: [qsTr("Off"), qsTr("15 min"), qsTr("30 min"), qsTr("45 min"), qsTr(
             "1 hour"), qsTr("2 hours"), qsTr("End of episode"), qsTr("End of next episode")]
     readonly property string diagnosticsLabel: {
@@ -264,6 +274,7 @@ Item {
         subtitlePopup.close();
         speedPopup.close();
         sleepPopup.close();
+        morePopup.close();
     }
 
     function loadEnteredMedia(): void {
@@ -492,6 +503,22 @@ Item {
             event.accepted = true;
         } else if (event.key === Qt.Key_N && MpvPlayerController.hasNextEpisode) {
             MpvPlayerController.playNextEpisode();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_Z && MpvPlayerController.hasMedia) {
+            MpvPlayerController.stepSubDelay(-0.1);
+            playerPageRoot.revealControls();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_X && MpvPlayerController.hasMedia) {
+            MpvPlayerController.stepSubDelay(0.1);
+            playerPageRoot.revealControls();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_BracketLeft && MpvPlayerController.hasMedia) {
+            MpvPlayerController.stepAudioDelay(-0.05);
+            playerPageRoot.revealControls();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_BracketRight && MpvPlayerController.hasMedia) {
+            MpvPlayerController.stepAudioDelay(0.05);
+            playerPageRoot.revealControls();
             event.accepted = true;
         }
     }
@@ -1404,10 +1431,32 @@ Item {
                 }
 
                 AppIconButton {
+                    id: moreButton
+
+                    iconName: "sliders"
+                    iconSize: Theme.iconMd
+                    buttonSize: Theme.touchTargetMin
+                    iconColor: (morePopup.visible || playerPageRoot.nonDefaultSessionControls) ? Theme.accentBright :
+                                                                                                 Theme.textPrimary
+                    tooltipText: qsTr("Video & sync adjustments")
+                    accessibleName: qsTr("Video and sync adjustments")
+                    onClicked: {
+                        if (morePopup.visible) {
+                            morePopup.close();
+                        } else {
+                            playerPageRoot.closeAllPopups();
+                            morePopup.open();
+                        }
+                    }
+                }
+
+                AppIconButton {
                     iconName: "camera"
                     iconSize: Theme.iconMd
                     buttonSize: Theme.touchTargetMin
-                    tooltipText: qsTr("Capture screenshot")
+                    tooltipText: qsTr("Capture screenshot (%1)").arg(SettingsController.screenshotFormat === "webp"
+                                                                     ? "WEBP" : (SettingsController.screenshotFormat
+                                                                                 === "jxl" ? "JXL" : "PNG"))
                     onClicked: {
                         MpvPlayerController.captureFrame();
                         playerPageRoot.revealControls();
@@ -1468,7 +1517,7 @@ Item {
                 Layout.fillWidth: true
                 implicitHeight: Theme.touchTargetMin
                 from: 0
-                to: 150
+                to: Math.max(100, MpvPlayerController.volumeMax)
                 Accessible.name: qsTr("Volume level")
                 Component.onCompleted: volumeSlider.value = MpvPlayerController.volume
                 onMoved: MpvPlayerController.setVolume(value)
@@ -1846,6 +1895,304 @@ Item {
                             MpvPlayerController.setSleepMode(modeValue);
                             sleepPopup.close();
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Per-session Video, Sync & Quick Toggles Popover (ephemeral, never persisted)
+    T.Popup {
+        id: morePopup
+
+        readonly property real computedHeight: moreColumn.implicitHeight + padding * 2
+
+        parent: playerPageRoot
+        x: Math.max(Theme.spaceMd, Math.min(playerPageRoot.width - width - Theme.spaceMd, bottomColumn.x + moreButton.x
+                                            + moreButton.width - width))
+        y: Math.max(playerPageRoot.titleBarInset + Theme.topBarHeight + Theme.spaceSm, bottomBar.y + bottomColumn.y
+                    - height - Theme.spaceSm)
+        width: Math.round(330 * Theme.uiScale)
+        height: Math.min(playerPageRoot.maxPopupHeight, computedHeight)
+        padding: Theme.spaceMd
+        focus: true
+        closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+        background: PopupPanel {}
+
+        contentItem: Flickable {
+            contentHeight: moreColumn.implicitHeight
+            clip: true
+
+            ColumnLayout {
+                id: moreColumn
+
+                width: parent.width
+                spacing: Theme.spaceSm
+
+                RowLayout {
+                    Layout.fillWidth: true
+
+                    MenuSectionLabel {
+                        leftPadding: 0
+                        text: qsTr("Video & Sync (This Session)")
+                    }
+
+                    AppInfoTooltip {
+                        tooltipText: qsTr(
+                                         "These adjustments only apply to the current playback session and reset automatically when you stop watching.")
+                        labelName: qsTr("About session adjustments")
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                    }
+
+                    AppButton {
+                        visible: playerPageRoot.nonDefaultSessionControls
+                        variant: "secondary"
+                        buttonRadius: Theme.radiusPill
+                        text: qsTr("Reset")
+                        onClicked: MpvPlayerController.resetSessionVideoControls()
+                    }
+                }
+
+                Text {
+                    text: qsTr("Aspect ratio")
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontMicro
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+
+                    Repeater {
+                        model: playerPageRoot.aspectRatioOptions
+
+                        delegate: AppChip {
+                            required property int index
+                            required property string modelData
+                            text: playerPageRoot.aspectRatioLabels[index]
+                            selected: MpvPlayerController.aspectRatioOverride === modelData
+                            onClicked: MpvPlayerController.setAspectRatioOverride(modelData)
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Text {
+                        text: qsTr("Zoom / panscan")
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontMicro
+                    }
+
+                    AppInfoTooltip {
+                        tooltipText: qsTr(
+                                         "Crops top/bottom black bars on ultrawide movies by zooming in slightly (0.00 = full frame).")
+                        labelName: qsTr("About zoom and panscan")
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                    }
+
+                    Text {
+                        readonly property int panscanPct: Math.round(MpvPlayerController.panscan * 100)
+                        text: Math.floor(panscanPct / 100) + "." + (panscanPct % 100 < 10 ? "0" : "") + (panscanPct
+                                                                                                         % 100)
+                        color: Theme.textPrimary
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.fontMicro
+                    }
+                }
+
+                T.Slider {
+                    id: panscanSlider
+
+                    Layout.fillWidth: true
+                    implicitHeight: Theme.touchTargetMin
+                    from: 0.0
+                    to: 1.0
+                    stepSize: 0.05
+                    value: MpvPlayerController.panscan
+                    Accessible.name: qsTr("Ultrawide zoom panscan")
+                    onMoved: MpvPlayerController.setPanscan(value)
+
+                    background: Item {
+                        x: panscanSlider.leftPadding
+                        y: panscanSlider.topPadding + panscanSlider.availableHeight / 2 - height / 2
+                        width: panscanSlider.availableWidth
+                        height: Theme.spaceXxs
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Theme.radiusXs
+                            color: Theme.overlayPressed
+                        }
+
+                        Rectangle {
+                            width: panscanSlider.visualPosition * parent.width
+                            height: parent.height
+                            radius: Theme.radiusXs
+                            color: Theme.accent
+                        }
+                    }
+
+                    handle: Rectangle {
+                        x: panscanSlider.leftPadding + panscanSlider.visualPosition * (panscanSlider.availableWidth
+                                                                                       - width)
+                        y: panscanSlider.topPadding + panscanSlider.availableHeight / 2 - height / 2
+                        implicitWidth: Theme.iconSm
+                        implicitHeight: Theme.iconSm
+                        radius: Theme.radiusPill
+                        color: Theme.textPrimary
+                    }
+                }
+
+                Text {
+                    text: qsTr("Rotation")
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontMicro
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+
+                    Repeater {
+                        model: playerPageRoot.rotationOptions
+
+                        delegate: AppChip {
+                            required property int modelData
+                            text: qsTr("%1°").arg(modelData)
+                            selected: MpvPlayerController.videoRotation === modelData
+                            onClicked: MpvPlayerController.setVideoRotation(modelData)
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Audio delay ([ / ])")
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontMicro
+                    }
+
+                    AppButton {
+                        variant: "secondary"
+                        text: qsTr("-50ms")
+                        onClicked: MpvPlayerController.stepAudioDelay(-0.05)
+                    }
+
+                    Text {
+                        Layout.preferredWidth: Math.round(58 * Theme.uiScale)
+                        horizontalAlignment: Text.AlignHCenter
+                        text: qsTr("%1ms").arg(Math.round(MpvPlayerController.audioDelaySecs * 1000))
+                        color: Theme.textPrimary
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.fontMicro
+                    }
+
+                    AppButton {
+                        variant: "secondary"
+                        text: qsTr("+50ms")
+                        onClicked: MpvPlayerController.stepAudioDelay(0.05)
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Subtitle delay (Z / X)")
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontMicro
+                    }
+
+                    AppButton {
+                        variant: "secondary"
+                        text: qsTr("-100ms")
+                        onClicked: MpvPlayerController.stepSubDelay(-0.1)
+                    }
+
+                    Text {
+                        Layout.preferredWidth: Math.round(58 * Theme.uiScale)
+                        horizontalAlignment: Text.AlignHCenter
+                        text: qsTr("%1ms").arg(Math.round(MpvPlayerController.subDelaySecs * 1000))
+                        color: Theme.textPrimary
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.fontMicro
+                    }
+
+                    AppButton {
+                        variant: "secondary"
+                        text: qsTr("+100ms")
+                        onClicked: MpvPlayerController.stepSubDelay(0.1)
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Deinterlace (this video)")
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontMicro
+                    }
+
+                    AppChip {
+                        text: qsTr("Auto")
+                        selected: MpvPlayerController.sessionDeinterlaceOverride === ""
+                                  || MpvPlayerController.sessionDeinterlaceOverride === "auto"
+                        onClicked: MpvPlayerController.setSessionDeinterlaceOverride("auto")
+                    }
+
+                    AppChip {
+                        text: qsTr("On")
+                        selected: MpvPlayerController.sessionDeinterlaceOverride === "yes"
+                        onClicked: MpvPlayerController.setSessionDeinterlaceOverride("yes")
+                    }
+
+                    AppChip {
+                        text: qsTr("Off")
+                        selected: MpvPlayerController.sessionDeinterlaceOverride === "no"
+                        onClicked: MpvPlayerController.setSessionDeinterlaceOverride("no")
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Deband (this video)")
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontMicro
+                    }
+
+                    AppSwitch {
+                        checked: MpvPlayerController.sessionDebandActive
+                        Accessible.name: qsTr("Toggle debanding for this video")
+                        onToggled: MpvPlayerController.setSessionDebandEnabled(checked)
                     }
                 }
             }

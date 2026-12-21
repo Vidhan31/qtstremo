@@ -9,6 +9,7 @@ ColumnLayout {
 
     property string title: ""
     property string description: ""
+    property string infoTooltip: ""
     property bool showDivider: true
     // Explicit control to label; when null, a single slotted control
     // is wired automatically.
@@ -65,16 +66,35 @@ ColumnLayout {
             Layout.alignment: Qt.AlignVCenter
             spacing: Theme.spaceXs
 
-            Text {
-                id: titleText
-
+            RowLayout {
                 Layout.fillWidth: true
-                text: rowRoot.title
-                color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBody
-                font.weight: Font.Normal
-                wrapMode: Text.WordWrap
+                spacing: Theme.spaceXs
+
+                Text {
+                    id: titleText
+
+                    Layout.fillWidth: false
+                    Layout.maximumWidth: parent.width - (rowInfoButton.visible ? rowInfoButton.implicitWidth
+                                                                                 + Theme.spaceXs : 0)
+                    text: rowRoot.title
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    font.weight: Font.Normal
+                    wrapMode: Text.WordWrap
+                }
+
+                AppInfoTooltip {
+                    id: rowInfoButton
+
+                    visible: rowRoot.infoTooltip.length > 0
+                    tooltipText: rowRoot.infoTooltip
+                    labelName: qsTr("About %1").arg(rowRoot.title)
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                }
             }
 
             Text {

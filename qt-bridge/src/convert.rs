@@ -521,9 +521,32 @@ pub(crate) fn to_video_engine_settings(
         video_renderer: view.video_renderer,
         hwdec_override: view.hwdec_override,
         display_resample_sync: view.display_resample_sync,
-        motion_interpolation: view.motion_interpolation,
+        interpolation_mode: view.interpolation_mode,
+        motion_strength: view.motion_strength,
         dv_p7_el_fallback: view.dv_p7_el_fallback,
-        battery_scaling_profile: view.battery_scaling_profile,
+        tone_mapping: view.tone_mapping,
+        target_peak: view.target_peak,
+        deband_preset: view.deband_preset,
+        deinterlace_mode: view.deinterlace_mode,
+        scaling_profile: view.scaling_profile,
+        audio_device: view.audio_device,
+        audio_passthrough_enabled: view.audio_passthrough_enabled,
+        audio_passthrough_codecs: view.audio_passthrough_codecs,
+        audio_channels: view.audio_channels,
+        audio_normalize_downmix: view.audio_normalize_downmix,
+        audio_loudness_preset: view.audio_loudness_preset,
+        volume_max: view.volume_max,
+        audio_pitch_correction: view.audio_pitch_correction,
+        sub_ass_override: view.sub_ass_override,
+        secondary_sub_scale: view.secondary_sub_scale,
+        secondary_sub_pos: view.secondary_sub_pos,
+        sub_hdr_peak: view.sub_hdr_peak,
+        sub_fix_timing: view.sub_fix_timing,
+        cache_preset: view.cache_preset,
+        seek_precision: view.seek_precision,
+        screenshot_format: view.screenshot_format,
+        custom_shader_paths: view.custom_shader_paths,
+        advanced_mpv_options: view.advanced_mpv_options,
     }
 }
 
@@ -1706,27 +1729,76 @@ mod tests {
         assert!(data.bt_proxy_tracker_connections);
         assert!(!data.bt_proxy_send_host_in_connect);
 
-        let video = to_video_engine_settings(client_core::ui::VideoEngineSettingsView {
-            video_renderer: "gpu".to_owned(),
-            hwdec_override: "vaapi-copy".to_owned(),
-            display_resample_sync: true,
-            motion_interpolation: false,
-            dv_p7_el_fallback: true,
-            battery_scaling_profile: false,
-        });
-        assert_eq!(video.video_renderer, "gpu");
-        assert_eq!(video.hwdec_override, "vaapi-copy");
-        assert!(video.display_resample_sync);
-        assert!(!video.motion_interpolation);
-        assert!(video.dv_p7_el_fallback);
-        assert!(!video.battery_scaling_profile);
-
         let tidb = to_tidb_settings(true, false, true, false, true);
         assert!(tidb.has_api_key);
         assert!(!tidb.show_intro);
         assert!(tidb.show_recap);
         assert!(!tidb.show_credits);
         assert!(tidb.show_preview);
+    }
+
+    #[test]
+    fn maps_video_engine_settings_projection() {
+        let video = to_video_engine_settings(client_core::ui::VideoEngineSettingsView {
+            video_renderer: "gpu".to_owned(),
+            hwdec_override: "vaapi-copy".to_owned(),
+            display_resample_sync: true,
+            interpolation_mode: "motion".to_owned(),
+            motion_strength: 0.4,
+            dv_p7_el_fallback: true,
+            tone_mapping: "bt.2390".to_owned(),
+            target_peak: "standard".to_owned(),
+            deband_preset: "medium".to_owned(),
+            deinterlace_mode: "off".to_owned(),
+            scaling_profile: "high-quality".to_owned(),
+            audio_device: "pipewire/dac".to_owned(),
+            audio_passthrough_enabled: true,
+            audio_passthrough_codecs: vec!["ac3".to_owned(), "truehd".to_owned()],
+            audio_channels: "5.1".to_owned(),
+            audio_normalize_downmix: true,
+            audio_loudness_preset: "night".to_owned(),
+            volume_max: 200,
+            audio_pitch_correction: false,
+            sub_ass_override: "strip".to_owned(),
+            secondary_sub_scale: 0.85,
+            secondary_sub_pos: 12,
+            sub_hdr_peak: "150".to_owned(),
+            sub_fix_timing: true,
+            cache_preset: "large".to_owned(),
+            seek_precision: "keyframe".to_owned(),
+            screenshot_format: "webp".to_owned(),
+            custom_shader_paths: vec!["/s/a.glsl".to_owned()],
+            advanced_mpv_options: vec!["gamma=2".to_owned()],
+        });
+        assert_eq!(video.video_renderer, "gpu");
+        assert_eq!(video.hwdec_override, "vaapi-copy");
+        assert!(video.display_resample_sync);
+        assert_eq!(video.interpolation_mode, "motion");
+        assert!((video.motion_strength - 0.4).abs() < f32::EPSILON);
+        assert!(video.dv_p7_el_fallback);
+        assert_eq!(video.tone_mapping, "bt.2390");
+        assert_eq!(video.target_peak, "standard");
+        assert_eq!(video.deband_preset, "medium");
+        assert_eq!(video.deinterlace_mode, "off");
+        assert_eq!(video.scaling_profile, "high-quality");
+        assert_eq!(video.audio_device, "pipewire/dac");
+        assert!(video.audio_passthrough_enabled);
+        assert_eq!(video.audio_passthrough_codecs, vec!["ac3", "truehd"]);
+        assert_eq!(video.audio_channels, "5.1");
+        assert!(video.audio_normalize_downmix);
+        assert_eq!(video.audio_loudness_preset, "night");
+        assert_eq!(video.volume_max, 200);
+        assert!(!video.audio_pitch_correction);
+        assert_eq!(video.sub_ass_override, "strip");
+        assert!((video.secondary_sub_scale - 0.85).abs() < f32::EPSILON);
+        assert_eq!(video.secondary_sub_pos, 12);
+        assert_eq!(video.sub_hdr_peak, "150");
+        assert!(video.sub_fix_timing);
+        assert_eq!(video.cache_preset, "large");
+        assert_eq!(video.seek_precision, "keyframe");
+        assert_eq!(video.screenshot_format, "webp");
+        assert_eq!(video.custom_shader_paths, vec!["/s/a.glsl"]);
+        assert_eq!(video.advanced_mpv_options, vec!["gamma=2"]);
     }
 
     #[test]

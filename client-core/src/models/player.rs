@@ -1706,7 +1706,15 @@ impl PlayerController {
                 (!state.active_video_id.is_empty()).then(|| state.active_video_id.clone());
             (title, episode, state.capture_seq)
         };
-        let path = player_features::capture_path(&dir, &title, episode.as_deref(), Utc::now(), seq);
+        let format = crate::config::with_config(|cfg| cfg.screenshot_format.clone());
+        let path = player_features::capture_path_with_format(
+            &dir,
+            &title,
+            episode.as_deref(),
+            Utc::now(),
+            seq,
+            &format,
+        );
         let path_str = path.to_string_lossy().into_owned();
         tracing::info!(path = %core_env::path_for_log(&path), "prepared frame capture path");
         self.ui

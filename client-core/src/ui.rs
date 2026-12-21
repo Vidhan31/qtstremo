@@ -644,8 +644,10 @@ pub struct PlayerSubtitleStyleView {
     pub audio_language: String,
 }
 
-/// Local video engine rendering, hardware decoding, sync, and scaling preferences.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Local video engine rendering, hardware decoding, audio, HDR, subtitle, cache, and advanced preferences.
+///
+/// `Debug` is hand-written to avoid rendering raw shader paths, audio device IDs, or advanced options.
+#[derive(Clone, PartialEq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each flag represents an independent user-facing video engine preference"
@@ -654,9 +656,60 @@ pub struct VideoEngineSettingsView {
     pub video_renderer: String,
     pub hwdec_override: String,
     pub display_resample_sync: bool,
-    pub motion_interpolation: bool,
+    pub interpolation_mode: String,
+    pub motion_strength: f32,
     pub dv_p7_el_fallback: bool,
-    pub battery_scaling_profile: bool,
+    pub tone_mapping: String,
+    pub target_peak: String,
+    pub deband_preset: String,
+    pub deinterlace_mode: String,
+    pub scaling_profile: String,
+    pub audio_device: String,
+    pub audio_passthrough_enabled: bool,
+    pub audio_passthrough_codecs: Vec<String>,
+    pub audio_channels: String,
+    pub audio_normalize_downmix: bool,
+    pub audio_loudness_preset: String,
+    pub volume_max: u16,
+    pub audio_pitch_correction: bool,
+    pub sub_ass_override: String,
+    pub secondary_sub_scale: f32,
+    pub secondary_sub_pos: u8,
+    pub sub_hdr_peak: String,
+    pub sub_fix_timing: bool,
+    pub cache_preset: String,
+    pub seek_precision: String,
+    pub screenshot_format: String,
+    pub custom_shader_paths: Vec<String>,
+    pub advanced_mpv_options: Vec<String>,
+}
+
+impl std::fmt::Debug for VideoEngineSettingsView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VideoEngineSettingsView")
+            .field("video_renderer", &self.video_renderer)
+            .field("hwdec_override", &self.hwdec_override)
+            .field("display_resample_sync", &self.display_resample_sync)
+            .field("interpolation_mode", &self.interpolation_mode)
+            .field("dv_p7_el_fallback", &self.dv_p7_el_fallback)
+            .field("tone_mapping", &self.tone_mapping)
+            .field("target_peak", &self.target_peak)
+            .field("deband_preset", &self.deband_preset)
+            .field("deinterlace_mode", &self.deinterlace_mode)
+            .field("scaling_profile", &self.scaling_profile)
+            .field("audio_device_is_auto", &(self.audio_device == "auto"))
+            .field("audio_passthrough_enabled", &self.audio_passthrough_enabled)
+            .field("audio_channels", &self.audio_channels)
+            .field("audio_loudness_preset", &self.audio_loudness_preset)
+            .field("volume_max", &self.volume_max)
+            .field("sub_ass_override", &self.sub_ass_override)
+            .field("cache_preset", &self.cache_preset)
+            .field("seek_precision", &self.seek_precision)
+            .field("screenshot_format", &self.screenshot_format)
+            .field("custom_shader_count", &self.custom_shader_paths.len())
+            .field("advanced_option_count", &self.advanced_mpv_options.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// UI-agnostic upstream cloud profile view model.

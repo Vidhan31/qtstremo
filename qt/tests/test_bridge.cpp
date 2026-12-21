@@ -2951,7 +2951,7 @@ private slots:
         settings->changeBtProxyType(QStringLiteral("SOCKS5"));
         QCOMPARE(settings->btProxyType(), QStringLiteral("SOCKS5"));
 
-        page->setProperty("activeSection", 3);
+        page->setProperty("activeSection", 4);
         auto* advancedSwitch = findSwitch("settingsSwitchShowAdvancedTorrent");
         QVERIFY2(advancedSwitch != nullptr, "settingsSwitchShowAdvancedTorrent");
         QTRY_VERIFY_WITH_TIMEOUT(advancedSwitch->width() > 0 && advancedSwitch->height() > 0, 5000);
@@ -2962,53 +2962,61 @@ private slots:
             const char* objectName;
             bool (stremio::qt::SettingsController::*getter)() const;
             int section;
+            int playbackSection = -1;
         };
         const SwitchCase switchCases[] = {
             {"settingsSwitchHideSpoilers", &stremio::qt::SettingsController::hideSpoilers, 0},
             {"settingsSwitchGamepadSupport", &stremio::qt::SettingsController::gamepadSupport, 0},
-            {"settingsSwitchPlayInBackground", &stremio::qt::SettingsController::playInBackground, 0},
-            {"settingsSwitchPauseOnMinimize", &stremio::qt::SettingsController::pauseOnMinimize, 0},
             {"settingsSwitchEscExitFullscreen", &stremio::qt::SettingsController::escExitFullscreen, 0},
             {"settingsSwitchCustomTitlebar", &stremio::qt::SettingsController::customTitlebar, 0},
             {"settingsSwitchBoardSpotlightEnabled", &stremio::qt::SettingsController::boardSpotlightEnabled, 0},
             {"settingsSwitchBoardSpotlightShowCatalogRows",
              &stremio::qt::SettingsController::boardSpotlightShowCatalogRows, 0},
-            {"settingsSwitchHardwareAcceleration", &stremio::qt::SettingsController::hardwareAcceleration, 1},
-            {"settingsSwitchBingeWatching", &stremio::qt::SettingsController::bingeWatching, 1},
-            {"settingsSwitchDisplayResampleSync", &stremio::qt::SettingsController::displayResampleSync, 1},
-            {"settingsSwitchMotionInterpolation", &stremio::qt::SettingsController::motionInterpolation, 1},
-            {"settingsSwitchDvP7ElFallback", &stremio::qt::SettingsController::dvP7ElFallback, 1},
-            {"settingsSwitchBatteryScalingProfile", &stremio::qt::SettingsController::batteryScalingProfile, 1},
-            {"settingsSwitchDiscordRpcEnabled", &stremio::qt::SettingsController::discordRpcEnabled, 1},
-            {"settingsSwitchTidbShowIntro", &stremio::qt::SettingsController::tidbShowIntro, 1},
-            {"settingsSwitchTidbShowRecap", &stremio::qt::SettingsController::tidbShowRecap, 1},
-            {"settingsSwitchTidbShowCredits", &stremio::qt::SettingsController::tidbShowCredits, 1},
-            {"settingsSwitchTidbShowPreview", &stremio::qt::SettingsController::tidbShowPreview, 1},
-            {"settingsSwitchProxyStreamsEnabled", &stremio::qt::SettingsController::proxyStreamsEnabled, 3},
-            {"settingsSwitchSeedingEnabled", &stremio::qt::SettingsController::seedingEnabled, 3},
-            {"settingsSwitchDhtEnabled", &stremio::qt::SettingsController::dhtEnabled, 3},
-            {"settingsSwitchPexEnabled", &stremio::qt::SettingsController::pexEnabled, 3},
-            {"settingsSwitchLsdEnabled", &stremio::qt::SettingsController::lsdEnabled, 3},
-            {"settingsSwitchBtAnonymousMode", &stremio::qt::SettingsController::btAnonymousMode, 3},
+            {"settingsSwitchHardwareAcceleration", &stremio::qt::SettingsController::hardwareAcceleration, 1, 0},
+            {"settingsSwitchBingeWatching", &stremio::qt::SettingsController::bingeWatching, 1, 0},
+            {"settingsSwitchPlayInBackground", &stremio::qt::SettingsController::playInBackground, 1, 0},
+            {"settingsSwitchPauseOnMinimize", &stremio::qt::SettingsController::pauseOnMinimize, 1, 0},
+            {"settingsSwitchDisplayResampleSync", &stremio::qt::SettingsController::displayResampleSync, 1, 2},
+            {"settingsSwitchDvP7ElFallback", &stremio::qt::SettingsController::dvP7ElFallback, 1, 2},
+            {"settingsSwitchAudioPassthrough", &stremio::qt::SettingsController::audioPassthroughEnabled, 1, 1},
+            {"settingsSwitchAudioNormalizeDownmix", &stremio::qt::SettingsController::audioNormalizeDownmix, 1, 1},
+            {"settingsSwitchAudioPitchCorrection", &stremio::qt::SettingsController::audioPitchCorrection, 1, 1},
+            {"settingsSwitchSubFixTiming", &stremio::qt::SettingsController::subFixTiming, 1, 3},
+            {"settingsSwitchDiscordRpcEnabled", &stremio::qt::SettingsController::discordRpcEnabled, 3},
+            {"settingsSwitchTidbShowIntro", &stremio::qt::SettingsController::tidbShowIntro, 3},
+            {"settingsSwitchTidbShowRecap", &stremio::qt::SettingsController::tidbShowRecap, 3},
+            {"settingsSwitchTidbShowCredits", &stremio::qt::SettingsController::tidbShowCredits, 3},
+            {"settingsSwitchTidbShowPreview", &stremio::qt::SettingsController::tidbShowPreview, 3},
+            {"settingsSwitchProxyStreamsEnabled", &stremio::qt::SettingsController::proxyStreamsEnabled, 4},
+            {"settingsSwitchSeedingEnabled", &stremio::qt::SettingsController::seedingEnabled, 4},
+            {"settingsSwitchDhtEnabled", &stremio::qt::SettingsController::dhtEnabled, 4},
+            {"settingsSwitchPexEnabled", &stremio::qt::SettingsController::pexEnabled, 4},
+            {"settingsSwitchLsdEnabled", &stremio::qt::SettingsController::lsdEnabled, 4},
+            {"settingsSwitchBtAnonymousMode", &stremio::qt::SettingsController::btAnonymousMode, 4},
             {"settingsSwitchBtAllowMultipleConnectionsPerIp",
-             &stremio::qt::SettingsController::btAllowMultipleConnectionsPerIp, 3},
-            {"settingsSwitchBtValidateHttpsTrackers", &stremio::qt::SettingsController::btValidateHttpsTrackers, 3},
-            {"settingsSwitchBtSsrfMitigation", &stremio::qt::SettingsController::btSsrfMitigation, 3},
-            {"settingsSwitchBtProxyHostnames", &stremio::qt::SettingsController::btProxyHostnames, 3},
-            {"settingsSwitchBtProxyPeerConnections", &stremio::qt::SettingsController::btProxyPeerConnections, 3},
-            {"settingsSwitchBtProxyTrackerConnections", &stremio::qt::SettingsController::btProxyTrackerConnections, 3},
-            {"settingsSwitchBtProxySendHostInConnect", &stremio::qt::SettingsController::btProxySendHostInConnect, 3},
+             &stremio::qt::SettingsController::btAllowMultipleConnectionsPerIp, 4},
+            {"settingsSwitchBtValidateHttpsTrackers", &stremio::qt::SettingsController::btValidateHttpsTrackers, 4},
+            {"settingsSwitchBtSsrfMitigation", &stremio::qt::SettingsController::btSsrfMitigation, 4},
+            {"settingsSwitchBtProxyHostnames", &stremio::qt::SettingsController::btProxyHostnames, 4},
+            {"settingsSwitchBtProxyPeerConnections", &stremio::qt::SettingsController::btProxyPeerConnections, 4},
+            {"settingsSwitchBtProxyTrackerConnections", &stremio::qt::SettingsController::btProxyTrackerConnections, 4},
+            {"settingsSwitchBtProxySendHostInConnect", &stremio::qt::SettingsController::btProxySendHostInConnect, 4},
         };
 
         auto* flickable = page->findChild<QQuickItem*>(QStringLiteral("settingsFlickable"));
         int previousSection = -1;
+        int previousPlaybackSection = -1;
         for (const SwitchCase& switchCase : switchCases) {
             page->setProperty("activeSection", switchCase.section);
+            if (switchCase.playbackSection >= 0) {
+                page->setProperty("activePlaybackSection", switchCase.playbackSection);
+            }
             auto* item = findSwitch(switchCase.objectName);
             QVERIFY2(item != nullptr, switchCase.objectName);
             QTRY_VERIFY_WITH_TIMEOUT(item->width() > 0 && item->height() > 0, 5000);
-            if (switchCase.section != previousSection) {
+            if (switchCase.section != previousSection || switchCase.playbackSection != previousPlaybackSection) {
                 previousSection = switchCase.section;
+                previousPlaybackSection = switchCase.playbackSection;
                 // Wait for the newly shown section's ColumnLayout and
                 // Flickable contentHeight to polish before mapping coordinates.
                 QTest::qWait(50);
@@ -3120,7 +3128,7 @@ private slots:
         QVERIFY2(comboShows(findItem("settingsSubtitlesLanguageCombo"), "Français"), "subtitles language combo");
         QVERIFY2(comboShows(findItem("settingsAudioLanguageCombo"), "English"), "audio language combo");
 
-        page->setProperty("activeSection", 3);
+        page->setProperty("activeSection", 4);
         auto* torrentCombo = findItem("settingsTorrentProfileCombo");
         QVERIFY2(comboShows(torrentCombo, "Fast"), "torrent profile combo");
         // A cache size outside the advertised options is appended by
@@ -3679,14 +3687,46 @@ private slots:
             .hwdecChain = QStringLiteral("vaapi,vaapi-copy"),
             .displayRefreshRate = 75.0,
         };
-        const QString report = buildRedactedPlayerDiagnostics(
-            sampleBackend, QStringLiteral("vaapi"), QStringLiteral("vaapi,vaapi-copy"), true, QStringLiteral("audio"),
-            false, true, true, QString(), QStringLiteral("https://user:pass@cdn.example/a.mkv?token=sekrit"),
-            QStringLiteral("wayland"), (2UL << 16) | 7UL);
+        PlayerEngineDiagnosticsInfo diagInfo;
+        diagInfo.activeHwdec = QStringLiteral("vaapi");
+        diagInfo.configuredHwdec = QStringLiteral("vaapi,vaapi-copy");
+        diagInfo.hardwareDecodingEnabled = true;
+        diagInfo.videoSyncMode = QStringLiteral("audio");
+        diagInfo.effectiveInterpolationMode = QStringLiteral("off");
+        diagInfo.dvP7ElFallback = true;
+        diagInfo.scalingProfile = QStringLiteral("battery");
+        diagInfo.toneMapping = QStringLiteral("bt.2390");
+        diagInfo.targetPeak = QStringLiteral("standard");
+        diagInfo.effectiveDebandPreset = QStringLiteral("low");
+        diagInfo.deinterlaceMode = QStringLiteral("auto");
+        diagInfo.audioDeviceState = QStringLiteral("custom");
+        diagInfo.audioPassthroughActive = false;
+        diagInfo.audioChannels = QStringLiteral("5.1");
+        diagInfo.audioLoudnessPreset = QStringLiteral("night");
+        diagInfo.volumeMax = 200;
+        diagInfo.audioPitchCorrection = true;
+        diagInfo.effectiveSubAssOverride = QStringLiteral("scale");
+        diagInfo.subHdrPeak = QStringLiteral("150");
+        diagInfo.subFixTiming = true;
+        diagInfo.cachePreset = QStringLiteral("large");
+        diagInfo.seekPrecision = QStringLiteral("exact");
+        diagInfo.screenshotFormat = QStringLiteral("webp");
+        diagInfo.activeCustomShaderCount = 1;
+        diagInfo.activeAdvancedOptionKeys = {QStringLiteral("gamma")};
+        diagInfo.lastError = QStringLiteral("https://user:pass@cdn.example/a.mkv?token=sekrit");
+        diagInfo.platformName = QStringLiteral("wayland");
+        diagInfo.clientApiVersion = (2UL << 16) | 7UL;
+        const QString report = buildRedactedPlayerDiagnostics(sampleBackend, diagInfo);
         QVERIFY(report.contains(QStringLiteral("active_renderer: gpu-next")));
         QVERIFY(report.contains(QStringLiteral("active_hwdec: vaapi")));
         QVERIFY(report.contains(QStringLiteral("dv_p7_el_fallback: enabled")));
-        QVERIFY(report.contains(QStringLiteral("battery_scaling_profile: enabled")));
+        QVERIFY(report.contains(QStringLiteral("scaling_profile: battery")));
+        QVERIFY(report.contains(QStringLiteral("tone_mapping: bt.2390")));
+        QVERIFY(report.contains(QStringLiteral("deband_preset: low")));
+        QVERIFY(report.contains(QStringLiteral("volume_max: 200")));
+        QVERIFY(report.contains(QStringLiteral("audio_device: custom")));
+        QVERIFY(report.contains(QStringLiteral("custom_shader_count: 1")));
+        QVERIFY(report.contains(QStringLiteral("advanced_option_keys: gamma")));
         QVERIFY(report.contains(QStringLiteral("target_pixel_size: 1920x1080")));
         QVERIFY(report.contains(QStringLiteral("libmpv_client_api: 2.7")));
         QVERIFY(!report.contains(QStringLiteral("sekrit")));
@@ -3709,10 +3749,14 @@ private slots:
             .hwdecChain = QStringLiteral("d3d11va,d3d11va-copy"),
             .displayRefreshRate = 120.0,
         };
-        const QString d3dReport = buildRedactedPlayerDiagnostics(
-            d3dBackend, QStringLiteral("d3d11va"), QStringLiteral("d3d11va,d3d11va-copy"), true,
-            QStringLiteral("audio"), false, false, false, QString(), QString(), QStringLiteral("windows"),
-            (2UL << 16) | 7UL);
+        PlayerEngineDiagnosticsInfo d3dDiagInfo;
+        d3dDiagInfo.activeHwdec = QStringLiteral("d3d11va");
+        d3dDiagInfo.configuredHwdec = QStringLiteral("d3d11va,d3d11va-copy");
+        d3dDiagInfo.hardwareDecodingEnabled = true;
+        d3dDiagInfo.videoSyncMode = QStringLiteral("audio");
+        d3dDiagInfo.platformName = QStringLiteral("windows");
+        d3dDiagInfo.clientApiVersion = (2UL << 16) | 7UL;
+        const QString d3dReport = buildRedactedPlayerDiagnostics(d3dBackend, d3dDiagInfo);
         QVERIFY(d3dReport.contains(QStringLiteral("graphics_api: Direct3D 11")));
         QVERIFY(d3dReport.contains(QStringLiteral("gpu_vendor: Intel")));
         QVERIFY(d3dReport.contains(QStringLiteral("gpu_renderer: Intel(R) Iris(R) Xe Graphics")));
@@ -3730,21 +3774,29 @@ private slots:
 
         // Embedded file:// URLs inside prose errors must still redact local paths.
         const VideoBackendDiagnostics backend {};
-        const QString proseErrorReport = buildRedactedPlayerDiagnostics(
-            backend, QStringLiteral("vaapi"), QStringLiteral("vaapi,vaapi-copy"), true, QStringLiteral("audio"), false,
-            false, false, QString(), QStringLiteral("Playback error: file:///home/dev/Movies/secret.mkv"),
-            QStringLiteral("wayland"), (2UL << 16) | 7UL);
+        PlayerEngineDiagnosticsInfo proseErrorInfo;
+        proseErrorInfo.activeHwdec = QStringLiteral("vaapi");
+        proseErrorInfo.configuredHwdec = QStringLiteral("vaapi,vaapi-copy");
+        proseErrorInfo.hardwareDecodingEnabled = true;
+        proseErrorInfo.lastError = QStringLiteral("Playback error: file:///home/dev/Movies/secret.mkv");
+        proseErrorInfo.platformName = QStringLiteral("wayland");
+        proseErrorInfo.clientApiVersion = (2UL << 16) | 7UL;
+        const QString proseErrorReport = buildRedactedPlayerDiagnostics(backend, proseErrorInfo);
         QVERIFY2(!proseErrorReport.contains(QStringLiteral("/home/dev")), qPrintable(proseErrorReport));
         QVERIFY2(proseErrorReport.contains(QStringLiteral("file://<redacted>")) ||
                      proseErrorReport.contains(QStringLiteral("file://.../secret.mkv")),
                  qPrintable(proseErrorReport));
 
         // Embedded HTTP credentials/queries inside prose errors must stay scrubbed too.
-        const QString proseHttpReport = buildRedactedPlayerDiagnostics(
-            backend, QStringLiteral("vaapi"), QStringLiteral("vaapi,vaapi-copy"), true, QStringLiteral("audio"), false,
-            false, false, QString(),
-            QStringLiteral("Open failed: https://alice:hunter2@cdn.example/video.mkv?token=sekrit#frag"),
-            QStringLiteral("wayland"), (2UL << 16) | 7UL);
+        PlayerEngineDiagnosticsInfo proseHttpInfo;
+        proseHttpInfo.activeHwdec = QStringLiteral("vaapi");
+        proseHttpInfo.configuredHwdec = QStringLiteral("vaapi,vaapi-copy");
+        proseHttpInfo.hardwareDecodingEnabled = true;
+        proseHttpInfo.lastError =
+            QStringLiteral("Open failed: https://alice:hunter2@cdn.example/video.mkv?token=sekrit#frag");
+        proseHttpInfo.platformName = QStringLiteral("wayland");
+        proseHttpInfo.clientApiVersion = (2UL << 16) | 7UL;
+        const QString proseHttpReport = buildRedactedPlayerDiagnostics(backend, proseHttpInfo);
         QVERIFY2(!proseHttpReport.contains(QStringLiteral("hunter2")), qPrintable(proseHttpReport));
         QVERIFY2(!proseHttpReport.contains(QStringLiteral("sekrit")), qPrintable(proseHttpReport));
 
@@ -3830,31 +3882,88 @@ private slots:
         controller.setSubtitleBottomMargin(500);
         QCOMPARE(controller.subtitleBottomMargin(), 160);
 
-        // Video engine settings enforce motion_interpolation off when displayResampleSync is false.
-        emit bridge.videoEngineSettingsUpdated(VideoEngineSettingsState {
-            .videoRenderer = QStringLiteral("gpu-next"),
-            .hwdecOverride = QStringLiteral("vaapi"),
-            .displayResampleSync = false,
-            .motionInterpolation = true,
-            .dvP7ElFallback = true,
-            .batteryScalingProfile = true,
-        });
+        // Video engine settings enforce interpolation_mode off when displayResampleSync is false.
+        VideoEngineSettingsState engineOff;
+        engineOff.videoRenderer = QStringLiteral("gpu-next");
+        engineOff.hwdecOverride = QStringLiteral("vaapi");
+        engineOff.displayResampleSync = false;
+        engineOff.interpolationMode = QStringLiteral("blend");
+        engineOff.dvP7ElFallback = true;
+        engineOff.debandPreset = QStringLiteral("high");
+        engineOff.scalingProfile = QStringLiteral("battery");
+        engineOff.volumeMax = 200;
+        emit bridge.videoEngineSettingsUpdated(engineOff);
         QString summary = controller.diagnosticSummary();
         QVERIFY(summary.contains(QStringLiteral("video_sync: audio")));
-        QVERIFY(summary.contains(QStringLiteral("motion_interpolation: disabled")));
+        QVERIFY(summary.contains(QStringLiteral("interpolation_mode: off")));
         QVERIFY(summary.contains(QStringLiteral("configured_hwdec: vaapi")));
+        QVERIFY(summary.contains(QStringLiteral("deband_preset: low")));
+        QVERIFY(controller.debandSuppressedForBattery());
+        QCOMPARE(controller.volumeMax(), 200);
 
-        emit bridge.videoEngineSettingsUpdated(VideoEngineSettingsState {
-            .videoRenderer = QStringLiteral("gpu-next"),
-            .hwdecOverride = QStringLiteral("vaapi"),
-            .displayResampleSync = true,
-            .motionInterpolation = true,
-            .dvP7ElFallback = false,
-            .batteryScalingProfile = false,
-        });
+        // Enable display-resample + motion; test graceful fallback when unsupported.
+        controller.setMotionSupportedOverrideForTest(false);
+        VideoEngineSettingsState engineMotion;
+        engineMotion.videoRenderer = QStringLiteral("gpu-next");
+        engineMotion.hwdecOverride = QStringLiteral("vaapi");
+        engineMotion.displayResampleSync = true;
+        engineMotion.interpolationMode = QStringLiteral("motion");
+        engineMotion.dvP7ElFallback = false;
+        engineMotion.debandPreset = QStringLiteral("medium");
+        engineMotion.scalingProfile = QStringLiteral("balanced");
+        emit bridge.videoEngineSettingsUpdated(engineMotion);
         summary = controller.diagnosticSummary();
         QVERIFY(summary.contains(QStringLiteral("video_sync: display-resample")));
-        QVERIFY(summary.contains(QStringLiteral("motion_interpolation: enabled")));
+        QVERIFY(summary.contains(QStringLiteral("interpolation_mode: blend")));
+        QVERIFY(summary.contains(QStringLiteral("motion_interpolation_fallback: yes")));
+        QVERIFY(controller.motionFallbackActive());
+        QVERIFY(!controller.debandSuppressedForBattery());
+
+        // Passthrough locks effective sync to audio and disables interpolation, then restores on disable.
+        controller.setMotionSupportedOverrideForTest(true);
+        VideoEngineSettingsState enginePassthrough;
+        enginePassthrough.videoRenderer = QStringLiteral("gpu-next");
+        enginePassthrough.hwdecOverride = QStringLiteral("vaapi");
+        enginePassthrough.displayResampleSync = true;
+        enginePassthrough.interpolationMode = QStringLiteral("motion");
+        enginePassthrough.audioPassthroughEnabled = true;
+        enginePassthrough.audioPassthroughCodecs = {QStringLiteral("ac3"), QStringLiteral("truehd")};
+        enginePassthrough.customShaderPaths = {QStringLiteral("/home/dev/private-shaders/secret_shader.glsl")};
+        enginePassthrough.advancedMpvOptions = {QStringLiteral("--vo=gpu"), QStringLiteral("gamma=5"),
+                                                QStringLiteral("secret-opt=hunter2")};
+        emit bridge.videoEngineSettingsUpdated(enginePassthrough);
+        QVERIFY(controller.passthroughOverridingSync());
+        summary = controller.diagnosticSummary();
+        QVERIFY(summary.contains(QStringLiteral("video_sync: audio")));
+        QVERIFY(summary.contains(QStringLiteral("passthrough_sync_override: active")));
+        QVERIFY(summary.contains(QStringLiteral("interpolation_mode: off")));
+        QVERIFY(summary.contains(QStringLiteral("custom_shader_count: 1")));
+        QVERIFY(!summary.contains(QStringLiteral("secret_shader.glsl")));
+        QVERIFY(!summary.contains(QStringLiteral("hunter2")));
+        QVERIFY(!summary.contains(QStringLiteral("advanced_option_keys: vo")));
+
+        enginePassthrough.audioPassthroughEnabled = false;
+        enginePassthrough.audioPassthroughCodecs = {QStringLiteral("ac3")};
+        enginePassthrough.customShaderPaths.clear();
+        enginePassthrough.advancedMpvOptions.clear();
+        emit bridge.videoEngineSettingsUpdated(enginePassthrough);
+        QVERIFY(!controller.passthroughOverridingSync());
+        summary = controller.diagnosticSummary();
+        QVERIFY(summary.contains(QStringLiteral("video_sync: display-resample")));
+        QVERIFY(summary.contains(QStringLiteral("interpolation_mode: motion")));
+
+        // sub-ass-override: auto defers to synced assStyling; explicit overrides win.
+        PlayerSubtitleStyleEntry subStyle;
+        subStyle.assStyling = true;
+        emit bridge.playerSubtitleStyleSynced(subStyle);
+        QCOMPARE(controller.effectiveSubAssOverrideForTest(), QStringLiteral("no"));
+        subStyle.assStyling = false;
+        emit bridge.playerSubtitleStyleSynced(subStyle);
+        QCOMPARE(controller.effectiveSubAssOverrideForTest(), QStringLiteral("scale"));
+        VideoEngineSettingsState engineAss;
+        engineAss.subAssOverride = QStringLiteral("strip");
+        emit bridge.videoEngineSettingsUpdated(engineAss);
+        QCOMPARE(controller.effectiveSubAssOverrideForTest(), QStringLiteral("strip"));
 
         // Global hardwareAcceleration=false forces configured_hwdec to no despite explicit override.
         SettingsSyncState settings;
@@ -3862,11 +3971,35 @@ private slots:
         emit bridge.settingsSynced(settings);
         QVERIFY(controller.diagnosticSummary().contains(QStringLiteral("configured_hwdec: no")));
 
+        // Blocklist helper catches renderer, ICC, motion-debug, knee, and curl variants.
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("--NO-VO")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("no-icc-profile-auto")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("tone-mapping-knee-default")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("--curl-ssl-verify")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("motion-algo")));
+        QVERIFY(!isBlocklistedMpvOption(QStringLiteral("gamma")));
+
+        // Ephemeral session controls clamp inputs and reset on stop().
+        controller.setAspectRatioOverride(QStringLiteral("21:9"));
+        controller.setPanscan(2.5);
+        controller.setVideoRotation(90);
+        controller.stepAudioDelay(0.15);
+        controller.stepSubDelay(-0.3);
+        controller.setSessionDeinterlaceOverride(QStringLiteral("yes"));
+        controller.setSessionDebandEnabled(true);
+        QCOMPARE(controller.aspectRatioOverride(), QStringLiteral("21:9"));
+        QCOMPARE(controller.panscan(), 1.0);
+        QCOMPARE(controller.videoRotation(), 90);
+        QCOMPARE(controller.audioDelaySecs(), 0.15);
+        QCOMPARE(controller.subDelaySecs(), -0.3);
+        QCOMPARE(controller.sessionDeinterlaceOverride(), QStringLiteral("yes"));
+        QVERIFY(controller.sessionDebandActive());
+
         // Export without an active session sets a clear status rather than crashing.
         controller.exportDiagnostics();
         QVERIFY(controller.diagnosticsExportStatus().contains(QStringLiteral("not ready")));
 
-        // stop() clears transient playback, stats, episode, skip, and sleep state.
+        // stop() clears transient playback, stats, episode, skip, sleep, and session video state.
         controller.stop();
         QVERIFY(!controller.hasStreamStats());
         QVERIFY(controller.openingTitle().isEmpty());
@@ -3875,8 +4008,82 @@ private slots:
         QVERIFY(!controller.hasNextEpisode());
         QCOMPARE(controller.sleepTimerMode(), 0);
         QVERIFY(controller.sleepTimerLabel().isEmpty());
+        QCOMPARE(controller.aspectRatioOverride(), QStringLiteral("auto"));
+        QCOMPARE(controller.panscan(), 0.0);
+        QCOMPARE(controller.videoRotation(), 0);
+        QCOMPARE(controller.audioDelaySecs(), 0.0);
+        QCOMPARE(controller.subDelaySecs(), 0.0);
+        QVERIFY(controller.sessionDeinterlaceOverride().isEmpty());
 
         controller.shutdown();
+    }
+
+    void audioDeviceListParsingAndFallback() {
+#if STREMIO_HAS_LIBMPV
+        using namespace stremio::qt;
+
+        BridgeClient bridge;
+        MpvPlayerController controller;
+        controller.attachBridge(&bridge);
+
+        auto makeStr = [](const char* s) {
+            mpv_node n {};
+            n.format = MPV_FORMAT_STRING;
+            n.u.string = const_cast<char*>(s);
+            return n;
+        };
+        auto makeMap = [](char** keys, mpv_node* vals, int num, mpv_node_list* storage) {
+            storage->num = num;
+            storage->keys = keys;
+            storage->values = vals;
+            mpv_node n {};
+            n.format = MPV_FORMAT_NODE_MAP;
+            n.u.list = storage;
+            return n;
+        };
+
+        // Save a USB DAC that is present initially, then disappears on unplug.
+        VideoEngineSettingsState audioState;
+        audioState.audioDevice = QStringLiteral("pipewire/usb-dac-1");
+        emit bridge.videoEngineSettingsUpdated(audioState);
+
+        char* devKeys[] = {const_cast<char*>("name"), const_cast<char*>("description")};
+        mpv_node d1Vals[] = {makeStr("auto"), makeStr("Autoselect device")};
+        mpv_node d2Vals[] = {makeStr("pipewire/usb-dac-1"), makeStr("  USB   DAC  ")};
+        mpv_node d3Vals[] = {makeStr("pipewire/usb-dac-1"), makeStr("Duplicate USB DAC")};
+        mpv_node_list l1 {}, l2 {}, l3 {};
+        mpv_node entries[] = {makeMap(devKeys, d1Vals, 2, &l1), makeMap(devKeys, d2Vals, 2, &l2),
+                              makeMap(devKeys, d3Vals, 2, &l3)};
+        mpv_node_list rootList {};
+        rootList.num = 3;
+        rootList.values = entries;
+        mpv_node root {};
+        root.format = MPV_FORMAT_NODE_ARRAY;
+        root.u.list = &rootList;
+
+        controller.updateAudioDeviceListForTest(&root);
+        QCOMPARE(controller.audioDeviceIds(),
+                 (QStringList {QStringLiteral("auto"), QStringLiteral("pipewire/usb-dac-1")}));
+        QCOMPARE(controller.audioDeviceLabels(),
+                 (QStringList {QStringLiteral("Automatic"), QStringLiteral("USB DAC")}));
+        QCOMPARE(controller.effectiveAudioDevice(), QStringLiteral("pipewire/usb-dac-1"));
+        QVERIFY(!controller.audioDeviceMissing());
+
+        // Simulate unplugging the USB DAC: fallback to auto without overwriting saved preference.
+        mpv_node dOnlyVals[] = {makeStr("pipewire/speakers"), makeStr("Internal Speakers")};
+        mpv_node_list lOnly {};
+        mpv_node entriesUnplugged[] = {makeMap(devKeys, dOnlyVals, 2, &lOnly)};
+        rootList.num = 1;
+        rootList.values = entriesUnplugged;
+
+        controller.updateAudioDeviceListForTest(&root);
+        QCOMPARE(controller.audioDeviceIds(),
+                 (QStringList {QStringLiteral("auto"), QStringLiteral("pipewire/speakers")}));
+        QCOMPARE(controller.effectiveAudioDevice(), QStringLiteral("auto"));
+        QVERIFY(controller.audioDeviceMissing());
+
+        controller.shutdown();
+#endif
     }
 
     void mpvTracksAndResumeRecoveryStateTransitions() {

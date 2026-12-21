@@ -7,11 +7,22 @@
 #include <QJSEngine>
 #include <QQmlEngine>
 #include <QString>
+#include <QStringList>
 
 namespace stremio::qt {
 
 inline rust::Str toRustStr(const QByteArray& bytes) {
     return rust::Str(bytes.constData(), static_cast<std::size_t>(bytes.size()));
+}
+
+inline rust::Vec<rust::String> toRustStringVec(const QStringList& list) {
+    rust::Vec<rust::String> out;
+    out.reserve(static_cast<std::size_t>(list.size()));
+    for (const QString& item : list) {
+        const QByteArray utf8 = item.toUtf8();
+        out.push_back(rust::String(utf8.constData(), static_cast<std::size_t>(utf8.size())));
+    }
+    return out;
 }
 
 // Shared dispatch helpers for controller actions. Each one is the

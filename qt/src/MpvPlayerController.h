@@ -56,7 +56,24 @@ class MpvPlayerController : public QObject {
     Q_PROPERTY(int streamPeerCount READ streamPeerCount NOTIFY streamStatsChanged FINAL)
     Q_PROPERTY(double streamProgress READ streamProgress NOTIFY streamStatsChanged FINAL)
     Q_PROPERTY(double volume READ volume NOTIFY audioStateChanged FINAL)
+    Q_PROPERTY(int volumeMax READ volumeMax NOTIFY videoEngineStateChanged FINAL)
     Q_PROPERTY(bool muted READ muted NOTIFY audioStateChanged FINAL)
+    Q_PROPERTY(QStringList audioDeviceIds READ audioDeviceIds NOTIFY audioDevicesChanged FINAL)
+    Q_PROPERTY(QStringList audioDeviceLabels READ audioDeviceLabels NOTIFY audioDevicesChanged FINAL)
+    Q_PROPERTY(QString effectiveAudioDevice READ effectiveAudioDevice NOTIFY audioDevicesChanged FINAL)
+    Q_PROPERTY(bool audioDeviceMissing READ audioDeviceMissing NOTIFY audioDevicesChanged FINAL)
+    Q_PROPERTY(bool passthroughOverridingSync READ passthroughOverridingSync NOTIFY videoEngineStateChanged FINAL)
+    Q_PROPERTY(bool motionFallbackActive READ motionFallbackActive NOTIFY videoEngineStateChanged FINAL)
+    Q_PROPERTY(bool debandSuppressedForBattery READ debandSuppressedForBattery NOTIFY videoEngineStateChanged FINAL)
+    Q_PROPERTY(bool effectiveAssStylingNoOverride READ effectiveAssStylingNoOverride NOTIFY videoEngineStateChanged FINAL)
+    Q_PROPERTY(QString shaderNotice READ shaderNotice NOTIFY videoEngineStateChanged FINAL)
+    Q_PROPERTY(QString aspectRatioOverride READ aspectRatioOverride NOTIFY sessionControlsChanged FINAL)
+    Q_PROPERTY(double panscan READ panscan NOTIFY sessionControlsChanged FINAL)
+    Q_PROPERTY(int videoRotation READ videoRotation NOTIFY sessionControlsChanged FINAL)
+    Q_PROPERTY(double audioDelaySecs READ audioDelaySecs NOTIFY sessionControlsChanged FINAL)
+    Q_PROPERTY(double subDelaySecs READ subDelaySecs NOTIFY sessionControlsChanged FINAL)
+    Q_PROPERTY(QString sessionDeinterlaceOverride READ sessionDeinterlaceOverride NOTIFY sessionControlsChanged FINAL)
+    Q_PROPERTY(bool sessionDebandActive READ sessionDebandActive NOTIFY sessionControlsChanged FINAL)
     Q_PROPERTY(double playbackSpeed READ playbackSpeed NOTIFY playbackStateChanged FINAL)
     Q_PROPERTY(QString activeRenderer READ activeRenderer NOTIFY diagnosticsChanged FINAL)
     Q_PROPERTY(QString activeHwdec READ activeHwdec NOTIFY diagnosticsChanged FINAL)
@@ -129,7 +146,24 @@ public:
     int streamPeerCount() const;
     double streamProgress() const;
     double volume() const;
+    int volumeMax() const;
     bool muted() const;
+    QStringList audioDeviceIds() const;
+    QStringList audioDeviceLabels() const;
+    QString effectiveAudioDevice() const;
+    bool audioDeviceMissing() const;
+    bool passthroughOverridingSync() const;
+    bool motionFallbackActive() const;
+    bool debandSuppressedForBattery() const;
+    bool effectiveAssStylingNoOverride() const;
+    QString shaderNotice() const;
+    QString aspectRatioOverride() const;
+    double panscan() const;
+    int videoRotation() const;
+    double audioDelaySecs() const;
+    double subDelaySecs() const;
+    QString sessionDeinterlaceOverride() const;
+    bool sessionDebandActive() const;
     double playbackSpeed() const;
     QString activeRenderer() const;
     QString activeHwdec() const;
@@ -195,10 +229,17 @@ public:
         rebuildSubtitleTrackList();
     }
     void updateTrackListForTest(const void* mpvNodePtr) { updateTrackList(mpvNodePtr); }
+    void updateAudioDeviceListForTest(const void* mpvNodePtr) { updateAudioDeviceList(mpvNodePtr); }
     void updateChapterListForTest(const void* mpvNodePtr) { updateChapterList(mpvNodePtr); }
     void setSkipSegmentsForTest(const QVector<PlayerSkipSegmentEntry>& segments) {
         handlePlayerSkipSegmentsUpdated(segments);
     }
+    void setMotionSupportedOverrideForTest(bool supported) {
+        m_motionSupportedOverrideForTest = supported ? 1 : 0;
+        applySyncAndInterpolation();
+        emit videoEngineStateChanged();
+    }
+    QString effectiveSubAssOverrideForTest() const { return resolveEffectiveSubAssOverride(); }
     void seedPositionAndDurationForTest(double position, double duration) {
         m_position = position;
         m_duration = duration;
@@ -215,6 +256,16 @@ public:
     Q_INVOKABLE void setVolume(double percent);
     Q_INVOKABLE void toggleMute();
     Q_INVOKABLE void setPlaybackSpeed(double speed);
+    Q_INVOKABLE void setAspectRatioOverride(const QString& mode);
+    Q_INVOKABLE void setPanscan(double amount);
+    Q_INVOKABLE void setVideoRotation(int degrees);
+    Q_INVOKABLE void stepAudioDelay(double deltaSeconds);
+    Q_INVOKABLE void resetAudioDelay();
+    Q_INVOKABLE void stepSubDelay(double deltaSeconds);
+    Q_INVOKABLE void resetSubDelay();
+    Q_INVOKABLE void setSessionDeinterlaceOverride(const QString& mode);
+    Q_INVOKABLE void setSessionDebandEnabled(bool enabled);
+    Q_INVOKABLE void resetSessionVideoControls();
     Q_INVOKABLE void selectAudioTrack(int trackId);
     Q_INVOKABLE void selectSubtitleTrack(int trackId);
     Q_INVOKABLE void selectSecondarySubtitleTrack(int trackId);
@@ -241,6 +292,9 @@ signals:
     void mediaStateChanged();
     void playbackStateChanged();
     void audioStateChanged();
+    void audioDevicesChanged();
+    void videoEngineStateChanged();
+    void sessionControlsChanged();
     void positionChanged();
     void durationChanged();
     void bufferStateChanged();
@@ -280,6 +334,7 @@ private:
     void loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool selectAsPrimary);
     void maybeAutoLoadPreferredAddonSubtitle();
     void updateTrackList(const void* mpvNodePtr);
+    void updateAudioDeviceList(const void* mpvNodePtr);
     void updateChapterList(const void* mpvNodePtr);
     void clearChapterState();
     void clearSkipSegmentList();
@@ -288,10 +343,22 @@ private:
     void applyHwdecPolicy(const QString& hwdecChain, bool softwareRenderer);
     void applyEffectiveHwdec();
     void applyVideoEngineSettings(const VideoEngineSettingsState& state);
+    void applyAudioSettings();
     void applySyncAndInterpolation();
     void syncDisplayFpsOverride();
+    void applyHdrAndDeband();
+    void applyDeinterlace();
     void applyScalingProfile();
+    void applyCacheAndSeekSettings();
+    void applyScreenshotFormat();
+    void applyCustomShaders();
+    void applyAdvancedMpvOptions();
     void applyDv7Filter();
+    void applySessionVideoControls();
+    void resetSessionVideoControlsState();
+    QString resolveEffectiveSubAssOverride() const;
+    QString resolveEffectiveAudioSpdif() const;
+    QString resolveEffectiveDebandPreset() const;
     void applyRendererPreferenceFromSettings(const QString& renderer);
     void handleSettingsSynced(const SettingsSyncState& state);
     void handleBackendContextInvalidated();
@@ -365,11 +432,32 @@ private:
     int m_streamPeerCount = 0;
     double m_streamProgress = 0.0;
     double m_volume = 100.0;
+    int m_volumeMax = 150;
     double m_playbackSpeed = 1.0;
     double m_seekStepSeconds = 10.0;
     double m_shortSeekStepSeconds = 5.0;
     double m_displayRefreshRate = 0.0;
     int m_subtitleBottomMargin = 22;
+    QStringList m_audioDeviceIds = {QStringLiteral("auto")};
+    QStringList m_audioDeviceLabels = {QStringLiteral("Automatic")};
+    QString m_effectiveAudioDevice = QStringLiteral("auto");
+    bool m_audioDeviceMissing = false;
+    bool m_passthroughOverridingSync = false;
+    bool m_motionFallbackActive = false;
+    bool m_motionSupported = true;
+    int m_motionSupportedOverrideForTest = -1;
+    bool m_loudnessFilterApplied = false;
+    QString m_appliedLoudnessPreset = QStringLiteral("off");
+    QString m_shaderNotice;
+    QStringList m_appliedAdvancedOptionKeys;
+    QString m_aspectRatioOverride = QStringLiteral("auto");
+    double m_panscan = 0.0;
+    int m_videoRotation = 0;
+    double m_audioDelaySecs = 0.0;
+    double m_subDelaySecs = 0.0;
+    QString m_sessionDeinterlaceOverride;
+    bool m_hasSessionDebandOverride = false;
+    bool m_sessionDebandOverride = false;
     int m_activeAudioTrackId = -1;
     int m_activeSubtitleTrackId = 0;
     int m_activeSecondarySubtitleTrackId = 0;

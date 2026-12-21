@@ -470,15 +470,38 @@ mod bridge_impl {
             show_preview: bool,
         }
 
-        /// Local video engine rendering, hardware decoding, sync, and scaling preferences.
-        #[derive(Debug, Clone, PartialEq, Eq)]
+        /// Local video engine rendering, hardware decoding, audio, HDR, subtitle, cache, and advanced preferences.
+        #[derive(Debug, Clone, PartialEq)]
         struct VideoEngineSettingsData {
             video_renderer: String,
             hwdec_override: String,
             display_resample_sync: bool,
-            motion_interpolation: bool,
+            interpolation_mode: String,
+            motion_strength: f32,
             dv_p7_el_fallback: bool,
-            battery_scaling_profile: bool,
+            tone_mapping: String,
+            target_peak: String,
+            deband_preset: String,
+            deinterlace_mode: String,
+            scaling_profile: String,
+            audio_device: String,
+            audio_passthrough_enabled: bool,
+            audio_passthrough_codecs: Vec<String>,
+            audio_channels: String,
+            audio_normalize_downmix: bool,
+            audio_loudness_preset: String,
+            volume_max: u16,
+            audio_pitch_correction: bool,
+            sub_ass_override: String,
+            secondary_sub_scale: f32,
+            secondary_sub_pos: u8,
+            sub_hdr_peak: String,
+            sub_fix_timing: bool,
+            cache_preset: String,
+            seek_precision: String,
+            screenshot_format: String,
+            custom_shader_paths: Vec<String>,
+            advanced_mpv_options: Vec<String>,
         }
 
         /// Startup settings snapshot sent before the first sync lands.
@@ -983,9 +1006,35 @@ mod bridge_impl {
             fn settings_change_video_renderer(&self, renderer: &str) -> Result<()>;
             fn settings_change_hwdec_override(&self, hwdec: &str) -> Result<()>;
             fn settings_change_display_resample_sync(&self, enabled: bool) -> Result<()>;
-            fn settings_change_motion_interpolation(&self, enabled: bool) -> Result<()>;
+            fn settings_change_interpolation_mode(&self, mode: &str) -> Result<()>;
+            fn settings_change_motion_strength(&self, strength: f32) -> Result<()>;
             fn settings_change_dv_p7_el_fallback(&self, enabled: bool) -> Result<()>;
-            fn settings_change_battery_scaling_profile(&self, enabled: bool) -> Result<()>;
+            fn settings_change_tone_mapping(&self, mode: &str) -> Result<()>;
+            fn settings_change_target_peak(&self, peak: &str) -> Result<()>;
+            fn settings_change_deband_preset(&self, preset: &str) -> Result<()>;
+            fn settings_change_deinterlace_mode(&self, mode: &str) -> Result<()>;
+            fn settings_change_scaling_profile(&self, profile: &str) -> Result<()>;
+            fn settings_change_audio_device(&self, device_id: &str) -> Result<()>;
+            fn settings_change_audio_passthrough_enabled(&self, enabled: bool) -> Result<()>;
+            fn settings_change_audio_passthrough_codecs(&self, codecs: Vec<String>) -> Result<()>;
+            fn settings_change_audio_channels(&self, channels: &str) -> Result<()>;
+            fn settings_change_audio_normalize_downmix(&self, enabled: bool) -> Result<()>;
+            fn settings_change_audio_loudness_preset(&self, preset: &str) -> Result<()>;
+            fn settings_change_volume_max(&self, volume_max: u16) -> Result<()>;
+            fn settings_change_audio_pitch_correction(&self, enabled: bool) -> Result<()>;
+            fn settings_change_sub_ass_override(&self, mode: &str) -> Result<()>;
+            fn settings_change_secondary_sub_scale(&self, scale: f32) -> Result<()>;
+            fn settings_change_secondary_sub_pos(&self, pos: u8) -> Result<()>;
+            fn settings_change_sub_hdr_peak(&self, peak: &str) -> Result<()>;
+            fn settings_change_sub_fix_timing(&self, enabled: bool) -> Result<()>;
+            fn settings_change_cache_preset(&self, preset: &str) -> Result<()>;
+            fn settings_change_seek_precision(&self, mode: &str) -> Result<()>;
+            fn settings_change_screenshot_format(&self, format: &str) -> Result<()>;
+            fn settings_change_custom_shader_paths(&self, paths: Vec<String>) -> Result<()>;
+            fn settings_change_advanced_mpv_options(
+                &self,
+                options: Vec<String>,
+            ) -> Result<Vec<String>>;
             fn settings_change_proxy_streams_enabled(&self, enabled: bool) -> Result<()>;
             fn settings_change_bt_encryption_mode(&self, mode: &str) -> Result<()>;
             fn settings_change_bt_anonymous_mode(&self, enabled: bool) -> Result<()>;
@@ -1797,16 +1846,126 @@ mod bridge_impl {
             self.with_controllers(|c| c.settings.change_display_resample_sync(enabled))
         }
 
-        fn settings_change_motion_interpolation(&self, enabled: bool) -> Result<(), String> {
-            self.with_controllers(|c| c.settings.change_motion_interpolation(enabled))
+        fn settings_change_interpolation_mode(&self, mode: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_interpolation_mode(mode))
+        }
+
+        fn settings_change_motion_strength(&self, strength: f32) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_motion_strength(strength))
         }
 
         fn settings_change_dv_p7_el_fallback(&self, enabled: bool) -> Result<(), String> {
             self.with_controllers(|c| c.settings.change_dv_p7_el_fallback(enabled))
         }
 
-        fn settings_change_battery_scaling_profile(&self, enabled: bool) -> Result<(), String> {
-            self.with_controllers(|c| c.settings.change_battery_scaling_profile(enabled))
+        fn settings_change_tone_mapping(&self, mode: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_tone_mapping(mode))
+        }
+
+        fn settings_change_target_peak(&self, peak: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_target_peak(peak))
+        }
+
+        fn settings_change_deband_preset(&self, preset: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_deband_preset(preset))
+        }
+
+        fn settings_change_deinterlace_mode(&self, mode: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_deinterlace_mode(mode))
+        }
+
+        fn settings_change_scaling_profile(&self, profile: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_scaling_profile(profile))
+        }
+
+        fn settings_change_audio_device(&self, device_id: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_device(device_id))
+        }
+
+        fn settings_change_audio_passthrough_enabled(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_passthrough_enabled(enabled))
+        }
+
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "cxx bridge extern Rust signature takes owned Vec<String> from C++"
+        )]
+        fn settings_change_audio_passthrough_codecs(
+            &self,
+            codecs: Vec<String>,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_passthrough_codecs(&codecs))
+        }
+
+        fn settings_change_audio_channels(&self, channels: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_channels(channels))
+        }
+
+        fn settings_change_audio_normalize_downmix(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_normalize_downmix(enabled))
+        }
+
+        fn settings_change_audio_loudness_preset(&self, preset: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_loudness_preset(preset))
+        }
+
+        fn settings_change_volume_max(&self, volume_max: u16) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_volume_max(volume_max))
+        }
+
+        fn settings_change_audio_pitch_correction(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_pitch_correction(enabled))
+        }
+
+        fn settings_change_sub_ass_override(&self, mode: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_sub_ass_override(mode))
+        }
+
+        fn settings_change_secondary_sub_scale(&self, scale: f32) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_secondary_sub_scale(scale))
+        }
+
+        fn settings_change_secondary_sub_pos(&self, pos: u8) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_secondary_sub_pos(pos))
+        }
+
+        fn settings_change_sub_hdr_peak(&self, peak: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_sub_hdr_peak(peak))
+        }
+
+        fn settings_change_sub_fix_timing(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_sub_fix_timing(enabled))
+        }
+
+        fn settings_change_cache_preset(&self, preset: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_cache_preset(preset))
+        }
+
+        fn settings_change_seek_precision(&self, mode: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_seek_precision(mode))
+        }
+
+        fn settings_change_screenshot_format(&self, format: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_screenshot_format(format))
+        }
+
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "cxx bridge extern Rust signature takes owned Vec<String> from C++"
+        )]
+        fn settings_change_custom_shader_paths(&self, paths: Vec<String>) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_custom_shader_paths(&paths))
+        }
+
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "cxx bridge extern Rust signature takes owned Vec<String> from C++"
+        )]
+        fn settings_change_advanced_mpv_options(
+            &self,
+            options: Vec<String>,
+        ) -> Result<Vec<String>, String> {
+            self.with_controllers(|c| c.settings.change_advanced_mpv_options(&options))
         }
 
         fn settings_change_proxy_streams_enabled(&self, enabled: bool) -> Result<(), String> {

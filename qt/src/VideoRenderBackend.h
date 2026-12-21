@@ -202,13 +202,141 @@ inline QString rendererName(VideoRendererPreference renderer) {
     return QStringLiteral("gpu-next");
 }
 
-inline QString buildRedactedPlayerDiagnostics(const VideoBackendDiagnostics& backend, const QString& activeHwdec,
-                                              const QString& configuredHwdec, bool hardwareDecodingEnabled,
-                                              const QString& videoSyncMode, bool motionInterpolation,
-                                              bool dvP7ElFallback, bool batteryScalingProfile,
-                                              const QString& fallbackWarning, const QString& lastError,
-                                              const QString& platformName, unsigned long clientApiVersion) {
-    const QString apiStr = QStringLiteral("%1.%2").arg(clientApiVersion >> 16U).arg(clientApiVersion & 0xFFFFUL);
+inline QString normalizeMpvOptionKey(const QString& raw) {
+    QString key = raw.trimmed().toLower();
+    while (true) {
+        if (key.startsWith(QLatin1String("--"))) {
+            key.remove(0, 2);
+        } else if (key.startsWith(QLatin1String("no-"))) {
+            key.remove(0, 3);
+        } else {
+            break;
+        }
+    }
+    return key;
+}
+
+inline bool isBlocklistedMpvOption(const QString& rawKey) {
+    const QString key = normalizeMpvOptionKey(rawKey);
+    if (key.isEmpty()) {
+        return true;
+    }
+    if (key.startsWith(QLatin1String("curl-")) || key.startsWith(QLatin1String("tone-mapping-knee-"))) {
+        return true;
+    }
+    static const QStringList kBlocked = {
+        QStringLiteral("vo"),
+        QStringLiteral("gpu-api"),
+        QStringLiteral("gpu-context"),
+        QStringLiteral("gpu-sw"),
+        QStringLiteral("gpu-debug"),
+        QStringLiteral("gpu-dumb-mode"),
+        QStringLiteral("wid"),
+        QStringLiteral("swapchain-depth"),
+        QStringLiteral("video-timing-offset"),
+        QStringLiteral("target-prim"),
+        QStringLiteral("target-trc"),
+        QStringLiteral("target-colorspace-hint"),
+        QStringLiteral("opengl-early-flush"),
+        QStringLiteral("wayland-edge-pixels-pointer"),
+        QStringLiteral("wayland-edge-pixels-resize"),
+        QStringLiteral("x11-bypass-compositor"),
+        QStringLiteral("win32-raw-pointer"),
+        QStringLiteral("icc-profile-auto"),
+        QStringLiteral("icc-force-contrast"),
+        QStringLiteral("motion-visualize"),
+        QStringLiteral("motion-algo"),
+        QStringLiteral("scale"),
+        QStringLiteral("cscale"),
+        QStringLiteral("dscale"),
+        QStringLiteral("tscale"),
+        QStringLiteral("scale-param1"),
+        QStringLiteral("scale-param2"),
+        QStringLiteral("cscale-param1"),
+        QStringLiteral("cscale-param2"),
+        QStringLiteral("dscale-param1"),
+        QStringLiteral("dscale-param2"),
+        QStringLiteral("tscale-param1"),
+        QStringLiteral("tscale-param2"),
+        QStringLiteral("tone-mapping-param"),
+        QStringLiteral("tone-mapping-mode"),
+        QStringLiteral("tone-mapping-max-boost"),
+        QStringLiteral("tone-mapping-visualize"),
+        QStringLiteral("stream-lavf-o"),
+        QStringLiteral("demuxer-lavf-o"),
+        QStringLiteral("http-header-fields"),
+        QStringLiteral("http-proxy"),
+        QStringLiteral("tls-verify"),
+        QStringLiteral("tls-ca-file"),
+        QStringLiteral("tls-cert-file"),
+        QStringLiteral("tls-key-file"),
+        QStringLiteral("cookies"),
+        QStringLiteral("cookies-file"),
+        QStringLiteral("script"),
+        QStringLiteral("scripts"),
+        QStringLiteral("script-opts"),
+        QStringLiteral("load-scripts"),
+        QStringLiteral("include"),
+        QStringLiteral("config"),
+        QStringLiteral("config-dir"),
+        QStringLiteral("log-file"),
+        QStringLiteral("input-ipc-server"),
+        QStringLiteral("input-ipc-client"),
+        QStringLiteral("screenshot-dir"),
+        QStringLiteral("screenshot-template"),
+        QStringLiteral("ao-pcm-file"),
+        QStringLiteral("o"),
+        QStringLiteral("oc"),
+        QStringLiteral("of"),
+        QStringLiteral("ovc"),
+        QStringLiteral("oac"),
+        QStringLiteral("terminal"),
+        QStringLiteral("osc"),
+        QStringLiteral("osd-level"),
+        QStringLiteral("input-default-bindings"),
+        QStringLiteral("input-vo-keyboard"),
+    };
+    return kBlocked.contains(key);
+}
+
+struct PlayerEngineDiagnosticsInfo {
+    QString activeHwdec;
+    QString configuredHwdec;
+    bool hardwareDecodingEnabled = true;
+    QString videoSyncMode = QStringLiteral("audio");
+    bool passthroughOverridingSync = false;
+    QString effectiveInterpolationMode = QStringLiteral("off");
+    bool motionFallbackActive = false;
+    bool dvP7ElFallback = false;
+    QString scalingProfile = QStringLiteral("balanced");
+    QString toneMapping = QStringLiteral("auto");
+    QString targetPeak = QStringLiteral("auto");
+    QString effectiveDebandPreset = QStringLiteral("off");
+    QString deinterlaceMode = QStringLiteral("auto");
+    QString audioDeviceState = QStringLiteral("auto");
+    bool audioPassthroughActive = false;
+    QString audioChannels = QStringLiteral("auto-safe");
+    QString audioLoudnessPreset = QStringLiteral("off");
+    int volumeMax = 150;
+    bool audioPitchCorrection = true;
+    QString effectiveSubAssOverride = QStringLiteral("scale");
+    QString subHdrPeak = QStringLiteral("auto");
+    bool subFixTiming = false;
+    QString cachePreset = QStringLiteral("balanced");
+    QString seekPrecision = QStringLiteral("exact");
+    QString screenshotFormat = QStringLiteral("png");
+    int activeCustomShaderCount = 0;
+    QStringList activeAdvancedOptionKeys;
+    QString fallbackWarning;
+    QString lastError;
+    QString platformName;
+    unsigned long clientApiVersion = 0UL;
+};
+
+inline QString buildRedactedPlayerDiagnostics(const VideoBackendDiagnostics& backend,
+                                              const PlayerEngineDiagnosticsInfo& info) {
+    const QString apiStr =
+        QStringLiteral("%1.%2").arg(info.clientApiVersion >> 16U).arg(info.clientApiVersion & 0xFFFFUL);
     const QString activeRendererStr = rendererName(backend.activeRenderer);
     const QString sizeStr =
         backend.targetPixelSize.isEmpty()
@@ -216,7 +344,8 @@ inline QString buildRedactedPlayerDiagnostics(const VideoBackendDiagnostics& bac
             : QStringLiteral("%1x%2").arg(backend.targetPixelSize.width()).arg(backend.targetPixelSize.height());
     QStringList lines;
     lines.append(QStringLiteral("Stremio Player & GPU Diagnostics (redacted)"));
-    lines.append(QStringLiteral("platform: %1").arg(platformName.isEmpty() ? QStringLiteral("unknown") : platformName));
+    lines.append(QStringLiteral("platform: %1")
+                     .arg(info.platformName.isEmpty() ? QStringLiteral("unknown") : info.platformName));
     lines.append(QStringLiteral("libmpv_client_api: %1").arg(apiStr));
     lines.append(QStringLiteral("requested_renderer: %1").arg(rendererName(backend.requestedRenderer)));
     lines.append(QStringLiteral("active_renderer: %1")
@@ -249,24 +378,53 @@ inline QString buildRedactedPlayerDiagnostics(const VideoBackendDiagnostics& bac
                      .arg(backend.displayRefreshRate > 0.0 ? QString::number(backend.displayRefreshRate, 'f', 2)
                                                            : QStringLiteral("unknown")));
     lines.append(QStringLiteral("hardware_decoding_setting: %1")
-                     .arg(hardwareDecodingEnabled ? QStringLiteral("enabled") : QStringLiteral("disabled")));
+                     .arg(info.hardwareDecodingEnabled ? QStringLiteral("enabled") : QStringLiteral("disabled")));
     lines.append(QStringLiteral("detected_hwdec_chain: %1")
                      .arg(backend.hwdecChain.isEmpty() ? QStringLiteral("auto-safe") : backend.hwdecChain));
     lines.append(QStringLiteral("configured_hwdec: %1")
-                     .arg(configuredHwdec.isEmpty() ? QStringLiteral("auto-safe") : configuredHwdec));
-    lines.append(QStringLiteral("active_hwdec: %1").arg(activeHwdec.isEmpty() ? QStringLiteral("none") : activeHwdec));
-    lines.append(QStringLiteral("video_sync: %1").arg(videoSyncMode));
-    lines.append(QStringLiteral("motion_interpolation: %1")
-                     .arg(motionInterpolation ? QStringLiteral("enabled") : QStringLiteral("disabled")));
-    lines.append(QStringLiteral("dv_p7_el_fallback: %1")
-                     .arg(dvP7ElFallback ? QStringLiteral("enabled") : QStringLiteral("disabled")));
-    lines.append(QStringLiteral("battery_scaling_profile: %1")
-                     .arg(batteryScalingProfile ? QStringLiteral("enabled") : QStringLiteral("disabled")));
-    if (!fallbackWarning.isEmpty()) {
-        lines.append(QStringLiteral("fallback_warning: %1").arg(fallbackWarning));
+                     .arg(info.configuredHwdec.isEmpty() ? QStringLiteral("auto-safe") : info.configuredHwdec));
+    lines.append(
+        QStringLiteral("active_hwdec: %1").arg(info.activeHwdec.isEmpty() ? QStringLiteral("none") : info.activeHwdec));
+    lines.append(QStringLiteral("video_sync: %1").arg(info.videoSyncMode));
+    if (info.passthroughOverridingSync) {
+        lines.append(QStringLiteral("passthrough_sync_override: active"));
     }
-    if (!lastError.isEmpty()) {
-        lines.append(QStringLiteral("last_error: %1").arg(sanitizeMediaTargetForLog(lastError)));
+    lines.append(QStringLiteral("interpolation_mode: %1").arg(info.effectiveInterpolationMode));
+    if (info.motionFallbackActive) {
+        lines.append(QStringLiteral("motion_interpolation_fallback: yes"));
+    }
+    lines.append(QStringLiteral("dv_p7_el_fallback: %1")
+                     .arg(info.dvP7ElFallback ? QStringLiteral("enabled") : QStringLiteral("disabled")));
+    lines.append(QStringLiteral("scaling_profile: %1").arg(info.scalingProfile));
+    lines.append(QStringLiteral("tone_mapping: %1").arg(info.toneMapping));
+    lines.append(QStringLiteral("target_peak: %1").arg(info.targetPeak));
+    lines.append(QStringLiteral("deband_preset: %1").arg(info.effectiveDebandPreset));
+    lines.append(QStringLiteral("deinterlace_mode: %1").arg(info.deinterlaceMode));
+    lines.append(QStringLiteral("audio_device: %1").arg(info.audioDeviceState));
+    lines.append(QStringLiteral("audio_passthrough: %1")
+                     .arg(info.audioPassthroughActive ? QStringLiteral("enabled") : QStringLiteral("disabled")));
+    lines.append(QStringLiteral("audio_channels: %1").arg(info.audioChannels));
+    lines.append(QStringLiteral("audio_loudness_preset: %1").arg(info.audioLoudnessPreset));
+    lines.append(QStringLiteral("volume_max: %1").arg(info.volumeMax));
+    lines.append(QStringLiteral("audio_pitch_correction: %1")
+                     .arg(info.audioPitchCorrection ? QStringLiteral("enabled") : QStringLiteral("disabled")));
+    lines.append(QStringLiteral("sub_ass_override: %1").arg(info.effectiveSubAssOverride));
+    lines.append(QStringLiteral("sub_hdr_peak: %1").arg(info.subHdrPeak));
+    lines.append(QStringLiteral("sub_fix_timing: %1")
+                     .arg(info.subFixTiming ? QStringLiteral("enabled") : QStringLiteral("disabled")));
+    lines.append(QStringLiteral("cache_preset: %1").arg(info.cachePreset));
+    lines.append(QStringLiteral("seek_precision: %1").arg(info.seekPrecision));
+    lines.append(QStringLiteral("screenshot_format: %1").arg(info.screenshotFormat));
+    lines.append(QStringLiteral("custom_shader_count: %1").arg(info.activeCustomShaderCount));
+    lines.append(QStringLiteral("advanced_option_keys: %1")
+                     .arg(info.activeAdvancedOptionKeys.isEmpty()
+                              ? QStringLiteral("none")
+                              : info.activeAdvancedOptionKeys.join(QLatin1Char(','))));
+    if (!info.fallbackWarning.isEmpty()) {
+        lines.append(QStringLiteral("fallback_warning: %1").arg(info.fallbackWarning));
+    }
+    if (!info.lastError.isEmpty()) {
+        lines.append(QStringLiteral("last_error: %1").arg(sanitizeMediaTargetForLog(info.lastError)));
     }
     return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }

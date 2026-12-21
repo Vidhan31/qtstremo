@@ -1287,13 +1287,16 @@ impl SettingsController {
         emit_video_engine_state(&self.ui, &cfg);
     }
 
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the native settings API exposes this preference as a binary setting"
-    )]
-    pub fn change_motion_interpolation(&self, enabled: bool) {
+    pub fn change_interpolation_mode(&self, mode: &str) {
         let mut cfg = crate::config::load_config();
-        cfg.motion_interpolation = enabled;
+        crate::config::normalize_interpolation_mode(mode).clone_into(&mut cfg.interpolation_mode);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_motion_strength(&self, strength: f32) {
+        let mut cfg = crate::config::load_config();
+        cfg.motion_strength = crate::config::normalize_motion_strength(strength);
         crate::config::save_config(&cfg);
         emit_video_engine_state(&self.ui, &cfg);
     }
@@ -1309,15 +1312,185 @@ impl SettingsController {
         emit_video_engine_state(&self.ui, &cfg);
     }
 
+    pub fn change_tone_mapping(&self, mode: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_tone_mapping(mode).clone_into(&mut cfg.tone_mapping);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_target_peak(&self, peak: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_target_peak(peak).clone_into(&mut cfg.target_peak);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_deband_preset(&self, preset: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_deband_preset(preset).clone_into(&mut cfg.deband_preset);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_deinterlace_mode(&self, mode: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_deinterlace_mode(mode).clone_into(&mut cfg.deinterlace_mode);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_scaling_profile(&self, profile: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_scaling_profile(profile).clone_into(&mut cfg.scaling_profile);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_audio_device(&self, device_id: &str) {
+        let mut cfg = crate::config::load_config();
+        cfg.audio_device = crate::config::normalize_audio_device(device_id);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "the native settings API exposes this preference as a binary setting"
     )]
-    pub fn change_battery_scaling_profile(&self, enabled: bool) {
+    pub fn change_audio_passthrough_enabled(&self, enabled: bool) {
         let mut cfg = crate::config::load_config();
-        cfg.battery_scaling_profile = enabled;
+        cfg.audio_passthrough_enabled = enabled;
         crate::config::save_config(&cfg);
         emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_audio_passthrough_codecs(&self, codecs: &[String]) {
+        let mut cfg = crate::config::load_config();
+        cfg.audio_passthrough_codecs = crate::config::normalize_audio_passthrough_codecs(codecs);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_audio_channels(&self, channels: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_audio_channels(channels).clone_into(&mut cfg.audio_channels);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_audio_normalize_downmix(&self, enabled: bool) {
+        let mut cfg = crate::config::load_config();
+        cfg.audio_normalize_downmix = enabled;
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_audio_loudness_preset(&self, preset: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_audio_loudness_preset(preset)
+            .clone_into(&mut cfg.audio_loudness_preset);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_volume_max(&self, volume_max: u16) {
+        let mut cfg = crate::config::load_config();
+        cfg.volume_max = crate::config::normalize_volume_max(volume_max);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_audio_pitch_correction(&self, enabled: bool) {
+        let mut cfg = crate::config::load_config();
+        cfg.audio_pitch_correction = enabled;
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_sub_ass_override(&self, mode: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_sub_ass_override(mode).clone_into(&mut cfg.sub_ass_override);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_secondary_sub_scale(&self, scale: f32) {
+        let mut cfg = crate::config::load_config();
+        cfg.secondary_sub_scale = crate::config::normalize_secondary_sub_scale(scale);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_secondary_sub_pos(&self, pos: u8) {
+        let mut cfg = crate::config::load_config();
+        cfg.secondary_sub_pos = crate::config::normalize_secondary_sub_pos(pos);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_sub_hdr_peak(&self, peak: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_sub_hdr_peak(peak).clone_into(&mut cfg.sub_hdr_peak);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native settings API exposes this preference as a binary setting"
+    )]
+    pub fn change_sub_fix_timing(&self, enabled: bool) {
+        let mut cfg = crate::config::load_config();
+        cfg.sub_fix_timing = enabled;
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_cache_preset(&self, preset: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_cache_preset(preset).clone_into(&mut cfg.cache_preset);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_seek_precision(&self, mode: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_seek_precision(mode).clone_into(&mut cfg.seek_precision);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_screenshot_format(&self, format: &str) {
+        let mut cfg = crate::config::load_config();
+        crate::config::normalize_screenshot_format(format).clone_into(&mut cfg.screenshot_format);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    pub fn change_custom_shader_paths(&self, paths: &[String]) {
+        let mut cfg = crate::config::load_config();
+        cfg.custom_shader_paths = crate::config::normalize_custom_shader_paths(paths);
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+    }
+
+    /// Validates, persists, and emits advanced mpv options, returning redacted rejection reasons.
+    pub fn change_advanced_mpv_options(&self, options: &[String]) -> Vec<String> {
+        let (accepted, rejected) = crate::config::validate_advanced_mpv_options_text(options);
+        let mut cfg = crate::config::load_config();
+        cfg.advanced_mpv_options = accepted;
+        crate::config::save_config(&cfg);
+        emit_video_engine_state(&self.ui, &cfg);
+        rejected
     }
 
     #[expect(
@@ -2265,9 +2438,50 @@ fn emit_video_engine_state(ui: &UiHandle, cfg: &AppConfig) {
             video_renderer: crate::config::normalize_video_renderer(&cfg.video_renderer).to_owned(),
             hwdec_override: crate::config::normalize_hwdec_override(&cfg.hwdec_override).to_owned(),
             display_resample_sync: cfg.display_resample_sync,
-            motion_interpolation: cfg.motion_interpolation,
+            interpolation_mode: crate::config::normalize_interpolation_mode(
+                &cfg.interpolation_mode,
+            )
+            .to_owned(),
+            motion_strength: crate::config::normalize_motion_strength(cfg.motion_strength),
             dv_p7_el_fallback: cfg.dv_p7_el_fallback,
-            battery_scaling_profile: cfg.battery_scaling_profile,
+            tone_mapping: crate::config::normalize_tone_mapping(&cfg.tone_mapping).to_owned(),
+            target_peak: crate::config::normalize_target_peak(&cfg.target_peak).to_owned(),
+            deband_preset: crate::config::normalize_deband_preset(&cfg.deband_preset).to_owned(),
+            deinterlace_mode: crate::config::normalize_deinterlace_mode(&cfg.deinterlace_mode)
+                .to_owned(),
+            scaling_profile: crate::config::normalize_scaling_profile(&cfg.scaling_profile)
+                .to_owned(),
+            audio_device: crate::config::normalize_audio_device(&cfg.audio_device),
+            audio_passthrough_enabled: cfg.audio_passthrough_enabled,
+            audio_passthrough_codecs: crate::config::normalize_audio_passthrough_codecs(
+                &cfg.audio_passthrough_codecs,
+            ),
+            audio_channels: crate::config::normalize_audio_channels(&cfg.audio_channels).to_owned(),
+            audio_normalize_downmix: cfg.audio_normalize_downmix,
+            audio_loudness_preset: crate::config::normalize_audio_loudness_preset(
+                &cfg.audio_loudness_preset,
+            )
+            .to_owned(),
+            volume_max: crate::config::normalize_volume_max(cfg.volume_max),
+            audio_pitch_correction: cfg.audio_pitch_correction,
+            sub_ass_override: crate::config::normalize_sub_ass_override(&cfg.sub_ass_override)
+                .to_owned(),
+            secondary_sub_scale: crate::config::normalize_secondary_sub_scale(
+                cfg.secondary_sub_scale,
+            ),
+            secondary_sub_pos: crate::config::normalize_secondary_sub_pos(cfg.secondary_sub_pos),
+            sub_hdr_peak: crate::config::normalize_sub_hdr_peak(&cfg.sub_hdr_peak).to_owned(),
+            sub_fix_timing: cfg.sub_fix_timing,
+            cache_preset: crate::config::normalize_cache_preset(&cfg.cache_preset).to_owned(),
+            seek_precision: crate::config::normalize_seek_precision(&cfg.seek_precision).to_owned(),
+            screenshot_format: crate::config::normalize_screenshot_format(&cfg.screenshot_format)
+                .to_owned(),
+            custom_shader_paths: crate::config::normalize_custom_shader_paths(
+                &cfg.custom_shader_paths,
+            ),
+            advanced_mpv_options: crate::config::sanitize_advanced_mpv_options(
+                &cfg.advanced_mpv_options,
+            ),
         },
     ));
 }
@@ -4321,19 +4535,39 @@ mod tests {
         controller.change_video_renderer("GPU");
         controller.change_hwdec_override("invalid-value");
         controller.change_display_resample_sync(true);
-        controller.change_motion_interpolation(true);
+        controller.change_interpolation_mode("MOTION");
+        controller.change_motion_strength(4.2);
         controller.change_dv_p7_el_fallback(true);
-        controller.change_battery_scaling_profile(true);
-
-        // In unit tests without the process-global APP_CONFIG OnceLock initialized,
-        // each call starts from AppConfig::default() and emits its own snapshot.
-        // Assert the exact sequence of emitted snapshots so no mutator silently
-        // drops, swaps, or fails to normalize its field, and verify toggling back
-        // to false emits false for each boolean.
-        controller.change_display_resample_sync(false);
-        controller.change_motion_interpolation(false);
-        controller.change_dv_p7_el_fallback(false);
-        controller.change_battery_scaling_profile(false);
+        controller.change_tone_mapping("BT.2390");
+        controller.change_target_peak("203");
+        controller.change_deband_preset("HIGH");
+        controller.change_deinterlace_mode("off");
+        controller.change_scaling_profile("fast");
+        controller.change_audio_device("  pipewire/dac-1  ");
+        controller.change_audio_passthrough_enabled(true);
+        controller.change_audio_passthrough_codecs(&[
+            "AC3".to_owned(),
+            "bad".to_owned(),
+            "eac3".to_owned(),
+        ]);
+        controller.change_audio_channels("5.1");
+        controller.change_audio_normalize_downmix(true);
+        controller.change_audio_loudness_preset("night");
+        controller.change_volume_max(130);
+        controller.change_audio_pitch_correction(false);
+        controller.change_sub_ass_override("FORCE");
+        controller.change_secondary_sub_scale(3.0);
+        controller.change_secondary_sub_pos(120);
+        controller.change_sub_hdr_peak("150");
+        controller.change_sub_fix_timing(true);
+        controller.change_cache_preset("large");
+        controller.change_seek_precision("keyframe");
+        controller.change_screenshot_format("jxl");
+        controller.change_custom_shader_paths(&["  /shaders/a.glsl ".to_owned(), String::new()]);
+        let rejected =
+            controller.change_advanced_mpv_options(&["--vo=gpu".to_owned(), "gamma=3".to_owned()]);
+        assert_eq!(rejected.len(), 1);
+        assert!(rejected[0].contains("vo"));
 
         wait_for_events(&events, |events| {
             let views: Vec<_> = events
@@ -4343,7 +4577,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            views.len() == 10
+            views.len() == 29
         })
         .await;
 
@@ -4359,37 +4593,32 @@ mod tests {
         assert_eq!(views[0].video_renderer, "gpu");
         assert_eq!(views[1].hwdec_override, "auto");
         assert!(views[2].display_resample_sync);
-        assert!(views[3].motion_interpolation);
-        assert!(views[4].dv_p7_el_fallback);
-        assert!(views[5].battery_scaling_profile);
-        assert!(!views[6].display_resample_sync);
-        assert!(!views[7].motion_interpolation);
-        assert!(!views[8].dv_p7_el_fallback);
-        assert!(!views[9].battery_scaling_profile);
-        for view in &views[2..] {
-            assert_eq!(view.video_renderer, "gpu-next");
-            assert_eq!(view.hwdec_override, "auto");
-        }
-        assert!(
-            !views[2].motion_interpolation
-                && !views[2].dv_p7_el_fallback
-                && !views[2].battery_scaling_profile
-        );
-        assert!(
-            !views[3].display_resample_sync
-                && !views[3].dv_p7_el_fallback
-                && !views[3].battery_scaling_profile
-        );
-        assert!(
-            !views[4].display_resample_sync
-                && !views[4].motion_interpolation
-                && !views[4].battery_scaling_profile
-        );
-        assert!(
-            !views[5].display_resample_sync
-                && !views[5].motion_interpolation
-                && !views[5].dv_p7_el_fallback
-        );
+        assert_eq!(views[3].interpolation_mode, "motion");
+        assert!((views[4].motion_strength - 1.0).abs() < f32::EPSILON);
+        assert!(views[5].dv_p7_el_fallback);
+        assert_eq!(views[6].tone_mapping, "bt.2390");
+        assert_eq!(views[7].target_peak, "standard");
+        assert_eq!(views[8].deband_preset, "high");
+        assert_eq!(views[9].deinterlace_mode, "off");
+        assert_eq!(views[10].scaling_profile, "battery");
+        assert_eq!(views[11].audio_device, "pipewire/dac-1");
+        assert!(views[12].audio_passthrough_enabled);
+        assert_eq!(views[13].audio_passthrough_codecs, vec!["ac3", "eac3"]);
+        assert_eq!(views[14].audio_channels, "5.1");
+        assert!(views[15].audio_normalize_downmix);
+        assert_eq!(views[16].audio_loudness_preset, "night");
+        assert_eq!(views[17].volume_max, 150);
+        assert!(!views[18].audio_pitch_correction);
+        assert_eq!(views[19].sub_ass_override, "force");
+        assert!((views[20].secondary_sub_scale - 2.0).abs() < f32::EPSILON);
+        assert_eq!(views[21].secondary_sub_pos, 100);
+        assert_eq!(views[22].sub_hdr_peak, "150");
+        assert!(views[23].sub_fix_timing);
+        assert_eq!(views[24].cache_preset, "large");
+        assert_eq!(views[25].seek_precision, "keyframe");
+        assert_eq!(views[26].screenshot_format, "jxl");
+        assert_eq!(views[27].custom_shader_paths, vec!["/shaders/a.glsl"]);
+        assert_eq!(views[28].advanced_mpv_options, vec!["gamma=3"]);
     }
 
     #[tokio::test]

@@ -363,6 +363,7 @@ set(STREMIO_QML_FILES
     src/ui/components/AppEyebrow.qml
     src/ui/components/AppIcon.qml
     src/ui/components/AppIconButton.qml
+    src/ui/components/AppInfoTooltip.qml
     src/ui/components/AppRadioButton.qml
     src/ui/components/AppScrollBar.qml
     src/ui/components/AppStepper.qml
