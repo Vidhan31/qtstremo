@@ -768,6 +768,7 @@ if(BUILD_TESTING)
     )
 
     if(WIN32 AND STREMIO_ENABLE_LIBMPV_D3D11)
+        target_include_directories(test_bridge PRIVATE "${STREMIO_MPV_INCLUDE_DIR}")
         add_custom_command(TARGET test_bridge POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${STREMIO_MPV_DLL}"
