@@ -176,6 +176,7 @@ signals:
     void playerSubtitleStyleSynced(const stremio::qt::PlayerSubtitleStyleEntry& data);
     void playerEpisodeSummaryUpdated(const stremio::qt::PlayerEpisodeSummaryEntry& data);
     void playerSkipSegmentUpdated(bool visible, const QString& label);
+    void playerSkipSegmentsUpdated(const QVector<stremio::qt::PlayerSkipSegmentEntry>& segments);
     void playerSleepTimerLabelUpdated(const QString& label);
     void playerMediaCommandReceived(const QString& command, double value);
     void playerErrorReceived(const QString& message);
@@ -259,6 +260,7 @@ private:
     void handleRustPlayerSubtitleStyleSynced(const PlayerSubtitleStyleEntry& data);
     void handleRustPlayerEpisodeSummaryUpdated(const PlayerEpisodeSummaryEntry& data);
     void handleRustPlayerSkipSegment(bool visible, const QString& label);
+    void handleRustPlayerSkipSegmentsUpdated(const QVector<PlayerSkipSegmentEntry>& segments);
     void handleRustPlayerSleepTimerLabel(const QString& label);
     void handleRustPlayerMediaCommand(const QString& command, double value);
     void handleRustPlayerError(const QString& message);

@@ -70,6 +70,15 @@ class MpvPlayerController : public QObject {
     Q_PROPERTY(QString nextEpisodeTitle READ nextEpisodeTitle NOTIFY episodeStateChanged FINAL)
     Q_PROPERTY(bool skipSegmentVisible READ skipSegmentVisible NOTIFY skipSegmentChanged FINAL)
     Q_PROPERTY(QString skipSegmentLabel READ skipSegmentLabel NOTIFY skipSegmentChanged FINAL)
+    Q_PROPERTY(QStringList skipSegmentKinds READ skipSegmentKinds NOTIFY skipSegmentsChanged FINAL)
+    Q_PROPERTY(QStringList skipSegmentLabels READ skipSegmentLabels NOTIFY skipSegmentsChanged FINAL)
+    Q_PROPERTY(QList<double> skipSegmentStarts READ skipSegmentStarts NOTIFY skipSegmentsChanged FINAL)
+    Q_PROPERTY(QList<double> skipSegmentEnds READ skipSegmentEnds NOTIFY skipSegmentsChanged FINAL)
+    Q_PROPERTY(int skipSegmentCount READ skipSegmentCount NOTIFY skipSegmentsChanged FINAL)
+    Q_PROPERTY(QList<double> chapterTimes READ chapterTimes NOTIFY chaptersChanged FINAL)
+    Q_PROPERTY(QStringList chapterTitles READ chapterTitles NOTIFY chaptersChanged FINAL)
+    Q_PROPERTY(int chapterCount READ chapterCount NOTIFY chaptersChanged FINAL)
+    Q_PROPERTY(int currentChapterIndex READ currentChapterIndex NOTIFY currentChapterChanged FINAL)
     Q_PROPERTY(QString sleepTimerLabel READ sleepTimerLabel NOTIFY sleepTimerChanged FINAL)
     Q_PROPERTY(int sleepTimerMode READ sleepTimerMode NOTIFY sleepTimerChanged FINAL)
     Q_PROPERTY(double seekStepSeconds READ seekStepSeconds NOTIFY preferencesChanged FINAL)
@@ -134,6 +143,15 @@ public:
     QString nextEpisodeTitle() const;
     bool skipSegmentVisible() const;
     QString skipSegmentLabel() const;
+    QStringList skipSegmentKinds() const;
+    QStringList skipSegmentLabels() const;
+    QList<double> skipSegmentStarts() const;
+    QList<double> skipSegmentEnds() const;
+    int skipSegmentCount() const;
+    QList<double> chapterTimes() const;
+    QStringList chapterTitles() const;
+    int chapterCount() const;
+    int currentChapterIndex() const;
     QString sleepTimerLabel() const;
     int sleepTimerMode() const;
     double seekStepSeconds() const;
@@ -177,6 +195,15 @@ public:
         rebuildSubtitleTrackList();
     }
     void updateTrackListForTest(const void* mpvNodePtr) { updateTrackList(mpvNodePtr); }
+    void updateChapterListForTest(const void* mpvNodePtr) { updateChapterList(mpvNodePtr); }
+    void setSkipSegmentsForTest(const QVector<PlayerSkipSegmentEntry>& segments) {
+        handlePlayerSkipSegmentsUpdated(segments);
+    }
+    void seedPositionAndDurationForTest(double position, double duration) {
+        m_position = position;
+        m_duration = duration;
+        syncCurrentChapterFromPosition();
+    }
 
     Q_INVOKABLE void setActive(bool active);
     Q_INVOKABLE void loadMedia(const QString& urlOrPath);
@@ -193,6 +220,11 @@ public:
     Q_INVOKABLE void selectSecondarySubtitleTrack(int trackId);
     Q_INVOKABLE void setSubtitleBottomMargin(int margin);
     Q_INVOKABLE void skipActiveSegment();
+    Q_INVOKABLE bool previousChapter();
+    Q_INVOKABLE bool nextChapter();
+    Q_INVOKABLE QString chapterTitleAt(double seconds) const;
+    Q_INVOKABLE QString skipSegmentKindAt(double seconds) const;
+    Q_INVOKABLE QString skipSegmentLabelAt(double seconds) const;
     Q_INVOKABLE void playNextEpisode();
     Q_INVOKABLE void setSleepMode(int modeValue);
     Q_INVOKABLE void captureFrame();
@@ -219,6 +251,10 @@ signals:
     void statusMessageChanged();
     void episodeStateChanged();
     void skipSegmentChanged();
+    void skipSegmentsChanged();
+    void chaptersChanged();
+    void currentChapterChanged();
+    void chapterNavigated(int chapterIndex, const QString& title);
     void sleepTimerChanged();
     void preferencesChanged();
     void subtitleMarginChanged();
@@ -244,6 +280,11 @@ private:
     void loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool selectAsPrimary);
     void maybeAutoLoadPreferredAddonSubtitle();
     void updateTrackList(const void* mpvNodePtr);
+    void updateChapterList(const void* mpvNodePtr);
+    void clearChapterState();
+    void clearSkipSegmentList();
+    int chapterIndexAt(double seconds) const;
+    void syncCurrentChapterFromPosition();
     void applyHwdecPolicy(const QString& hwdecChain, bool softwareRenderer);
     void applyEffectiveHwdec();
     void applyVideoEngineSettings(const VideoEngineSettingsState& state);
@@ -268,6 +309,7 @@ private:
     void handlePlayerSubtitleStyleSynced(const PlayerSubtitleStyleEntry& data);
     void handlePlayerEpisodeSummaryUpdated(const PlayerEpisodeSummaryEntry& data);
     void handlePlayerSkipSegment(bool visible, const QString& label);
+    void handlePlayerSkipSegmentsUpdated(const QVector<PlayerSkipSegmentEntry>& segments);
     void handlePlayerSleepTimerLabel(const QString& label);
     void handlePlayerMediaCommand(const QString& command, double value);
     void handlePlayerError(const QString& message);
@@ -349,6 +391,13 @@ private:
     QString m_streamLabel;
     QString m_nextEpisodeTitle;
     QString m_skipSegmentLabel;
+    QStringList m_skipSegmentKinds;
+    QStringList m_skipSegmentLabels;
+    QList<double> m_skipSegmentStarts;
+    QList<double> m_skipSegmentEnds;
+    QList<double> m_chapterTimes;
+    QStringList m_chapterTitles;
+    int m_currentChapterIndex = -1;
     QString m_sleepTimerLabel;
     QString m_glRenderer;
     QList<int> m_audioTrackIds;

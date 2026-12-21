@@ -565,6 +565,15 @@ mod bridge_impl {
             series_name: String,
         }
 
+        /// Resolved skip-segment span (intro, recap, credits, or preview) for timeline display.
+        #[derive(Debug, Clone, PartialEq)]
+        struct PlayerSkipSegmentData {
+            kind: String,
+            label: String,
+            start_secs: f64,
+            end_secs: f64,
+        }
+
         /// Instant autocomplete suggestion in the top Search bar.
         #[derive(Debug, Clone, PartialEq, Eq)]
         struct SearchSuggestionData {
@@ -757,6 +766,7 @@ mod bridge_impl {
             fn on_player_subtitle_style_synced(receiver: usize, data: &PlayerSubtitleStyleData);
             fn on_player_episode_summary_updated(receiver: usize, data: &PlayerEpisodeSummaryData);
             fn on_player_skip_segment(receiver: usize, visible: bool, label: &str);
+            fn on_player_skip_segments_updated(receiver: usize, segments: &[PlayerSkipSegmentData]);
             fn on_player_sleep_timer_label(receiver: usize, label: &str);
             fn on_player_media_command(receiver: usize, command: &str, value: f64);
             fn on_player_error(receiver: usize, message: &str);

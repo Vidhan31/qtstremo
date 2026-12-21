@@ -4150,6 +4150,205 @@ private slots:
         QMetaObject::invokeMethod(page.data(), "handleBackOrEscape");
         QCOMPARE(fullscreenSpy.count(), 1);
     }
+
+    void playerChaptersParsingNavigationSkipSegmentsAndHoverPreview() {
+        stremio::qt::MpvPlayerController controller;
+        QSignalSpy chaptersSpy(&controller, &stremio::qt::MpvPlayerController::chaptersChanged);
+        QSignalSpy currentChapterSpy(&controller, &stremio::qt::MpvPlayerController::currentChapterChanged);
+        QSignalSpy navigatedSpy(&controller, &stremio::qt::MpvPlayerController::chapterNavigated);
+        QSignalSpy skipSegmentsSpy(&controller, &stremio::qt::MpvPlayerController::skipSegmentsChanged);
+
+#if STREMIO_HAS_LIBMPV
+        auto makeStr = [](const char* value) {
+            mpv_node node {};
+            node.format = MPV_FORMAT_STRING;
+            node.u.string = const_cast<char*>(value);
+            return node;
+        };
+        auto makeDouble = [](double value) {
+            mpv_node node {};
+            node.format = MPV_FORMAT_DOUBLE;
+            node.u.double_ = value;
+            return node;
+        };
+        auto makeInt = [](std::int64_t value) {
+            mpv_node node {};
+            node.format = MPV_FORMAT_INT64;
+            node.u.int64 = value;
+            return node;
+        };
+        auto makeMap = [](char** keys, mpv_node* values, int count, mpv_node_list* list) {
+            list->num = count;
+            list->keys = keys;
+            list->values = values;
+            mpv_node node {};
+            node.format = MPV_FORMAT_NODE_MAP;
+            node.u.list = list;
+            return node;
+        };
+
+        char* timeTitleKeys[] = {const_cast<char*>("time"), const_cast<char*>("title")};
+        // Out-of-order, missing title, duplicate timestamp (titled wins), integer time, negative, NaN.
+        mpv_node c1Vals[] = {makeDouble(120.0), makeStr("  Act\tOne \n")};
+        mpv_node_list c1List {};
+        mpv_node c2Vals[] = {makeDouble(0.0), makeStr("")};
+        mpv_node_list c2List {};
+        mpv_node c3Vals[] = {makeDouble(0.0002), makeStr("Prologue")};
+        mpv_node_list c3List {};
+        mpv_node c4Vals[] = {makeInt(60), makeStr("   ")};
+        mpv_node_list c4List {};
+        mpv_node cBadNegVals[] = {makeDouble(-10.0), makeStr("Negative")};
+        mpv_node_list cBadNegList {};
+        mpv_node cBadNanVals[] = {makeDouble(std::numeric_limits<double>::quiet_NaN()), makeStr("NaN")};
+        mpv_node_list cBadNanList {};
+
+        mpv_node entries[] = {
+            makeMap(timeTitleKeys, c1Vals, 2, &c1List),           makeMap(timeTitleKeys, c2Vals, 2, &c2List),
+            makeMap(timeTitleKeys, c3Vals, 2, &c3List),           makeMap(timeTitleKeys, c4Vals, 2, &c4List),
+            makeMap(timeTitleKeys, cBadNegVals, 2, &cBadNegList), makeMap(timeTitleKeys, cBadNanVals, 2, &cBadNanList),
+        };
+        mpv_node_list rootList {};
+        rootList.num = 6;
+        rootList.values = entries;
+        mpv_node root {};
+        root.format = MPV_FORMAT_NODE_ARRAY;
+        root.u.list = &rootList;
+
+        controller.updateChapterListForTest(&root);
+        QCOMPARE(chaptersSpy.count(), 1);
+        QCOMPARE(controller.chapterCount(), 3);
+        QCOMPARE(controller.chapterTimes(), (QList<double> {0.0, 60.0, 120.0}));
+        QCOMPARE(controller.chapterTitles(),
+                 (QStringList {QStringLiteral("Prologue"), QStringLiteral("Chapter 2"), QStringLiteral("Act One")}));
+
+        // Duplicate identical update must not emit chaptersChanged again.
+        controller.updateChapterListForTest(&root);
+        QCOMPARE(chaptersSpy.count(), 1);
+
+        // Chapter lookup & navigation boundaries.
+        controller.seedPositionAndDurationForTest(0.0, 300.0);
+        QCOMPARE(controller.currentChapterIndex(), 0);
+        QCOMPARE(controller.chapterTitleAt(-1.0), QString());
+        QCOMPARE(controller.chapterTitleAt(std::numeric_limits<double>::quiet_NaN()), QString());
+        QCOMPARE(controller.chapterTitleAt(0.0), QStringLiteral("Prologue"));
+        QCOMPARE(controller.chapterTitleAt(59.99), QStringLiteral("Prologue"));
+        QCOMPARE(controller.chapterTitleAt(60.0), QStringLiteral("Chapter 2"));
+        QCOMPARE(controller.chapterTitleAt(250.0), QStringLiteral("Act One"));
+
+        // Navigating forward from chapter 0 lands on chapter 1; from last chapter is a no-op.
+        QVERIFY(controller.nextChapter());
+        QCOMPARE(controller.currentChapterIndex(), 1);
+        QCOMPARE(navigatedSpy.count(), 1);
+        controller.seedPositionAndDurationForTest(150.0, 300.0);
+        QVERIFY(!controller.nextChapter());
+        QCOMPARE(controller.currentChapterIndex(), 2);
+
+        // Navigating backward >3s into a chapter restarts that chapter; <=3s goes to previous.
+        QVERIFY(controller.previousChapter());
+        QCOMPARE(controller.currentChapterIndex(), 2);
+        controller.seedPositionAndDurationForTest(121.0, 300.0);
+        QVERIFY(controller.previousChapter());
+        QCOMPARE(controller.currentChapterIndex(), 1);
+        QVERIFY(currentChapterSpy.count() > 0);
+#endif
+
+        // Skip-segment updates filter invalid entries and suppress duplicates.
+        const QVector<stremio::qt::PlayerSkipSegmentEntry> segments {
+            {.kind = QStringLiteral("recap"), .label = QStringLiteral("Recap"), .startSecs = 10.0, .endSecs = 45.0},
+            {.kind = QStringLiteral("intro"), .label = QStringLiteral("Intro"), .startSecs = 60.0, .endSecs = 120.0},
+            {.kind = QStringLiteral("credits"), .label = QStringLiteral("Bad"), .startSecs = 90.0, .endSecs = 90.0},
+            {.kind = QStringLiteral("preview"),
+             .label = QStringLiteral("NaN"),
+             .startSecs = std::numeric_limits<double>::quiet_NaN(),
+             .endSecs = 200.0},
+        };
+        controller.setSkipSegmentsForTest(segments);
+        QCOMPARE(skipSegmentsSpy.count(), 1);
+        QCOMPARE(controller.skipSegmentCount(), 2);
+        controller.setSkipSegmentsForTest(segments);
+        QCOMPARE(skipSegmentsSpy.count(), 1);
+
+        QCOMPARE(controller.skipSegmentKindAt(5.0), QString());
+        QCOMPARE(controller.skipSegmentKindAt(std::numeric_limits<double>::quiet_NaN()), QString());
+        QCOMPARE(controller.skipSegmentKindAt(10.0), QStringLiteral("recap"));
+        QCOMPARE(controller.skipSegmentLabelAt(10.0), QStringLiteral("Recap"));
+        QCOMPARE(controller.skipSegmentKindAt(44.999), QStringLiteral("recap"));
+        QCOMPARE(controller.skipSegmentKindAt(45.0), QString());
+        QCOMPARE(controller.skipSegmentKindAt(75.0), QStringLiteral("intro"));
+
+        // stop() clears both chapter state and skip segments.
+        controller.stop();
+        QCOMPARE(controller.chapterCount(), 0);
+        QCOMPARE(controller.currentChapterIndex(), -1);
+        QCOMPARE(controller.skipSegmentCount(), 0);
+        QCOMPARE(controller.chapterTitleAt(10.0), QString());
+        QCOMPARE(controller.skipSegmentKindAt(10.0), QString());
+
+        // Hover preview text formatting inside PlayerPage.qml.
+        QQmlEngine engine;
+        stremio::qt::registerStremioImageProviders(engine);
+        auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(QStringLiteral("Stremio"),
+                                                                            QStringLiteral("BridgeClient"));
+        auto* qmlPlayer = engine.singletonInstance<stremio::qt::MpvPlayerController*>(
+            QStringLiteral("Stremio"), QStringLiteral("MpvPlayerController"));
+        QVERIFY(bridge != nullptr);
+        QVERIFY(qmlPlayer != nullptr);
+        qmlPlayer->attachBridge(bridge);
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/PlayerPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QQuickItem> page(qobject_cast<QQuickItem*>(component.create(engine.rootContext())));
+        QVERIFY(!page.isNull());
+
+        qmlPlayer->setSkipSegmentsForTest(segments);
+#if STREMIO_HAS_LIBMPV
+        qmlPlayer->updateChapterListForTest(&root);
+#endif
+        const auto callPreview = [&page](double seconds) {
+            QString result;
+            QMetaObject::invokeMethod(page.data(), "seekPreviewTextForTime", Q_RETURN_ARG(QString, result),
+                                      Q_ARG(double, seconds));
+            return result;
+        };
+        QCOMPARE(callPreview(-5.0), QStringLiteral("0:00"));
+        QCOMPARE(callPreview(std::numeric_limits<double>::quiet_NaN()), QStringLiteral("0:00"));
+#if STREMIO_HAS_LIBMPV
+        QCOMPARE(callPreview(20.0), QStringLiteral("Recap • Prologue • 0:20"));
+        QCOMPARE(callPreview(150.0), QStringLiteral("Act One • 2:30"));
+
+        // Identical chapter title and skip segment label must not duplicate in the pill.
+        mpv_node dupChapVals[] = {makeDouble(60.0), makeStr("Intro")};
+        mpv_node_list dupChapList {};
+        mpv_node dupChapEntries[] = {makeMap(timeTitleKeys, dupChapVals, 2, &dupChapList)};
+        mpv_node_list dupRootList {};
+        dupRootList.num = 1;
+        dupRootList.values = dupChapEntries;
+        mpv_node dupRoot {};
+        dupRoot.format = MPV_FORMAT_NODE_ARRAY;
+        dupRoot.u.list = &dupRootList;
+        qmlPlayer->updateChapterListForTest(&dupRoot);
+        QCOMPARE(callPreview(70.0), QStringLiteral("Intro • 1:10"));
+#else
+        QCOMPARE(callPreview(20.0), QStringLiteral("Recap • 0:20"));
+#endif
+        // Opening a new stream clears chapters and skip segments before loadMedia arrives.
+        stremio::qt::PlayerOpeningEntry nextOpening;
+        nextOpening.title = QStringLiteral("Next Episode");
+        emit bridge->playerOpening(nextOpening);
+        QCOMPARE(qmlPlayer->chapterCount(), 0);
+        QCOMPARE(qmlPlayer->skipSegmentCount(), 0);
+        QCOMPARE(callPreview(20.0), QStringLiteral("0:20"));
+
+        // shutdown() also clears both chapter state and skip segments.
+        qmlPlayer->setSkipSegmentsForTest(segments);
+#if STREMIO_HAS_LIBMPV
+        qmlPlayer->updateChapterListForTest(&root);
+#endif
+        qmlPlayer->shutdown();
+        QCOMPARE(qmlPlayer->chapterCount(), 0);
+        QCOMPARE(qmlPlayer->skipSegmentCount(), 0);
+
+        controller.shutdown();
+    }
 };
 
 int main(int argc, char* argv[]) {

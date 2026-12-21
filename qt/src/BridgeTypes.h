@@ -420,6 +420,13 @@ struct PlayerEpisodeSummaryEntry {
     QString seriesName;
 };
 
+struct PlayerSkipSegmentEntry {
+    QString kind;
+    QString label;
+    double startSecs = 0.0;
+    double endSecs = 0.0;
+};
+
 struct SearchSuggestionEntry {
     QString mediaId;
     QString mediaType;
@@ -575,6 +582,7 @@ Q_DECLARE_METATYPE(stremio::qt::PlayerSubtitleEntry)
 Q_DECLARE_METATYPE(stremio::qt::PlayerLoadMediaEntry)
 Q_DECLARE_METATYPE(stremio::qt::PlayerSubtitleStyleEntry)
 Q_DECLARE_METATYPE(stremio::qt::PlayerEpisodeSummaryEntry)
+Q_DECLARE_METATYPE(stremio::qt::PlayerSkipSegmentEntry)
 Q_DECLARE_METATYPE(stremio::qt::SearchSuggestionEntry)
 Q_DECLARE_METATYPE(stremio::qt::SearchResultsSyncState)
 Q_DECLARE_METATYPE(stremio::qt::AddonItemEntry)

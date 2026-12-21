@@ -70,6 +70,8 @@ enum PropertyId : std::uint64_t {
     kPropCacheBufferingState = 17,
     kPropCacheSpeed = 18,
     kPropSeeking = 19,
+    kPropChapterList = 20,
+    kPropChapter = 21,
 };
 
 QString sanitizeMpvLogText(const QString& text) {
@@ -119,6 +121,14 @@ QString flattenLinesForTitle(const QString& raw) {
     }
     return parts.join(QStringLiteral(" · "));
 }
+
+QString sanitizeChapterTitle(const QString& raw) {
+    return raw.simplified();
+}
+
+constexpr double kChapterRestartThresholdSecs = 3.0;
+constexpr double kChapterDedupEpsilonSecs = 0.001;
+constexpr double kNextChapterEpsilonSecs = 0.5;
 
 QString firstNonEmptyLine(const QString& raw) {
     for (const QString& line : raw.split(QLatin1Char('\n'))) {
@@ -370,6 +380,42 @@ QString MpvPlayerController::skipSegmentLabel() const {
     return m_skipSegmentLabel;
 }
 
+QStringList MpvPlayerController::skipSegmentKinds() const {
+    return m_skipSegmentKinds;
+}
+
+QStringList MpvPlayerController::skipSegmentLabels() const {
+    return m_skipSegmentLabels;
+}
+
+QList<double> MpvPlayerController::skipSegmentStarts() const {
+    return m_skipSegmentStarts;
+}
+
+QList<double> MpvPlayerController::skipSegmentEnds() const {
+    return m_skipSegmentEnds;
+}
+
+int MpvPlayerController::skipSegmentCount() const {
+    return static_cast<int>(m_skipSegmentStarts.size());
+}
+
+QList<double> MpvPlayerController::chapterTimes() const {
+    return m_chapterTimes;
+}
+
+QStringList MpvPlayerController::chapterTitles() const {
+    return m_chapterTitles;
+}
+
+int MpvPlayerController::chapterCount() const {
+    return static_cast<int>(m_chapterTimes.size());
+}
+
+int MpvPlayerController::currentChapterIndex() const {
+    return m_currentChapterIndex;
+}
+
 QString MpvPlayerController::sleepTimerLabel() const {
     return m_sleepTimerLabel;
 }
@@ -489,6 +535,8 @@ void MpvPlayerController::attachBridge(BridgeClient* bridge) {
     connect(m_bridge, &BridgeClient::playerEpisodeSummaryUpdated, this,
             &MpvPlayerController::handlePlayerEpisodeSummaryUpdated);
     connect(m_bridge, &BridgeClient::playerSkipSegmentUpdated, this, &MpvPlayerController::handlePlayerSkipSegment);
+    connect(m_bridge, &BridgeClient::playerSkipSegmentsUpdated, this,
+            &MpvPlayerController::handlePlayerSkipSegmentsUpdated);
     connect(m_bridge, &BridgeClient::playerSleepTimerLabelUpdated, this,
             &MpvPlayerController::handlePlayerSleepTimerLabel);
     connect(m_bridge, &BridgeClient::playerMediaCommandReceived, this, &MpvPlayerController::handlePlayerMediaCommand);
@@ -590,6 +638,8 @@ bool MpvPlayerController::ensureMpvInitialized() {
     mpv_observe_property(handle, kPropSid, "sid", MPV_FORMAT_INT64);
     mpv_observe_property(handle, kPropSecondarySid, "secondary-sid", MPV_FORMAT_INT64);
     mpv_observe_property(handle, kPropTrackList, "track-list", MPV_FORMAT_NODE);
+    mpv_observe_property(handle, kPropChapterList, "chapter-list", MPV_FORMAT_NODE);
+    mpv_observe_property(handle, kPropChapter, "chapter", MPV_FORMAT_INT64);
 
     {
         const QMutexLocker lock(&m_wakeupState->mutex);
@@ -667,6 +717,8 @@ void MpvPlayerController::shutdown() {
     m_pendingSecondarySubtitleUrl.clear();
     m_userChangedSubtitle = false;
     m_autoSelectedAddonSubtitle = false;
+    clearChapterState();
+    clearSkipSegmentList();
     updatePlayingState();
 }
 
@@ -751,6 +803,8 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
     m_activeAudioTrackId = -1;
     m_activeSubtitleTrackId = 0;
     m_activeSecondarySubtitleTrackId = 0;
+    clearChapterState();
+    clearSkipSegmentList();
     rebuildSubtitleTrackList();
     emit tracksChanged();
 
@@ -1070,6 +1124,138 @@ void MpvPlayerController::updateTrackList(const void* mpvNodePtr) {
 #endif
 }
 
+void MpvPlayerController::updateChapterList(const void* mpvNodePtr) {
+#if STREMIO_HAS_LIBMPV
+    const auto* root = static_cast<const mpv_node*>(mpvNodePtr);
+    if (root == nullptr || root->format != MPV_FORMAT_NODE_ARRAY || root->u.list == nullptr) {
+        return;
+    }
+
+    struct RawChapter {
+        double time = 0.0;
+        QString title;
+    };
+
+    std::vector<RawChapter> parsed;
+    const mpv_node_list* array = root->u.list;
+    parsed.reserve(static_cast<std::size_t>(std::max(0, array->num)));
+    for (int i = 0; i < array->num; ++i) {
+        const mpv_node& entry = array->values[i];
+        if (entry.format != MPV_FORMAT_NODE_MAP || entry.u.list == nullptr) {
+            continue;
+        }
+        bool hasValidTime = false;
+        double time = 0.0;
+        QString title;
+
+        const mpv_node_list* map = entry.u.list;
+        for (int j = 0; j < map->num; ++j) {
+            const char* key = map->keys[j];
+            const mpv_node& val = map->values[j];
+            if (key == nullptr) {
+                continue;
+            }
+            if (std::strcmp(key, "time") == 0) {
+                if (val.format == MPV_FORMAT_DOUBLE && std::isfinite(val.u.double_) && val.u.double_ >= 0.0) {
+                    time = val.u.double_;
+                    hasValidTime = true;
+                } else if (val.format == MPV_FORMAT_INT64 && val.u.int64 >= 0) {
+                    time = static_cast<double>(val.u.int64);
+                    hasValidTime = true;
+                }
+            } else if (std::strcmp(key, "title") == 0 && val.format == MPV_FORMAT_STRING && val.u.string != nullptr) {
+                title = sanitizeChapterTitle(QString::fromUtf8(val.u.string));
+            }
+        }
+        if (!hasValidTime) {
+            continue;
+        }
+        parsed.push_back(RawChapter {.time = time, .title = std::move(title)});
+    }
+
+    std::stable_sort(parsed.begin(), parsed.end(),
+                     [](const RawChapter& a, const RawChapter& b) { return a.time < b.time; });
+
+    QList<double> nextTimes;
+    QStringList nextTitles;
+    nextTimes.reserve(static_cast<qsizetype>(parsed.size()));
+    nextTitles.reserve(static_cast<qsizetype>(parsed.size()));
+    for (const RawChapter& chapter : parsed) {
+        if (!nextTimes.isEmpty() && std::abs(chapter.time - nextTimes.last()) < kChapterDedupEpsilonSecs) {
+            if (nextTitles.last().isEmpty() && !chapter.title.isEmpty()) {
+                nextTitles.last() = chapter.title;
+            }
+            continue;
+        }
+        nextTimes.append(chapter.time);
+        nextTitles.append(chapter.title);
+    }
+    for (qsizetype i = 0; i < nextTitles.size(); ++i) {
+        if (nextTitles[i].isEmpty()) {
+            nextTitles[i] = tr("Chapter %1").arg(i + 1);
+        }
+    }
+
+    if (m_chapterTimes != nextTimes || m_chapterTitles != nextTitles) {
+        m_chapterTimes = std::move(nextTimes);
+        m_chapterTitles = std::move(nextTitles);
+        emit chaptersChanged();
+    }
+    syncCurrentChapterFromPosition();
+#else
+    Q_UNUSED(mpvNodePtr);
+#endif
+}
+
+void MpvPlayerController::clearChapterState() {
+    const bool hadChapters = !m_chapterTimes.isEmpty() || !m_chapterTitles.isEmpty();
+    const bool hadIndex = m_currentChapterIndex != -1;
+    m_chapterTimes.clear();
+    m_chapterTitles.clear();
+    m_currentChapterIndex = -1;
+    if (hadChapters) {
+        emit chaptersChanged();
+    }
+    if (hadIndex) {
+        emit currentChapterChanged();
+    }
+}
+
+void MpvPlayerController::clearSkipSegmentList() {
+    const bool hadSegments = !m_skipSegmentStarts.isEmpty() || !m_skipSegmentEnds.isEmpty() ||
+                             !m_skipSegmentKinds.isEmpty() || !m_skipSegmentLabels.isEmpty();
+    m_skipSegmentKinds.clear();
+    m_skipSegmentLabels.clear();
+    m_skipSegmentStarts.clear();
+    m_skipSegmentEnds.clear();
+    if (hadSegments) {
+        emit skipSegmentsChanged();
+    }
+}
+
+int MpvPlayerController::chapterIndexAt(double seconds) const {
+    if (m_chapterTimes.isEmpty() || !std::isfinite(seconds) || seconds < 0.0) {
+        return -1;
+    }
+    int resolved = -1;
+    for (qsizetype i = 0; i < m_chapterTimes.size(); ++i) {
+        if (m_chapterTimes[i] <= seconds + kChapterDedupEpsilonSecs) {
+            resolved = static_cast<int>(i);
+        } else {
+            break;
+        }
+    }
+    return resolved;
+}
+
+void MpvPlayerController::syncCurrentChapterFromPosition() {
+    const int nextIdx = chapterIndexAt(m_position);
+    if (m_currentChapterIndex != nextIdx) {
+        m_currentChapterIndex = nextIdx;
+        emit currentChapterChanged();
+    }
+}
+
 void MpvPlayerController::stop() {
     const bool hadBridgeStream = m_streamGeneration > 0;
     m_streamGeneration = 0;
@@ -1127,6 +1313,8 @@ void MpvPlayerController::stop() {
     m_activeAudioTrackId = -1;
     m_activeSubtitleTrackId = 0;
     m_activeSecondarySubtitleTrackId = 0;
+    clearChapterState();
+    clearSkipSegmentList();
     emit mediaStateChanged();
     emit positionChanged();
     emit durationChanged();
@@ -1181,6 +1369,7 @@ void MpvPlayerController::seekAbsolute(double seconds) {
     if (std::abs(m_position - clamped) >= 0.05) {
         m_position = clamped;
         emit positionChanged();
+        syncCurrentChapterFromPosition();
     }
     if (!m_seeking) {
         m_seeking = true;
@@ -1356,6 +1545,85 @@ void MpvPlayerController::skipActiveSegment() {
     if (endSecs >= 0.0) {
         seekAbsolute(endSecs);
     }
+}
+
+bool MpvPlayerController::previousChapter() {
+    if (m_chapterTimes.isEmpty()) {
+        return false;
+    }
+    const int cur = chapterIndexAt(m_position);
+    int targetIdx = 0;
+    if (cur <= 0) {
+        targetIdx = 0;
+    } else if (m_position - m_chapterTimes[cur] > kChapterRestartThresholdSecs) {
+        targetIdx = cur;
+    } else {
+        targetIdx = cur - 1;
+    }
+    const double targetTime = m_chapterTimes[targetIdx];
+    seekAbsolute(targetTime);
+    if (m_currentChapterIndex != targetIdx) {
+        m_currentChapterIndex = targetIdx;
+        emit currentChapterChanged();
+    }
+    emit chapterNavigated(targetIdx, m_chapterTitles.value(targetIdx));
+    return true;
+}
+
+bool MpvPlayerController::nextChapter() {
+    if (m_chapterTimes.isEmpty()) {
+        return false;
+    }
+    int targetIdx = -1;
+    for (qsizetype i = 0; i < m_chapterTimes.size(); ++i) {
+        if (m_chapterTimes[i] > m_position + kNextChapterEpsilonSecs) {
+            targetIdx = static_cast<int>(i);
+            break;
+        }
+    }
+    if (targetIdx < 0) {
+        return false;
+    }
+    const double targetTime = m_chapterTimes[targetIdx];
+    seekAbsolute(targetTime);
+    if (m_currentChapterIndex != targetIdx) {
+        m_currentChapterIndex = targetIdx;
+        emit currentChapterChanged();
+    }
+    emit chapterNavigated(targetIdx, m_chapterTitles.value(targetIdx));
+    return true;
+}
+
+QString MpvPlayerController::chapterTitleAt(double seconds) const {
+    const int idx = chapterIndexAt(seconds);
+    if (idx < 0 || idx >= m_chapterTitles.size()) {
+        return {};
+    }
+    return m_chapterTitles[idx];
+}
+
+QString MpvPlayerController::skipSegmentKindAt(double seconds) const {
+    if (!std::isfinite(seconds) || seconds < 0.0) {
+        return {};
+    }
+    for (qsizetype i = 0; i < m_skipSegmentStarts.size(); ++i) {
+        if (seconds >= m_skipSegmentStarts[i] && seconds < m_skipSegmentEnds[i]) {
+            return m_skipSegmentKinds.value(i);
+        }
+    }
+    return {};
+}
+
+QString MpvPlayerController::skipSegmentLabelAt(double seconds) const {
+    if (!std::isfinite(seconds) || seconds < 0.0) {
+        return {};
+    }
+    for (qsizetype i = 0; i < m_skipSegmentStarts.size(); ++i) {
+        if (seconds >= m_skipSegmentStarts[i] && seconds < m_skipSegmentEnds[i]) {
+            return m_skipSegmentLabels.value(i);
+        }
+    }
+    return {};
 }
 
 void MpvPlayerController::playNextEpisode() {
@@ -1750,6 +2018,8 @@ void MpvPlayerController::handlePlayerOpening(const PlayerOpeningEntry& data) {
     m_streamLabel = firstNonEmptyLine(data.streamName);
     m_skipSegmentVisible = false;
     m_skipSegmentLabel.clear();
+    clearChapterState();
+    clearSkipSegmentList();
     emit mediaStateChanged();
     emit skipSegmentChanged();
 }
@@ -1789,6 +2059,39 @@ void MpvPlayerController::handlePlayerSkipSegment(bool visible, const QString& l
         m_skipSegmentVisible = visible;
         m_skipSegmentLabel = label;
         emit skipSegmentChanged();
+    }
+}
+
+void MpvPlayerController::handlePlayerSkipSegmentsUpdated(const QVector<PlayerSkipSegmentEntry>& segments) {
+    QStringList nextKinds;
+    QStringList nextLabels;
+    QList<double> nextStarts;
+    QList<double> nextEnds;
+    nextKinds.reserve(segments.size());
+    nextLabels.reserve(segments.size());
+    nextStarts.reserve(segments.size());
+    nextEnds.reserve(segments.size());
+    for (const auto& segment : segments) {
+        if (!std::isfinite(segment.startSecs) || !std::isfinite(segment.endSecs)) {
+            continue;
+        }
+        const double startSecs = std::max(0.0, segment.startSecs);
+        const double endSecs = segment.endSecs;
+        if (endSecs <= startSecs) {
+            continue;
+        }
+        nextKinds.append(segment.kind);
+        nextLabels.append(segment.label.simplified());
+        nextStarts.append(startSecs);
+        nextEnds.append(endSecs);
+    }
+    if (m_skipSegmentKinds != nextKinds || m_skipSegmentLabels != nextLabels || m_skipSegmentStarts != nextStarts ||
+        m_skipSegmentEnds != nextEnds) {
+        m_skipSegmentKinds = std::move(nextKinds);
+        m_skipSegmentLabels = std::move(nextLabels);
+        m_skipSegmentStarts = std::move(nextStarts);
+        m_skipSegmentEnds = std::move(nextEnds);
+        emit skipSegmentsChanged();
     }
 }
 
@@ -1965,6 +2268,7 @@ void MpvPlayerController::drainEvents() {
                             if (std::isfinite(nextPos) && std::abs(m_position - nextPos) >= 0.05) {
                                 m_position = nextPos;
                                 emit positionChanged();
+                                syncCurrentChapterFromPosition();
                                 reportPositionToBridge();
                             }
                         }
@@ -2109,6 +2413,14 @@ void MpvPlayerController::drainEvents() {
                         if (prop->format == MPV_FORMAT_NODE && prop->data != nullptr) {
                             updateTrackList(prop->data);
                         }
+                        break;
+                    case kPropChapterList:
+                        if (prop->format == MPV_FORMAT_NODE && prop->data != nullptr) {
+                            updateChapterList(prop->data);
+                        }
+                        break;
+                    case kPropChapter:
+                        syncCurrentChapterFromPosition();
                         break;
                     case kPropHwdecCurrent: {
                         const QString nextHwdec = (prop->format == MPV_FORMAT_STRING && prop->data != nullptr &&

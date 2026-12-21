@@ -117,6 +117,80 @@ Item {
         return text;
     }
 
+    function skipSegmentColor(kind: string): color {
+        if (kind === "intro") {
+            return Theme.playerSkipIntro;
+        }
+        if (kind === "recap") {
+            return Theme.playerSkipRecap;
+        }
+        if (kind === "credits") {
+            return Theme.playerSkipCredits;
+        }
+        if (kind === "preview") {
+            return Theme.playerSkipPreview;
+        }
+        return Theme.playerSkipDefault;
+    }
+
+    function skipSegmentDisplayLabel(kind: string, fallbackLabel: string): string {
+        if (kind === "intro") {
+            return qsTr("Intro");
+        }
+        if (kind === "recap") {
+            return qsTr("Recap");
+        }
+        if (kind === "credits") {
+            return qsTr("Credits");
+        }
+        if (kind === "preview") {
+            return qsTr("Preview");
+        }
+        return fallbackLabel;
+    }
+
+    function seekPreviewTextForTime(seconds: real): string {
+        const formatted = playerPageRoot.formatTime(seconds);
+        if (!(seconds >= 0) || seconds === Infinity) {
+            return formatted;
+        }
+        let segKind = "";
+        let segFallbackLabel = "";
+        const segStarts = MpvPlayerController.skipSegmentStarts;
+        const segEnds = MpvPlayerController.skipSegmentEnds;
+        const segKinds = MpvPlayerController.skipSegmentKinds;
+        const segLabels = MpvPlayerController.skipSegmentLabels;
+        const segCount = Math.min(MpvPlayerController.skipSegmentCount, Math.min(segStarts.length, segEnds.length));
+        for (let i = 0; i < segCount; ++i) {
+            if (seconds >= segStarts[i] && seconds < segEnds[i]) {
+                if (i < segKinds.length) {
+                    segKind = segKinds[i];
+                }
+                if (i < segLabels.length) {
+                    segFallbackLabel = segLabels[i];
+                }
+                break;
+            }
+        }
+        const segLabel = playerPageRoot.skipSegmentDisplayLabel(segKind, segFallbackLabel);
+        let chapterTitle = "";
+        const chapTimes = MpvPlayerController.chapterTimes;
+        const chapTitles = MpvPlayerController.chapterTitles;
+        const chapCount = Math.min(MpvPlayerController.chapterCount, Math.min(chapTimes.length, chapTitles.length));
+        for (let i = 0; i < chapCount; ++i) {
+            if (chapTimes[i] <= seconds + 0.001) {
+                chapterTitle = chapTitles[i];
+            } else {
+                break;
+            }
+        }
+        let prefix = segLabel;
+        if (chapterTitle !== "" && chapterTitle !== segLabel) {
+            prefix = prefix !== "" ? prefix + " • " + chapterTitle : chapterTitle;
+        }
+        return prefix !== "" ? prefix + " • " + formatted : formatted;
+    }
+
     function formatSpeed(bytesPerSec: real): string {
         if (!(bytesPerSec > 0)) {
             return "";
@@ -395,6 +469,27 @@ Item {
             MpvPlayerController.skipActiveSegment();
             playerPageRoot.revealControls();
             event.accepted = true;
+        } else if (event.key === Qt.Key_PageUp && MpvPlayerController.chapterCount > 0) {
+            if (MpvPlayerController.nextChapter()) {
+                playerPageRoot.revealControls();
+            }
+            event.accepted = true;
+        } else if (event.key === Qt.Key_PageDown && MpvPlayerController.chapterCount > 0) {
+            if (MpvPlayerController.previousChapter()) {
+                playerPageRoot.revealControls();
+            }
+            event.accepted = true;
+        } else if (event.key === Qt.Key_P && (event.modifiers & Qt.ShiftModifier) && MpvPlayerController.chapterCount
+                   > 0) {
+            if (MpvPlayerController.previousChapter()) {
+                playerPageRoot.revealControls();
+            }
+            event.accepted = true;
+        } else if (event.key === Qt.Key_N && (event.modifiers & Qt.ShiftModifier)) {
+            if (MpvPlayerController.chapterCount > 0 && MpvPlayerController.nextChapter()) {
+                playerPageRoot.revealControls();
+            }
+            event.accepted = true;
         } else if (event.key === Qt.Key_N && MpvPlayerController.hasNextEpisode) {
             MpvPlayerController.playNextEpisode();
             event.accepted = true;
@@ -484,6 +579,12 @@ Item {
             } else {
                 statusDismissTimer.stop();
             }
+        }
+
+        function onChapterNavigated(chapterIndex: int, title: string): void {
+            const label = title.length > 0 ? qsTr("Chapter %1: %2").arg(chapterIndex + 1).arg(title) : qsTr(
+                                                 "Chapter %1").arg(chapterIndex + 1);
+            A11y.say(playerPageRoot, label, false);
         }
     }
 
@@ -926,7 +1027,7 @@ Item {
         // Absorb taps on empty control bar space so they don't hide controls.
         TapHandler {}
 
-        // Seekbar hover timestamp preview pill
+        // Seekbar hover timestamp preview pill (includes chapter title and/or skip segment label)
         Rectangle {
             id: seekPreviewPill
 
@@ -936,6 +1037,7 @@ Item {
                                                                                                                    / seekSlider.availableWidth)) :
                                                                                                       0
             readonly property real previewSeconds: previewRatio * MpvPlayerController.duration
+            readonly property real maxPillWidth: Math.max(80, bottomBar.width - Theme.spaceMd * 2)
 
             visible: seekHover.hovered && !seekSlider.pressed && MpvPlayerController.duration > 0
             x: Math.max(Theme.spaceMd, Math.min(bottomBar.width - width - Theme.spaceMd, bottomColumn.x + seekSlider.x
@@ -945,7 +1047,7 @@ Item {
             color: Theme.panelScrim
             border.width: Theme.borderWidth
             border.color: Theme.borderSubtle
-            implicitWidth: seekPreviewText.implicitWidth + Theme.spaceSm * 2
+            implicitWidth: Math.min(maxPillWidth, seekPreviewText.implicitWidth + Theme.spaceSm * 2)
             implicitHeight: seekPreviewText.implicitHeight + Theme.spaceXxs * 2
             Accessible.ignored: true
 
@@ -953,7 +1055,11 @@ Item {
                 id: seekPreviewText
 
                 anchors.centerIn: parent
-                text: playerPageRoot.formatTime(seekPreviewPill.previewSeconds)
+                width: Math.min(implicitWidth, seekPreviewPill.maxPillWidth - Theme.spaceSm * 2)
+                text: playerPageRoot.seekPreviewTextForTime(seekPreviewPill.previewSeconds)
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                maximumLineCount: 1
                 color: Theme.textPrimary
                 font.family: Theme.fontMono
                 font.pixelSize: Theme.fontMicro
@@ -1019,32 +1125,99 @@ Item {
                     }
 
                     background: Item {
+                        id: seekTrack
+
                         x: seekSlider.leftPadding
                         y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
                         width: seekSlider.availableWidth
                         height: (seekHover.hovered || seekSlider.pressed) ? Theme.spaceXxs + 2 : Theme.spaceXxs
 
+                        // 1. Base track
                         Rectangle {
                             anchors.fill: parent
                             radius: Theme.radiusXs
                             color: Theme.overlayPressed
+                            Accessible.ignored: true
                         }
 
+                        // 2. Buffered progress
                         Rectangle {
                             width: MpvPlayerController.duration > 0 ? Math.min(1, Math.max(0,
                                                                                            MpvPlayerController.bufferedPosition
                                                                                            / MpvPlayerController.duration))
-                                                                      * parent.width : 0
-                            height: parent.height
+                                                                      * seekTrack.width : 0
+                            height: seekTrack.height
                             radius: Theme.radiusXs
                             color: Theme.playerBufferBar
+                            Accessible.ignored: true
                         }
 
+                        // 3. Skip-segment spans (Intro, Recap, Credits, Preview)
+                        Repeater {
+                            model: MpvPlayerController.skipSegmentCount
+
+                            delegate: Rectangle {
+                                required property int index
+                                readonly property real dur: MpvPlayerController.duration
+                                readonly property real startSec: index >= 0 && index
+                                                                 < MpvPlayerController.skipSegmentStarts.length
+                                                                 ? MpvPlayerController.skipSegmentStarts[index] : 0
+                                readonly property real endSec: index >= 0 && index
+                                                               < MpvPlayerController.skipSegmentEnds.length
+                                                               ? MpvPlayerController.skipSegmentEnds[index] : 0
+                                readonly property string segKind: index >= 0 && index
+                                                                  < MpvPlayerController.skipSegmentKinds.length
+                                                                  ? MpvPlayerController.skipSegmentKinds[index] : ""
+                                readonly property real clampedStart: dur > 0 ? Math.max(0, Math.min(1, startSec / dur)) :
+                                                                               0
+                                readonly property real clampedEnd: dur > 0 ? Math.max(clampedStart, Math.min(1, endSec
+                                                                                                             / dur)) : 0
+
+                                visible: dur > 0 && clampedEnd > clampedStart
+                                x: clampedStart * seekTrack.width
+                                width: Math.max(Theme.highContrast ? 3 : 2, (clampedEnd - clampedStart)
+                                                * seekTrack.width)
+                                height: seekTrack.height
+                                radius: Theme.radiusXs
+                                color: playerPageRoot.skipSegmentColor(segKind)
+                                border.color: Theme.playerSkipBorder
+                                border.width: Theme.highContrast ? 1 : 0
+                                Accessible.ignored: true
+                            }
+                        }
+
+                        // 4. Played progress
                         Rectangle {
-                            width: seekSlider.visualPosition * parent.width
-                            height: parent.height
+                            width: seekSlider.visualPosition * seekTrack.width
+                            height: seekTrack.height
                             radius: Theme.radiusXs
                             color: Theme.accent
+                            Accessible.ignored: true
+                        }
+
+                        // 5. Chapter ticks
+                        Repeater {
+                            model: MpvPlayerController.chapterCount
+
+                            delegate: Rectangle {
+                                required property int index
+                                readonly property real dur: MpvPlayerController.duration
+                                readonly property real chapSec: index >= 0 && index
+                                                                < MpvPlayerController.chapterTimes.length
+                                                                ? MpvPlayerController.chapterTimes[index] : -1
+                                readonly property real ratio: dur > 0 ? Math.max(0, Math.min(1, chapSec / dur)) : 0
+                                readonly property int tickWidth: Theme.highContrast ? 3 : 2
+
+                                visible: dur > 0 && chapSec > 0.001 && chapSec < dur
+                                x: Math.max(0, Math.min(seekTrack.width - tickWidth, ratio * seekTrack.width - tickWidth
+                                                        / 2))
+                                y: -1
+                                width: tickWidth
+                                height: seekTrack.height + 2
+                                radius: Theme.radiusXs
+                                color: Theme.playerChapterTick
+                                Accessible.ignored: true
+                            }
                         }
                     }
 

@@ -17,6 +17,7 @@ use stremio_core::{
         msg::{Action, ActionLoad, ActionPlayer, ActionStreamingServer},
     },
     types::{
+        player::{IntroOutro, VideoParams},
         profile::Settings as ProfileSettings,
         resource::{MetaItem, SeriesInfo, StreamSource, Subtitles},
         streaming_server::StatisticsRequest,
@@ -35,8 +36,8 @@ use crate::{
     theintrodb::{self, TidbSegment},
     ui::{
         EpisodeItemView, PlayerEpisodeSelectorView, PlayerHttpHeaderView, PlayerLoadMediaView,
-        PlayerMediaCommand, PlayerOpeningView, PlayerSubtitleStyleView, PlayerSubtitleView,
-        UiEvent, UiHandle,
+        PlayerMediaCommand, PlayerOpeningView, PlayerSkipSegmentView, PlayerSubtitleStyleView,
+        PlayerSubtitleView, UiEvent, UiHandle,
     },
 };
 
@@ -556,6 +557,146 @@ pub fn skip_segment_label(segment_type: &str) -> &'static str {
     }
 }
 
+/// Short human-readable label for a timeline skip-segment marker or hover preview.
+#[must_use]
+pub fn timeline_segment_label(segment_type: &str) -> &'static str {
+    match segment_type {
+        "intro" => "Intro",
+        "recap" => "Recap",
+        "credits" => "Credits",
+        "preview" => "Preview",
+        _ => "Skip",
+    }
+}
+
+/// Converts upstream `stremio-core` [`IntroOutro`] timings (milliseconds) into
+/// [`TidbSegment`] entries (seconds).
+#[must_use]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "millisecond segment boundaries convert cleanly to floating-point seconds"
+)]
+pub fn intro_outro_to_segments(intro_outro: &IntroOutro, duration_secs: f64) -> Vec<TidbSegment> {
+    let mut out = Vec::new();
+    if let Some(intro) = intro_outro.intro.as_ref() {
+        out.push(TidbSegment {
+            segment_type: "intro".to_owned(),
+            start_secs: intro.from as f64 / 1_000.0,
+            end_secs: intro.to as f64 / 1_000.0,
+        });
+    }
+    if let Some(outro_ms) = intro_outro.outro
+        && duration_secs.is_finite()
+        && duration_secs > 0.0
+    {
+        out.push(TidbSegment {
+            segment_type: "credits".to_owned(),
+            start_secs: outro_ms as f64 / 1_000.0,
+            end_secs: duration_secs,
+        });
+    }
+    out
+}
+
+/// Clamps segment bounds to `[0, duration_secs]` (when duration is known), drops
+/// non-finite or degenerate (`end <= start`) ranges, and orders chronologically.
+fn sanitize_skip_segments(segments: &[TidbSegment], duration_secs: f64) -> Vec<TidbSegment> {
+    let has_duration = duration_secs.is_finite() && duration_secs > 0.0;
+    let mut out: Vec<TidbSegment> = segments
+        .iter()
+        .filter_map(|seg| {
+            if !seg.start_secs.is_finite() || !seg.end_secs.is_finite() {
+                return None;
+            }
+            let max_bound = if has_duration {
+                duration_secs
+            } else {
+                f64::INFINITY
+            };
+            let start_secs = seg.start_secs.clamp(0.0, max_bound);
+            let end_secs = seg.end_secs.clamp(0.0, max_bound);
+            if end_secs <= start_secs {
+                return None;
+            }
+            Some(TidbSegment {
+                segment_type: seg.segment_type.clone(),
+                start_secs,
+                end_secs,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.start_secs
+            .total_cmp(&b.start_secs)
+            .then_with(|| a.end_secs.total_cmp(&b.end_secs))
+    });
+    out
+}
+
+/// Resolves the effective, visibility-filtered skip segments for the active stream.
+///
+/// `TheIntroDB` is always the primary source: when it yields any valid
+/// (non-degenerate, clamped) segment, upstream `stremio-core` `Player::intro_outro`
+/// is ignored — even if the user toggled that category off — so both sources are
+/// never merged or swapped back in unexpectedly. Upstream `intro_outro` activates
+/// strictly as a fallback when `TheIntroDB` yielded no valid segments.
+#[must_use]
+pub fn resolve_effective_skip_segments(
+    tidb_segments: &[TidbSegment],
+    upstream_intro_outro: Option<&IntroOutro>,
+    duration_secs: f64,
+    cfg: &config::AppConfig,
+) -> Vec<TidbSegment> {
+    let primary = sanitize_skip_segments(tidb_segments, duration_secs);
+    let chosen = if !primary.is_empty() {
+        primary
+    } else if let Some(intro_outro) = upstream_intro_outro {
+        sanitize_skip_segments(
+            &intro_outro_to_segments(intro_outro, duration_secs),
+            duration_secs,
+        )
+    } else {
+        Vec::new()
+    };
+    chosen
+        .into_iter()
+        .filter(|segment| is_tidb_segment_enabled(&segment.segment_type, cfg))
+        .collect()
+}
+
+/// Projects resolved skip segments into UI-agnostic timeline marker views.
+#[must_use]
+pub fn build_timeline_segment_views(segments: &[TidbSegment]) -> Vec<PlayerSkipSegmentView> {
+    segments
+        .iter()
+        .map(|seg| PlayerSkipSegmentView {
+            kind: seg.segment_type.clone(),
+            label: timeline_segment_label(&seg.segment_type).to_owned(),
+            start_secs: seg.start_secs,
+            end_secs: seg.end_secs,
+        })
+        .collect()
+}
+
+/// Builds initial `stremio-core` [`VideoParams`] from the selected stream metadata.
+#[must_use]
+pub fn build_video_params(selected: &Selected, os_hash: Option<String>) -> VideoParams {
+    let hints = &selected.stream.behavior_hints;
+    VideoParams {
+        hash: os_hash.filter(|h| !h.trim().is_empty()),
+        size: hints.video_size,
+        filename: hints
+            .filename
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned),
+        fps_milli: None,
+        embedded_subtitle_signature: None,
+    }
+}
+
 /// Enforces `stremio-core`'s `TimeChanged` forward-monotonicity vs `Seek` reset contract.
 #[derive(Clone, Debug, Default)]
 pub struct PlaybackProgressTracker {
@@ -611,7 +752,14 @@ struct PlayerSessionState {
     tidb_fetched_key: Option<(u64, String, i64)>,
     tidb_segments: Vec<TidbSegment>,
     tidb_task: Option<tokio::task::JoinHandle<()>>,
+    upstream_intro_outro: Option<IntroOutro>,
+    effective_skip_segments: Vec<TidbSegment>,
+    last_emitted_timeline_segments: Vec<PlayerSkipSegmentView>,
     active_skip_segment: Option<TidbSegment>,
+    video_params_dispatched: bool,
+    active_os_hash: Option<String>,
+    active_server_url: Option<Url>,
+    opensub_hash_task: Option<tokio::task::JoinHandle<()>>,
     sleep_mode: Option<SleepMode>,
     sleep_task: Option<tokio::task::JoinHandle<()>>,
     sleep_deadline: Option<Instant>,
@@ -640,7 +788,14 @@ impl Default for PlayerSessionState {
             tidb_fetched_key: None,
             tidb_segments: Vec::new(),
             tidb_task: None,
+            upstream_intro_outro: None,
+            effective_skip_segments: Vec::new(),
+            last_emitted_timeline_segments: Vec::new(),
             active_skip_segment: None,
+            video_params_dispatched: false,
+            active_os_hash: None,
+            active_server_url: None,
+            opensub_hash_task: None,
             sleep_mode: None,
             sleep_task: None,
             sleep_deadline: None,
@@ -851,6 +1006,7 @@ impl PlayerController {
                 .as_ref()
                 .is_some_and(|req| req.path.r#type == "series");
         let tidb_target = extract_tidb_target(selected, player.series_info.as_ref());
+        let cfg = config::load_config();
 
         let (
             new_load_event,
@@ -859,7 +1015,10 @@ impl PlayerController {
             emit_episode_selector,
             emit_meta_update,
             clear_skip,
+            timeline_segments_update,
+            skip_update,
             initial_stats_request,
+            opensub_hash_request,
         ) = {
             let mut state = self
                 .state
@@ -869,9 +1028,13 @@ impl PlayerController {
             let mut new_load_event = None;
             let mut resolve_error = None;
             let mut clear_skip = false;
+            let mut opensub_hash_request = None;
 
             if is_new_load {
                 if let Some(task) = state.tidb_task.take() {
+                    task.abort();
+                }
+                if let Some(task) = state.opensub_hash_task.take() {
                     task.abort();
                 }
                 state.generation = state.generation.saturating_add(1);
@@ -888,10 +1051,18 @@ impl PlayerController {
                 state.progress.reset();
                 state.tidb_fetched_key = None;
                 state.tidb_segments.clear();
+                state.upstream_intro_outro = None;
+                state.effective_skip_segments.clear();
+                state.last_emitted_timeline_segments.clear();
                 state.active_skip_segment = None;
+                state.video_params_dispatched = false;
+                state.active_os_hash = None;
+                state.active_server_url.clone_from(&server_fallback);
                 state.last_emitted_meta_key = None;
                 state.last_emitted_subtitles.clear();
                 clear_skip = true;
+                opensub_hash_request =
+                    opensub_hash_target(state.generation, selected, server_fallback.as_ref());
 
                 let resume_offset_secs = resolve_resume_offset_secs(player, selected);
                 if resume_offset_secs > 0.0 {
@@ -943,6 +1114,13 @@ impl PlayerController {
             }
 
             state.tidb_target = tidb_target;
+            let (timeline_segments_update, skip_update) = if is_new_load {
+                (None, SkipSegmentChange::Unchanged)
+            } else {
+                state.upstream_intro_outro.clone_from(&player.intro_outro);
+                let pos = state.last_position_secs;
+                recompute_skip_state(&mut state, pos, &cfg)
+            };
 
             let emit_subtitles = if !is_new_load && state.last_emitted_subtitles != subtitles {
                 state.last_emitted_subtitles.clone_from(&subtitles);
@@ -1005,7 +1183,10 @@ impl PlayerController {
                 emit_episode_selector,
                 emit_meta_update,
                 clear_skip,
+                timeline_segments_update,
+                skip_update,
                 initial_stats_request,
+                opensub_hash_request,
             )
         };
 
@@ -1014,6 +1195,13 @@ impl PlayerController {
                 visible: false,
                 label: String::new(),
             });
+            self.ui.emit(UiEvent::PlayerSkipSegmentsUpdated(Vec::new()));
+        }
+        if let Some(segments) = timeline_segments_update {
+            self.ui.emit(UiEvent::PlayerSkipSegmentsUpdated(segments));
+        }
+        if skip_update != SkipSegmentChange::Unchanged {
+            emit_skip_segment(&self.ui, skip_update);
         }
         if let Some(load) = new_load_event {
             self.ui.emit(UiEvent::PlayerLoadMedia(load));
@@ -1023,6 +1211,9 @@ impl PlayerController {
                 field: Some(AppModelField::StreamingServer),
                 action: Action::StreamingServer(ActionStreamingServer::GetStatistics(request)),
             });
+        }
+        if let Some((req_gen, url)) = opensub_hash_request {
+            self.spawn_opensub_hash_fetch(req_gen, url);
         }
         if let Some(error) = resolve_error {
             self.ui.emit(UiEvent::PlayerError(error));
@@ -1075,7 +1266,15 @@ impl PlayerController {
         let duration_ms = secs_to_millis(duration_clean);
         let cfg = config::load_config();
 
-        let (dispatch_time_ms, stats_request, tidb_request, skip_update, meta_update) = {
+        let (
+            dispatch_time_ms,
+            video_params_dispatch,
+            stats_request,
+            tidb_request,
+            timeline_segments_update,
+            skip_update,
+            meta_update,
+        ) = {
             let mut state = self
                 .state
                 .lock()
@@ -1091,20 +1290,24 @@ impl PlayerController {
             }
 
             let dispatch_time_ms = state.progress.record_time_changed(time_ms);
+            let video_params_dispatch = next_video_params_dispatch(&mut state, duration_clean);
             let stats_request = dispatch_time_ms
                 .and_then(|_| state.last_selected.as_ref())
                 .and_then(statistics_request_for_selected);
             let duration_i64 = duration_to_i64(state.last_duration_secs);
             let tidb_request = next_tidb_request(&mut state, duration_i64);
-            let skip_update = update_active_skip_segment(&mut state, position_secs, &cfg);
+            let (timeline_segments_update, skip_update) =
+                recompute_skip_state(&mut state, position_secs, &cfg);
             let meta_update = duration_changed
                 .then(|| refresh_meta_update(&mut state, duration_i64))
                 .flatten();
 
             (
                 dispatch_time_ms,
+                video_params_dispatch,
                 stats_request,
                 tidb_request,
+                timeline_segments_update,
                 skip_update,
                 meta_update,
             )
@@ -1117,6 +1320,14 @@ impl PlayerController {
                     time: reported_ms,
                     duration: duration_ms,
                     device: DEVICE_NAME.to_owned(),
+                }),
+            });
+        }
+        if let Some(video_params) = video_params_dispatch {
+            self.runtime.dispatch(RuntimeAction {
+                field: Some(AppModelField::Player),
+                action: Action::Player(ActionPlayer::VideoParamsChanged {
+                    video_params: Some(video_params),
                 }),
             });
         }
@@ -1133,6 +1344,9 @@ impl PlayerController {
                 fallback_cover.as_deref(),
                 duration_i64,
             );
+        }
+        if let Some(segments) = timeline_segments_update {
+            self.ui.emit(UiEvent::PlayerSkipSegmentsUpdated(segments));
         }
         if skip_update != SkipSegmentChange::Unchanged {
             emit_skip_segment(&self.ui, skip_update);
@@ -1152,7 +1366,7 @@ impl PlayerController {
         let duration_ms = secs_to_millis(duration_clean);
         let cfg = config::load_config();
 
-        let (paused, skip_update) = {
+        let (paused, timeline_segments_update, skip_update) = {
             let mut state = self
                 .state
                 .lock()
@@ -1165,8 +1379,9 @@ impl PlayerController {
                 state.last_duration_secs = duration_clean;
             }
             state.progress.record_seek(time_ms);
-            let skip_update = update_active_skip_segment(&mut state, position_secs, &cfg);
-            (state.last_paused, skip_update)
+            let (timeline_segments_update, skip_update) =
+                recompute_skip_state(&mut state, position_secs, &cfg);
+            (state.last_paused, timeline_segments_update, skip_update)
         };
 
         self.runtime.dispatch(RuntimeAction {
@@ -1184,6 +1399,9 @@ impl PlayerController {
         };
         self.media_session
             .set_playback(status, duration_to_i64(position_secs));
+        if let Some(segments) = timeline_segments_update {
+            self.ui.emit(UiEvent::PlayerSkipSegmentsUpdated(segments));
+        }
         if skip_update != SkipSegmentChange::Unchanged {
             emit_skip_segment(&self.ui, skip_update);
         }
@@ -1561,6 +1779,9 @@ impl PlayerController {
             if let Some(task) = state.tidb_task.take() {
                 task.abort();
             }
+            if let Some(task) = state.opensub_hash_task.take() {
+                task.abort();
+            }
             if let Some(task) = state.sleep_task.take() {
                 task.abort();
             }
@@ -1580,7 +1801,13 @@ impl PlayerController {
             state.tidb_target = None;
             state.tidb_fetched_key = None;
             state.tidb_segments.clear();
+            state.upstream_intro_outro = None;
+            state.effective_skip_segments.clear();
+            state.last_emitted_timeline_segments.clear();
             state.active_skip_segment = None;
+            state.video_params_dispatched = false;
+            state.active_os_hash = None;
+            state.active_server_url = None;
             state.sleep_mode = None;
             state.sleep_deadline = None;
             had_active
@@ -1591,8 +1818,58 @@ impl PlayerController {
                 visible: false,
                 label: String::new(),
             });
+            self.ui.emit(UiEvent::PlayerSkipSegmentsUpdated(Vec::new()));
             self.ui.emit(UiEvent::PlayerSleepTimerLabel(String::new()));
             self.ui.emit(UiEvent::PlayerEpisodeSelectorUpdated(None));
+        }
+    }
+
+    fn spawn_opensub_hash_fetch(&self, generation: u64, url: Url) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let state_ref = Arc::clone(&self.state);
+        let runtime = Arc::clone(&self.runtime);
+        let task = handle.spawn(async move {
+            let Some(hash) = fetch_opensub_hash(&url).await else {
+                return;
+            };
+            let video_params_dispatch = {
+                let mut state = state_ref
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state.generation != generation || state.last_selected.is_none() {
+                    return;
+                }
+                state.active_os_hash = Some(hash.clone());
+                if state.video_params_dispatched {
+                    state
+                        .last_selected
+                        .as_ref()
+                        .map(|selected| build_video_params(selected, Some(hash)))
+                } else {
+                    None
+                }
+            };
+            if let Some(video_params) = video_params_dispatch {
+                runtime.dispatch(RuntimeAction {
+                    field: Some(AppModelField::Player),
+                    action: Action::Player(ActionPlayer::VideoParamsChanged {
+                        video_params: Some(video_params),
+                    }),
+                });
+            }
+        });
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.generation == generation {
+            if let Some(prev) = state.opensub_hash_task.replace(task) {
+                prev.abort();
+            }
+        } else {
+            task.abort();
         }
     }
 
@@ -1613,7 +1890,7 @@ impl PlayerController {
             duration_secs,
             move |segments| {
                 let cfg = config::load_config();
-                let skip_update = {
+                let (timeline_update, skip_update) = {
                     let mut state = state_ref
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1622,21 +1899,13 @@ impl PlayerController {
                     }
                     let pos = state.last_position_secs;
                     state.tidb_segments = segments;
-                    let next_skip = theintrodb::check_active_segment(pos, &state.tidb_segments)
-                        .filter(|segment| is_tidb_segment_enabled(&segment.segment_type, &cfg))
-                        .cloned();
-                    if next_skip == state.active_skip_segment {
-                        None
-                    } else {
-                        state.active_skip_segment.clone_from(&next_skip);
-                        Some(next_skip)
-                    }
+                    recompute_skip_state(&mut state, pos, &cfg)
                 };
-                if let Some(Some(seg)) = skip_update {
-                    ui.emit(UiEvent::PlayerSkipSegment {
-                        visible: true,
-                        label: skip_segment_label(&seg.segment_type).to_owned(),
-                    });
+                if let Some(timeline) = timeline_update {
+                    ui.emit(UiEvent::PlayerSkipSegmentsUpdated(timeline));
+                }
+                if skip_update != SkipSegmentChange::Unchanged {
+                    emit_skip_segment(&ui, skip_update);
                 }
             },
         );
@@ -1666,6 +1935,21 @@ fn is_active_generation(state: &PlayerSessionState, generation: u64) -> bool {
     state.last_selected.is_some() && (generation == 0 || generation == state.generation)
 }
 
+fn next_video_params_dispatch(
+    state: &mut PlayerSessionState,
+    duration_clean: f64,
+) -> Option<VideoParams> {
+    if state.video_params_dispatched || duration_clean <= 0.0 {
+        return None;
+    }
+    state.video_params_dispatched = true;
+    let os_hash = state.active_os_hash.clone();
+    state
+        .last_selected
+        .as_ref()
+        .map(|selected| build_video_params(selected, os_hash))
+}
+
 fn next_tidb_request(
     state: &mut PlayerSessionState,
     duration_i64: i64,
@@ -1682,6 +1966,83 @@ fn next_tidb_request(
     Some((state.generation, target, duration_i64))
 }
 
+fn opensub_hash_target(
+    generation: u64,
+    selected: &Selected,
+    streaming_server_url: Option<&Url>,
+) -> Option<(u64, Url)> {
+    let StreamSource::Torrent {
+        info_hash,
+        file_idx: Some(file_idx),
+        ..
+    } = &selected.stream.source
+    else {
+        return None;
+    };
+    let mut url = streaming_server_url?.clone();
+    let hex_hash = {
+        use std::fmt::Write as _;
+        let mut out = String::with_capacity(info_hash.len() * 2);
+        for byte in info_hash {
+            let _ = write!(out, "{byte:02x}");
+        }
+        out
+    };
+    if let Ok(mut segments) = url.path_segments_mut() {
+        segments.pop_if_empty();
+        segments.push("opensubHash");
+        segments.push(&hex_hash);
+        segments.push(&file_idx.to_string());
+    } else {
+        return None;
+    }
+    Some((generation, url))
+}
+
+#[derive(serde::Deserialize)]
+struct OpensubHashRpcResponse {
+    result: Option<OpensubHashRpcResult>,
+}
+
+#[derive(serde::Deserialize)]
+struct OpensubHashRpcResult {
+    hash: String,
+}
+
+fn opensub_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|error| {
+                tracing::debug!(%error, "could not configure opensubHash HTTP client; using defaults");
+                reqwest::Client::new()
+            })
+    })
+}
+
+async fn fetch_opensub_hash(url: &Url) -> Option<String> {
+    let response = match opensub_http_client().get(url.clone()).send().await {
+        Ok(resp) => resp,
+        Err(error) => {
+            tracing::debug!(
+                url = %core_env::sanitized_url_for_log(url.as_str()),
+                %error,
+                "optional opensubHash request failed"
+            );
+            return None;
+        }
+    };
+    if !response.status().is_success() {
+        return None;
+    }
+    let payload = response.json::<OpensubHashRpcResponse>().await.ok()?;
+    let hash = payload.result?.hash.trim().to_owned();
+    (!hash.is_empty()).then_some(hash)
+}
+
 #[derive(PartialEq)]
 enum SkipSegmentChange {
     Unchanged,
@@ -1689,20 +2050,34 @@ enum SkipSegmentChange {
     Shown(TidbSegment),
 }
 
-fn update_active_skip_segment(
+fn recompute_skip_state(
     state: &mut PlayerSessionState,
     position_secs: f64,
     cfg: &config::AppConfig,
-) -> SkipSegmentChange {
-    let next_skip = theintrodb::check_active_segment(position_secs, &state.tidb_segments)
-        .filter(|segment| is_tidb_segment_enabled(&segment.segment_type, cfg))
-        .cloned();
-    if next_skip == state.active_skip_segment {
+) -> (Option<Vec<PlayerSkipSegmentView>>, SkipSegmentChange) {
+    let effective = resolve_effective_skip_segments(
+        &state.tidb_segments,
+        state.upstream_intro_outro.as_ref(),
+        state.last_duration_secs,
+        cfg,
+    );
+    let views = build_timeline_segment_views(&effective);
+    let timeline_update = if state.last_emitted_timeline_segments == views {
+        None
+    } else {
+        state.last_emitted_timeline_segments.clone_from(&views);
+        Some(views)
+    };
+    state.effective_skip_segments = effective;
+    let next_skip =
+        theintrodb::check_active_segment(position_secs, &state.effective_skip_segments).cloned();
+    let skip_change = if next_skip == state.active_skip_segment {
         SkipSegmentChange::Unchanged
     } else {
         state.active_skip_segment.clone_from(&next_skip);
         next_skip.map_or(SkipSegmentChange::Hidden, SkipSegmentChange::Shown)
-    }
+    };
+    (timeline_update, skip_change)
 }
 
 fn refresh_meta_update(
@@ -2798,5 +3173,390 @@ mod tests {
             e,
             UiEvent::PlayerMediaCommand(PlayerMediaCommand::SeekAbsoluteSecs(p)) if (*p - 42.0).abs() < 0.001
         )));
+    }
+
+    #[test]
+    fn tidb_precedence_and_upstream_intro_outro_fallback() {
+        use stremio_core::types::player::IntroData;
+
+        let cfg = config::AppConfig {
+            tidb_show_intro: true,
+            tidb_show_recap: true,
+            tidb_show_credits: true,
+            tidb_show_preview: true,
+            ..config::AppConfig::default()
+        };
+        let upstream = IntroOutro {
+            intro: Some(IntroData {
+                from: 15_000,
+                to: 95_000,
+                duration: None,
+            }),
+            outro: Some(2_400_000),
+        };
+        let tidb = vec![TidbSegment {
+            segment_type: "intro".to_owned(),
+            start_secs: 10.0,
+            end_secs: 90.0,
+        }];
+
+        // Primary source wins; upstream intro/outro is NOT merged.
+        let primary = resolve_effective_skip_segments(&tidb, Some(&upstream), 2_500.0, &cfg);
+        assert_eq!(primary.len(), 1);
+        assert_eq!(primary[0].segment_type, "intro");
+        assert!((primary[0].start_secs - 10.0).abs() < 0.001);
+
+        // Even when the user hides TheIntroDB's returned category, upstream does not sneak in.
+        let mut hide_intro = cfg.clone();
+        hide_intro.tidb_show_intro = false;
+        assert_eq!(
+            resolve_effective_skip_segments(&tidb, Some(&upstream), 2_500.0, &hide_intro),
+            []
+        );
+
+        // When TheIntroDB is empty, upstream activates cleanly as fallback.
+        let fallback = resolve_effective_skip_segments(&[], Some(&upstream), 2_500.0, &cfg);
+        assert_eq!(fallback.len(), 2);
+        assert_eq!(fallback[0].segment_type, "intro");
+        assert!((fallback[0].start_secs - 15.0).abs() < 0.001);
+        assert!((fallback[0].end_secs - 95.0).abs() < 0.001);
+        assert_eq!(fallback[1].segment_type, "credits");
+        assert!((fallback[1].start_secs - 2_400.0).abs() < 0.001);
+        assert!((fallback[1].end_secs - 2_500.0).abs() < 0.001);
+
+        // When TheIntroDB contains only invalid/degenerate segments, upstream fallback activates.
+        let bad_tidb = vec![
+            TidbSegment {
+                segment_type: "intro".to_owned(),
+                start_secs: f64::NAN,
+                end_secs: 30.0,
+            },
+            TidbSegment {
+                segment_type: "recap".to_owned(),
+                start_secs: 50.0,
+                end_secs: 50.0,
+            },
+            TidbSegment {
+                segment_type: "credits".to_owned(),
+                start_secs: 2_600.0,
+                end_secs: 2_700.0,
+            },
+        ];
+        let fallback_after_bad =
+            resolve_effective_skip_segments(&bad_tidb, Some(&upstream), 2_500.0, &cfg);
+        assert_eq!(fallback_after_bad.len(), 2);
+        assert_eq!(fallback_after_bad[0].segment_type, "intro");
+
+        // Unknown duration drops outro (no valid end bound) while keeping finite intro.
+        let unknown_dur = resolve_effective_skip_segments(&[], Some(&upstream), 0.0, &cfg);
+        assert_eq!(unknown_dur.len(), 1);
+        assert_eq!(unknown_dur[0].segment_type, "intro");
+
+        // Per-category toggle filters upstream fallback consistently.
+        let mut hide_credits = cfg;
+        hide_credits.tidb_show_credits = false;
+        let filtered =
+            resolve_effective_skip_segments(&[], Some(&upstream), 2_500.0, &hide_credits);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].segment_type, "intro");
+    }
+
+    #[test]
+    fn skip_segment_clamping_filtering_and_timeline_views() {
+        let cfg = config::AppConfig {
+            tidb_show_intro: true,
+            tidb_show_recap: false,
+            tidb_show_credits: true,
+            tidb_show_preview: true,
+            ..config::AppConfig::default()
+        };
+        let raw = vec![
+            TidbSegment {
+                segment_type: "credits".to_owned(),
+                start_secs: 90.0,
+                end_secs: 150.0,
+            },
+            TidbSegment {
+                segment_type: "intro".to_owned(),
+                start_secs: -5.0,
+                end_secs: 25.0,
+            },
+            TidbSegment {
+                segment_type: "recap".to_owned(),
+                start_secs: 0.0,
+                end_secs: 15.0,
+            },
+            TidbSegment {
+                segment_type: "preview".to_owned(),
+                start_secs: 30.0,
+                end_secs: 20.0,
+            },
+            TidbSegment {
+                segment_type: "preview".to_owned(),
+                start_secs: f64::NEG_INFINITY,
+                end_secs: 40.0,
+            },
+            TidbSegment {
+                segment_type: "preview".to_owned(),
+                start_secs: 40.0,
+                end_secs: f64::INFINITY,
+            },
+        ];
+        let resolved = resolve_effective_skip_segments(&raw, None, 100.0, &cfg);
+        let views = build_timeline_segment_views(&resolved);
+        assert_eq!(views.len(), 2);
+        assert_eq!(views[0].kind, "intro");
+        assert_eq!(views[0].label, "Intro");
+        assert_eq!(views[0].start_secs, 0.0);
+        assert_eq!(views[0].end_secs, 25.0);
+        assert_eq!(views[1].kind, "credits");
+        assert_eq!(views[1].label, "Credits");
+        assert_eq!(views[1].start_secs, 90.0);
+        assert_eq!(views[1].end_secs, 100.0);
+    }
+
+    #[test]
+    fn opensub_hash_target_matches_server_route_and_video_params_builder() {
+        let server_url = Url::parse("http://127.0.0.1:11470/").expect("valid server url");
+        let torrent = Selected {
+            stream: Stream {
+                source: StreamSource::Torrent {
+                    info_hash: [0xAB; 20],
+                    file_idx: Some(3),
+                    announce: vec![],
+                    file_must_include: vec![],
+                },
+                behavior_hints: StreamBehaviorHints {
+                    filename: Some("  Episode.01.mkv  ".to_owned()),
+                    video_size: Some(1_234_567),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            stream_request: None,
+            meta_request: None,
+            subtitles_path: None,
+        };
+        let (_gen, url) =
+            opensub_hash_target(7, &torrent, Some(&server_url)).expect("torrent hash URL");
+        // Matches server/src/lib.rs route: /opensubHash/{infoHash}/{fileIdx}
+        assert_eq!(
+            url.as_str(),
+            format!("http://127.0.0.1:11470/opensubHash/{}/3", "ab".repeat(20))
+        );
+
+        let params = build_video_params(&torrent, Some("deadbeef".to_owned()));
+        assert_eq!(params.hash.as_deref(), Some("deadbeef"));
+        assert_eq!(params.size, Some(1_234_567));
+        assert_eq!(params.filename.as_deref(), Some("Episode.01.mkv"));
+
+        // Whitespace-only hash and filename normalize to None.
+        let mut blank_hints = torrent.clone();
+        blank_hints.stream.behavior_hints.filename = Some("   \t  ".to_owned());
+        let blank_params = build_video_params(&blank_hints, Some("   ".to_owned()));
+        assert_eq!(blank_params.hash, None);
+        assert_eq!(blank_params.filename, None);
+
+        // Missing file_idx, non-torrent source, and missing server URL return None.
+        let mut no_file_idx = torrent;
+        no_file_idx.stream.source = StreamSource::Torrent {
+            info_hash: [0xAB; 20],
+            file_idx: None,
+            announce: vec![],
+            file_must_include: vec![],
+        };
+        assert!(opensub_hash_target(1, &no_file_idx, Some(&server_url)).is_none());
+
+        let http = http_selected("https://cdn.example/video.mkv", None);
+        assert!(opensub_hash_target(1, &http, Some(&server_url)).is_none());
+        assert!(opensub_hash_target(1, &no_file_idx, None).is_none());
+    }
+
+    #[test]
+    fn controller_emits_and_clears_timeline_skip_segments_on_sync_and_unload() {
+        use stremio_core::types::player::IntroData;
+
+        let sel = http_selected("https://cdn.example/ep1.mkv", None);
+        let settings = ProfileSettings::default();
+        let (controller, _runtime, events, _nav) = test_harness(
+            stremio_core::types::profile::Profile::default(),
+            None,
+            None,
+            None,
+            Some(sel.clone()),
+        );
+        let mut player = Player {
+            selected: Some(sel),
+            ..Default::default()
+        };
+        controller.sync_from_model(&player, None, &settings);
+        let load_events = take_events(&events);
+        assert!(
+            load_events
+                .iter()
+                .any(|e| matches!(e, UiEvent::PlayerSkipSegmentsUpdated(segs) if segs.is_empty()))
+        );
+
+        // Duration arrives -> VideoParamsChanged dispatched once, timeline remains empty.
+        controller.report_position(1, 20.0, 1_800.0);
+        assert!(
+            controller
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .video_params_dispatched
+        );
+        let _ = take_events(&events);
+
+        // Upstream intro_outro arrives while TheIntroDB has no segments -> fallback emits both
+        // the timeline list and the active Skip Intro prompt (since position=20 is inside 10..90).
+        player.intro_outro = Some(IntroOutro {
+            intro: Some(IntroData {
+                from: 10_000,
+                to: 90_000,
+                duration: None,
+            }),
+            outro: Some(1_700_000),
+        });
+        controller.sync_from_model(&player, None, &settings);
+        let fallback_events = take_events(&events);
+        assert!(fallback_events.iter().any(|e| matches!(
+            e,
+            UiEvent::PlayerSkipSegmentsUpdated(segs) if segs.len() == 2 && segs[0].kind == "intro" && segs[1].kind == "credits"
+        )));
+        assert!(fallback_events.iter().any(|e| matches!(
+            e,
+            UiEvent::PlayerSkipSegment { visible: true, label } if label == "Skip Intro"
+        )));
+
+        // Unload clears both the prompt and timeline markers.
+        controller.report_unload();
+        let unload_events = take_events(&events);
+        assert!(unload_events.iter().any(|e| matches!(
+            e,
+            UiEvent::PlayerSkipSegmentsUpdated(segs) if segs.is_empty()
+        )));
+        assert!(
+            unload_events
+                .iter()
+                .any(|e| matches!(e, UiEvent::PlayerSkipSegment { visible: false, .. }))
+        );
+    }
+
+    #[test]
+    fn controller_clears_skip_state_on_stream_change_and_deduplicates_updates() {
+        use stremio_core::types::player::IntroData;
+
+        let sel_a = http_selected("https://cdn.example/ep1.mkv", None);
+        let sel_b = http_selected("https://cdn.example/ep2.mkv", None);
+        let settings = ProfileSettings::default();
+        let (controller, _runtime, events, _nav) = test_harness(
+            stremio_core::types::profile::Profile::default(),
+            None,
+            None,
+            None,
+            Some(sel_a.clone()),
+        );
+        let mut player = Player {
+            selected: Some(sel_a),
+            ..Default::default()
+        };
+        controller.sync_from_model(&player, None, &settings);
+        controller.report_position(1, 20.0, 1_800.0);
+        let _ = take_events(&events);
+
+        // Upstream fallback sets intro (10..90) and credits (1700..1800); position=20 shows Skip Intro.
+        player.intro_outro = Some(IntroOutro {
+            intro: Some(IntroData {
+                from: 10_000,
+                to: 90_000,
+                duration: None,
+            }),
+            outro: Some(1_700_000),
+        });
+        controller.sync_from_model(&player, None, &settings);
+        let _ = take_events(&events);
+
+        // Repeated report_position inside the same segment does NOT re-emit timeline segments or prompt.
+        controller.report_position(1, 25.0, 1_800.0);
+        let dup_events = take_events(&events);
+        assert!(
+            !dup_events.iter().any(|e| matches!(
+                e,
+                UiEvent::PlayerSkipSegmentsUpdated(_) | UiEvent::PlayerSkipSegment { .. }
+            )),
+            "expected no duplicate skip events, got: {dup_events:?}"
+        );
+
+        // Seeking out of intro hides the prompt; seeking into credits shows Skip Credits.
+        controller.report_seek(1, 120.0, 1_800.0);
+        let hide_events = take_events(&events);
+        assert!(
+            hide_events
+                .iter()
+                .any(|e| matches!(e, UiEvent::PlayerSkipSegment { visible: false, .. }))
+        );
+        controller.report_seek(1, 1_710.0, 1_800.0);
+        let credits_events = take_events(&events);
+        assert!(credits_events.iter().any(|e| matches!(
+            e,
+            UiEvent::PlayerSkipSegment { visible: true, label } if label == "Skip Credits"
+        )));
+
+        // Switching directly to stream B while player.intro_outro still holds stale data from A
+        // must clear segments/prompt, ignore the stale intro_outro on load, and reset video_params_dispatched.
+        player.selected = Some(sel_b);
+        controller.sync_from_model(&player, None, &settings);
+        let switch_events = take_events(&events);
+        assert!(switch_events.iter().any(|e| matches!(
+            e,
+            UiEvent::PlayerSkipSegmentsUpdated(segs) if segs.is_empty()
+        )));
+        assert!(
+            switch_events
+                .iter()
+                .any(|e| matches!(e, UiEvent::PlayerSkipSegment { visible: false, .. }))
+        );
+        assert!(
+            !switch_events.iter().any(|e| matches!(
+                e,
+                UiEvent::PlayerSkipSegmentsUpdated(segs) if !segs.is_empty()
+            )),
+            "stale intro_outro leaked onto new stream: {switch_events:?}"
+        );
+        assert!(
+            !controller
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .video_params_dispatched
+        );
+
+        // When TheIntroDB supplies a non-matching segment over an active upstream prompt,
+        // recompute_skip_state switches to TheIntroDB and hides the stale upstream Skip button.
+        let mut state = controller
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.last_duration_secs = 1_800.0;
+        state.upstream_intro_outro = player.intro_outro;
+        state.active_skip_segment = Some(TidbSegment {
+            segment_type: "intro".to_owned(),
+            start_secs: 10.0,
+            end_secs: 90.0,
+        });
+        state.tidb_segments = vec![TidbSegment {
+            segment_type: "recap".to_owned(),
+            start_secs: 300.0,
+            end_secs: 360.0,
+        }];
+        let (timeline, change) =
+            recompute_skip_state(&mut state, 20.0, &config::AppConfig::default());
+        drop(state);
+        assert_eq!(
+            timeline.as_ref().map(|v| (v.len(), v[0].kind.as_str())),
+            Some((1, "recap"))
+        );
+        assert!(matches!(change, SkipSegmentChange::Hidden));
     }
 }

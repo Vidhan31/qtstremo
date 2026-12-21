@@ -38,6 +38,7 @@ struct SearchHistoryEntryData;
 struct SearchResultsSyncData;
 struct SearchSuggestionData;
 struct StreamLinkData;
+struct PlayerSkipSegmentData;
 
 void on_ui_loading(std::size_t receiver, bool loading);
 void on_session_started(std::size_t receiver, bool ok, rust::Str error);
@@ -96,6 +97,7 @@ void on_player_subtitles_updated(std::size_t receiver, rust::Slice<const PlayerS
 void on_player_subtitle_style_synced(std::size_t receiver, const PlayerSubtitleStyleData& data);
 void on_player_episode_summary_updated(std::size_t receiver, const PlayerEpisodeSummaryData& data);
 void on_player_skip_segment(std::size_t receiver, bool visible, rust::Str label);
+void on_player_skip_segments_updated(std::size_t receiver, rust::Slice<const PlayerSkipSegmentData> segments);
 void on_player_sleep_timer_label(std::size_t receiver, rust::Str label);
 void on_player_media_command(std::size_t receiver, rust::Str command, double value);
 void on_player_error(std::size_t receiver, rust::Str message);

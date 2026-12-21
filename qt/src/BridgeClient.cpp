@@ -420,6 +420,11 @@ struct CallbackAccess {
                        [visible, label](BridgeClient* client) { client->handleRustPlayerSkipSegment(visible, label); });
     }
 
+    static void onPlayerSkipSegmentsUpdated(std::size_t receiver, const QVector<PlayerSkipSegmentEntry>& segments) {
+        postToReceiver(receiver,
+                       [segments](BridgeClient* client) { client->handleRustPlayerSkipSegmentsUpdated(segments); });
+    }
+
     static void onPlayerSleepTimerLabel(std::size_t receiver, const QString& label) {
         postToReceiver(receiver, [label](BridgeClient* client) { client->handleRustPlayerSleepTimerLabel(label); });
     }
@@ -1430,6 +1435,10 @@ void BridgeClient::handleRustPlayerSkipSegment(bool visible, const QString& labe
     emit playerSkipSegmentUpdated(visible, label);
 }
 
+void BridgeClient::handleRustPlayerSkipSegmentsUpdated(const QVector<PlayerSkipSegmentEntry>& segments) {
+    emit playerSkipSegmentsUpdated(segments);
+}
+
 void BridgeClient::handleRustPlayerSleepTimerLabel(const QString& label) {
     emit playerSleepTimerLabelUpdated(label);
 }
@@ -2090,6 +2099,20 @@ void on_player_episode_summary_updated(std::size_t receiver, const PlayerEpisode
 
 void on_player_skip_segment(std::size_t receiver, bool visible, rust::Str label) {
     stremio::qt::CallbackAccess::onPlayerSkipSegment(receiver, visible, stremio::qt::toQString(label));
+}
+
+void on_player_skip_segments_updated(std::size_t receiver, rust::Slice<const PlayerSkipSegmentData> segments) {
+    QVector<stremio::qt::PlayerSkipSegmentEntry> converted;
+    converted.reserve(static_cast<qsizetype>(segments.size()));
+    for (const auto& segment : segments) {
+        converted.append(stremio::qt::PlayerSkipSegmentEntry {
+            .kind = stremio::qt::toQString(segment.kind),
+            .label = stremio::qt::toQString(segment.label),
+            .startSecs = segment.start_secs,
+            .endSecs = segment.end_secs,
+        });
+    }
+    stremio::qt::CallbackAccess::onPlayerSkipSegmentsUpdated(receiver, converted);
 }
 
 void on_player_sleep_timer_label(std::size_t receiver, rust::Str label) {

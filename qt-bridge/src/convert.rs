@@ -8,9 +8,9 @@ use client_core::{
         CalendarSyncView, ContentSettingsItemView, ContentSettingsSyncView, DetailsSyncView,
         DetailsUserRatingView, DiscoverSyncView, EpisodeItemView, LibrarySyncView, MediaCardView,
         PlayerEpisodeSelectorView, PlayerHttpHeaderView, PlayerLoadMediaView, PlayerMediaCommand,
-        PlayerOpeningView, PlayerSubtitleStyleView, PlayerSubtitleView, RecentSearchView,
-        SearchResultsSyncView, SearchSuggestionView, SettingsSyncView, SpotlightItemView,
-        StreamLinkView, UiEvent,
+        PlayerOpeningView, PlayerSkipSegmentView, PlayerSubtitleStyleView, PlayerSubtitleView,
+        RecentSearchView, SearchResultsSyncView, SearchSuggestionView, SettingsSyncView,
+        SpotlightItemView, StreamLinkView, UiEvent,
     },
     ui_state::AppUiState,
 };
@@ -621,6 +621,25 @@ pub(crate) fn to_player_subtitle_style(
     }
 }
 
+pub(crate) fn to_player_skip_segment(view: PlayerSkipSegmentView) -> ffi::PlayerSkipSegmentData {
+    let start_secs = if view.start_secs.is_finite() {
+        view.start_secs.max(0.0)
+    } else {
+        0.0
+    };
+    let end_secs = if view.end_secs.is_finite() {
+        view.end_secs.max(start_secs)
+    } else {
+        start_secs
+    };
+    ffi::PlayerSkipSegmentData {
+        kind: view.kind,
+        label: view.label,
+        start_secs,
+        end_secs,
+    }
+}
+
 pub(crate) fn to_player_episode_summary(
     view: Option<Box<PlayerEpisodeSelectorView>>,
 ) -> ffi::PlayerEpisodeSummaryData {
@@ -909,6 +928,18 @@ fn dispatch_player_event(receiver: usize, event: UiEvent) {
         UiEvent::PlayerSkipSegment { visible, label } => {
             ffi::on_player_skip_segment(receiver, visible, &label);
         }
+        UiEvent::PlayerSkipSegmentsUpdated(segments) => {
+            let converted: Vec<ffi::PlayerSkipSegmentData> = segments
+                .into_iter()
+                .filter(|seg| {
+                    seg.start_secs.is_finite()
+                        && seg.end_secs.is_finite()
+                        && seg.end_secs > seg.start_secs.max(0.0)
+                })
+                .map(to_player_skip_segment)
+                .collect();
+            ffi::on_player_skip_segments_updated(receiver, &converted);
+        }
         UiEvent::PlayerSleepTimerLabel(label) => {
             ffi::on_player_sleep_timer_label(receiver, &label);
         }
@@ -1191,6 +1222,7 @@ pub(crate) fn dispatch_ui_event(
                 | UiEvent::PlayerSubtitleStyleSynced(_)
                 | UiEvent::PlayerEpisodeSelectorUpdated(_)
                 | UiEvent::PlayerSkipSegment { .. }
+                | UiEvent::PlayerSkipSegmentsUpdated(_)
                 | UiEvent::PlayerSleepTimerLabel(_)
                 | UiEvent::PlayerMediaCommand(_)
                 | UiEvent::PlayerError(_)
@@ -1350,9 +1382,9 @@ mod tests {
             DetailsSyncView, DetailsUserRatingView, DiscoverFilterOptionView, DiscoverSyncView,
             EpisodeItemView, LibrarySyncView, MediaCardView, PlayerEpisodeSelectorView,
             PlayerHttpHeaderView, PlayerLoadMediaView, PlayerMediaCommand, PlayerOpeningView,
-            PlayerSubtitleStyleView, PlayerSubtitleView, RecentSearchView, SearchResultsSyncView,
-            SearchSuggestionView, SettingsSyncView, SpotlightItemView, StreamLinkView, UiEvent,
-            UiHandle,
+            PlayerSkipSegmentView, PlayerSubtitleStyleView, PlayerSubtitleView, RecentSearchView,
+            SearchResultsSyncView, SearchSuggestionView, SettingsSyncView, SpotlightItemView,
+            StreamLinkView, UiEvent, UiHandle,
         },
     };
 
@@ -1361,10 +1393,10 @@ mod tests {
         to_board_catalogs_sync, to_board_sync, to_calendar_sync, to_content_settings_sync,
         to_details_sync, to_details_user_rating, to_discover_sync, to_library_sync, to_media_card,
         to_navigation_state, to_player_episode_summary, to_player_load_media,
-        to_player_media_command, to_player_opening, to_player_subtitle_style,
-        to_search_history_entry, to_search_results, to_search_suggestion, to_settings_bootstrap,
-        to_settings_sync, to_stream_link, to_streaming_server_config, to_tidb_settings,
-        to_video_engine_settings,
+        to_player_media_command, to_player_opening, to_player_skip_segment,
+        to_player_subtitle_style, to_search_history_entry, to_search_results, to_search_suggestion,
+        to_settings_bootstrap, to_settings_sync, to_stream_link, to_streaming_server_config,
+        to_tidb_settings, to_video_engine_settings,
     };
     use crate::bridge_impl::{QtUiSink, ping};
 
@@ -1577,6 +1609,47 @@ mod tests {
         assert!(bootstrap.custom_titlebar);
         assert_eq!(bootstrap.app_version, "0.1.0");
         assert_eq!(bootstrap.build_version, "abc123def456");
+    }
+
+    #[test]
+    fn maps_player_skip_segment_and_sanitizes_bounds() {
+        let valid = to_player_skip_segment(PlayerSkipSegmentView {
+            kind: "recap".to_owned(),
+            label: "Recap".to_owned(),
+            start_secs: 12.5,
+            end_secs: 45.0,
+        });
+        assert_eq!(valid.kind, "recap");
+        assert_eq!(valid.label, "Recap");
+        assert!((valid.start_secs - 12.5).abs() < 0.001);
+        assert!((valid.end_secs - 45.0).abs() < 0.001);
+
+        let sanitized = to_player_skip_segment(PlayerSkipSegmentView {
+            kind: "intro".to_owned(),
+            label: "Intro".to_owned(),
+            start_secs: -10.0,
+            end_secs: f64::NAN,
+        });
+        assert_eq!(sanitized.start_secs, 0.0);
+        assert_eq!(sanitized.end_secs, 0.0);
+
+        let inverted = to_player_skip_segment(PlayerSkipSegmentView {
+            kind: "credits".to_owned(),
+            label: "Credits".to_owned(),
+            start_secs: 100.0,
+            end_secs: 80.0,
+        });
+        assert_eq!(inverted.start_secs, 100.0);
+        assert_eq!(inverted.end_secs, 100.0);
+
+        let infinite = to_player_skip_segment(PlayerSkipSegmentView {
+            kind: "preview".to_owned(),
+            label: "Preview".to_owned(),
+            start_secs: f64::NEG_INFINITY,
+            end_secs: f64::INFINITY,
+        });
+        assert_eq!(infinite.start_secs, 0.0);
+        assert_eq!(infinite.end_secs, 0.0);
     }
 
     #[test]

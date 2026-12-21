@@ -612,6 +612,19 @@ pub enum PlayerMediaCommand {
     SeekAbsoluteSecs(f64),
 }
 
+/// Resolved skip-segment span (intro, recap, credits, or preview) for timeline display.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerSkipSegmentView {
+    /// Canonical category: `"intro"`, `"recap"`, `"credits"`, or `"preview"`.
+    pub kind: String,
+    /// Short display label (e.g. `"Intro"`, `"Recap"`, `"Credits"`, `"Preview"`).
+    pub label: String,
+    /// Inclusive start timestamp in seconds.
+    pub start_secs: f64,
+    /// Exclusive end timestamp in seconds.
+    pub end_secs: f64,
+}
+
 /// Subtitle, language, and seek preferences projected from profile settings to `libmpv`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerSubtitleStyleView {
@@ -992,6 +1005,8 @@ pub enum UiEvent {
         visible: bool,
         label: String,
     },
+    /// Full resolved skip-segment list for timeline marker rendering.
+    PlayerSkipSegmentsUpdated(Vec<PlayerSkipSegmentView>),
     /// Last captured frame file path updated.
     PlayerLastCapturePath(String),
     /// Player subtitle / seek preference values synchronized.
