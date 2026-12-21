@@ -4672,17 +4672,25 @@ mod tests {
                 .is_none()
         );
 
+        let store = credential_store::MemoryCredentialStore::default();
         let profile = stremio_core::types::profile::Profile::default();
-        super::DesktopEnv::set_storage(
+        let profile_json = serde_json::to_value(&profile).expect("serialize default profile");
+        super::set_profile_storage_json_with(
+            &store,
             stremio_core::constants::PROFILE_STORAGE_KEY,
-            Some(&profile),
+            Some(profile_json),
         )
         .await
-        .expect("set_storage profile succeeds");
-        let loaded = super::load_profile()
-            .await
-            .expect("load_profile succeeds")
-            .expect("saved profile is Some");
+        .expect("set_profile_storage_json_with succeeds");
+        let loaded_json = super::read_profile_storage_json_with(
+            stremio_core::constants::PROFILE_STORAGE_KEY,
+            &store,
+        )
+        .await
+        .expect("read_profile_storage_json_with succeeds")
+        .expect("saved profile is Some");
+        let loaded: stremio_core::types::profile::Profile =
+            serde_json::from_value(loaded_json).expect("deserialize saved profile");
         assert_eq!(loaded.uid(), profile.uid());
         super::DesktopEnv::set_storage("library", Some(&serde_json::json!({})))
             .await

@@ -62,7 +62,7 @@ check *args="":
 
 # Run tests (uses cargo-nextest if installed, falling back to cargo test)
 test *args="":
-    @just _in-env "if command -v cargo-nextest >/dev/null 2>&1; then cargo nextest run --locked {{ if args == "" { "--workspace" } else { args } }}; else cargo test --locked {{ if args == "" { "--workspace" } else { args } }}; fi"
+    @just _in-env "STREMIO_CREDENTIAL_STORE=memory; export STREMIO_CREDENTIAL_STORE; if command -v cargo-nextest >/dev/null 2>&1; then cargo nextest run --locked {{ if args == "" { "--workspace" } else { args } }}; else cargo test --locked {{ if args == "" { "--workspace" } else { args } }}; fi"
 
 # Install vcpkg dependencies and build stream-server
 build-server:
