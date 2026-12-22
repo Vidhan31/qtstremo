@@ -1,7 +1,7 @@
 #include "rar.hpp"
 
-// Global Error Handler instance
-ErrorHandler ErrHandler;
+// Per-thread Error Handler instance (matches global.hpp).
+thread_local ErrorHandler ErrHandler;
 
 // Console I/O stubs for RARDLL/SILENT mode
 void OutComment(const std::wstring &Comment) {}

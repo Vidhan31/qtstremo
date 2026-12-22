@@ -81,7 +81,7 @@ pub struct AppState {
     pub settings_save_lock: Arc<tokio::sync::Mutex<()>>,
     /// Shared outbound HTTP client.
     pub http_client: reqwest::Client,
-    /// HTTP client configured to accept invalid TLS certs for proxy routes.
+    /// HTTP client for proxy routes, with TLS certificate validation enabled.
     pub proxy_http_client: reqwest::Client,
 }
 
@@ -247,7 +247,6 @@ impl AppState {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let proxy_http_client = reqwest::Client::builder()
-            .danger_accept_invalid_certs(true)
             .pool_idle_timeout(Some(std::time::Duration::from_secs(90)))
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()

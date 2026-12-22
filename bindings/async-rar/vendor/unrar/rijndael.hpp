@@ -27,11 +27,15 @@ class Rijndael
 #endif
 
 #ifdef USE_NEON_AES
+#ifdef __GNUC__
     // In Android we must specify -march=armv8-a+crypto compiler switch
     // to support Neon AES commands, "crypto" attribute seems to be optional.
-    __attribute__((target("+crypto")))
+//    __attribute__((target("+crypto")))
+#endif
     void blockEncryptNeon(const byte *input,size_t numBlocks,byte *outBuffer);
-    __attribute__((target("+crypto")))
+#ifdef __GNUC__
+//    __attribute__((target("+crypto")))
+#endif
     void blockDecryptNeon(const byte *input, size_t numBlocks, byte *outBuffer);
 
     bool AES_Neon;
@@ -50,6 +54,7 @@ class Rijndael
     byte     m_expandedKey[_MAX_ROUNDS+1][4][4];
   public:
     Rijndael();
+    ~Rijndael();
     void Init(bool Encrypt,const byte *key,uint keyLen,const byte *initVector);
     void blockEncrypt(const byte *input, size_t inputLen, byte *outBuffer);
     void blockDecrypt(const byte *input, size_t inputLen, byte *outBuffer);

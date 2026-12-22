@@ -42,6 +42,7 @@ mod cache_cleaner;
 mod diagnostics;
 mod ffmpeg_setup;
 mod local_addon;
+mod net;
 mod routes;
 mod ssdp;
 mod state;
