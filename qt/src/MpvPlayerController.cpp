@@ -806,6 +806,7 @@ void MpvPlayerController::shutdown() {
     }
 #endif
     m_streamGeneration = 0;
+    m_activePlaylistEntryId = 0;
     m_active = false;
     m_hasMedia = false;
     m_fileLoaded = false;
@@ -827,6 +828,7 @@ void MpvPlayerController::shutdown() {
     m_subtitleTrackLabels.clear();
     m_addonSubtitles.clear();
     m_requestedAddonUrls.clear();
+    m_pendingLoadfileRequests.clear();
     m_pendingSubAddRequests.clear();
     m_pendingScreenshotRequests.clear();
     m_pendingSecondarySubtitleUrl.clear();
@@ -891,6 +893,7 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
 
     const bool hasResumeOffset = std::isfinite(startOffsetSecs) && startOffsetSecs > 0.5;
     m_streamGeneration = generation;
+    m_activePlaylistEntryId = 0;
     m_fileLoaded = false;
     m_seeking = hasResumeOffset;
     m_bufferedPosition = 0.0;
@@ -946,8 +949,11 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
 
     const QByteArray targetUtf8 = loadTarget.toUtf8();
     const char* cmd[] = {"loadfile", targetUtf8.constData(), "replace", nullptr};
-    const int err = mpv_command_async(m_mpv, 0, cmd);
+    const std::uint64_t loadfileReplyId = m_nextSubAddReplyId++;
+    m_pendingLoadfileRequests.insert(loadfileReplyId, generation);
+    const int err = mpv_command_async(m_mpv, loadfileReplyId, cmd);
     if (err < 0) {
+        m_pendingLoadfileRequests.remove(loadfileReplyId);
         setLastError(QStringLiteral("Failed to load media: %1").arg(QString::fromUtf8(mpv_error_string(err))));
         return;
     }
@@ -1469,6 +1475,8 @@ void MpvPlayerController::syncCurrentChapterFromPosition() {
 void MpvPlayerController::stop() {
     const bool hadBridgeStream = m_streamGeneration > 0;
     m_streamGeneration = 0;
+    m_activePlaylistEntryId = 0;
+    m_pendingLoadfileRequests.clear();
     m_resumeRecoveryPending = false;
 
 #if STREMIO_HAS_LIBMPV
@@ -2996,6 +3004,37 @@ void MpvPlayerController::drainEvents() {
                 }
                 break;
             case MPV_EVENT_COMMAND_REPLY: {
+                const auto loadIt = m_pendingLoadfileRequests.find(event->reply_userdata);
+                if (loadIt != m_pendingLoadfileRequests.end()) {
+                    const std::uint64_t gen = loadIt.value();
+                    m_pendingLoadfileRequests.erase(loadIt);
+                    if (gen == m_streamGeneration) {
+                        if (event->error < 0) {
+                            const QString message = QStringLiteral("Failed to load media: %1")
+                                                        .arg(QString::fromUtf8(mpv_error_string(event->error)));
+                            setLastError(message);
+                            if (gen > 0 && !m_bridge.isNull()) {
+                                dispatchString(m_bridge, message, [gen](const auto& session, rust::Str text) {
+                                    session.player_report_error(gen, text);
+                                });
+                            }
+                        } else if (event->data != nullptr) {
+                            const auto* cmdReply = static_cast<const mpv_event_command*>(event->data);
+                            if (cmdReply->result.format == MPV_FORMAT_NODE_MAP && cmdReply->result.u.list != nullptr) {
+                                const mpv_node_list* map = cmdReply->result.u.list;
+                                for (int i = 0; i < map->num; ++i) {
+                                    if (map->keys[i] != nullptr &&
+                                        std::strcmp(map->keys[i], "playlist_entry_id") == 0 &&
+                                        map->values[i].format == MPV_FORMAT_INT64) {
+                                        m_activePlaylistEntryId = map->values[i].u.int64;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
                 if (m_pendingScreenshotRequests.remove(event->reply_userdata)) {
                     if (event->error < 0) {
                         setStatusMessage(QStringLiteral("Frame capture failed: %1")
@@ -3240,7 +3279,18 @@ void MpvPlayerController::drainEvents() {
             }
             case MPV_EVENT_END_FILE: {
                 auto* endFile = static_cast<mpv_event_end_file*>(event->data);
-                if (endFile != nullptr && endFile->reason == MPV_END_FILE_REASON_ERROR) {
+                if (endFile == nullptr) {
+                    break;
+                }
+                if (endFile->reason == MPV_END_FILE_REASON_REDIRECT && m_activePlaylistEntryId > 0 &&
+                    endFile->playlist_entry_id == m_activePlaylistEntryId && endFile->playlist_insert_num_entries > 0) {
+                    m_activePlaylistEntryId = endFile->playlist_insert_id;
+                    break;
+                }
+                if (endFile->reason == MPV_END_FILE_REASON_ERROR) {
+                    if (m_activePlaylistEntryId <= 0 || endFile->playlist_entry_id != m_activePlaylistEntryId) {
+                        break;
+                    }
                     const QString message =
                         QStringLiteral("Playback error: %1").arg(QString::fromUtf8(mpv_error_string(endFile->error)));
                     setLastError(message);

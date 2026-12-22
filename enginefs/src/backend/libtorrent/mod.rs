@@ -726,10 +726,12 @@ impl LibtorrentBackend {
         let mut url_cache_file = PathBuf::new();
         let mut url_cached_data: Option<Vec<u8>> = None;
         let mut url_resume_data: Option<Vec<u8>> = None;
+        let mut url_magnet_trackers: Vec<String> = Vec::new();
         let mut url_info_hash = String::new();
         if let TorrentSource::Url(url) = &source
             && let Ok(mut params) = libtorrent_sys::parse_magnet(url)
         {
+            url_magnet_trackers = params.trackers.clone();
             // The metadata writer keys its cache file by
             // handle.info_hash() — get_best() truncated to a
             // SHA-1-sized hex string: the v2 hash prefix when a
@@ -851,6 +853,11 @@ impl LibtorrentBackend {
         // Instant Loading Part 2: tracker injection. The playback coordinator
         // owns resume and announce ordering.
         let mut final_trackers: Vec<String> = trackers.clone();
+        for t in url_magnet_trackers {
+            if !final_trackers.iter().any(|existing| existing == &t) {
+                final_trackers.push(t);
+            }
+        }
         for &t in DEFAULT_TRACKERS {
             if !final_trackers.iter().any(|existing| existing == t) {
                 final_trackers.push(t.to_string());

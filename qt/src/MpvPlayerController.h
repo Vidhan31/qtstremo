@@ -400,6 +400,7 @@ private:
 
     mpv_handle* m_mpv = nullptr;
     std::uint64_t m_streamGeneration = 0;
+    std::int64_t m_activePlaylistEntryId = 0;
     bool m_active = false;
     bool m_hasMedia = false;
     bool m_fileLoaded = false;
@@ -498,6 +499,7 @@ private:
     QStringList m_subtitleTrackLabels;
     QVector<PlayerSubtitleEntry> m_addonSubtitles;
     QSet<QString> m_requestedAddonUrls;
+    QHash<std::uint64_t, std::uint64_t> m_pendingLoadfileRequests;
     QHash<std::uint64_t, QString> m_pendingSubAddRequests;
     QSet<std::uint64_t> m_pendingScreenshotRequests;
     std::uint64_t m_nextSubAddReplyId = 1000;
