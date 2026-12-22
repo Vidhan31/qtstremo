@@ -940,13 +940,18 @@ pub(crate) async fn refresh_trackers(
             .into_response();
     }
 
+    let mut any_updated = false;
     match tokio::time::timeout(
         MANUAL_TRACKER_REFRESH_TIMEOUT,
         state.engine.refresh_trackers(),
     )
     .await
     {
-        Ok(Ok(())) => {}
+        Ok(Ok(outcome)) => {
+            if outcome == enginefs::TrackerRefreshOutcome::Updated {
+                any_updated = true;
+            }
+        }
         Ok(Err(err)) => {
             tracing::warn!(error = %err, "Manual tracker refresh failed for primary engine");
             return (
@@ -978,7 +983,11 @@ pub(crate) async fn refresh_trackers(
         )
         .await
         {
-            Ok(Ok(())) => {}
+            Ok(Ok(outcome)) => {
+                if outcome == enginefs::TrackerRefreshOutcome::Updated {
+                    any_updated = true;
+                }
+            }
             Ok(Err(err)) => {
                 tracing::warn!(error = %err, "Manual tracker refresh failed for download engine");
                 return (
@@ -1004,9 +1013,18 @@ pub(crate) async fn refresh_trackers(
         }
     }
 
+    let status = if any_updated {
+        "updated"
+    } else {
+        "kept_existing"
+    };
     (
         axum::http::StatusCode::OK,
-        Json(SuccessResponse { success: true }),
+        Json(serde_json::json!({
+            "success": true,
+            "updated": any_updated,
+            "status": status
+        })),
     )
         .into_response()
 }
@@ -1680,25 +1698,92 @@ mod tests {
             assert_eq!(resp.status(), axum::http::StatusCode::FORBIDDEN);
         }
 
-        // Loopback peer succeeds and refreshes through TrackerStorageBridge.
+        // Loopback peer succeeds and persists synchronously before returning.
         let ok = refresh_trackers(
             State(state.clone()),
             crate::state::PeerAddr(Some(std::net::SocketAddr::from(([127, 0, 0, 1], 5555)))),
         )
         .await;
         assert_eq!(ok.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(ok.into_body(), 1024)
+            .await
+            .expect("body bytes");
+        let payload: serde_json::Value = serde_json::from_slice(&body).expect("json body");
+        assert_eq!(payload["success"], true);
+        assert_eq!(payload["updated"], true);
+        assert_eq!(payload["status"], "updated");
+        assert_eq!(
+            state.settings.read().await.cached_trackers,
+            ["udp://local.example:1337"]
+        );
+        let on_disk: ServerSettings = serde_json::from_str(
+            &tokio::fs::read_to_string(config_dir.path().join("settings.json"))
+                .await
+                .expect("read persisted settings"),
+        )
+        .expect("parse persisted settings");
+        assert_eq!(on_disk.cached_trackers, ["udp://local.example:1337"]);
+    }
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            if state.settings.read().await.cached_trackers == ["udp://local.example:1337"] {
-                break;
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refresh_trackers_reports_kept_existing_on_empty_upstream_list() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = socket.read(&mut buf).await;
+                let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\n\n";
+                let _ = socket.write_all(resp.as_bytes()).await;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "tracker refresh never persisted to settings"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        });
+
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let existing = vec!["udp://keep.example:1337".to_owned()];
+        let settings = Arc::new(tokio::sync::RwLock::new(ServerSettings {
+            trackers_source_url: format!("http://{addr}/trackers.txt"),
+            cached_trackers: existing.clone(),
+            ..settings_with("/cache")
+        }));
+        let update_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let storage = Arc::new(crate::state::TrackerStorageBridge::new(
+            Arc::clone(&settings),
+            config_dir.path().join("settings.json"),
+            Arc::clone(&update_lock),
+        ));
+        let engine = Arc::new(
+            enginefs::EngineFS::new_with_storage(
+                engine_root.path().to_path_buf(),
+                enginefs::backend::BackendConfig::default(),
+                Some(storage),
+            )
+            .await
+            .expect("engine with storage"),
+        );
+        let state = AppState {
+            settings_update_lock: update_lock,
+            ..AppState::new_with_shared_settings(engine, settings, config_dir.path().to_path_buf())
+        };
+
+        let resp = refresh_trackers(
+            State(state.clone()),
+            crate::state::PeerAddr(Some(std::net::SocketAddr::from(([127, 0, 0, 1], 5555)))),
+        )
+        .await;
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1024)
+            .await
+            .expect("body bytes");
+        let payload: serde_json::Value = serde_json::from_slice(&body).expect("json body");
+        assert_eq!(payload["success"], true);
+        assert_eq!(payload["updated"], false);
+        assert_eq!(payload["status"], "kept_existing");
+        assert_eq!(state.settings.read().await.cached_trackers, existing);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

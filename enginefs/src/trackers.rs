@@ -1,6 +1,8 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, info, warn};
 
 use crate::tracker_prober::TrackerProber;
@@ -10,8 +12,19 @@ const DEFAULT_TRACKERS_URL: &str =
 const REFRESH_INTERVAL: Duration = Duration::from_hours(24); // 24 hours
 const REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(3600); // Check every hour
 
-/// Trait for tracker persistence (implemented by `AppState` or similar)
-/// This allows enginefs to persist trackers without depending on server crate
+/// Outcome of a tracker refresh operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TrackerRefreshOutcome {
+    /// A non-empty tracker list was fetched, ranked, persisted (when storage is
+    /// configured), and installed into memory.
+    Updated,
+    /// The upstream response contained no usable tracker entries, so the
+    /// previously cached list was preserved unchanged.
+    KeptExisting,
+}
+
+/// Trait for tracker persistence (implemented by `AppState` or similar).
+/// This allows `enginefs` to persist trackers without depending on the `server` crate.
 pub trait TrackerStorage: Send + Sync {
     /// Get cached trackers from settings
     fn get_cached_trackers(&self) -> Vec<String>;
@@ -19,8 +32,13 @@ pub trait TrackerStorage: Send + Sync {
     fn get_last_updated(&self) -> i64;
     /// Get the URL to fetch tracker list from
     fn get_source_url(&self) -> String;
-    /// Save trackers and timestamp to persistent storage
-    fn save_trackers(&self, trackers: Vec<String>, timestamp: i64);
+    /// Save trackers and timestamp to persistent storage, completing only after
+    /// the write has succeeded or failed.
+    fn save_trackers(
+        &self,
+        trackers: Vec<String>,
+        timestamp: i64,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>>;
 }
 
 /// Manages periodic fetching, caching, and refreshing of torrent tracker URLs.
@@ -28,6 +46,9 @@ pub trait TrackerStorage: Send + Sync {
 pub struct TrackerManager {
     trackers: Arc<RwLock<Vec<String>>>,
     storage: Option<Arc<dyn TrackerStorage>>,
+    /// Serializes fetch → rank → persist → publish across overlapping refreshes
+    /// so an older fetch cannot overwrite or acknowledge behind a newer one.
+    refresh_lock: Arc<Mutex<()>>,
 }
 
 impl std::fmt::Debug for TrackerManager {
@@ -50,6 +71,7 @@ impl TrackerManager {
         let instance = Self {
             trackers: Arc::new(RwLock::new(Vec::new())),
             storage: None,
+            refresh_lock: Arc::new(Mutex::new(())),
         };
 
         // Initial fetch and periodic refresh
@@ -83,6 +105,7 @@ impl TrackerManager {
         let instance = Self {
             trackers: Arc::new(RwLock::new(Vec::new())),
             storage: Some(storage),
+            refresh_lock: Arc::new(Mutex::new(())),
         };
 
         // Initial load from cache + periodic refresh
@@ -130,7 +153,7 @@ impl TrackerManager {
     }
 
     /// Check if trackers need refresh (older than 24 hours) and refresh if needed
-    async fn refresh_if_needed(&self) -> anyhow::Result<()> {
+    async fn refresh_if_needed(&self) -> anyhow::Result<TrackerRefreshOutcome> {
         let Some(ref storage) = self.storage else {
             // No storage, just fetch
             return self.refresh_trackers_internal(DEFAULT_TRACKERS_URL).await;
@@ -150,7 +173,7 @@ impl TrackerManager {
                     age_hours = age_secs / 3600,
                     "Trackers still fresh, skipping refresh"
                 );
-                return Ok(());
+                return Ok(TrackerRefreshOutcome::KeptExisting);
             }
             drop(guard);
 
@@ -159,7 +182,7 @@ impl TrackerManager {
             if !cached.is_empty() {
                 let mut guard = self.trackers.write().await;
                 *guard = cached;
-                return Ok(());
+                return Ok(TrackerRefreshOutcome::KeptExisting);
             }
         }
 
@@ -171,7 +194,8 @@ impl TrackerManager {
         &self,
         storage: &Arc<dyn TrackerStorage>,
         now: i64,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<TrackerRefreshOutcome> {
+        let _refresh_guard = self.refresh_lock.lock().await;
         let source_url = storage.get_source_url();
         let log_source = url::Url::parse(&source_url).map_or_else(
             |_| "<invalid-url>".to_owned(),
@@ -181,8 +205,8 @@ impl TrackerManager {
 
         let raw_trackers = self.fetch_trackers(&source_url).await?;
         if raw_trackers.is_empty() {
-            warn!("Fetched empty tracker list");
-            return Ok(());
+            warn!("Fetched empty tracker list; keeping existing cache");
+            return Ok(TrackerRefreshOutcome::KeptExisting);
         }
 
         debug!(
@@ -199,25 +223,28 @@ impl TrackerManager {
 
         info!(count = top_trackers.len(), "Ranked and cached top trackers");
 
-        // Persist to storage
-        storage.save_trackers(top_trackers.clone(), now);
+        // Persist before publishing to memory so callers only see success once
+        // the new list is durably stored and won't revert after a restart.
+        storage.save_trackers(top_trackers.clone(), now).await?;
 
         // Update in-memory cache
         let mut guard = self.trackers.write().await;
         *guard = top_trackers;
 
-        Ok(())
+        Ok(TrackerRefreshOutcome::Updated)
     }
 
     /// Internal refresh without persistence (legacy behavior)
-    async fn refresh_trackers_internal(&self, url: &str) -> anyhow::Result<()> {
+    async fn refresh_trackers_internal(&self, url: &str) -> anyhow::Result<TrackerRefreshOutcome> {
+        let _refresh_guard = self.refresh_lock.lock().await;
         let raw_trackers = self.fetch_trackers(url).await?;
-        if !raw_trackers.is_empty() {
-            debug!(count = raw_trackers.len(), "Fetched trackers");
-            let mut guard = self.trackers.write().await;
-            *guard = raw_trackers;
+        if raw_trackers.is_empty() {
+            return Ok(TrackerRefreshOutcome::KeptExisting);
         }
-        Ok(())
+        debug!(count = raw_trackers.len(), "Fetched trackers");
+        let mut guard = self.trackers.write().await;
+        *guard = raw_trackers;
+        Ok(TrackerRefreshOutcome::Updated)
     }
 
     /// Fetch trackers from URL
@@ -258,8 +285,8 @@ impl TrackerManager {
     ///
     /// # Errors
     ///
-    /// Returns an error if fetching or parsing the remote tracker list fails.
-    pub async fn force_refresh(&self) -> anyhow::Result<()> {
+    /// Returns an error if fetching, parsing, or persisting the remote tracker list fails.
+    pub async fn force_refresh(&self) -> anyhow::Result<TrackerRefreshOutcome> {
         let Some(ref storage) = self.storage else {
             return self.refresh_trackers_internal(DEFAULT_TRACKERS_URL).await;
         };
@@ -309,10 +336,15 @@ mod tests {
             self.source_url.clone()
         }
 
-        fn save_trackers(&self, trackers: Vec<String>, timestamp: i64) {
+        fn save_trackers(
+            &self,
+            trackers: Vec<String>,
+            timestamp: i64,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
             self.save_calls.fetch_add(1, Ordering::SeqCst);
             *self.cached.lock().expect("cached lock") = trackers;
             *self.last_updated.lock().expect("last_updated lock") = timestamp;
+            Box::pin(async { Ok(()) })
         }
     }
 
@@ -349,6 +381,7 @@ mod tests {
         TrackerManager {
             trackers: Arc::new(RwLock::new(Vec::new())),
             storage: Some(storage),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -419,7 +452,8 @@ mod tests {
         let manager = manager_for_test(Arc::clone(&storage));
         manager.load_from_cache().await;
 
-        manager.refresh_if_needed().await.expect("empty fetch ok");
+        let outcome = manager.refresh_if_needed().await.expect("empty fetch ok");
+        assert_eq!(outcome, TrackerRefreshOutcome::KeptExisting);
         assert_eq!(empty_hits.load(Ordering::SeqCst), 1);
         assert_eq!(storage.save_calls.load(Ordering::SeqCst), 0);
         assert_eq!(
@@ -435,18 +469,21 @@ mod tests {
         let manager = TrackerManager {
             trackers: Arc::new(RwLock::new(Vec::new())),
             storage: None,
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
 
-        manager
+        let first = manager
             .refresh_trackers_internal(&url)
             .await
             .expect("non-empty refresh");
+        assert_eq!(first, TrackerRefreshOutcome::Updated);
         assert_eq!(manager.get_trackers().await, vec!["a", "b"]);
 
-        manager
+        let second = manager
             .refresh_trackers_internal(&empty_url)
             .await
             .expect("empty refresh");
+        assert_eq!(second, TrackerRefreshOutcome::KeptExisting);
         assert_eq!(manager.get_trackers().await, vec!["a", "b"]);
     }
 
@@ -496,11 +533,16 @@ mod tests {
                 self.source_url.clone()
             }
 
-            fn save_trackers(&self, trackers: Vec<String>, timestamp: i64) {
+            fn save_trackers(
+                &self,
+                trackers: Vec<String>,
+                timestamp: i64,
+            ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
                 self.saved
                     .lock()
                     .expect("saved lock")
                     .push((trackers, timestamp));
+                Box::pin(async { Ok(()) })
             }
         }
 
@@ -548,5 +590,43 @@ mod tests {
             manager.get_trackers().await,
             vec!["udp://keep.example:1337"]
         );
+    }
+
+    #[tokio::test]
+    async fn force_refresh_save_failure_preserves_in_memory_trackers() {
+        struct FailingSaveStorage {
+            source_url: String,
+        }
+
+        impl TrackerStorage for FailingSaveStorage {
+            fn get_cached_trackers(&self) -> Vec<String> {
+                vec!["udp://old.example:1337".to_owned()]
+            }
+
+            fn get_last_updated(&self) -> i64 {
+                0
+            }
+
+            fn get_source_url(&self) -> String {
+                self.source_url.clone()
+            }
+
+            fn save_trackers(
+                &self,
+                _trackers: Vec<String>,
+                _timestamp: i64,
+            ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>> {
+                Box::pin(async { Err(anyhow::anyhow!("disk full")) })
+            }
+        }
+
+        let (url, hits) = serve_once_body("udp://new.example:1337\n".to_owned()).await;
+        let storage = Arc::new(FailingSaveStorage { source_url: url });
+        let manager = manager_for_test(storage);
+        manager.load_from_cache().await;
+
+        assert!(manager.force_refresh().await.is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(manager.get_trackers().await, vec!["udp://old.example:1337"]);
     }
 }

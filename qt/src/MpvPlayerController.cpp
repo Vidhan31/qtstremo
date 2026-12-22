@@ -137,6 +137,15 @@ QString sanitizeChapterTitle(const QString& raw) {
     return raw.simplified();
 }
 
+bool isAllowedAddonMediaUrl(const QString& rawUrl) {
+    const QUrl url(rawUrl.trimmed());
+    if (!url.isValid() || url.host().isEmpty()) {
+        return false;
+    }
+    const QString scheme = url.scheme().toLower();
+    return scheme == QLatin1String("http") || scheme == QLatin1String("https");
+}
+
 constexpr double kChapterRestartThresholdSecs = 3.0;
 constexpr double kChapterDedupEpsilonSecs = 0.001;
 constexpr double kNextChapterEpsilonSecs = 0.5;
@@ -1093,6 +1102,11 @@ void MpvPlayerController::rebuildSubtitleTrackList() {
 void MpvPlayerController::loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool selectAsPrimary) {
 #if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr || sub.url.isEmpty() || m_requestedAddonUrls.contains(sub.url)) {
+        return;
+    }
+    if (!isAllowedAddonMediaUrl(sub.url)) {
+        qCWarning(lcMpv).noquote() << QStringLiteral("refusing addon subtitle with disallowed URL: %1")
+                                          .arg(sanitizeMediaTargetForLog(sub.url));
         return;
     }
     const QByteArray urlUtf8 = sub.url.toUtf8();
@@ -2769,6 +2783,12 @@ void MpvPlayerController::handlePlayerOpening(const PlayerOpeningEntry& data) {
 }
 
 void MpvPlayerController::handlePlayerLoadMedia(const PlayerLoadMediaEntry& data) {
+    if (!isAllowedAddonMediaUrl(data.url)) {
+        qCWarning(lcMpv).noquote()
+            << QStringLiteral("refusing addon media with disallowed URL: %1").arg(sanitizeMediaTargetForLog(data.url));
+        setLastError(QStringLiteral("This stream URL scheme is not allowed in the built-in player."));
+        return;
+    }
     if (!data.title.isEmpty()) {
         m_openingTitle = flattenLinesForTitle(data.title);
     }

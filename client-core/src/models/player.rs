@@ -112,6 +112,11 @@ fn statistics_request_for_selected(selected: &Selected) -> Option<StatisticsRequ
 
 /// Resolves a core [`Selected`] stream into a direct URL and HTTP request headers.
 ///
+fn is_allowed_addon_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty())
+}
+
+/// Resolves the selected stream into a playable URL and request headers.
 /// Direct HTTP(S)/Debrid streams bypass `/proxy/` so `libmpv` keeps native HTTP/2 and
 /// HTTP/3 transport and `proxyStreamsEnabled` can remain disabled by default; any
 /// `behavior_hints.proxy_headers.request` headers are passed directly to `libmpv`.
@@ -134,6 +139,9 @@ pub fn resolve_stream(
         StreamSource::Url { url } if matches!(url.scheme(), "ftp" | "ftps") => {
             convert_via_server(selected, streaming_server_url)
         }
+        StreamSource::Url { url } if !is_allowed_addon_url(url) => Err(StreamResolveError::new(
+            "This stream URL scheme is not allowed in the built-in player.",
+        )),
         StreamSource::Url { url } => {
             let http_headers = extract_request_headers(
                 selected
@@ -294,6 +302,9 @@ pub fn collect_subtitles(player: &Player) -> Vec<PlayerSubtitleView> {
     let mut seen_urls = HashSet::new();
     let mut out = Vec::new();
     let mut push_sub = |sub: &Subtitles, idx: usize| {
+        if !is_allowed_addon_url(&sub.url) {
+            return;
+        }
         let url_str = sub.url.to_string();
         if url_str.is_empty() || !seen_urls.insert(url_str.clone()) {
             return;
@@ -2416,6 +2427,56 @@ mod tests {
         assert_eq!(collected.len(), 2);
         assert_eq!(collected[0].label, "English SDH");
         assert_eq!(collected[1].label, "spa");
+    }
+
+    #[test]
+    fn addon_urls_reject_non_http_schemes_for_media_and_subtitles() {
+        let disallowed_media = Selected {
+            stream: Stream {
+                source: StreamSource::Url {
+                    url: Url::parse("file:///etc/passwd").expect("valid file url"),
+                },
+                ..Default::default()
+            },
+            stream_request: None,
+            meta_request: None,
+            subtitles_path: None,
+        };
+        assert!(resolve_stream(&disallowed_media, None).is_err());
+
+        let file_sub = Subtitles {
+            id: "bad-1".to_owned(),
+            lang: "eng".to_owned(),
+            url: Url::parse("file:///tmp/secret.srt").expect("valid file url"),
+            label: None,
+            sub_group: None,
+            sub_group_offset: None,
+            fonts: vec![],
+        };
+        let http_sub = Subtitles {
+            id: "ok-1".to_owned(),
+            lang: "eng".to_owned(),
+            url: Url::parse("https://subs.example/ok.srt").expect("valid url"),
+            label: Some("English".to_owned()),
+            sub_group: None,
+            sub_group_offset: None,
+            fonts: vec![],
+        };
+        let player = Player {
+            selected: Some(Selected {
+                stream: Stream {
+                    subtitles: vec![file_sub, http_sub],
+                    ..Default::default()
+                },
+                stream_request: None,
+                meta_request: None,
+                subtitles_path: None,
+            }),
+            ..Default::default()
+        };
+        let collected = collect_subtitles(&player);
+        assert_eq!(collected.len(), 1);
+        assert_eq!(collected[0].url, "https://subs.example/ok.srt");
     }
 
     #[test]

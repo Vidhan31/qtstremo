@@ -45,7 +45,7 @@ pub mod trackers;
 
 // Re-export TrackerStorage and errors for use by server crate
 pub use error::{EngineError, Result as EngineResult};
-pub use trackers::TrackerStorage;
+pub use trackers::{TrackerRefreshOutcome, TrackerStorage};
 
 #[cfg(feature = "libtorrent")]
 use crate::backend::libtorrent::LibtorrentBackend;
@@ -1611,8 +1611,8 @@ impl BackendEngineFS<LibtorrentBackend> {
     ///
     /// # Errors
     ///
-    /// Returns an error if fetching or parsing the configured tracker list fails.
-    pub async fn refresh_trackers(&self) -> Result<()> {
+    /// Returns an error if fetching, parsing, or persisting the configured tracker list fails.
+    pub async fn refresh_trackers(&self) -> Result<TrackerRefreshOutcome> {
         self.tracker_manager.force_refresh().await
     }
 
