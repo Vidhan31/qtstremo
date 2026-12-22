@@ -857,9 +857,10 @@ impl LibtorrentBackend {
             }
         }
 
-        for tracker in &final_trackers {
-            handle.add_tracker(tracker, 0);
-        }
+        // Replace (rather than append) so stale prior-session trackers loaded
+        // from fastresume cannot receive an initial announce before async
+        // ranking finishes.
+        handle.replace_trackers(&final_trackers);
 
         // Background: Rank trackers and re-apply
         let mut rank_handle = handle.clone();

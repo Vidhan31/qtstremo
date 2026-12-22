@@ -752,6 +752,7 @@ bool MpvPlayerController::ensureMpvInitialized() {
     m_appliedLoudnessPreset = QStringLiteral("off");
     m_appliedHwdecChain.clear();
     applyEffectiveHwdec();
+    restoreRemovedAdvancedMpvOptions();
     applyAudioSettings();
     applySyncAndInterpolation();
     applyHdrAndDeband();
@@ -1731,6 +1732,7 @@ void MpvPlayerController::resetSessionVideoControls() {
     applySessionVideoControls();
     applyDeinterlace();
     applyHdrAndDeband();
+    applyAdvancedMpvOptions();
 }
 
 void MpvPlayerController::resetSessionVideoControlsState() {
@@ -2216,6 +2218,7 @@ void MpvPlayerController::applyVideoEngineSettings(const VideoEngineSettingsStat
         applyRendererPreferenceFromSettings(state.videoRenderer);
     }
     applyEffectiveHwdec();
+    restoreRemovedAdvancedMpvOptions();
     applyAudioSettings();
     applySyncAndInterpolation();
     applyHdrAndDeband();
@@ -2520,7 +2523,7 @@ void MpvPlayerController::applyCustomShaders() {
 #endif
 }
 
-void MpvPlayerController::applyAdvancedMpvOptions() {
+void MpvPlayerController::restoreRemovedAdvancedMpvOptions() {
     QSet<QString> nextKeys;
     for (const QString& entry : m_videoSettings.advancedMpvOptions) {
         const qsizetype eq = entry.indexOf(QLatin1Char('='));
@@ -2534,11 +2537,12 @@ void MpvPlayerController::applyAdvancedMpvOptions() {
     }
 
     // Restore underlying values for previously applied keys that are no longer
-    // present in the new set. Retain any key whose cleanup fails so we retry on
-    // subsequent updates.
+    // present in the new set before built-in settings reapply. Retain any key
+    // whose cleanup fails so we retry on subsequent updates.
     QStringList retainedKeys;
     for (const QString& prevKey : std::as_const(m_appliedAdvancedOptionKeys)) {
         if (nextKeys.contains(prevKey)) {
+            retainedKeys.append(prevKey);
             continue;
         }
         const auto origIt = m_advancedOptionOriginalValues.find(prevKey);
@@ -2557,8 +2561,13 @@ void MpvPlayerController::applyAdvancedMpvOptions() {
             m_advancedOptionOriginalValues.erase(origIt);
         }
     }
+    m_appliedAdvancedOptionKeys = retainedKeys;
+}
 
-    QStringList appliedKeys = retainedKeys;
+void MpvPlayerController::applyAdvancedMpvOptions() {
+    restoreRemovedAdvancedMpvOptions();
+
+    QStringList appliedKeys = m_appliedAdvancedOptionKeys;
     for (const QString& entry : m_videoSettings.advancedMpvOptions) {
         const qsizetype eq = entry.indexOf(QLatin1Char('='));
         if (eq <= 0) {
@@ -2588,7 +2597,9 @@ void MpvPlayerController::applyAdvancedMpvOptions() {
 #else
         Q_UNUSED(value);
 #endif
-        appliedKeys.append(key);
+        if (!appliedKeys.contains(key)) {
+            appliedKeys.append(key);
+        }
     }
     m_appliedAdvancedOptionKeys = appliedKeys;
 }
@@ -2954,7 +2965,7 @@ void MpvPlayerController::setFallbackWarning(const QString& warning) {
 }
 
 void MpvPlayerController::reportPositionToBridge() {
-    if (m_streamGeneration > 0 && !m_bridge.isNull()) {
+    if (m_fileLoaded && m_streamGeneration > 0 && !m_bridge.isNull()) {
         const std::uint64_t gen = m_streamGeneration;
         const double pos = m_position;
         const double dur = m_duration;

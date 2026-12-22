@@ -927,8 +927,6 @@ pub(crate) async fn refresh_trackers(
     State(state): State<AppState>,
     crate::state::PeerAddr(peer): crate::state::PeerAddr,
 ) -> axum::response::Response {
-    const MANUAL_TRACKER_REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
     if !peer.is_some_and(|addr| addr.ip().is_loopback()) {
         return (
             axum::http::StatusCode::FORBIDDEN,
@@ -940,31 +938,18 @@ pub(crate) async fn refresh_trackers(
             .into_response();
     }
 
+    // Fetch deadlines live inside `TrackerManager::fetch_trackers` so an
+    // outer timeout can never cancel `save_trackers` after atomic rename and
+    // leave disk ahead of live in-memory settings.
     let mut any_updated = false;
-    match tokio::time::timeout(
-        MANUAL_TRACKER_REFRESH_TIMEOUT,
-        state.engine.refresh_trackers(),
-    )
-    .await
-    {
-        Ok(Ok(outcome)) => {
+    match state.engine.refresh_trackers().await {
+        Ok(outcome) => {
             if outcome == enginefs::TrackerRefreshOutcome::Updated {
                 any_updated = true;
             }
         }
-        Ok(Err(err)) => {
+        Err(err) => {
             tracing::warn!(error = %err, "Manual tracker refresh failed for primary engine");
-            return (
-                axum::http::StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({
-                    "success": false,
-                    "error": "Failed to refresh trackers"
-                })),
-            )
-                .into_response();
-        }
-        Err(_) => {
-            tracing::warn!("Manual tracker refresh timed out for primary engine");
             return (
                 axum::http::StatusCode::BAD_GATEWAY,
                 Json(serde_json::json!({
@@ -977,30 +962,14 @@ pub(crate) async fn refresh_trackers(
     }
 
     if !std::sync::Arc::ptr_eq(&state.engine, &state.download_engine) {
-        match tokio::time::timeout(
-            MANUAL_TRACKER_REFRESH_TIMEOUT,
-            state.download_engine.refresh_trackers(),
-        )
-        .await
-        {
-            Ok(Ok(outcome)) => {
+        match state.download_engine.refresh_trackers().await {
+            Ok(outcome) => {
                 if outcome == enginefs::TrackerRefreshOutcome::Updated {
                     any_updated = true;
                 }
             }
-            Ok(Err(err)) => {
+            Err(err) => {
                 tracing::warn!(error = %err, "Manual tracker refresh failed for download engine");
-                return (
-                    axum::http::StatusCode::BAD_GATEWAY,
-                    Json(serde_json::json!({
-                        "success": false,
-                        "error": "Failed to refresh trackers"
-                    })),
-                )
-                    .into_response();
-            }
-            Err(_) => {
-                tracing::warn!("Manual tracker refresh timed out for download engine");
                 return (
                     axum::http::StatusCode::BAD_GATEWAY,
                     Json(serde_json::json!({

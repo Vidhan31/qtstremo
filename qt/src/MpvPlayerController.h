@@ -353,6 +353,7 @@ private:
     void applyScreenshotFormat();
     void applyCustomShaders();
     void applyAdvancedMpvOptions();
+    void restoreRemovedAdvancedMpvOptions();
     void applyDv7Filter();
     void applySessionVideoControls();
     void resetSessionVideoControlsState();

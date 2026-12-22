@@ -247,27 +247,33 @@ impl TrackerManager {
         Ok(TrackerRefreshOutcome::Updated)
     }
 
-    /// Fetch trackers from URL
+    /// Fetch trackers from URL with a bounded deadline covering both connect and body read.
     async fn fetch_trackers(&self, url: &str) -> anyhow::Result<Vec<String>> {
-        let response = reqwest::get(url)
-            .await
-            .map_err(|err| anyhow::anyhow!("{}", err.without_url()))?
-            .error_for_status()
-            .map_err(|err| anyhow::anyhow!("{}", err.without_url()))?;
-        let text = response
-            .text()
-            .await
-            .map_err(|err| anyhow::anyhow!("{}", err.without_url()))?;
+        const TRACKER_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-        let mut trackers = Vec::new();
-        for line in text.lines() {
-            let line = line.trim();
-            if !line.is_empty() {
-                trackers.push(line.to_string());
+        tokio::time::timeout(TRACKER_FETCH_TIMEOUT, async {
+            let response = reqwest::get(url)
+                .await
+                .map_err(|err| anyhow::anyhow!("{}", err.without_url()))?
+                .error_for_status()
+                .map_err(|err| anyhow::anyhow!("{}", err.without_url()))?;
+            let text = response
+                .text()
+                .await
+                .map_err(|err| anyhow::anyhow!("{}", err.without_url()))?;
+
+            let mut trackers = Vec::new();
+            for line in text.lines() {
+                let line = line.trim();
+                if !line.is_empty() {
+                    trackers.push(line.to_string());
+                }
             }
-        }
 
-        Ok(trackers)
+            Ok(trackers)
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("tracker list fetch timed out"))?
     }
 
     /// Get the current list of trackers
