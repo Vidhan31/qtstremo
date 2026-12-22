@@ -1610,7 +1610,7 @@ void MpvPlayerController::setAspectRatioOverride(const QString& mode) {
         normalized = lowered;
     }
     if (m_aspectRatioOverride != normalized) {
-        m_aspectRatioOverride = normalized;
+        m_aspectRatioOverride = std::move(normalized);
         applySessionVideoControls();
         emit sessionControlsChanged();
     }
@@ -1687,7 +1687,7 @@ void MpvPlayerController::setSessionDeinterlaceOverride(const QString& mode) {
         normalized = lowered;
     }
     if (m_sessionDeinterlaceOverride != normalized) {
-        m_sessionDeinterlaceOverride = normalized;
+        m_sessionDeinterlaceOverride = std::move(normalized);
         applyDeinterlace();
         emit sessionControlsChanged();
     }
@@ -2031,14 +2031,11 @@ QString MpvPlayerController::diagnosticSummary() const {
     apiVersion = mpv_client_api_version();
 #endif
     const PlayerEngineDiagnosticsInfo info {
+        .clientApiVersion = apiVersion,
         .activeHwdec = m_activeHwdec,
         .configuredHwdec = m_configuredHwdecChain,
-        .hardwareDecodingEnabled = m_hardwareDecodingEnabled,
         .videoSyncMode = syncMode,
-        .passthroughOverridingSync = m_passthroughOverridingSync,
         .effectiveInterpolationMode = effectiveInterp,
-        .motionFallbackActive = m_motionFallbackActive,
-        .dvP7ElFallback = m_videoSettings.dvP7ElFallback,
         .scalingProfile = m_videoSettings.scalingProfile,
         .toneMapping = m_videoSettings.toneMapping,
         .targetPeak = m_videoSettings.targetPeak,
@@ -2046,23 +2043,26 @@ QString MpvPlayerController::diagnosticSummary() const {
         .deinterlaceMode = m_videoSettings.deinterlaceMode,
         .audioDeviceState =
             m_effectiveAudioDevice == QLatin1String("auto") ? QStringLiteral("auto") : QStringLiteral("custom"),
-        .audioPassthroughActive = passthroughActive,
         .audioChannels = m_videoSettings.audioChannels,
         .audioLoudnessPreset = m_videoSettings.audioLoudnessPreset,
-        .volumeMax = m_volumeMax,
-        .audioPitchCorrection = m_videoSettings.audioPitchCorrection,
         .effectiveSubAssOverride = resolveEffectiveSubAssOverride(),
         .subHdrPeak = m_videoSettings.subHdrPeak,
-        .subFixTiming = m_videoSettings.subFixTiming,
         .cachePreset = m_videoSettings.cachePreset,
         .seekPrecision = m_videoSettings.seekPrecision,
         .screenshotFormat = m_videoSettings.screenshotFormat,
-        .activeCustomShaderCount = static_cast<int>(m_videoSettings.customShaderPaths.size()),
         .activeAdvancedOptionKeys = m_appliedAdvancedOptionKeys,
         .fallbackWarning = m_fallbackWarning,
         .lastError = m_lastError,
         .platformName = platform,
-        .clientApiVersion = apiVersion,
+        .volumeMax = m_volumeMax,
+        .activeCustomShaderCount = static_cast<int>(m_videoSettings.customShaderPaths.size()),
+        .hardwareDecodingEnabled = m_hardwareDecodingEnabled,
+        .passthroughOverridingSync = m_passthroughOverridingSync,
+        .motionFallbackActive = m_motionFallbackActive,
+        .dvP7ElFallback = m_videoSettings.dvP7ElFallback,
+        .audioPassthroughActive = passthroughActive,
+        .audioPitchCorrection = m_videoSettings.audioPitchCorrection,
+        .subFixTiming = m_videoSettings.subFixTiming,
     };
     return buildRedactedPlayerDiagnostics(backend, info);
 }
@@ -2144,7 +2144,7 @@ void MpvPlayerController::applyEffectiveHwdec() {
 }
 
 QString MpvPlayerController::resolveEffectiveSubAssOverride() const {
-    const QString mode = m_videoSettings.subAssOverride.trimmed().toLower();
+    QString mode = m_videoSettings.subAssOverride.trimmed().toLower();
     if (mode == QLatin1String("no") || mode == QLatin1String("scale") || mode == QLatin1String("force") ||
         mode == QLatin1String("strip")) {
         return mode;
@@ -2169,7 +2169,7 @@ QString MpvPlayerController::resolveEffectiveAudioSpdif() const {
 }
 
 QString MpvPlayerController::resolveEffectiveDebandPreset() const {
-    const QString raw = m_videoSettings.debandPreset.trimmed().toLower();
+    QString raw = m_videoSettings.debandPreset.trimmed().toLower();
     if (m_videoSettings.scalingProfile == QLatin1String("battery") &&
         (raw == QLatin1String("medium") || raw == QLatin1String("high"))) {
         return QStringLiteral("low");

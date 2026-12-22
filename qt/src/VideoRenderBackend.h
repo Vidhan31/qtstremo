@@ -300,37 +300,37 @@ inline bool isBlocklistedMpvOption(const QString& rawKey) {
 }
 
 struct PlayerEngineDiagnosticsInfo {
+    unsigned long clientApiVersion = 0UL;
     QString activeHwdec;
     QString configuredHwdec;
-    bool hardwareDecodingEnabled = true;
     QString videoSyncMode = QStringLiteral("audio");
-    bool passthroughOverridingSync = false;
     QString effectiveInterpolationMode = QStringLiteral("off");
-    bool motionFallbackActive = false;
-    bool dvP7ElFallback = false;
     QString scalingProfile = QStringLiteral("balanced");
     QString toneMapping = QStringLiteral("auto");
     QString targetPeak = QStringLiteral("auto");
     QString effectiveDebandPreset = QStringLiteral("off");
     QString deinterlaceMode = QStringLiteral("auto");
     QString audioDeviceState = QStringLiteral("auto");
-    bool audioPassthroughActive = false;
     QString audioChannels = QStringLiteral("auto-safe");
     QString audioLoudnessPreset = QStringLiteral("off");
-    int volumeMax = 150;
-    bool audioPitchCorrection = true;
     QString effectiveSubAssOverride = QStringLiteral("scale");
     QString subHdrPeak = QStringLiteral("auto");
-    bool subFixTiming = false;
     QString cachePreset = QStringLiteral("balanced");
     QString seekPrecision = QStringLiteral("exact");
     QString screenshotFormat = QStringLiteral("png");
-    int activeCustomShaderCount = 0;
     QStringList activeAdvancedOptionKeys;
     QString fallbackWarning;
     QString lastError;
     QString platformName;
-    unsigned long clientApiVersion = 0UL;
+    int volumeMax = 150;
+    int activeCustomShaderCount = 0;
+    bool hardwareDecodingEnabled = true;
+    bool passthroughOverridingSync = false;
+    bool motionFallbackActive = false;
+    bool dvP7ElFallback = false;
+    bool audioPassthroughActive = false;
+    bool audioPitchCorrection = true;
+    bool subFixTiming = false;
 };
 
 inline QString buildRedactedPlayerDiagnostics(const VideoBackendDiagnostics& backend,
