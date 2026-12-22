@@ -749,7 +749,7 @@ struct PlayerSessionState {
     last_paused: bool,
     progress: PlaybackProgressTracker,
     tidb_target: Option<TidbTarget>,
-    tidb_fetched_key: Option<(u64, String, i64)>,
+    tidb_fetched_key: Option<(u64, TidbTarget, i64)>,
     tidb_segments: Vec<TidbSegment>,
     tidb_task: Option<tokio::task::JoinHandle<()>>,
     upstream_intro_outro: Option<IntroOutro>,
@@ -1966,7 +1966,7 @@ fn next_tidb_request(
         return None;
     }
     let target = state.tidb_target.clone()?;
-    let key = (state.generation, target.media_id.clone(), duration_i64);
+    let key = (state.generation, target.clone(), duration_i64);
     if state.tidb_fetched_key.as_ref() == Some(&key) {
         return None;
     }

@@ -15,8 +15,8 @@ T.AbstractButton {
     property int iconSize: Theme.iconSm
     readonly property int maxTooltipTextWidth: Math.round(280 * Theme.uiScale)
 
-    implicitWidth: Math.max(iconSize + Theme.spaceXs * 2, Math.round(24 * Theme.uiScale))
-    implicitHeight: Math.max(iconSize + Theme.spaceXs * 2, Math.round(24 * Theme.uiScale))
+    implicitWidth: Math.max(iconSize + Theme.spaceXs * 2, Theme.touchTargetMin)
+    implicitHeight: Math.max(iconSize + Theme.spaceXs * 2, Theme.touchTargetMin)
     visible: tooltipText.length > 0
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus

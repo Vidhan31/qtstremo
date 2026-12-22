@@ -450,6 +450,7 @@ private:
     QString m_appliedLoudnessPreset = QStringLiteral("off");
     QString m_shaderNotice;
     QStringList m_appliedAdvancedOptionKeys;
+    QHash<QString, QString> m_advancedOptionOriginalValues;
     QString m_aspectRatioOverride = QStringLiteral("auto");
     double m_panscan = 0.0;
     int m_videoRotation = 0;
@@ -497,6 +498,7 @@ private:
     QVector<PlayerSubtitleEntry> m_addonSubtitles;
     QSet<QString> m_requestedAddonUrls;
     QHash<std::uint64_t, QString> m_pendingSubAddRequests;
+    QSet<std::uint64_t> m_pendingScreenshotRequests;
     std::uint64_t m_nextSubAddReplyId = 1000;
     QString m_pendingSecondarySubtitleUrl;
     PlayerSubtitleStyleEntry m_subtitleStyle {};

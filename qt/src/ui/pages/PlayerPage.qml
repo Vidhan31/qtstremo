@@ -1258,6 +1258,8 @@ Item {
                         implicitHeight: handleSize
                         radius: Theme.radiusPill
                         color: seekSlider.pressed ? Theme.accentHover : Theme.textPrimary
+                        border.color: seekSlider.visualFocus ? Theme.focusRingColor : "transparent"
+                        border.width: seekSlider.visualFocus ? Theme.focusRingWidth : 0
                     }
                 }
 
@@ -1549,6 +1551,8 @@ Item {
                     implicitHeight: Theme.iconSm - 1
                     radius: Theme.radiusPill
                     color: Theme.textPrimary
+                    border.color: volumeSlider.visualFocus ? Theme.focusRingColor : "transparent"
+                    border.width: volumeSlider.visualFocus ? Theme.focusRingWidth : 0
                 }
             }
 
@@ -2051,6 +2055,8 @@ Item {
                         implicitHeight: Theme.iconSm
                         radius: Theme.radiusPill
                         color: Theme.textPrimary
+                        border.color: panscanSlider.visualFocus ? Theme.focusRingColor : "transparent"
+                        border.width: panscanSlider.visualFocus ? Theme.focusRingWidth : 0
                     }
                 }
 

@@ -809,6 +809,7 @@ void MpvPlayerController::shutdown() {
     m_appliedLoudnessPreset = QStringLiteral("off");
     m_appliedHwdecChain.clear();
     m_appliedAdvancedOptionKeys.clear();
+    m_advancedOptionOriginalValues.clear();
     resetSessionVideoControlsState();
     m_embeddedSubtitleIds.clear();
     m_embeddedSubtitleLabels.clear();
@@ -817,6 +818,7 @@ void MpvPlayerController::shutdown() {
     m_addonSubtitles.clear();
     m_requestedAddonUrls.clear();
     m_pendingSubAddRequests.clear();
+    m_pendingScreenshotRequests.clear();
     m_pendingSecondarySubtitleUrl.clear();
     m_userChangedSubtitle = false;
     m_autoSelectedAddonSubtitle = false;
@@ -924,6 +926,14 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
     const QString serverUrl = m_bridge.isNull() ? QString() : m_bridge->serverUrl();
     const QString loadTarget =
         shouldUseFfmpegStream(trimmed, serverUrl) ? QStringLiteral("ffmpeg://") + trimmed : trimmed;
+    // Reset libmpv's pause property for a normal new load (context recovery
+    // keeps its own saved pause snapshot separate from loadResolvedMedia).
+    int unpauseFlag = 0;
+    const int pauseErr = mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &unpauseFlag);
+    if (pauseErr < 0) {
+        qCWarning(lcMpv) << "failed to reset pause before loadfile:" << mpv_error_string(pauseErr);
+    }
+
     const QByteArray targetUtf8 = loadTarget.toUtf8();
     const char* cmd[] = {"loadfile", targetUtf8.constData(), "replace", nullptr};
     const int err = mpv_command_async(m_mpv, 0, cmd);
@@ -1500,7 +1510,7 @@ void MpvPlayerController::stop() {
     m_activeSecondarySubtitleTrackId = 0;
     clearChapterState();
     clearSkipSegmentList();
-    resetSessionVideoControlsState();
+    resetSessionVideoControls();
     emit mediaStateChanged();
     emit positionChanged();
     emit durationChanged();
@@ -1972,13 +1982,15 @@ void MpvPlayerController::captureFrame() {
         return;
     }
     const QByteArray pathUtf8 = capturePath.toUtf8();
+    const std::uint64_t replyId = m_nextSubAddReplyId++;
+    m_pendingScreenshotRequests.insert(replyId);
     const char* cmd[] = {"screenshot-to-file", pathUtf8.constData(), "video", nullptr};
-    const int err = mpv_command_async(m_mpv, 0, cmd);
+    const int err = mpv_command_async(m_mpv, replyId, cmd);
     if (err < 0) {
+        m_pendingScreenshotRequests.remove(replyId);
         setStatusMessage(QStringLiteral("Frame capture failed: %1").arg(QString::fromUtf8(mpv_error_string(err))));
         return;
     }
-    setStatusMessage(QStringLiteral("Saved screenshot to Captures."));
 #endif
 }
 
@@ -2495,7 +2507,44 @@ void MpvPlayerController::applyCustomShaders() {
 }
 
 void MpvPlayerController::applyAdvancedMpvOptions() {
-    QStringList appliedKeys;
+    QSet<QString> nextKeys;
+    for (const QString& entry : m_videoSettings.advancedMpvOptions) {
+        const qsizetype eq = entry.indexOf(QLatin1Char('='));
+        if (eq <= 0) {
+            continue;
+        }
+        const QString key = entry.left(eq).trimmed().toLower();
+        if (!isBlocklistedMpvOption(key)) {
+            nextKeys.insert(key);
+        }
+    }
+
+    // Restore underlying values for previously applied keys that are no longer
+    // present in the new set. Retain any key whose cleanup fails so we retry on
+    // subsequent updates.
+    QStringList retainedKeys;
+    for (const QString& prevKey : std::as_const(m_appliedAdvancedOptionKeys)) {
+        if (nextKeys.contains(prevKey)) {
+            continue;
+        }
+        const auto origIt = m_advancedOptionOriginalValues.find(prevKey);
+#if STREMIO_HAS_LIBMPV
+        if (m_mpv != nullptr && origIt != m_advancedOptionOriginalValues.end()) {
+            const QByteArray keyUtf8 = prevKey.toUtf8();
+            const QByteArray valUtf8 = origIt.value().toUtf8();
+            if (!setPropertyStringChecked(m_mpv, keyUtf8.constData(), valUtf8.constData())) {
+                qCWarning(lcMpv).noquote() << QStringLiteral("failed to restore advanced mpv option: %1").arg(prevKey);
+                retainedKeys.append(prevKey);
+                continue;
+            }
+        }
+#endif
+        if (origIt != m_advancedOptionOriginalValues.end()) {
+            m_advancedOptionOriginalValues.erase(origIt);
+        }
+    }
+
+    QStringList appliedKeys = retainedKeys;
     for (const QString& entry : m_videoSettings.advancedMpvOptions) {
         const qsizetype eq = entry.indexOf(QLatin1Char('='));
         if (eq <= 0) {
@@ -2510,7 +2559,14 @@ void MpvPlayerController::applyAdvancedMpvOptions() {
         }
 #if STREMIO_HAS_LIBMPV
         if (m_mpv != nullptr) {
-            if (!setPropertyStringChecked(m_mpv, key.toUtf8().constData(), value.toUtf8().constData())) {
+            const QByteArray keyUtf8 = key.toUtf8();
+            if (!m_advancedOptionOriginalValues.contains(key)) {
+                if (char* existing = mpv_get_property_string(m_mpv, keyUtf8.constData())) {
+                    m_advancedOptionOriginalValues.insert(key, QString::fromUtf8(existing));
+                    mpv_free(existing);
+                }
+            }
+            if (!setPropertyStringChecked(m_mpv, keyUtf8.constData(), value.toUtf8().constData())) {
                 qCWarning(lcMpv).noquote() << QStringLiteral("failed to apply advanced mpv option: %1").arg(key);
                 continue;
             }
@@ -2707,7 +2763,7 @@ void MpvPlayerController::handlePlayerOpening(const PlayerOpeningEntry& data) {
     m_skipSegmentLabel.clear();
     clearChapterState();
     clearSkipSegmentList();
-    resetSessionVideoControlsState();
+    resetSessionVideoControls();
     emit mediaStateChanged();
     emit skipSegmentChanged();
 }
@@ -2909,6 +2965,15 @@ void MpvPlayerController::drainEvents() {
                 }
                 break;
             case MPV_EVENT_COMMAND_REPLY: {
+                if (m_pendingScreenshotRequests.remove(event->reply_userdata)) {
+                    if (event->error < 0) {
+                        setStatusMessage(QStringLiteral("Frame capture failed: %1")
+                                             .arg(QString::fromUtf8(mpv_error_string(event->error))));
+                    } else {
+                        setStatusMessage(QStringLiteral("Saved screenshot to Captures."));
+                    }
+                    break;
+                }
                 const auto it = m_pendingSubAddRequests.find(event->reply_userdata);
                 if (it != m_pendingSubAddRequests.end()) {
                     const QString subUrl = std::move(it.value());
@@ -2978,7 +3043,7 @@ void MpvPlayerController::drainEvents() {
                                 m_eofReached = nextEof;
                                 emit playbackStateChanged();
                                 updatePlayingState();
-                                if (enteredEof && m_streamGeneration > 0 && !m_bridge.isNull()) {
+                                if (enteredEof && m_fileLoaded && m_streamGeneration > 0 && !m_bridge.isNull()) {
                                     const std::uint64_t gen = m_streamGeneration;
                                     m_bridge->withActiveSession(
                                         [gen](const auto& session) { session.player_report_ended(gen); });

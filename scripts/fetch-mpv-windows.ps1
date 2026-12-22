@@ -120,16 +120,21 @@ try {
     }
 
     # shinchiro/mpv-winbuild-cmake does not package render_d3d11.h in mpv-dev yet;
-    # fetch any missing header that carries a pinned URL and verify every SHA-256.
+    # fetch any missing or stale header that carries a pinned URL and verify every SHA-256.
     foreach ($headerProp in $lock.headers.PSObject.Properties) {
         $name = $headerProp.Name
         $entry = $headerProp.Value
         $destPath = Join-Path $OutputDir ($entry.file -replace '/', '\')
-        if (-not (Test-Path -LiteralPath $destPath)) {
+        $needsFetch = $Force -or -not (Test-Path -LiteralPath $destPath)
+        if (-not $needsFetch) {
+            $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $destPath).Hash.ToLowerInvariant()
+            $needsFetch = $actualHash -ne $entry.sha256.ToLowerInvariant()
+        }
+        if ($needsFetch) {
             if ($entry.PSObject.Properties.Name -contains 'url' -and -not [string]::IsNullOrWhiteSpace($entry.url)) {
                 Write-Host "Fetching pinned header $name from $($entry.url)..."
                 Invoke-WebRequest -Uri $entry.url -OutFile $destPath
-            } else {
+            } elseif (-not (Test-Path -LiteralPath $destPath)) {
                 throw "Required header $($entry.file) is missing from the extracted archive and has no pinned URL"
             }
         }
@@ -140,7 +145,12 @@ try {
         $licName = $licProp.Name
         $licEntry = $licProp.Value
         $licDest = Join-Path $licenseDir $licName
-        if (-not (Test-Path -LiteralPath $licDest)) {
+        $needsFetch = $Force -or -not (Test-Path -LiteralPath $licDest)
+        if (-not $needsFetch) {
+            $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $licDest).Hash.ToLowerInvariant()
+            $needsFetch = $actualHash -ne $licEntry.sha256.ToLowerInvariant()
+        }
+        if ($needsFetch) {
             Invoke-WebRequest -Uri $licEntry.url -OutFile $licDest
         }
         Assert-Sha256 -Path $licDest -Expected $licEntry.sha256 -Label $licName

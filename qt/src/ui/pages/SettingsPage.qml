@@ -1234,7 +1234,8 @@ Item {
                                             }
 
                                             Rectangle {
-                                                width: motionStrengthSlider.visualPosition * parent.width
+                                                x: LayoutMirroring.enabled ? (parent.width - width) : 0
+                                                width: motionStrengthSlider.position * parent.width
                                                 height: parent.height
                                                 radius: Theme.radiusXs
                                                 color: motionStrengthSlider.enabled ? Theme.accent : Theme.textMuted
@@ -1250,6 +1251,9 @@ Item {
                                             implicitHeight: Theme.iconSm
                                             radius: Theme.radiusPill
                                             color: motionStrengthSlider.enabled ? Theme.accent : Theme.textMuted
+                                            border.color: motionStrengthSlider.visualFocus ? Theme.focusRingColor :
+                                                                                             "transparent"
+                                            border.width: motionStrengthSlider.visualFocus ? Theme.focusRingWidth : 0
                                         }
                                     }
                                 }
@@ -1497,7 +1501,8 @@ Item {
                                             }
 
                                             Rectangle {
-                                                width: secondarySubScaleSlider.visualPosition * parent.width
+                                                x: LayoutMirroring.enabled ? (parent.width - width) : 0
+                                                width: secondarySubScaleSlider.position * parent.width
                                                 height: parent.height
                                                 radius: Theme.radiusXs
                                                 color: Theme.accent
@@ -1514,6 +1519,9 @@ Item {
                                             implicitHeight: Theme.iconSm
                                             radius: Theme.radiusPill
                                             color: Theme.accent
+                                            border.color: secondarySubScaleSlider.visualFocus ? Theme.focusRingColor :
+                                                                                                "transparent"
+                                            border.width: secondarySubScaleSlider.visualFocus ? Theme.focusRingWidth : 0
                                         }
                                     }
                                 }
@@ -1551,7 +1559,8 @@ Item {
                                             }
 
                                             Rectangle {
-                                                width: secondarySubPosSlider.visualPosition * parent.width
+                                                x: LayoutMirroring.enabled ? (parent.width - width) : 0
+                                                width: secondarySubPosSlider.position * parent.width
                                                 height: parent.height
                                                 radius: Theme.radiusXs
                                                 color: Theme.accent
@@ -1567,6 +1576,9 @@ Item {
                                             implicitHeight: Theme.iconSm
                                             radius: Theme.radiusPill
                                             color: Theme.accent
+                                            border.color: secondarySubPosSlider.visualFocus ? Theme.focusRingColor :
+                                                                                              "transparent"
+                                            border.width: secondarySubPosSlider.visualFocus ? Theme.focusRingWidth : 0
                                         }
                                     }
                                 }
@@ -1698,30 +1710,37 @@ Item {
                                         Layout.preferredWidth: Math.round(320 * Theme.uiScale)
                                         spacing: Theme.spaceXs
 
-                                        T.TextArea {
-                                            id: shaderPathsArea
-
-                                            objectName: "settingsCustomShaderPathsArea"
+                                        Rectangle {
                                             Layout.fillWidth: true
                                             Layout.preferredHeight: Math.round(76 * Theme.uiScale)
-                                            text: SettingsController.customShaderPathsText
-                                            placeholderText: qsTr("/path/to/shader.glsl")
-                                            color: Theme.textPrimary
-                                            placeholderTextColor: Theme.textMuted
-                                            font.family: Theme.fontMono
-                                            font.pixelSize: Theme.fontCaption
-                                            wrapMode: TextEdit.WrapAnywhere
-                                            leftPadding: Theme.spaceSm
-                                            rightPadding: Theme.spaceSm
-                                            topPadding: Theme.spaceXs
-                                            bottomPadding: Theme.spaceXs
-                                            Accessible.name: qsTr("Custom GLSL shader paths")
-                                            background: Rectangle {
-                                                radius: Theme.radiusMd
-                                                color: Theme.settingsControlBackground
-                                                border.width: Theme.borderWidth
-                                                border.color: shaderPathsArea.activeFocus ? Theme.focusRingColor :
-                                                                                            Theme.borderSubtle
+                                            radius: Theme.radiusMd
+                                            color: Theme.settingsControlBackground
+                                            border.width: Theme.borderWidth
+                                            border.color: shaderPathsArea.activeFocus ? Theme.focusRingColor :
+                                                                                        Theme.borderSubtle
+                                            clip: true
+
+                                            T.ScrollView {
+                                                anchors.fill: parent
+
+                                                T.TextArea {
+                                                    id: shaderPathsArea
+
+                                                    objectName: "settingsCustomShaderPathsArea"
+                                                    width: parent.width
+                                                    text: SettingsController.customShaderPathsText
+                                                    placeholderText: qsTr("/path/to/shader.glsl")
+                                                    color: Theme.textPrimary
+                                                    placeholderTextColor: Theme.textMuted
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: Theme.fontCaption
+                                                    wrapMode: TextEdit.WrapAnywhere
+                                                    leftPadding: Theme.spaceSm
+                                                    rightPadding: Theme.spaceSm
+                                                    topPadding: Theme.spaceXs
+                                                    bottomPadding: Theme.spaceXs
+                                                    Accessible.name: qsTr("Custom GLSL shader paths")
+                                                }
                                             }
                                         }
 
@@ -1765,30 +1784,37 @@ Item {
                                         Layout.preferredWidth: Math.round(320 * Theme.uiScale)
                                         spacing: Theme.spaceXs
 
-                                        T.TextArea {
-                                            id: advancedMpvArea
-
-                                            objectName: "settingsAdvancedMpvOptionsArea"
+                                        Rectangle {
                                             Layout.fillWidth: true
                                             Layout.preferredHeight: Math.round(88 * Theme.uiScale)
-                                            text: SettingsController.advancedMpvOptionsText
-                                            placeholderText: qsTr("gamma=2\ncontrast=0")
-                                            color: Theme.textPrimary
-                                            placeholderTextColor: Theme.textMuted
-                                            font.family: Theme.fontMono
-                                            font.pixelSize: Theme.fontCaption
-                                            wrapMode: TextEdit.WrapAnywhere
-                                            leftPadding: Theme.spaceSm
-                                            rightPadding: Theme.spaceSm
-                                            topPadding: Theme.spaceXs
-                                            bottomPadding: Theme.spaceXs
-                                            Accessible.name: qsTr("Raw libmpv options")
-                                            background: Rectangle {
-                                                radius: Theme.radiusMd
-                                                color: Theme.settingsControlBackground
-                                                border.width: Theme.borderWidth
-                                                border.color: advancedMpvArea.activeFocus ? Theme.focusRingColor :
-                                                                                            Theme.borderSubtle
+                                            radius: Theme.radiusMd
+                                            color: Theme.settingsControlBackground
+                                            border.width: Theme.borderWidth
+                                            border.color: advancedMpvArea.activeFocus ? Theme.focusRingColor :
+                                                                                        Theme.borderSubtle
+                                            clip: true
+
+                                            T.ScrollView {
+                                                anchors.fill: parent
+
+                                                T.TextArea {
+                                                    id: advancedMpvArea
+
+                                                    objectName: "settingsAdvancedMpvOptionsArea"
+                                                    width: parent.width
+                                                    text: SettingsController.advancedMpvOptionsText
+                                                    placeholderText: qsTr("gamma=2\ncontrast=0")
+                                                    color: Theme.textPrimary
+                                                    placeholderTextColor: Theme.textMuted
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: Theme.fontCaption
+                                                    wrapMode: TextEdit.WrapAnywhere
+                                                    leftPadding: Theme.spaceSm
+                                                    rightPadding: Theme.spaceSm
+                                                    topPadding: Theme.spaceXs
+                                                    bottomPadding: Theme.spaceXs
+                                                    Accessible.name: qsTr("Raw libmpv options")
+                                                }
                                             }
                                         }
 

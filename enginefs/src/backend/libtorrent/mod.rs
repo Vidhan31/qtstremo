@@ -725,6 +725,7 @@ impl LibtorrentBackend {
         let mut url_params: Option<libtorrent_sys::AddTorrentParams> = None;
         let mut url_cache_file = PathBuf::new();
         let mut url_cached_data: Option<Vec<u8>> = None;
+        let mut url_resume_data: Option<Vec<u8>> = None;
         let mut url_info_hash = String::new();
         if let TorrentSource::Url(url) = &source
             && let Ok(mut params) = libtorrent_sys::parse_magnet(url)
@@ -758,9 +759,22 @@ impl LibtorrentBackend {
             } else {
                 None
             };
+            let resume_data = if cached_data.is_some()
+                && matches!(self.storage_mode, LibtorrentStorageMode::DiskBacked)
+            {
+                let resume_file = self.metadata_path.join(format!("{}.fastresume", info_hash));
+                if resume_file.exists() {
+                    std::fs::read(&resume_file).ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             url_params = Some(params);
             url_cache_file = cache_file;
             url_cached_data = cached_data;
+            url_resume_data = resume_data;
             url_info_hash = info_hash;
         }
 
@@ -775,13 +789,7 @@ impl LibtorrentBackend {
                         );
                         let mut p = params;
                         p.torrent_data = cached_data;
-                        let resume_file = self
-                            .metadata_path
-                            .join(format!("{}.fastresume", url_info_hash));
-                        if matches!(self.storage_mode, LibtorrentStorageMode::DiskBacked)
-                            && resume_file.exists()
-                            && let Ok(resume_bytes) = std::fs::read(&resume_file)
-                        {
+                        if let Some(resume_bytes) = url_resume_data {
                             p.resume_data = resume_bytes;
                         }
                         p.save_path = save_path.clone();
