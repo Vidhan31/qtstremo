@@ -470,6 +470,40 @@ mod bridge_impl {
             show_preview: bool,
         }
 
+        /// Local video engine rendering, hardware decoding, audio, HDR, subtitle, cache, and advanced preferences.
+        #[derive(Debug, Clone, PartialEq)]
+        struct VideoEngineSettingsData {
+            video_renderer: String,
+            hwdec_override: String,
+            display_resample_sync: bool,
+            interpolation_mode: String,
+            motion_strength: f32,
+            dv_p7_el_fallback: bool,
+            tone_mapping: String,
+            target_peak: String,
+            deband_preset: String,
+            deinterlace_mode: String,
+            scaling_profile: String,
+            audio_device: String,
+            audio_passthrough_enabled: bool,
+            audio_passthrough_codecs: Vec<String>,
+            audio_channels: String,
+            audio_normalize_downmix: bool,
+            audio_loudness_preset: String,
+            volume_max: u16,
+            audio_pitch_correction: bool,
+            sub_ass_override: String,
+            secondary_sub_scale: f32,
+            secondary_sub_pos: u8,
+            sub_hdr_peak: String,
+            sub_fix_timing: bool,
+            cache_preset: String,
+            seek_precision: String,
+            screenshot_format: String,
+            custom_shader_paths: Vec<String>,
+            advanced_mpv_options: Vec<String>,
+        }
+
         /// Startup settings snapshot sent before the first sync lands.
         #[derive(Debug, Clone, PartialEq, Eq)]
         struct SettingsBootstrapData {
@@ -490,6 +524,77 @@ mod bridge_impl {
             stream_name: String,
             is_series: bool,
             active_video_id: String,
+        }
+
+        /// One HTTP request header forwarded directly to `libmpv`.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct PlayerHttpHeaderData {
+            name: String,
+            value: String,
+        }
+
+        /// External subtitle track projected from stream or addons.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct PlayerSubtitleData {
+            id: String,
+            lang: String,
+            label: String,
+            url: String,
+        }
+
+        /// Resolved playback target emitted by `client-core`.
+        #[derive(Debug, Clone, PartialEq)]
+        struct PlayerLoadMediaData {
+            generation: u64,
+            url: String,
+            http_headers: Vec<PlayerHttpHeaderData>,
+            title: String,
+            stream_label: String,
+            start_offset_secs: f64,
+            is_series: bool,
+            active_video_id: String,
+            subtitles: Vec<PlayerSubtitleData>,
+        }
+
+        /// Subtitle styling, language, and seek preferences projected from settings.
+        #[derive(Debug, Clone, PartialEq)]
+        struct PlayerSubtitleStyleData {
+            language: String,
+            auto_select: bool,
+            font: String,
+            size_percent: u8,
+            bold: bool,
+            offset_percent: u8,
+            ass_styling: bool,
+            text_color_hex: String,
+            background_color_hex: String,
+            outline_color_hex: String,
+            seek_step_seconds: f32,
+            short_seek_step_seconds: f32,
+            next_video_popup_seconds: u32,
+            audio_language: String,
+        }
+
+        /// Next-episode and series context for the active player item.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct PlayerEpisodeSummaryData {
+            has_episode_selector: bool,
+            meta_id: String,
+            active_season: i32,
+            active_episode_idx: i32,
+            active_video_id: String,
+            has_next_episode: bool,
+            next_episode_title: String,
+            series_name: String,
+        }
+
+        /// Resolved skip-segment span (intro, recap, credits, or preview) for timeline display.
+        #[derive(Debug, Clone, PartialEq)]
+        struct PlayerSkipSegmentData {
+            kind: String,
+            label: String,
+            start_secs: f64,
+            end_secs: f64,
         }
 
         /// Instant autocomplete suggestion in the top Search bar.
@@ -679,6 +784,29 @@ mod bridge_impl {
             fn on_details_stream_loading_count(receiver: usize, count: i32);
             fn on_ranking_settings(receiver: usize, mode: &str, show_filtered: bool);
             fn on_player_opening(receiver: usize, data: &PlayerOpeningData);
+            fn on_player_load_media(receiver: usize, data: &PlayerLoadMediaData);
+            fn on_player_subtitles_updated(receiver: usize, subtitles: &[PlayerSubtitleData]);
+            fn on_player_subtitle_style_synced(receiver: usize, data: &PlayerSubtitleStyleData);
+            fn on_player_episode_summary_updated(receiver: usize, data: &PlayerEpisodeSummaryData);
+            fn on_player_skip_segment(receiver: usize, visible: bool, label: &str);
+            fn on_player_skip_segments_updated(receiver: usize, segments: &[PlayerSkipSegmentData]);
+            fn on_player_sleep_timer_label(receiver: usize, label: &str);
+            fn on_player_media_command(receiver: usize, command: &str, value: f64);
+            fn on_player_error(receiver: usize, message: &str);
+            fn on_player_close_requested(receiver: usize, clear_details_stream_view: bool);
+            fn on_player_episode_fallback_to_details(
+                receiver: usize,
+                episode_idx: i32,
+                clear_episode_selector: bool,
+            );
+            fn on_streaming_stats_updated(
+                receiver: usize,
+                available: bool,
+                download_speed: &str,
+                upload_speed: &str,
+                peer_count: i32,
+                stream_progress: f32,
+            );
 
             fn on_search_local_synced(receiver: usize, suggestions: &[SearchSuggestionData]);
             fn on_search_submitted(receiver: usize, query: &str);
@@ -695,6 +823,7 @@ mod bridge_impl {
                 data: &StreamingServerConfigData,
             );
             fn on_tidb_settings_updated(receiver: usize, data: &TidbSettingsData);
+            fn on_video_engine_settings_updated(receiver: usize, data: &VideoEngineSettingsData);
             fn on_torrent_cache_size(receiver: usize, cache_size: &str);
             fn on_streaming_logs_text(receiver: usize, logs_text: &str);
 
@@ -874,6 +1003,38 @@ mod bridge_impl {
             fn settings_change_tidb_show_credits(&self, enabled: bool) -> Result<()>;
             fn settings_change_tidb_show_preview(&self, enabled: bool) -> Result<()>;
             fn settings_change_custom_titlebar(&self, enabled: bool) -> Result<()>;
+            fn settings_change_video_renderer(&self, renderer: &str) -> Result<()>;
+            fn settings_change_hwdec_override(&self, hwdec: &str) -> Result<()>;
+            fn settings_change_display_resample_sync(&self, enabled: bool) -> Result<()>;
+            fn settings_change_interpolation_mode(&self, mode: &str) -> Result<()>;
+            fn settings_change_motion_strength(&self, strength: f32) -> Result<()>;
+            fn settings_change_dv_p7_el_fallback(&self, enabled: bool) -> Result<()>;
+            fn settings_change_tone_mapping(&self, mode: &str) -> Result<()>;
+            fn settings_change_target_peak(&self, peak: &str) -> Result<()>;
+            fn settings_change_deband_preset(&self, preset: &str) -> Result<()>;
+            fn settings_change_deinterlace_mode(&self, mode: &str) -> Result<()>;
+            fn settings_change_scaling_profile(&self, profile: &str) -> Result<()>;
+            fn settings_change_audio_device(&self, device_id: &str) -> Result<()>;
+            fn settings_change_audio_passthrough_enabled(&self, enabled: bool) -> Result<()>;
+            fn settings_change_audio_passthrough_codecs(&self, codecs: Vec<String>) -> Result<()>;
+            fn settings_change_audio_channels(&self, channels: &str) -> Result<()>;
+            fn settings_change_audio_normalize_downmix(&self, enabled: bool) -> Result<()>;
+            fn settings_change_audio_loudness_preset(&self, preset: &str) -> Result<()>;
+            fn settings_change_volume_max(&self, volume_max: u16) -> Result<()>;
+            fn settings_change_audio_pitch_correction(&self, enabled: bool) -> Result<()>;
+            fn settings_change_sub_ass_override(&self, mode: &str) -> Result<()>;
+            fn settings_change_secondary_sub_scale(&self, scale: f32) -> Result<()>;
+            fn settings_change_secondary_sub_pos(&self, pos: u8) -> Result<()>;
+            fn settings_change_sub_hdr_peak(&self, peak: &str) -> Result<()>;
+            fn settings_change_sub_fix_timing(&self, enabled: bool) -> Result<()>;
+            fn settings_change_cache_preset(&self, preset: &str) -> Result<()>;
+            fn settings_change_seek_precision(&self, mode: &str) -> Result<()>;
+            fn settings_change_screenshot_format(&self, format: &str) -> Result<()>;
+            fn settings_change_custom_shader_paths(&self, paths: Vec<String>) -> Result<()>;
+            fn settings_change_advanced_mpv_options(
+                &self,
+                options: Vec<String>,
+            ) -> Result<Vec<String>>;
             fn settings_change_proxy_streams_enabled(&self, enabled: bool) -> Result<()>;
             fn settings_change_bt_encryption_mode(&self, mode: &str) -> Result<()>;
             fn settings_change_bt_anonymous_mode(&self, enabled: bool) -> Result<()>;
@@ -997,6 +1158,30 @@ mod bridge_impl {
             fn stream_copy_link(&self, selection_id: &str) -> bool;
             fn stream_copy_magnet(&self, selection_id: &str) -> bool;
 
+            // Player
+            fn player_attach_media_controls(&self, hwnd: u64) -> Result<()>;
+            fn player_report_position(
+                &self,
+                generation: u64,
+                position_secs: f64,
+                duration_secs: f64,
+            ) -> Result<()>;
+            fn player_report_seek(
+                &self,
+                generation: u64,
+                position_secs: f64,
+                duration_secs: f64,
+            ) -> Result<()>;
+            fn player_report_paused(&self, generation: u64, paused: bool) -> Result<()>;
+            fn player_report_ended(&self, generation: u64) -> Result<()>;
+            fn player_report_error(&self, generation: u64, message: &str) -> Result<()>;
+            fn player_report_unload(&self) -> Result<()>;
+            fn player_skip_active_segment(&self) -> f64;
+            fn player_play_next_episode(&self) -> Result<()>;
+            fn player_set_sleep_mode(&self, value: i32) -> Result<()>;
+            fn player_prepare_capture_path(&self) -> Result<String>;
+            fn player_export_diagnostics(&self, snapshot: &str) -> Result<String>;
+
             // Search
             fn search_query_edited(&self, query: &str, generation: u64) -> Result<()>;
             fn search_submit(&self, query: &str, generation: u64) -> Result<()>;
@@ -1078,6 +1263,7 @@ mod bridge_impl {
         pub(crate) content_settings: ContentSettingsController,
         pub(crate) community_addons: CommunityAddonsController,
         pub(crate) details: DetailsController,
+        pub(crate) player: client_core::models::player::PlayerController,
         pub(crate) search: SearchController,
         pub(crate) settings: SettingsController,
         pub(crate) settings_bootstrap: SettingsBootstrapView,
@@ -1102,6 +1288,7 @@ mod bridge_impl {
                 content_settings: session.content_settings.clone(),
                 community_addons: session.community_addons.clone(),
                 details: session.details.clone(),
+                player: session.player.clone(),
                 search: session.search.clone(),
                 settings: session.settings.clone(),
                 settings_bootstrap: session.settings_bootstrap.clone(),
@@ -1647,6 +1834,140 @@ mod bridge_impl {
             self.with_controllers(|c| c.settings.change_custom_titlebar(enabled))
         }
 
+        fn settings_change_video_renderer(&self, renderer: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_video_renderer(renderer))
+        }
+
+        fn settings_change_hwdec_override(&self, hwdec: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_hwdec_override(hwdec))
+        }
+
+        fn settings_change_display_resample_sync(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_display_resample_sync(enabled))
+        }
+
+        fn settings_change_interpolation_mode(&self, mode: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_interpolation_mode(mode))
+        }
+
+        fn settings_change_motion_strength(&self, strength: f32) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_motion_strength(strength))
+        }
+
+        fn settings_change_dv_p7_el_fallback(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_dv_p7_el_fallback(enabled))
+        }
+
+        fn settings_change_tone_mapping(&self, mode: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_tone_mapping(mode))
+        }
+
+        fn settings_change_target_peak(&self, peak: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_target_peak(peak))
+        }
+
+        fn settings_change_deband_preset(&self, preset: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_deband_preset(preset))
+        }
+
+        fn settings_change_deinterlace_mode(&self, mode: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_deinterlace_mode(mode))
+        }
+
+        fn settings_change_scaling_profile(&self, profile: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_scaling_profile(profile))
+        }
+
+        fn settings_change_audio_device(&self, device_id: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_device(device_id))
+        }
+
+        fn settings_change_audio_passthrough_enabled(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_passthrough_enabled(enabled))
+        }
+
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "cxx bridge extern Rust signature takes owned Vec<String> from C++"
+        )]
+        fn settings_change_audio_passthrough_codecs(
+            &self,
+            codecs: Vec<String>,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_passthrough_codecs(&codecs))
+        }
+
+        fn settings_change_audio_channels(&self, channels: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_channels(channels))
+        }
+
+        fn settings_change_audio_normalize_downmix(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_normalize_downmix(enabled))
+        }
+
+        fn settings_change_audio_loudness_preset(&self, preset: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_loudness_preset(preset))
+        }
+
+        fn settings_change_volume_max(&self, volume_max: u16) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_volume_max(volume_max))
+        }
+
+        fn settings_change_audio_pitch_correction(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_audio_pitch_correction(enabled))
+        }
+
+        fn settings_change_sub_ass_override(&self, mode: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_sub_ass_override(mode))
+        }
+
+        fn settings_change_secondary_sub_scale(&self, scale: f32) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_secondary_sub_scale(scale))
+        }
+
+        fn settings_change_secondary_sub_pos(&self, pos: u8) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_secondary_sub_pos(pos))
+        }
+
+        fn settings_change_sub_hdr_peak(&self, peak: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_sub_hdr_peak(peak))
+        }
+
+        fn settings_change_sub_fix_timing(&self, enabled: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_sub_fix_timing(enabled))
+        }
+
+        fn settings_change_cache_preset(&self, preset: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_cache_preset(preset))
+        }
+
+        fn settings_change_seek_precision(&self, mode: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_seek_precision(mode))
+        }
+
+        fn settings_change_screenshot_format(&self, format: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_screenshot_format(format))
+        }
+
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "cxx bridge extern Rust signature takes owned Vec<String> from C++"
+        )]
+        fn settings_change_custom_shader_paths(&self, paths: Vec<String>) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_custom_shader_paths(&paths))
+        }
+
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "cxx bridge extern Rust signature takes owned Vec<String> from C++"
+        )]
+        fn settings_change_advanced_mpv_options(
+            &self,
+            options: Vec<String>,
+        ) -> Result<Vec<String>, String> {
+            self.with_controllers(|c| c.settings.change_advanced_mpv_options(&options))
+        }
+
         fn settings_change_proxy_streams_enabled(&self, enabled: bool) -> Result<(), String> {
             self.with_controllers(|c| c.settings.change_proxy_streams_enabled(enabled))
         }
@@ -2013,6 +2334,77 @@ mod bridge_impl {
         fn stream_copy_magnet(&self, selection_id: &str) -> bool {
             self.with_controllers(|c| c.streams.copy_magnet_link(selection_id))
                 .unwrap_or(false)
+        }
+
+        fn player_attach_media_controls(&self, hwnd: u64) -> Result<(), String> {
+            let hwnd = (hwnd != 0).then(|| usize::try_from(hwnd).ok()).flatten();
+            self.with_controllers(|c| c.player.attach_media_controls(hwnd))
+        }
+
+        fn player_report_position(
+            &self,
+            generation: u64,
+            position_secs: f64,
+            duration_secs: f64,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.player
+                    .report_position(generation, position_secs, duration_secs);
+            })
+        }
+
+        fn player_report_seek(
+            &self,
+            generation: u64,
+            position_secs: f64,
+            duration_secs: f64,
+        ) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.player
+                    .report_seek(generation, position_secs, duration_secs);
+            })
+        }
+
+        fn player_report_paused(&self, generation: u64, paused: bool) -> Result<(), String> {
+            let status = if paused {
+                client_core::media_session::PlaybackStatus::Paused
+            } else {
+                client_core::media_session::PlaybackStatus::Playing
+            };
+            self.with_controllers(|c| c.player.report_paused(generation, status))
+        }
+
+        fn player_report_ended(&self, generation: u64) -> Result<(), String> {
+            self.with_controllers(|c| c.player.report_ended(generation))
+        }
+
+        fn player_report_error(&self, generation: u64, message: &str) -> Result<(), String> {
+            self.with_controllers(|c| c.player.report_error(generation, message))
+        }
+
+        fn player_report_unload(&self) -> Result<(), String> {
+            self.with_controllers(|c| c.player.report_unload())
+        }
+
+        fn player_skip_active_segment(&self) -> f64 {
+            self.with_controllers(|c| c.player.skip_active_segment().unwrap_or(-1.0))
+                .unwrap_or(-1.0)
+        }
+
+        fn player_play_next_episode(&self) -> Result<(), String> {
+            self.with_controllers(|c| c.player.play_next_episode())
+        }
+
+        fn player_set_sleep_mode(&self, value: i32) -> Result<(), String> {
+            self.with_controllers(|c| c.player.set_sleep_mode(value))
+        }
+
+        fn player_prepare_capture_path(&self) -> Result<String, String> {
+            self.with_controllers(|c| c.player.prepare_capture_path())?
+        }
+
+        fn player_export_diagnostics(&self, snapshot: &str) -> Result<String, String> {
+            self.with_controllers(|c| c.player.export_player_diagnostics(snapshot))?
         }
 
         fn search_query_edited(&self, query: &str, generation: u64) -> Result<(), String> {
@@ -2786,8 +3178,21 @@ mod bridge_impl {
 
         let runtime_handle = runtime.handle().clone();
         let controllers_for_startup = Arc::clone(&controllers);
+        let controllers_for_media = Arc::downgrade(&controllers);
         let startup_task = runtime.spawn(async move {
-            let media_session = Arc::new(MediaSession::new(Box::new(|_event| {})));
+            let media_session = Arc::new(MediaSession::new(Box::new(move |event| {
+                let Some(controllers_arc) = controllers_for_media.upgrade() else {
+                    return;
+                };
+                let player = controllers_arc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .map(|active| active.player.clone());
+                if let Some(player) = player {
+                    player.handle_media_control_event(&event);
+                }
+            })));
 
             match AppSession::start(SessionStartOptions {
                 ui,

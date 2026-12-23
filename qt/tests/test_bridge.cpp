@@ -12,6 +12,7 @@
 #include "DiscoverController.h"
 #include "LibraryController.h"
 #include "MediaCardListModel.h"
+#include "MpvPlayerController.h"
 #include "NavigationState.h"
 #include "ProfilePickerController.h"
 #include "SearchController.h"
@@ -48,6 +49,9 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QtTest/QTest>
+#if STREMIO_HAS_LIBMPV
+#include <mpv/client.h>
+#endif
 
 #include <algorithm>
 #include <climits>
@@ -2947,7 +2951,7 @@ private slots:
         settings->changeBtProxyType(QStringLiteral("SOCKS5"));
         QCOMPARE(settings->btProxyType(), QStringLiteral("SOCKS5"));
 
-        page->setProperty("activeSection", 3);
+        page->setProperty("activeSection", 4);
         auto* advancedSwitch = findSwitch("settingsSwitchShowAdvancedTorrent");
         QVERIFY2(advancedSwitch != nullptr, "settingsSwitchShowAdvancedTorrent");
         QTRY_VERIFY_WITH_TIMEOUT(advancedSwitch->width() > 0 && advancedSwitch->height() > 0, 5000);
@@ -2958,46 +2962,65 @@ private slots:
             const char* objectName;
             bool (stremio::qt::SettingsController::*getter)() const;
             int section;
+            int playbackSection = -1;
         };
         const SwitchCase switchCases[] = {
             {"settingsSwitchHideSpoilers", &stremio::qt::SettingsController::hideSpoilers, 0},
             {"settingsSwitchGamepadSupport", &stremio::qt::SettingsController::gamepadSupport, 0},
-            {"settingsSwitchPlayInBackground", &stremio::qt::SettingsController::playInBackground, 0},
-            {"settingsSwitchPauseOnMinimize", &stremio::qt::SettingsController::pauseOnMinimize, 0},
             {"settingsSwitchEscExitFullscreen", &stremio::qt::SettingsController::escExitFullscreen, 0},
             {"settingsSwitchCustomTitlebar", &stremio::qt::SettingsController::customTitlebar, 0},
             {"settingsSwitchBoardSpotlightEnabled", &stremio::qt::SettingsController::boardSpotlightEnabled, 0},
             {"settingsSwitchBoardSpotlightShowCatalogRows",
              &stremio::qt::SettingsController::boardSpotlightShowCatalogRows, 0},
-            {"settingsSwitchHardwareAcceleration", &stremio::qt::SettingsController::hardwareAcceleration, 1},
-            {"settingsSwitchBingeWatching", &stremio::qt::SettingsController::bingeWatching, 1},
-            {"settingsSwitchDiscordRpcEnabled", &stremio::qt::SettingsController::discordRpcEnabled, 1},
-            {"settingsSwitchTidbShowIntro", &stremio::qt::SettingsController::tidbShowIntro, 1},
-            {"settingsSwitchTidbShowRecap", &stremio::qt::SettingsController::tidbShowRecap, 1},
-            {"settingsSwitchTidbShowCredits", &stremio::qt::SettingsController::tidbShowCredits, 1},
-            {"settingsSwitchTidbShowPreview", &stremio::qt::SettingsController::tidbShowPreview, 1},
-            {"settingsSwitchProxyStreamsEnabled", &stremio::qt::SettingsController::proxyStreamsEnabled, 3},
-            {"settingsSwitchSeedingEnabled", &stremio::qt::SettingsController::seedingEnabled, 3},
-            {"settingsSwitchDhtEnabled", &stremio::qt::SettingsController::dhtEnabled, 3},
-            {"settingsSwitchPexEnabled", &stremio::qt::SettingsController::pexEnabled, 3},
-            {"settingsSwitchLsdEnabled", &stremio::qt::SettingsController::lsdEnabled, 3},
-            {"settingsSwitchBtAnonymousMode", &stremio::qt::SettingsController::btAnonymousMode, 3},
+            {"settingsSwitchHardwareAcceleration", &stremio::qt::SettingsController::hardwareAcceleration, 1, 0},
+            {"settingsSwitchBingeWatching", &stremio::qt::SettingsController::bingeWatching, 1, 0},
+            {"settingsSwitchPlayInBackground", &stremio::qt::SettingsController::playInBackground, 1, 0},
+            {"settingsSwitchPauseOnMinimize", &stremio::qt::SettingsController::pauseOnMinimize, 1, 0},
+            {"settingsSwitchDisplayResampleSync", &stremio::qt::SettingsController::displayResampleSync, 1, 2},
+            {"settingsSwitchDvP7ElFallback", &stremio::qt::SettingsController::dvP7ElFallback, 1, 2},
+            {"settingsSwitchAudioPassthrough", &stremio::qt::SettingsController::audioPassthroughEnabled, 1, 1},
+            {"settingsSwitchAudioNormalizeDownmix", &stremio::qt::SettingsController::audioNormalizeDownmix, 1, 1},
+            {"settingsSwitchAudioPitchCorrection", &stremio::qt::SettingsController::audioPitchCorrection, 1, 1},
+            {"settingsSwitchSubFixTiming", &stremio::qt::SettingsController::subFixTiming, 1, 3},
+            {"settingsSwitchDiscordRpcEnabled", &stremio::qt::SettingsController::discordRpcEnabled, 3},
+            {"settingsSwitchTidbShowIntro", &stremio::qt::SettingsController::tidbShowIntro, 3},
+            {"settingsSwitchTidbShowRecap", &stremio::qt::SettingsController::tidbShowRecap, 3},
+            {"settingsSwitchTidbShowCredits", &stremio::qt::SettingsController::tidbShowCredits, 3},
+            {"settingsSwitchTidbShowPreview", &stremio::qt::SettingsController::tidbShowPreview, 3},
+            {"settingsSwitchProxyStreamsEnabled", &stremio::qt::SettingsController::proxyStreamsEnabled, 4},
+            {"settingsSwitchSeedingEnabled", &stremio::qt::SettingsController::seedingEnabled, 4},
+            {"settingsSwitchDhtEnabled", &stremio::qt::SettingsController::dhtEnabled, 4},
+            {"settingsSwitchPexEnabled", &stremio::qt::SettingsController::pexEnabled, 4},
+            {"settingsSwitchLsdEnabled", &stremio::qt::SettingsController::lsdEnabled, 4},
+            {"settingsSwitchBtAnonymousMode", &stremio::qt::SettingsController::btAnonymousMode, 4},
             {"settingsSwitchBtAllowMultipleConnectionsPerIp",
-             &stremio::qt::SettingsController::btAllowMultipleConnectionsPerIp, 3},
-            {"settingsSwitchBtValidateHttpsTrackers", &stremio::qt::SettingsController::btValidateHttpsTrackers, 3},
-            {"settingsSwitchBtSsrfMitigation", &stremio::qt::SettingsController::btSsrfMitigation, 3},
-            {"settingsSwitchBtProxyHostnames", &stremio::qt::SettingsController::btProxyHostnames, 3},
-            {"settingsSwitchBtProxyPeerConnections", &stremio::qt::SettingsController::btProxyPeerConnections, 3},
-            {"settingsSwitchBtProxyTrackerConnections", &stremio::qt::SettingsController::btProxyTrackerConnections, 3},
-            {"settingsSwitchBtProxySendHostInConnect", &stremio::qt::SettingsController::btProxySendHostInConnect, 3},
+             &stremio::qt::SettingsController::btAllowMultipleConnectionsPerIp, 4},
+            {"settingsSwitchBtValidateHttpsTrackers", &stremio::qt::SettingsController::btValidateHttpsTrackers, 4},
+            {"settingsSwitchBtSsrfMitigation", &stremio::qt::SettingsController::btSsrfMitigation, 4},
+            {"settingsSwitchBtProxyHostnames", &stremio::qt::SettingsController::btProxyHostnames, 4},
+            {"settingsSwitchBtProxyPeerConnections", &stremio::qt::SettingsController::btProxyPeerConnections, 4},
+            {"settingsSwitchBtProxyTrackerConnections", &stremio::qt::SettingsController::btProxyTrackerConnections, 4},
+            {"settingsSwitchBtProxySendHostInConnect", &stremio::qt::SettingsController::btProxySendHostInConnect, 4},
         };
 
         auto* flickable = page->findChild<QQuickItem*>(QStringLiteral("settingsFlickable"));
+        int previousSection = -1;
+        int previousPlaybackSection = -1;
         for (const SwitchCase& switchCase : switchCases) {
             page->setProperty("activeSection", switchCase.section);
+            if (switchCase.playbackSection >= 0) {
+                page->setProperty("activePlaybackSection", switchCase.playbackSection);
+            }
             auto* item = findSwitch(switchCase.objectName);
             QVERIFY2(item != nullptr, switchCase.objectName);
             QTRY_VERIFY_WITH_TIMEOUT(item->width() > 0 && item->height() > 0, 5000);
+            if (switchCase.section != previousSection || switchCase.playbackSection != previousPlaybackSection) {
+                previousSection = switchCase.section;
+                previousPlaybackSection = switchCase.playbackSection;
+                // Wait for the newly shown section's ColumnLayout and
+                // Flickable contentHeight to polish before mapping coordinates.
+                QTest::qWait(50);
+            }
             if (flickable != nullptr) {
                 const QPointF inFlick = item->mapToItem(flickable, QPointF(0, 0));
                 const qreal currentY = flickable->property("contentY").toReal();
@@ -3008,7 +3031,7 @@ private slots:
             }
             const bool before = (settings->*switchCase.getter)();
             clickItem(item);
-            QTRY_VERIFY_WITH_TIMEOUT((settings->*switchCase.getter)() == !before, 5000);
+            QTRY_VERIFY2_WITH_TIMEOUT((settings->*switchCase.getter)() == !before, switchCase.objectName, 5000);
             QCOMPARE(item->property("checked").toBool(), !before);
         }
     }
@@ -3105,7 +3128,7 @@ private slots:
         QVERIFY2(comboShows(findItem("settingsSubtitlesLanguageCombo"), "Français"), "subtitles language combo");
         QVERIFY2(comboShows(findItem("settingsAudioLanguageCombo"), "English"), "audio language combo");
 
-        page->setProperty("activeSection", 3);
+        page->setProperty("activeSection", 4);
         auto* torrentCombo = findItem("settingsTorrentProfileCombo");
         QVERIFY2(comboShows(torrentCombo, "Fast"), "torrent profile combo");
         // A cache size outside the advertised options is appended by
@@ -3547,6 +3570,1091 @@ private slots:
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, emptySpace);
         QTRY_VERIFY(!button->hasActiveFocus());
         QVERIFY(!button->property("visualFocus").toBool());
+    }
+
+    void mpvBackendPoliciesAndControllerDefaults() {
+        using namespace stremio::qt;
+
+        // Software/translation renderers disable hwdec automatically.
+        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Mesa"), QStringLiteral("llvmpipe (LLVM 20)")));
+        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("VMware"), QStringLiteral("softpipe")));
+        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Mesa"), QStringLiteral("zink Vulkan")));
+        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Mesa"), QStringLiteral("swrast")));
+        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Microsoft"),
+                                                QStringLiteral("Microsoft Basic Render Driver")));
+        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Microsoft"),
+                                                QStringLiteral("Microsoft Basic Display Adapter")));
+        QVERIFY(!isSoftwareOrTranslationRenderer(QStringLiteral("NVIDIA Corporation"),
+                                                 QStringLiteral("NVIDIA GeForce RTX 4090")));
+
+        // Vendor-appropriate hwdec fallback chains.
+        QCOMPARE(recommendedLinuxHwdecChain(QStringLiteral("Mesa"), QStringLiteral("llvmpipe")), QStringLiteral("no"));
+        QCOMPARE(recommendedLinuxHwdecChain(QStringLiteral("NVIDIA Corporation"), QStringLiteral("RTX 4090")),
+                 QStringLiteral("nvdec,nvdec-copy"));
+        QCOMPARE(recommendedLinuxHwdecChain(QStringLiteral("Intel"), QStringLiteral("Mesa Intel(R) Iris(R) Xe")),
+                 QStringLiteral("vaapi,vaapi-copy"));
+        QCOMPARE(recommendedLinuxHwdecChain(QStringLiteral("AMD"), QStringLiteral("AMD Radeon RX 7800 XT (radv)")),
+                 QStringLiteral("vaapi,vaapi-copy"));
+        QCOMPARE(recommendedLinuxHwdecChain(QStringLiteral("UnknownVendor"), QStringLiteral("CustomGPU")),
+                 QStringLiteral("auto-safe"));
+        QCOMPARE(recommendedWindowsHwdecChain(QStringLiteral("Microsoft"),
+                                              QStringLiteral("Microsoft Basic Render Driver"), true),
+                 QStringLiteral("no"));
+        QCOMPARE(recommendedWindowsHwdecChain(QStringLiteral("Microsoft"),
+                                              QStringLiteral("Microsoft Basic Render Driver"), false),
+                 QStringLiteral("no"));
+        QCOMPARE(recommendedWindowsHwdecChain(QStringLiteral("Intel"), QStringLiteral("Intel(R) Iris(R) Xe Graphics"),
+                                              false),
+                 QStringLiteral("d3d11va,d3d11va-copy"));
+        QCOMPARE(
+            recommendedWindowsHwdecChain(QStringLiteral("NVIDIA"), QStringLiteral("NVIDIA GeForce RTX 4080"), true),
+            QStringLiteral("no"));
+
+        // Minimum OpenGL capability gate for gpu-next.
+        QVERIFY(!supportsGpuNextOpenGl(GlCapabilityInfo {
+            .isOpenGles = false, .majorVersion = 3, .minorVersion = 1, .vendor = {}, .renderer = {}, .version = {}}));
+        QVERIFY(supportsGpuNextOpenGl(GlCapabilityInfo {
+            .isOpenGles = false, .majorVersion = 3, .minorVersion = 2, .vendor = {}, .renderer = {}, .version = {}}));
+        QVERIFY(supportsGpuNextOpenGl(GlCapabilityInfo {
+            .isOpenGles = false, .majorVersion = 4, .minorVersion = 6, .vendor = {}, .renderer = {}, .version = {}}));
+        QVERIFY(!supportsGpuNextOpenGl(GlCapabilityInfo {
+            .isOpenGles = true, .majorVersion = 2, .minorVersion = 0, .vendor = {}, .renderer = {}, .version = {}}));
+        QVERIFY(supportsGpuNextOpenGl(GlCapabilityInfo {
+            .isOpenGles = true, .majorVersion = 3, .minorVersion = 0, .vendor = {}, .renderer = {}, .version = {}}));
+
+        // Benign NVIDIA texture-creation log filter must stay narrow.
+        QVERIFY(isBenignNvidiaTextureLog(QStringLiteral("vo/libmpv/cuda"),
+                                         QStringLiteral("Failed to create texture for CUDA interop")));
+        QVERIFY(!isBenignNvidiaTextureLog(QStringLiteral("ffmpeg/video"),
+                                          QStringLiteral("Failed to decode frame due to invalid data")));
+
+        // Media target redaction strips queries, credentials, and full local paths.
+        QCOMPARE(sanitizeMediaTargetForLog(QStringLiteral("https://user:secret@cdn.example/video.mkv?token=abc#frag")),
+                 QStringLiteral("https://cdn.example/<redacted>?<redacted>#<redacted>"));
+        QCOMPARE(sanitizeMediaTargetForLog(QStringLiteral("file:///home/dev/Movies/sample.mkv")),
+                 QStringLiteral("file://.../sample.mkv"));
+        QCOMPARE(sanitizeMediaTargetForLog(QStringLiteral("/home/dev/Movies/sample.mkv")),
+                 QStringLiteral("<path>/sample.mkv"));
+
+        // Controller starts dormant and handles commands safely before init.
+        MpvPlayerController controller;
+        QCOMPARE(controller.backendAvailable(), static_cast<bool>(STREMIO_HAS_LIBMPV));
+        QVERIFY(!controller.active());
+        QVERIFY(!controller.hasMedia());
+        QVERIFY(!controller.playing());
+        controller.togglePause();
+        controller.seekAbsolute(42.0);
+        controller.stop();
+        controller.switchRenderer(QStringLiteral("gpu"));
+        QVERIFY(controller.fallbackWarning().contains(QStringLiteral("Dolby Vision Profile 5")));
+        controller.switchRenderer(QStringLiteral("unknown-renderer"));
+        QVERIFY(controller.fallbackWarning().contains(QStringLiteral("Dolby Vision Profile 5")));
+        controller.switchRenderer(QStringLiteral("gpu-next"));
+        QVERIFY(controller.fallbackWarning().isEmpty());
+
+        // Phase 1D video engine normalization and effective hwdec resolution.
+        QCOMPARE(normalizeVideoRendererName(QStringLiteral("GPU")), QStringLiteral("gpu"));
+        QCOMPARE(normalizeVideoRendererName(QStringLiteral("vulkan")), QStringLiteral("gpu-next"));
+        QCOMPARE(normalizeHwdecOverride(QStringLiteral("VAAPI-COPY")), QStringLiteral("vaapi-copy"));
+        QCOMPARE(normalizeHwdecOverride(QStringLiteral("D3D11VA")), QStringLiteral("d3d11va"));
+        QCOMPARE(normalizeHwdecOverride(QStringLiteral("d3d11va-copy")), QStringLiteral("d3d11va-copy"));
+        QCOMPARE(normalizeHwdecOverride(QStringLiteral("off")), QStringLiteral("no"));
+        QCOMPARE(normalizeHwdecOverride(QStringLiteral("unknown")), QStringLiteral("auto"));
+        QCOMPARE(effectiveHwdecChain(QStringLiteral("auto"), QStringLiteral("vaapi,vaapi-copy"), false, true),
+                 QStringLiteral("vaapi,vaapi-copy"));
+        QCOMPARE(effectiveHwdecChain(QStringLiteral("nvdec"), QStringLiteral("vaapi,vaapi-copy"), false, true),
+                 QStringLiteral("nvdec"));
+        QCOMPARE(effectiveHwdecChain(QStringLiteral("vaapi"), QStringLiteral("vaapi,vaapi-copy"), true, true),
+                 QStringLiteral("no"));
+        QCOMPARE(effectiveHwdecChain(QStringLiteral("vaapi"), QStringLiteral("vaapi,vaapi-copy"), false, false),
+                 QStringLiteral("no"));
+
+        // Redacted player diagnostic summary never leaks URLs, queries, or paths.
+        const VideoBackendDiagnostics sampleBackend {
+            .requestedRenderer = VideoRendererPreference::GpuNext,
+            .activeRenderer = VideoRendererActive::GpuNext,
+            .fallbackReason = {},
+            .graphicsApi = {},
+            .glVendor = QStringLiteral("AMD"),
+            .glRenderer = QStringLiteral("Radeon RX 570"),
+            .glVersion = QStringLiteral("OpenGL 4.6"),
+            .softwareRenderer = false,
+            .isOpenGles = false,
+            .glMajor = 4,
+            .glMinor = 6,
+            .targetPixelSize = QSize(1920, 1080),
+            .targetBitDepth = 8,
+            .hwdecChain = QStringLiteral("vaapi,vaapi-copy"),
+            .displayRefreshRate = 75.0,
+        };
+        PlayerEngineDiagnosticsInfo diagInfo;
+        diagInfo.activeHwdec = QStringLiteral("vaapi");
+        diagInfo.configuredHwdec = QStringLiteral("vaapi,vaapi-copy");
+        diagInfo.hardwareDecodingEnabled = true;
+        diagInfo.videoSyncMode = QStringLiteral("audio");
+        diagInfo.effectiveInterpolationMode = QStringLiteral("off");
+        diagInfo.dvP7ElFallback = true;
+        diagInfo.scalingProfile = QStringLiteral("battery");
+        diagInfo.toneMapping = QStringLiteral("bt.2390");
+        diagInfo.targetPeak = QStringLiteral("standard");
+        diagInfo.effectiveDebandPreset = QStringLiteral("low");
+        diagInfo.deinterlaceMode = QStringLiteral("auto");
+        diagInfo.audioDeviceState = QStringLiteral("custom");
+        diagInfo.audioPassthroughActive = false;
+        diagInfo.audioChannels = QStringLiteral("5.1");
+        diagInfo.audioLoudnessPreset = QStringLiteral("night");
+        diagInfo.volumeMax = 200;
+        diagInfo.audioPitchCorrection = true;
+        diagInfo.effectiveSubAssOverride = QStringLiteral("scale");
+        diagInfo.subHdrPeak = QStringLiteral("150");
+        diagInfo.subFixTiming = true;
+        diagInfo.cachePreset = QStringLiteral("large");
+        diagInfo.seekPrecision = QStringLiteral("exact");
+        diagInfo.screenshotFormat = QStringLiteral("webp");
+        diagInfo.activeCustomShaderCount = 1;
+        diagInfo.activeAdvancedOptionKeys = {QStringLiteral("gamma")};
+        diagInfo.lastError = QStringLiteral("https://user:pass@cdn.example/a.mkv?token=sekrit");
+        diagInfo.platformName = QStringLiteral("wayland");
+        diagInfo.clientApiVersion = (2UL << 16) | 7UL;
+        const QString report = buildRedactedPlayerDiagnostics(sampleBackend, diagInfo);
+        QVERIFY(report.contains(QStringLiteral("active_renderer: gpu-next")));
+        QVERIFY(report.contains(QStringLiteral("active_hwdec: vaapi")));
+        QVERIFY(report.contains(QStringLiteral("dv_p7_el_fallback: enabled")));
+        QVERIFY(report.contains(QStringLiteral("scaling_profile: battery")));
+        QVERIFY(report.contains(QStringLiteral("tone_mapping: bt.2390")));
+        QVERIFY(report.contains(QStringLiteral("deband_preset: low")));
+        QVERIFY(report.contains(QStringLiteral("volume_max: 200")));
+        QVERIFY(report.contains(QStringLiteral("audio_device: custom")));
+        QVERIFY(report.contains(QStringLiteral("custom_shader_count: 1")));
+        QVERIFY(report.contains(QStringLiteral("advanced_option_keys: gamma")));
+        QVERIFY(report.contains(QStringLiteral("target_pixel_size: 1920x1080")));
+        QVERIFY(report.contains(QStringLiteral("libmpv_client_api: 2.7")));
+        QVERIFY(!report.contains(QStringLiteral("sekrit")));
+        QVERIFY(!report.contains(QStringLiteral("pass@")));
+
+        const VideoBackendDiagnostics d3dBackend {
+            .requestedRenderer = VideoRendererPreference::GpuNext,
+            .activeRenderer = VideoRendererActive::GpuNext,
+            .fallbackReason = {},
+            .graphicsApi = QStringLiteral("Direct3D 11"),
+            .glVendor = QStringLiteral("Intel"),
+            .glRenderer = QStringLiteral("Intel(R) Iris(R) Xe Graphics"),
+            .glVersion = QStringLiteral("Direct3D 11 (FL 11.1)"),
+            .softwareRenderer = false,
+            .isOpenGles = false,
+            .glMajor = 0,
+            .glMinor = 0,
+            .targetPixelSize = QSize(3840, 2160),
+            .targetBitDepth = 10,
+            .hwdecChain = QStringLiteral("d3d11va,d3d11va-copy"),
+            .displayRefreshRate = 120.0,
+        };
+        PlayerEngineDiagnosticsInfo d3dDiagInfo;
+        d3dDiagInfo.activeHwdec = QStringLiteral("d3d11va");
+        d3dDiagInfo.configuredHwdec = QStringLiteral("d3d11va,d3d11va-copy");
+        d3dDiagInfo.hardwareDecodingEnabled = true;
+        d3dDiagInfo.videoSyncMode = QStringLiteral("audio");
+        d3dDiagInfo.platformName = QStringLiteral("windows");
+        d3dDiagInfo.clientApiVersion = (2UL << 16) | 7UL;
+        const QString d3dReport = buildRedactedPlayerDiagnostics(d3dBackend, d3dDiagInfo);
+        QVERIFY(d3dReport.contains(QStringLiteral("graphics_api: Direct3D 11")));
+        QVERIFY(d3dReport.contains(QStringLiteral("gpu_vendor: Intel")));
+        QVERIFY(d3dReport.contains(QStringLiteral("gpu_renderer: Intel(R) Iris(R) Xe Graphics")));
+        QVERIFY(d3dReport.contains(QStringLiteral("gpu_version: Direct3D 11 (FL 11.1)")));
+        QVERIFY(!d3dReport.contains(QStringLiteral("gl_api:")));
+        QVERIFY(!d3dReport.contains(QStringLiteral("OpenGL 0.0")));
+
+        const QString ctrlSummary = controller.diagnosticSummary();
+        QVERIFY(ctrlSummary.contains(QStringLiteral("requested_renderer: gpu-next")));
+        controller.shutdown();
+    }
+
+    void mpvControllerBridgeSignalsRedactionAndHardPaths() {
+        using namespace stremio::qt;
+
+        // Embedded file:// URLs inside prose errors must still redact local paths.
+        const VideoBackendDiagnostics backend {};
+        PlayerEngineDiagnosticsInfo proseErrorInfo;
+        proseErrorInfo.activeHwdec = QStringLiteral("vaapi");
+        proseErrorInfo.configuredHwdec = QStringLiteral("vaapi,vaapi-copy");
+        proseErrorInfo.hardwareDecodingEnabled = true;
+        proseErrorInfo.lastError = QStringLiteral("Playback error: file:///home/dev/Movies/secret.mkv");
+        proseErrorInfo.platformName = QStringLiteral("wayland");
+        proseErrorInfo.clientApiVersion = (2UL << 16) | 7UL;
+        const QString proseErrorReport = buildRedactedPlayerDiagnostics(backend, proseErrorInfo);
+        QVERIFY2(!proseErrorReport.contains(QStringLiteral("/home/dev")), qPrintable(proseErrorReport));
+        QVERIFY2(proseErrorReport.contains(QStringLiteral("file://<redacted>")) ||
+                     proseErrorReport.contains(QStringLiteral("file://.../secret.mkv")),
+                 qPrintable(proseErrorReport));
+
+        // Embedded HTTP credentials/queries inside prose errors must stay scrubbed too.
+        PlayerEngineDiagnosticsInfo proseHttpInfo;
+        proseHttpInfo.activeHwdec = QStringLiteral("vaapi");
+        proseHttpInfo.configuredHwdec = QStringLiteral("vaapi,vaapi-copy");
+        proseHttpInfo.hardwareDecodingEnabled = true;
+        proseHttpInfo.lastError =
+            QStringLiteral("Open failed: https://alice:hunter2@cdn.example/video.mkv?token=sekrit#frag");
+        proseHttpInfo.platformName = QStringLiteral("wayland");
+        proseHttpInfo.clientApiVersion = (2UL << 16) | 7UL;
+        const QString proseHttpReport = buildRedactedPlayerDiagnostics(backend, proseHttpInfo);
+        QVERIFY2(!proseHttpReport.contains(QStringLiteral("hunter2")), qPrintable(proseHttpReport));
+        QVERIFY2(!proseHttpReport.contains(QStringLiteral("sekrit")), qPrintable(proseHttpReport));
+
+        BridgeClient bridge;
+        MpvPlayerController controller;
+        controller.attachBridge(&bridge);
+
+        // Unknown renderer must not overwrite an existing legacy warning.
+        controller.switchRenderer(QStringLiteral("gpu"));
+        const QString warningBefore = controller.fallbackWarning();
+        QVERIFY(!warningBefore.isEmpty());
+        controller.switchRenderer(QStringLiteral("bogus-renderer"));
+        QCOMPARE(controller.fallbackWarning(), warningBefore);
+        controller.switchRenderer(QStringLiteral("gpu-next"));
+        QVERIFY(controller.fallbackWarning().isEmpty());
+
+        // Opening clears prior error, flattens multiline title, and picks first non-empty stream line.
+        emit bridge.playerErrorReceived(QStringLiteral("previous error"));
+        QCOMPARE(controller.lastError(), QStringLiteral("previous error"));
+        emit bridge.playerSkipSegmentUpdated(true, QStringLiteral("Skip Intro"));
+        QVERIFY(controller.skipSegmentVisible());
+        emit bridge.playerOpening(PlayerOpeningEntry {
+            .title = QStringLiteral("  Show Name \n\n  Episode 1  "),
+            .streamName = QStringLiteral("\n  \n  4K HDR REMUX \n Torrentio"),
+            .isSeries = true,
+            .activeVideoId = QStringLiteral("tt1:1:1"),
+        });
+        QVERIFY(controller.lastError().isEmpty());
+        QVERIFY(!controller.skipSegmentVisible());
+        QCOMPARE(controller.openingTitle(), QStringLiteral("Show Name · Episode 1"));
+        QCOMPARE(controller.streamLabel(), QStringLiteral("4K HDR REMUX"));
+
+        // Sleep timer label clearing resets the selected mode to 0.
+        controller.setSleepMode(-1);
+        QCOMPARE(controller.sleepTimerMode(), -1);
+        emit bridge.playerSleepTimerLabelUpdated(QStringLiteral("End of episode"));
+        QCOMPARE(controller.sleepTimerLabel(), QStringLiteral("End of episode"));
+        emit bridge.playerSleepTimerLabelUpdated(QString());
+        QCOMPARE(controller.sleepTimerMode(), 0);
+
+        // Episode summary updates next-episode state.
+        emit bridge.playerEpisodeSummaryUpdated(PlayerEpisodeSummaryEntry {
+            .hasEpisodeSelector = true,
+            .metaId = QStringLiteral("tt1"),
+            .activeSeason = 1,
+            .activeEpisodeIdx = 0,
+            .activeVideoId = QStringLiteral("tt1:1:1"),
+            .hasNextEpisode = true,
+            .nextEpisodeTitle = QStringLiteral("S1E2 — Next"),
+            .seriesName = QStringLiteral("Show Name"),
+        });
+        QVERIFY(controller.hasNextEpisode());
+        QCOMPARE(controller.nextEpisodeTitle(), QStringLiteral("S1E2 — Next"));
+
+        // Stream stats clamp bad inputs, clear when unavailable, and do not emit spuriously when still unavailable.
+        QSignalSpy statsSpy(&controller, &MpvPlayerController::streamStatsChanged);
+        emit bridge.streamingStatsUpdated(true, QStringLiteral("5 MB/s"), QStringLiteral("1 MB/s"), -4,
+                                          std::numeric_limits<double>::quiet_NaN());
+        QVERIFY(controller.hasStreamStats());
+        QCOMPARE(controller.streamPeerCount(), 0);
+        QCOMPARE(controller.streamProgress(), 0.0);
+        QCOMPARE(statsSpy.count(), 1);
+
+        emit bridge.streamingStatsUpdated(true, QStringLiteral("5 MB/s"), QStringLiteral("1 MB/s"), 12, 150.0);
+        QCOMPARE(controller.streamPeerCount(), 12);
+        QCOMPARE(controller.streamProgress(), 100.0);
+        QCOMPARE(statsSpy.count(), 2);
+
+        emit bridge.streamingStatsUpdated(false, QStringLiteral("9 MB/s"), QStringLiteral("2 MB/s"), 99, 50.0);
+        QVERIFY(!controller.hasStreamStats());
+        QVERIFY(controller.streamDownloadSpeed().isEmpty());
+        QVERIFY(controller.streamUploadSpeed().isEmpty());
+        QCOMPARE(controller.streamPeerCount(), 0);
+        QCOMPARE(controller.streamProgress(), 0.0);
+        QCOMPARE(statsSpy.count(), 3);
+
+        emit bridge.streamingStatsUpdated(false, QStringLiteral("7 MB/s"), QStringLiteral("3 MB/s"), 5, 25.0);
+        QCOMPARE(statsSpy.count(), 3);
+
+        // Subtitle bottom margin clamps to [22, 160].
+        controller.setSubtitleBottomMargin(-10);
+        QCOMPARE(controller.subtitleBottomMargin(), 22);
+        controller.setSubtitleBottomMargin(500);
+        QCOMPARE(controller.subtitleBottomMargin(), 160);
+
+        // Video engine settings enforce interpolation_mode off when displayResampleSync is false.
+        VideoEngineSettingsState engineOff;
+        engineOff.videoRenderer = QStringLiteral("gpu-next");
+        engineOff.hwdecOverride = QStringLiteral("vaapi");
+        engineOff.displayResampleSync = false;
+        engineOff.interpolationMode = QStringLiteral("blend");
+        engineOff.dvP7ElFallback = true;
+        engineOff.debandPreset = QStringLiteral("high");
+        engineOff.scalingProfile = QStringLiteral("battery");
+        engineOff.volumeMax = 200;
+        emit bridge.videoEngineSettingsUpdated(engineOff);
+        QString summary = controller.diagnosticSummary();
+        QVERIFY(summary.contains(QStringLiteral("video_sync: audio")));
+        QVERIFY(summary.contains(QStringLiteral("interpolation_mode: off")));
+        QVERIFY(summary.contains(QStringLiteral("configured_hwdec: vaapi")));
+        QVERIFY(summary.contains(QStringLiteral("deband_preset: low")));
+        QVERIFY(controller.debandSuppressedForBattery());
+        QCOMPARE(controller.volumeMax(), 200);
+
+        // Enable display-resample + motion; test graceful fallback when unsupported.
+        controller.setMotionSupportedOverrideForTest(false);
+        VideoEngineSettingsState engineMotion;
+        engineMotion.videoRenderer = QStringLiteral("gpu-next");
+        engineMotion.hwdecOverride = QStringLiteral("vaapi");
+        engineMotion.displayResampleSync = true;
+        engineMotion.interpolationMode = QStringLiteral("motion");
+        engineMotion.dvP7ElFallback = false;
+        engineMotion.debandPreset = QStringLiteral("medium");
+        engineMotion.scalingProfile = QStringLiteral("balanced");
+        emit bridge.videoEngineSettingsUpdated(engineMotion);
+        summary = controller.diagnosticSummary();
+        QVERIFY(summary.contains(QStringLiteral("video_sync: display-resample")));
+        QVERIFY(summary.contains(QStringLiteral("interpolation_mode: blend")));
+        QVERIFY(summary.contains(QStringLiteral("motion_interpolation_fallback: yes")));
+        QVERIFY(controller.motionFallbackActive());
+        QVERIFY(!controller.debandSuppressedForBattery());
+
+        // Passthrough locks effective sync to audio and disables interpolation, then restores on disable.
+        controller.setMotionSupportedOverrideForTest(true);
+        VideoEngineSettingsState enginePassthrough;
+        enginePassthrough.videoRenderer = QStringLiteral("gpu-next");
+        enginePassthrough.hwdecOverride = QStringLiteral("vaapi");
+        enginePassthrough.displayResampleSync = true;
+        enginePassthrough.interpolationMode = QStringLiteral("motion");
+        enginePassthrough.audioPassthroughEnabled = true;
+        enginePassthrough.audioPassthroughCodecs = {QStringLiteral("ac3"), QStringLiteral("truehd")};
+        enginePassthrough.customShaderPaths = {QStringLiteral("/home/dev/private-shaders/secret_shader.glsl")};
+        enginePassthrough.advancedMpvOptions = {QStringLiteral("--vo=gpu"), QStringLiteral("gamma=5"),
+                                                QStringLiteral("secret-opt=hunter2")};
+        emit bridge.videoEngineSettingsUpdated(enginePassthrough);
+        QVERIFY(controller.passthroughOverridingSync());
+        summary = controller.diagnosticSummary();
+        QVERIFY(summary.contains(QStringLiteral("video_sync: audio")));
+        QVERIFY(summary.contains(QStringLiteral("passthrough_sync_override: active")));
+        QVERIFY(summary.contains(QStringLiteral("interpolation_mode: off")));
+        QVERIFY(summary.contains(QStringLiteral("custom_shader_count: 1")));
+        QVERIFY(!summary.contains(QStringLiteral("secret_shader.glsl")));
+        QVERIFY(!summary.contains(QStringLiteral("hunter2")));
+        QVERIFY(!summary.contains(QStringLiteral("advanced_option_keys: vo")));
+
+        enginePassthrough.audioPassthroughEnabled = false;
+        enginePassthrough.audioPassthroughCodecs = {QStringLiteral("ac3")};
+        enginePassthrough.customShaderPaths.clear();
+        enginePassthrough.advancedMpvOptions.clear();
+        emit bridge.videoEngineSettingsUpdated(enginePassthrough);
+        QVERIFY(!controller.passthroughOverridingSync());
+        summary = controller.diagnosticSummary();
+        QVERIFY(summary.contains(QStringLiteral("video_sync: display-resample")));
+        QVERIFY(summary.contains(QStringLiteral("interpolation_mode: motion")));
+
+        // sub-ass-override: auto defers to synced assStyling; explicit overrides win.
+        PlayerSubtitleStyleEntry subStyle;
+        subStyle.assStyling = true;
+        emit bridge.playerSubtitleStyleSynced(subStyle);
+        QCOMPARE(controller.effectiveSubAssOverrideForTest(), QStringLiteral("no"));
+        subStyle.assStyling = false;
+        emit bridge.playerSubtitleStyleSynced(subStyle);
+        QCOMPARE(controller.effectiveSubAssOverrideForTest(), QStringLiteral("scale"));
+        VideoEngineSettingsState engineAss;
+        engineAss.subAssOverride = QStringLiteral("strip");
+        emit bridge.videoEngineSettingsUpdated(engineAss);
+        QCOMPARE(controller.effectiveSubAssOverrideForTest(), QStringLiteral("strip"));
+
+        // Global hardwareAcceleration=false forces configured_hwdec to no despite explicit override.
+        SettingsSyncState settings;
+        settings.hardwareAcceleration = false;
+        emit bridge.settingsSynced(settings);
+        QVERIFY(controller.diagnosticSummary().contains(QStringLiteral("configured_hwdec: no")));
+
+        // Blocklist helper catches renderer, ICC, motion-debug, knee, and curl variants.
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("--NO-VO")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("no-icc-profile-auto")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("tone-mapping-knee-default")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("--curl-ssl-verify")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("motion-algo")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("scripts-append")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("http-header-fields-append")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("vo-toggle")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("http-header-fields-set")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("scripts-add")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("http-header-fields-pre")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("vo-clr")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("scripts-del")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("http-header-fields-remove")));
+        QVERIFY(!isBlocklistedMpvOption(QStringLiteral("gamma")));
+        QVERIFY(!isBlocklistedMpvOption(QStringLiteral("contrast-append")));
+
+        // Ephemeral session controls clamp inputs and reset on stop().
+        controller.setAspectRatioOverride(QStringLiteral("21:9"));
+        controller.setPanscan(2.5);
+        controller.setVideoRotation(90);
+        controller.stepAudioDelay(0.15);
+        controller.stepSubDelay(-0.3);
+        controller.setSessionDeinterlaceOverride(QStringLiteral("yes"));
+        controller.setSessionDebandEnabled(true);
+        QCOMPARE(controller.aspectRatioOverride(), QStringLiteral("21:9"));
+        QCOMPARE(controller.panscan(), 1.0);
+        QCOMPARE(controller.videoRotation(), 90);
+        QCOMPARE(controller.audioDelaySecs(), 0.15);
+        QCOMPARE(controller.subDelaySecs(), -0.3);
+        QCOMPARE(controller.sessionDeinterlaceOverride(), QStringLiteral("yes"));
+        QVERIFY(controller.sessionDebandActive());
+
+        // Export without an active session sets a clear status rather than crashing.
+        controller.exportDiagnostics();
+        QVERIFY(controller.diagnosticsExportStatus().contains(QStringLiteral("not ready")));
+
+        // stop() clears transient playback, stats, episode, skip, sleep, and session video state.
+        controller.stop();
+        QVERIFY(!controller.hasStreamStats());
+        QVERIFY(controller.openingTitle().isEmpty());
+        QVERIFY(controller.streamLabel().isEmpty());
+        QVERIFY(!controller.skipSegmentVisible());
+        QVERIFY(!controller.hasNextEpisode());
+        QCOMPARE(controller.sleepTimerMode(), 0);
+        QVERIFY(controller.sleepTimerLabel().isEmpty());
+        QCOMPARE(controller.aspectRatioOverride(), QStringLiteral("auto"));
+        QCOMPARE(controller.panscan(), 0.0);
+        QCOMPARE(controller.videoRotation(), 0);
+        QCOMPARE(controller.audioDelaySecs(), 0.0);
+        QCOMPARE(controller.subDelaySecs(), 0.0);
+        QVERIFY(controller.sessionDeinterlaceOverride().isEmpty());
+
+        controller.shutdown();
+    }
+
+    void audioDeviceListParsingAndFallback() {
+#if STREMIO_HAS_LIBMPV
+        using namespace stremio::qt;
+
+        BridgeClient bridge;
+        MpvPlayerController controller;
+        controller.attachBridge(&bridge);
+
+        auto makeStr = [](const char* s) {
+            mpv_node n {};
+            n.format = MPV_FORMAT_STRING;
+            n.u.string = const_cast<char*>(s);
+            return n;
+        };
+        auto makeMap = [](char** keys, mpv_node* vals, int num, mpv_node_list* storage) {
+            storage->num = num;
+            storage->keys = keys;
+            storage->values = vals;
+            mpv_node n {};
+            n.format = MPV_FORMAT_NODE_MAP;
+            n.u.list = storage;
+            return n;
+        };
+
+        // Save a USB DAC that is present initially, then disappears on unplug.
+        VideoEngineSettingsState audioState;
+        audioState.audioDevice = QStringLiteral("pipewire/usb-dac-1");
+        emit bridge.videoEngineSettingsUpdated(audioState);
+
+        char* devKeys[] = {const_cast<char*>("name"), const_cast<char*>("description")};
+        mpv_node d1Vals[] = {makeStr("auto"), makeStr("Autoselect device")};
+        mpv_node d2Vals[] = {makeStr("pipewire/usb-dac-1"), makeStr("  USB   DAC  ")};
+        mpv_node d3Vals[] = {makeStr("pipewire/usb-dac-1"), makeStr("Duplicate USB DAC")};
+        mpv_node_list l1 {}, l2 {}, l3 {};
+        mpv_node entries[] = {makeMap(devKeys, d1Vals, 2, &l1), makeMap(devKeys, d2Vals, 2, &l2),
+                              makeMap(devKeys, d3Vals, 2, &l3)};
+        mpv_node_list rootList {};
+        rootList.num = 3;
+        rootList.values = entries;
+        mpv_node root {};
+        root.format = MPV_FORMAT_NODE_ARRAY;
+        root.u.list = &rootList;
+
+        controller.updateAudioDeviceListForTest(&root);
+        QCOMPARE(controller.audioDeviceIds(),
+                 (QStringList {QStringLiteral("auto"), QStringLiteral("pipewire/usb-dac-1")}));
+        QCOMPARE(controller.audioDeviceLabels(),
+                 (QStringList {QStringLiteral("Automatic"), QStringLiteral("USB DAC")}));
+        QCOMPARE(controller.effectiveAudioDevice(), QStringLiteral("pipewire/usb-dac-1"));
+        QVERIFY(!controller.audioDeviceMissing());
+
+        // Simulate unplugging the USB DAC: fallback to auto without overwriting saved preference.
+        mpv_node dOnlyVals[] = {makeStr("pipewire/speakers"), makeStr("Internal Speakers")};
+        mpv_node_list lOnly {};
+        mpv_node entriesUnplugged[] = {makeMap(devKeys, dOnlyVals, 2, &lOnly)};
+        rootList.num = 1;
+        rootList.values = entriesUnplugged;
+
+        controller.updateAudioDeviceListForTest(&root);
+        QCOMPARE(controller.audioDeviceIds(),
+                 (QStringList {QStringLiteral("auto"), QStringLiteral("pipewire/speakers")}));
+        QCOMPARE(controller.effectiveAudioDevice(), QStringLiteral("auto"));
+        QVERIFY(controller.audioDeviceMissing());
+
+        controller.shutdown();
+#endif
+    }
+
+    void mpvTracksAndResumeRecoveryStateTransitions() {
+        using namespace stremio::qt;
+
+        BridgeClient bridge;
+        MpvPlayerController controller;
+        controller.attachBridge(&bridge);
+
+        // 1. Addon subtitles assign negative IDs preserving list index, skip empty URLs,
+        //    format labels, and suppress spurious tracksChanged on identical re-emits.
+        QSignalSpy tracksSpy(&controller, &MpvPlayerController::tracksChanged);
+        const QVector<PlayerSubtitleEntry> subs {
+            PlayerSubtitleEntry {
+                .id = QStringLiteral("s1"),
+                .lang = QStringLiteral("eng"),
+                .label = QStringLiteral("English"),
+                .url = QStringLiteral("https://subs.example/en.srt"),
+            },
+            PlayerSubtitleEntry {
+                .id = QStringLiteral("s2"),
+                .lang = QStringLiteral("fra"),
+                .label = QStringLiteral("French"),
+                .url = QString(),
+            },
+            PlayerSubtitleEntry {
+                .id = QStringLiteral("s3"),
+                .lang = QStringLiteral("jpn"),
+                .label = QStringLiteral("Japanese"),
+                .url = QStringLiteral("https://subs.example/ja.srt"),
+            },
+        };
+        emit bridge.playerSubtitlesUpdated(subs);
+        QCOMPARE(tracksSpy.count(), 1);
+        QCOMPARE(controller.subtitleTrackIds(), (QList<int> {-1, -3}));
+        QCOMPARE(controller.subtitleTrackLabels(),
+                 (QStringList {QStringLiteral("English • Addon"), QStringLiteral("Japanese • JPN • Addon")}));
+
+        emit bridge.playerSubtitlesUpdated(subs);
+        QCOMPARE(tracksSpy.count(), 1);
+
+        // Marking an addon URL as already requested drops it from the pending list.
+        controller.markAddonSubtitleRequestedForTest(QStringLiteral("https://subs.example/en.srt"));
+        QCOMPARE(tracksSpy.count(), 2);
+        QCOMPARE(controller.subtitleTrackIds(), (QList<int> {-3}));
+
+#if STREMIO_HAS_LIBMPV
+        // 2. updateTrackList parses valid audio/sub nodes, ignores video/negative IDs,
+        //    and appends remaining pending addon subtitles after embedded ones.
+        auto makeStr = [](const char* value) {
+            mpv_node node {};
+            node.format = MPV_FORMAT_STRING;
+            node.u.string = const_cast<char*>(value);
+            return node;
+        };
+        auto makeInt = [](std::int64_t value) {
+            mpv_node node {};
+            node.format = MPV_FORMAT_INT64;
+            node.u.int64 = value;
+            return node;
+        };
+        auto makeFlag = [](int value) {
+            mpv_node node {};
+            node.format = MPV_FORMAT_FLAG;
+            node.u.flag = value;
+            return node;
+        };
+        auto makeMap = [](char** keys, mpv_node* values, int count, mpv_node_list* list) {
+            list->num = count;
+            list->keys = keys;
+            list->values = values;
+            mpv_node node {};
+            node.format = MPV_FORMAT_NODE_MAP;
+            node.u.list = list;
+            return node;
+        };
+
+        char* audioKeys[] = {const_cast<char*>("type"), const_cast<char*>("id"), const_cast<char*>("title"),
+                             const_cast<char*>("lang"), const_cast<char*>("codec")};
+        mpv_node audioVals[] = {makeStr("audio"), makeInt(1), makeStr("Main"), makeStr("eng"), makeStr("eac3")};
+        mpv_node_list audioList {};
+
+        char* videoKeys[] = {const_cast<char*>("type"), const_cast<char*>("id")};
+        mpv_node videoVals[] = {makeStr("video"), makeInt(1)};
+        mpv_node_list videoList {};
+
+        char* badSubKeys[] = {const_cast<char*>("type"), const_cast<char*>("id")};
+        mpv_node badSubVals[] = {makeStr("sub"), makeInt(-1)};
+        mpv_node_list badSubList {};
+
+        char* extSubKeys[] = {const_cast<char*>("type"), const_cast<char*>("id"), const_cast<char*>("title"),
+                              const_cast<char*>("lang"), const_cast<char*>("external")};
+        mpv_node extSubVals[] = {makeStr("sub"), makeInt(2), makeStr("English"), makeStr("eng"), makeFlag(1)};
+        mpv_node_list extSubList {};
+
+        mpv_node entries[] = {
+            makeMap(audioKeys, audioVals, 5, &audioList),
+            makeMap(videoKeys, videoVals, 2, &videoList),
+            makeMap(badSubKeys, badSubVals, 2, &badSubList),
+            makeMap(extSubKeys, extSubVals, 5, &extSubList),
+        };
+        mpv_node_list rootList {};
+        rootList.num = 4;
+        rootList.values = entries;
+        mpv_node root {};
+        root.format = MPV_FORMAT_NODE_ARRAY;
+        root.u.list = &rootList;
+
+        const int beforeTrackUpdate = tracksSpy.count();
+        controller.updateTrackListForTest(&root);
+        QVERIFY(tracksSpy.count() > beforeTrackUpdate);
+        QCOMPARE(controller.audioTrackIds(), (QList<int> {1}));
+        QCOMPARE(controller.audioTrackLabels(), (QStringList {QStringLiteral("Main • ENG • EAC3")}));
+        QCOMPARE(controller.subtitleTrackIds(), (QList<int> {2, -3}));
+        QCOMPARE(controller.subtitleTrackLabels(),
+                 (QStringList {QStringLiteral("English • Addon"), QStringLiteral("Japanese • JPN • Addon")}));
+
+        // Identical track list must not emit a duplicate tracksChanged signal.
+        const int afterTrackUpdate = tracksSpy.count();
+        controller.updateTrackListForTest(&root);
+        QCOMPARE(tracksSpy.count(), afterTrackUpdate);
+#endif
+
+        // stop() clears embedded and pending addon subtitle tracks.
+        controller.stop();
+        QVERIFY(controller.subtitleTrackIds().isEmpty());
+        QVERIFY(controller.subtitleTrackLabels().isEmpty());
+
+        // 3. Resume recovery snapshot ignores inactive/no-media states, refuses to overwrite
+        //    an already-pending snapshot, and waits for a real active renderer before clearing.
+        controller.seedRecoveryStateForTest(false, false, 10.0, false);
+        controller.triggerContextInvalidatedForTest();
+        QVERIFY(!controller.resumeRecoveryPendingForTest());
+
+        controller.seedRecoveryStateForTest(true, true, 42.5, false);
+        controller.triggerContextInvalidatedForTest();
+        QVERIFY(controller.resumeRecoveryPendingForTest());
+        QCOMPARE(controller.resumeRecoveryPositionForTest(), 42.5);
+        QCOMPARE(controller.resumeRecoveryWasPausedForTest(), false);
+
+        // Moving position and suspending while recovery is pending must NOT overwrite the snapshot.
+        controller.seedRecoveryStateForTest(true, true, 99.0, true);
+        controller.triggerContextInvalidatedForTest();
+        QCOMPARE(controller.resumeRecoveryPositionForTest(), 42.5);
+        QCOMPARE(controller.resumeRecoveryWasPausedForTest(), false);
+
+        // VideoRendererActive::None must leave the snapshot pending until the backend recovers.
+        controller.triggerContextRecoveryForTest(VideoRendererActive::None);
+        QVERIFY(controller.resumeRecoveryPendingForTest());
+
+        // A real active renderer consumes the recovery snapshot exactly once.
+        controller.triggerContextRecoveryForTest(VideoRendererActive::GpuNext);
+        QVERIFY(!controller.resumeRecoveryPendingForTest());
+
+        // System suspend saves the snapshot even if playback was running.
+        controller.seedRecoveryStateForTest(true, true, 120.0, false);
+        controller.triggerSystemSuspendingForTest();
+        QVERIFY(controller.resumeRecoveryPendingForTest());
+        QCOMPARE(controller.resumeRecoveryPositionForTest(), 120.0);
+        QCOMPARE(controller.resumeRecoveryWasPausedForTest(), false);
+
+        controller.shutdown();
+    }
+
+    void playerUrlValidationSubtitleProxyAndHudFocus() {
+        using namespace stremio::qt;
+
+        // Non-public addon media/subtitle hosts are rejected; configured
+        // streaming server origins remain playable even on loopback/LAN.
+        for (const QString& allowed :
+             {QStringLiteral("https://cdn.example/video.mkv"), QStringLiteral("http://8.8.8.8/video"),
+              QStringLiteral("http://[2606:4700:4700::1111]/video")}) {
+            QVERIFY2(MpvPlayerController::isAllowedAddonSubtitleUrl(allowed), qPrintable(allowed));
+            QVERIFY2(MpvPlayerController::isAllowedPlaybackUrl(allowed, QString()), qPrintable(allowed));
+        }
+        for (const QString& rejected :
+             {QStringLiteral("http://127.0.0.1:11470/x"), QStringLiteral("http://localhost/x"),
+              QStringLiteral("http://foo.localhost/x"), QStringLiteral("http://10.0.0.1/x"),
+              QStringLiteral("http://172.16.0.1/x"), QStringLiteral("http://192.168.1.1/x"),
+              QStringLiteral("http://169.254.169.254/x"), QStringLiteral("http://100.64.0.1/x"),
+              QStringLiteral("http://192.0.2.1/x"), QStringLiteral("http://[::1]/x"),
+              QStringLiteral("http://[fe80::1]/x"), QStringLiteral("http://[fd00::1]/x"),
+              QStringLiteral("http://[2001:db8::1]/x"), QStringLiteral("http://[::ffff:127.0.0.1]/x"),
+              QStringLiteral("ftp://example.com/x"), QStringLiteral("file:///etc/passwd")}) {
+            QVERIFY2(!MpvPlayerController::isAllowedAddonSubtitleUrl(rejected), qPrintable(rejected));
+            QVERIFY2(!MpvPlayerController::isAllowedPlaybackUrl(rejected, QString()), qPrintable(rejected));
+        }
+        QVERIFY(MpvPlayerController::isAllowedPlaybackUrl(QStringLiteral("http://192.168.1.50:11470/abc/0"),
+                                                          QStringLiteral("http://192.168.1.50:11470/")));
+        QVERIFY(MpvPlayerController::isAllowedPlaybackUrl(QStringLiteral("http://127.0.0.1:11470/abc/0"),
+                                                          QStringLiteral("http://127.0.0.1:11470")));
+        QVERIFY(!MpvPlayerController::isAllowedPlaybackUrl(QStringLiteral("http://192.168.1.50:11471/abc/0"),
+                                                           QStringLiteral("http://192.168.1.50:11470/")));
+        QVERIFY(!MpvPlayerController::isAllowedPlaybackUrl(QStringLiteral("http://127.0.0.1:11470/abc/0"), QString()));
+
+        // Addon subtitles with active HTTP headers are fetched through the local
+        // streaming server proxy URL, preserving the original URL as the query value.
+        const QString proxy = MpvPlayerController::proxiedSubtitleUrl(QStringLiteral("http://127.0.0.1:11470/"),
+                                                                      QStringLiteral("https://subs.example/en.srt"));
+        QVERIFY(!proxy.isEmpty());
+        const QUrl proxyUrl(proxy);
+        QCOMPARE(proxyUrl.scheme(), QStringLiteral("http"));
+        QCOMPARE(proxyUrl.host(), QStringLiteral("127.0.0.1"));
+        QCOMPARE(proxyUrl.port(), 11470);
+        QCOMPARE(proxyUrl.path(), QStringLiteral("/subtitles.vtt"));
+        QCOMPARE(QUrlQuery(proxyUrl).queryItemValue(QStringLiteral("from")),
+                 QStringLiteral("https://subs.example/en.srt"));
+        QVERIFY(MpvPlayerController::proxiedSubtitleUrl(QStringLiteral("not a url"),
+                                                        QStringLiteral("https://subs.example/en.srt"))
+                    .isEmpty());
+        QVERIFY(MpvPlayerController::proxiedSubtitleUrl(QStringLiteral("http://127.0.0.1:11470/"),
+                                                        QStringLiteral("http://127.0.0.1/private.srt"))
+                    .isEmpty());
+
+        // A focused HUD control keeps auto-hide disabled until focus returns to the page root.
+        QQmlEngine engine;
+        registerStremioImageProviders(engine);
+        auto* qmlPlayer = engine.singletonInstance<MpvPlayerController*>(QStringLiteral("Stremio"),
+                                                                         QStringLiteral("MpvPlayerController"));
+        QVERIFY(qmlPlayer != nullptr);
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/PlayerPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QQuickWindow window;
+        window.resize(800, 600);
+        QScopedPointer<QQuickItem> page(qobject_cast<QQuickItem*>(component.create(engine.rootContext())));
+        QVERIFY(!page.isNull());
+        page->setParentItem(window.contentItem());
+        page->setSize(QSizeF(window.width(), window.height()));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        page->forceActiveFocus(Qt::OtherFocusReason);
+        QTRY_VERIFY(!page->property("anyControlFocused").toBool());
+        QQuickItem* focusableControl = nullptr;
+        const auto children = page->findChildren<QQuickItem*>();
+        for (QQuickItem* child : children) {
+            if (child != page.data() && child->isVisible() &&
+                child->property("iconName").toString() == QStringLiteral("chevron-back")) {
+                focusableControl = child;
+                break;
+            }
+        }
+        QVERIFY(focusableControl != nullptr);
+        focusableControl->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(focusableControl->hasActiveFocus());
+        QTRY_VERIFY(page->property("anyControlFocused").toBool());
+        QVERIFY(!page->property("canAutoHideControls").toBool());
+        page->forceActiveFocus(Qt::OtherFocusReason);
+        QTRY_VERIFY(!page->property("anyControlFocused").toBool());
+        page.reset();
+        window.hide();
+        qmlPlayer->shutdown();
+    }
+
+    void playerPlaceholderPageFormattingAndEscapePrecedence() {
+        QQmlEngine engine;
+        stremio::qt::registerStremioImageProviders(engine);
+        auto* settings = engine.singletonInstance<stremio::qt::SettingsController*>(
+            QStringLiteral("Stremio"), QStringLiteral("SettingsController"));
+        auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(QStringLiteral("Stremio"),
+                                                                            QStringLiteral("BridgeClient"));
+        auto* player = engine.singletonInstance<stremio::qt::MpvPlayerController*>(
+            QStringLiteral("Stremio"), QStringLiteral("MpvPlayerController"));
+        QVERIFY(settings != nullptr);
+        QVERIFY(bridge != nullptr);
+        QVERIFY(player != nullptr);
+        bridge->setForcedDispatchResultForTest(true);
+        player->attachBridge(bridge);
+
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/PlayerPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QQuickItem> page(qobject_cast<QQuickItem*>(component.create(engine.rootContext())));
+        QVERIFY(!page.isNull());
+
+        // shouldUseFfmpegStream routes only local streaming server HTTP(S) URLs through ffmpeg://.
+        QVERIFY(stremio::qt::MpvPlayerController::shouldUseFfmpegStream(
+            QStringLiteral("http://127.0.0.1:11470/infohash/0"), QString()));
+        QVERIFY(stremio::qt::MpvPlayerController::shouldUseFfmpegStream(
+            QStringLiteral("http://localhost:11470/infohash/0"), QString()));
+        QVERIFY(stremio::qt::MpvPlayerController::shouldUseFfmpegStream(QStringLiteral("http://[::1]:11470/infohash/0"),
+                                                                        QString()));
+        QVERIFY(stremio::qt::MpvPlayerController::shouldUseFfmpegStream(
+            QStringLiteral("http://192.168.1.50:11470/infohash/0"), QStringLiteral("http://192.168.1.50:11470/")));
+        QVERIFY(!stremio::qt::MpvPlayerController::shouldUseFfmpegStream(
+            QStringLiteral("https://cdn.debrid.example/movie.mkv"), QStringLiteral("http://127.0.0.1:11470/")));
+        QVERIFY(!stremio::qt::MpvPlayerController::shouldUseFfmpegStream(
+            QStringLiteral("https://192.168.1.50:11470/movie.mkv"), QStringLiteral("http://192.168.1.50:11470/")));
+        QVERIFY(!stremio::qt::MpvPlayerController::shouldUseFfmpegStream(QStringLiteral("/tmp/movie.mkv"), QString()));
+
+        const auto callFormatTime = [&page](double seconds) {
+            QString result;
+            QMetaObject::invokeMethod(page.data(), "formatTime", Q_RETURN_ARG(QString, result), Q_ARG(double, seconds));
+            return result;
+        };
+        QCOMPARE(callFormatTime(-5.0), QStringLiteral("0:00"));
+        QCOMPARE(callFormatTime(std::numeric_limits<double>::quiet_NaN()), QStringLiteral("0:00"));
+        QCOMPARE(callFormatTime(std::numeric_limits<double>::infinity()), QStringLiteral("0:00"));
+        QCOMPARE(callFormatTime(0.0), QStringLiteral("0:00"));
+        QCOMPARE(callFormatTime(9.9), QStringLiteral("0:09"));
+        QCOMPARE(callFormatTime(65.0), QStringLiteral("1:05"));
+        QCOMPARE(callFormatTime(3661.0), QStringLiteral("1:01:01"));
+
+        const auto callFormatAccessibleTime = [&page](double seconds) {
+            QString result;
+            QMetaObject::invokeMethod(page.data(), "formatAccessibleTime", Q_RETURN_ARG(QString, result),
+                                      Q_ARG(double, seconds));
+            return result;
+        };
+        QCOMPARE(callFormatAccessibleTime(-5.0), QStringLiteral("0 seconds"));
+        QCOMPARE(callFormatAccessibleTime(0.0), QStringLiteral("0 seconds"));
+        QCOMPARE(callFormatAccessibleTime(1.0), QStringLiteral("1 second"));
+        QCOMPARE(callFormatAccessibleTime(860.0), QStringLiteral("14 minutes 20 seconds"));
+        QCOMPARE(callFormatAccessibleTime(3661.0), QStringLiteral("1 hour 1 minute 1 second"));
+        QCOMPARE(callFormatAccessibleTime(7200.0), QStringLiteral("2 hours"));
+
+        // Opening a stream before hasMedia becomes true shows the loading state rather than the empty card.
+        QCOMPARE(page->property("isOpeningStream").toBool(), false);
+        stremio::qt::PlayerOpeningEntry opening;
+        opening.title = QStringLiteral("Test Movie");
+        emit bridge->playerOpening(opening);
+        QCOMPARE(page->property("isOpeningStream").toBool(), true);
+        emit bridge->playerErrorReceived(QStringLiteral("Stream failed"));
+        QCOMPARE(page->property("isOpeningStream").toBool(), false);
+        player->clearError();
+
+        // Toggling keepControlsVisible pins controls on screen.
+        QCOMPARE(page->property("keepControlsVisible").toBool(), false);
+        QMetaObject::invokeMethod(page.data(), "toggleKeepControlsVisible");
+        QCOMPARE(page->property("keepControlsVisible").toBool(), true);
+        QCOMPARE(page->property("controlsVisible").toBool(), true);
+        QMetaObject::invokeMethod(page.data(), "toggleKeepControlsVisible");
+        QCOMPARE(page->property("keepControlsVisible").toBool(), false);
+
+        const auto callFormatSpeed = [&page](double bytesPerSec) {
+            QString result;
+            QMetaObject::invokeMethod(page.data(), "formatSpeed", Q_RETURN_ARG(QString, result),
+                                      Q_ARG(double, bytesPerSec));
+            return result;
+        };
+        QCOMPARE(callFormatSpeed(0.0), QString());
+        QCOMPARE(callFormatSpeed(-100.0), QString());
+        QCOMPARE(callFormatSpeed(512.0), QStringLiteral("512 B/s"));
+        QCOMPARE(callFormatSpeed(2048.0), QStringLiteral("2 KB/s"));
+        QCOMPARE(callFormatSpeed(1572864.0), QStringLiteral("1.5 MB/s"));
+
+        // Stream stats text formats clamped progress, download speed, and peer count.
+        emit bridge->streamingStatsUpdated(true, QStringLiteral("4 MB/s"), QString(), 8, 120.0);
+        QString torrentText;
+        QMetaObject::invokeMethod(page.data(), "torrentStatsText", Q_RETURN_ARG(QString, torrentText));
+        QCOMPARE(torrentText, QStringLiteral("100% • 4 MB/s • 8 peers"));
+
+        emit bridge->streamingStatsUpdated(false, QString(), QString(), 0, 0.0);
+        QMetaObject::invokeMethod(page.data(), "torrentStatsText", Q_RETURN_ARG(QString, torrentText));
+        QCOMPARE(torrentText, QString());
+
+        // When fullscreen and escExitFullscreen is enabled, handleBackOrEscape emits
+        // fullscreenToggleRequested rather than navigating back.
+        settings->setEscExitFullscreen(true);
+        page->setProperty("isFullscreen", true);
+        QSignalSpy fullscreenSpy(page.data(), SIGNAL(fullscreenToggleRequested()));
+        QMetaObject::invokeMethod(page.data(), "handleBackOrEscape");
+        QCOMPARE(fullscreenSpy.count(), 1);
+    }
+
+    void playerChaptersParsingNavigationSkipSegmentsAndHoverPreview() {
+        stremio::qt::MpvPlayerController controller;
+        QSignalSpy chaptersSpy(&controller, &stremio::qt::MpvPlayerController::chaptersChanged);
+        QSignalSpy currentChapterSpy(&controller, &stremio::qt::MpvPlayerController::currentChapterChanged);
+        QSignalSpy navigatedSpy(&controller, &stremio::qt::MpvPlayerController::chapterNavigated);
+        QSignalSpy skipSegmentsSpy(&controller, &stremio::qt::MpvPlayerController::skipSegmentsChanged);
+
+#if STREMIO_HAS_LIBMPV
+        auto makeStr = [](const char* value) {
+            mpv_node node {};
+            node.format = MPV_FORMAT_STRING;
+            node.u.string = const_cast<char*>(value);
+            return node;
+        };
+        auto makeDouble = [](double value) {
+            mpv_node node {};
+            node.format = MPV_FORMAT_DOUBLE;
+            node.u.double_ = value;
+            return node;
+        };
+        auto makeInt = [](std::int64_t value) {
+            mpv_node node {};
+            node.format = MPV_FORMAT_INT64;
+            node.u.int64 = value;
+            return node;
+        };
+        auto makeMap = [](char** keys, mpv_node* values, int count, mpv_node_list* list) {
+            list->num = count;
+            list->keys = keys;
+            list->values = values;
+            mpv_node node {};
+            node.format = MPV_FORMAT_NODE_MAP;
+            node.u.list = list;
+            return node;
+        };
+
+        char* timeTitleKeys[] = {const_cast<char*>("time"), const_cast<char*>("title")};
+        // Out-of-order, missing title, duplicate timestamp (titled wins), integer time, negative, NaN.
+        mpv_node c1Vals[] = {makeDouble(120.0), makeStr("  Act\tOne \n")};
+        mpv_node_list c1List {};
+        mpv_node c2Vals[] = {makeDouble(0.0), makeStr("")};
+        mpv_node_list c2List {};
+        mpv_node c3Vals[] = {makeDouble(0.0002), makeStr("Prologue")};
+        mpv_node_list c3List {};
+        mpv_node c4Vals[] = {makeInt(60), makeStr("   ")};
+        mpv_node_list c4List {};
+        mpv_node cBadNegVals[] = {makeDouble(-10.0), makeStr("Negative")};
+        mpv_node_list cBadNegList {};
+        mpv_node cBadNanVals[] = {makeDouble(std::numeric_limits<double>::quiet_NaN()), makeStr("NaN")};
+        mpv_node_list cBadNanList {};
+
+        mpv_node entries[] = {
+            makeMap(timeTitleKeys, c1Vals, 2, &c1List),           makeMap(timeTitleKeys, c2Vals, 2, &c2List),
+            makeMap(timeTitleKeys, c3Vals, 2, &c3List),           makeMap(timeTitleKeys, c4Vals, 2, &c4List),
+            makeMap(timeTitleKeys, cBadNegVals, 2, &cBadNegList), makeMap(timeTitleKeys, cBadNanVals, 2, &cBadNanList),
+        };
+        mpv_node_list rootList {};
+        rootList.num = 6;
+        rootList.values = entries;
+        mpv_node root {};
+        root.format = MPV_FORMAT_NODE_ARRAY;
+        root.u.list = &rootList;
+
+        controller.updateChapterListForTest(&root);
+        QCOMPARE(chaptersSpy.count(), 1);
+        QCOMPARE(controller.chapterCount(), 3);
+        QCOMPARE(controller.chapterTimes(), (QList<double> {0.0, 60.0, 120.0}));
+        QCOMPARE(controller.chapterTitles(),
+                 (QStringList {QStringLiteral("Prologue"), QStringLiteral("Chapter 2"), QStringLiteral("Act One")}));
+
+        // Duplicate identical update must not emit chaptersChanged again.
+        controller.updateChapterListForTest(&root);
+        QCOMPARE(chaptersSpy.count(), 1);
+
+        // Chapter lookup & navigation boundaries.
+        controller.seedPositionAndDurationForTest(0.0, 300.0);
+        QCOMPARE(controller.currentChapterIndex(), 0);
+        QCOMPARE(controller.chapterTitleAt(-1.0), QString());
+        QCOMPARE(controller.chapterTitleAt(std::numeric_limits<double>::quiet_NaN()), QString());
+        QCOMPARE(controller.chapterTitleAt(0.0), QStringLiteral("Prologue"));
+        QCOMPARE(controller.chapterTitleAt(59.99), QStringLiteral("Prologue"));
+        QCOMPARE(controller.chapterTitleAt(60.0), QStringLiteral("Chapter 2"));
+        QCOMPARE(controller.chapterTitleAt(250.0), QStringLiteral("Act One"));
+
+        // Navigating forward from chapter 0 lands on chapter 1; from last chapter is a no-op.
+        QVERIFY(controller.nextChapter());
+        QCOMPARE(controller.currentChapterIndex(), 1);
+        QCOMPARE(navigatedSpy.count(), 1);
+        controller.seedPositionAndDurationForTest(150.0, 300.0);
+        QVERIFY(!controller.nextChapter());
+        QCOMPARE(controller.currentChapterIndex(), 2);
+
+        // Navigating backward >3s into a chapter restarts that chapter; <=3s goes to previous.
+        QVERIFY(controller.previousChapter());
+        QCOMPARE(controller.currentChapterIndex(), 2);
+        controller.seedPositionAndDurationForTest(121.0, 300.0);
+        QVERIFY(controller.previousChapter());
+        QCOMPARE(controller.currentChapterIndex(), 1);
+        QVERIFY(currentChapterSpy.count() > 0);
+#endif
+
+        // Skip-segment updates filter invalid entries and suppress duplicates.
+        const QVector<stremio::qt::PlayerSkipSegmentEntry> segments {
+            {.kind = QStringLiteral("recap"), .label = QStringLiteral("Recap"), .startSecs = 10.0, .endSecs = 45.0},
+            {.kind = QStringLiteral("intro"), .label = QStringLiteral("Intro"), .startSecs = 60.0, .endSecs = 120.0},
+            {.kind = QStringLiteral("credits"), .label = QStringLiteral("Bad"), .startSecs = 90.0, .endSecs = 90.0},
+            {.kind = QStringLiteral("preview"),
+             .label = QStringLiteral("NaN"),
+             .startSecs = std::numeric_limits<double>::quiet_NaN(),
+             .endSecs = 200.0},
+        };
+        controller.setSkipSegmentsForTest(segments);
+        QCOMPARE(skipSegmentsSpy.count(), 1);
+        QCOMPARE(controller.skipSegmentCount(), 2);
+        controller.setSkipSegmentsForTest(segments);
+        QCOMPARE(skipSegmentsSpy.count(), 1);
+
+        QCOMPARE(controller.skipSegmentKindAt(5.0), QString());
+        QCOMPARE(controller.skipSegmentKindAt(std::numeric_limits<double>::quiet_NaN()), QString());
+        QCOMPARE(controller.skipSegmentKindAt(10.0), QStringLiteral("recap"));
+        QCOMPARE(controller.skipSegmentLabelAt(10.0), QStringLiteral("Recap"));
+        QCOMPARE(controller.skipSegmentKindAt(44.999), QStringLiteral("recap"));
+        QCOMPARE(controller.skipSegmentKindAt(45.0), QString());
+        QCOMPARE(controller.skipSegmentKindAt(75.0), QStringLiteral("intro"));
+
+        // stop() clears both chapter state and skip segments.
+        controller.stop();
+        QCOMPARE(controller.chapterCount(), 0);
+        QCOMPARE(controller.currentChapterIndex(), -1);
+        QCOMPARE(controller.skipSegmentCount(), 0);
+        QCOMPARE(controller.chapterTitleAt(10.0), QString());
+        QCOMPARE(controller.skipSegmentKindAt(10.0), QString());
+
+        // Hover preview text formatting inside PlayerPage.qml.
+        QQmlEngine engine;
+        stremio::qt::registerStremioImageProviders(engine);
+        auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(QStringLiteral("Stremio"),
+                                                                            QStringLiteral("BridgeClient"));
+        auto* qmlPlayer = engine.singletonInstance<stremio::qt::MpvPlayerController*>(
+            QStringLiteral("Stremio"), QStringLiteral("MpvPlayerController"));
+        QVERIFY(bridge != nullptr);
+        QVERIFY(qmlPlayer != nullptr);
+        qmlPlayer->attachBridge(bridge);
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/PlayerPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QQuickItem> page(qobject_cast<QQuickItem*>(component.create(engine.rootContext())));
+        QVERIFY(!page.isNull());
+
+        qmlPlayer->setSkipSegmentsForTest(segments);
+#if STREMIO_HAS_LIBMPV
+        qmlPlayer->updateChapterListForTest(&root);
+#endif
+        const auto callPreview = [&page](double seconds) {
+            QString result;
+            QMetaObject::invokeMethod(page.data(), "seekPreviewTextForTime", Q_RETURN_ARG(QString, result),
+                                      Q_ARG(double, seconds));
+            return result;
+        };
+        QCOMPARE(callPreview(-5.0), QStringLiteral("0:00"));
+        QCOMPARE(callPreview(std::numeric_limits<double>::quiet_NaN()), QStringLiteral("0:00"));
+#if STREMIO_HAS_LIBMPV
+        QCOMPARE(callPreview(20.0), QStringLiteral("Recap • Prologue • 0:20"));
+        QCOMPARE(callPreview(150.0), QStringLiteral("Act One • 2:30"));
+
+        // Identical chapter title and skip segment label must not duplicate in the pill.
+        mpv_node dupChapVals[] = {makeDouble(60.0), makeStr("Intro")};
+        mpv_node_list dupChapList {};
+        mpv_node dupChapEntries[] = {makeMap(timeTitleKeys, dupChapVals, 2, &dupChapList)};
+        mpv_node_list dupRootList {};
+        dupRootList.num = 1;
+        dupRootList.values = dupChapEntries;
+        mpv_node dupRoot {};
+        dupRoot.format = MPV_FORMAT_NODE_ARRAY;
+        dupRoot.u.list = &dupRootList;
+        qmlPlayer->updateChapterListForTest(&dupRoot);
+        QCOMPARE(callPreview(70.0), QStringLiteral("Intro • 1:10"));
+#else
+        QCOMPARE(callPreview(20.0), QStringLiteral("Recap • 0:20"));
+#endif
+        // Opening a new stream clears chapters and skip segments before loadMedia arrives.
+        stremio::qt::PlayerOpeningEntry nextOpening;
+        nextOpening.title = QStringLiteral("Next Episode");
+        emit bridge->playerOpening(nextOpening);
+        QCOMPARE(qmlPlayer->chapterCount(), 0);
+        QCOMPARE(qmlPlayer->skipSegmentCount(), 0);
+        QCOMPARE(callPreview(20.0), QStringLiteral("0:20"));
+
+        // shutdown() also clears both chapter state and skip segments.
+        qmlPlayer->setSkipSegmentsForTest(segments);
+#if STREMIO_HAS_LIBMPV
+        qmlPlayer->updateChapterListForTest(&root);
+#endif
+        qmlPlayer->shutdown();
+        QCOMPARE(qmlPlayer->chapterCount(), 0);
+        QCOMPARE(qmlPlayer->skipSegmentCount(), 0);
+
+        controller.shutdown();
     }
 };
 

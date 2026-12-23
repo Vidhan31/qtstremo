@@ -101,6 +101,8 @@ mod ffi {
         magnet_uri: String,
         /// Torrent file data or empty
         torrent_data: Vec<u8>,
+        /// Bencoded fastresume data or empty
+        resume_data: Vec<u8>,
         /// Save path on disk
         save_path: String,
         /// Torrent name override
@@ -282,6 +284,15 @@ mod ffi {
         scrape_complete: i32,
         /// Next announce in seconds
         next_announce_seconds: i32,
+    }
+
+    /// Tracker URL with an explicit tier for bulk replacement.
+    #[derive(Debug, Clone)]
+    struct TrackerEntry {
+        /// Tracker URL
+        url: String,
+        /// Tier (0 = highest priority)
+        tier: i32,
     }
 
     /// Alert info. `Debug` is hand-written below `pub use ffi::*`:
@@ -537,6 +548,10 @@ mod ffi {
         fn handle_add_tracker(handle: Pin<&mut TorrentHandle>, url: &str, tier: i32);
         fn handle_remove_tracker(handle: Pin<&mut TorrentHandle>, url: &str);
         fn handle_replace_trackers(handle: Pin<&mut TorrentHandle>, urls: &[String]);
+        fn handle_replace_trackers_with_tiers(
+            handle: Pin<&mut TorrentHandle>,
+            trackers: &[TrackerEntry],
+        );
 
         // ------------------------------------------------------------------------
         // TorrentHandle - Save/Resume
@@ -549,6 +564,7 @@ mod ffi {
         // ------------------------------------------------------------------------
         fn parse_magnet_uri(uri: &str) -> Result<AddTorrentParams>;
         fn handle_get_metadata(handle: &TorrentHandle) -> Vec<u8>;
+        fn handle_get_resume_data(handle: &TorrentHandle) -> Vec<u8>;
         fn make_magnet_uri(handle: &TorrentHandle) -> String;
         fn libtorrent_version() -> String;
 
@@ -1028,6 +1044,11 @@ impl LibtorrentHandle {
         ffi::handle_replace_trackers(self.inner.pin_mut(), urls)
     }
 
+    /// Replace trackers while preserving each entry's tier and order.
+    pub fn replace_trackers_with_tiers(&mut self, trackers: &[TrackerEntry]) {
+        ffi::handle_replace_trackers_with_tiers(self.inner.pin_mut(), trackers)
+    }
+
     /// Force recheck
     pub fn force_recheck(&mut self) {
         ffi::handle_force_recheck(self.inner.pin_mut())
@@ -1077,6 +1098,16 @@ impl LibtorrentHandle {
     /// Get metadata as .torrent bytes
     pub fn get_metadata(&self) -> Vec<u8> {
         ffi::handle_get_metadata(&self.inner)
+    }
+
+    /// Returns true if libtorrent has unsaved resume-data changes.
+    pub fn need_save_resume_data(&self) -> bool {
+        ffi::handle_need_save_resume_data(&self.inner)
+    }
+
+    /// Get bencoded fastresume data bytes for persisting piece availability.
+    pub fn get_resume_data(&self) -> Vec<u8> {
+        ffi::handle_get_resume_data(&self.inner)
     }
 
     /// Make magnet URI
@@ -1219,6 +1250,52 @@ mod tests {
     fn parse_magnet_rejects_garbage() {
         assert!(parse_magnet("magnet:?dn=no-hash").is_err());
         assert!(parse_magnet("https://example.com/not-a-magnet").is_err());
+    }
+
+    #[test]
+    fn replace_trackers_with_tiers_round_trips_tiers_and_order() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let content = b"tracker-tier-test-payload";
+        std::fs::write(dir.path().join("trackers.bin"), content).expect("write torrent payload");
+        let (torrent, _hash) = torrent_for("trackers.bin", content);
+        let (mut session, _) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "tracker tiers");
+        let mut params = add_params(torrent, dir.path(), "trackers.bin");
+        params.paused = true;
+        let mut handle = session
+            .add_torrent(&params)
+            .expect("add tracker-tier torrent");
+
+        let entries = vec![
+            TrackerEntry {
+                url: "udp://second.example:1337/announce".to_owned(),
+                tier: 3,
+            },
+            TrackerEntry {
+                url: "udp://first.example:1337/announce".to_owned(),
+                tier: 0,
+            },
+            TrackerEntry {
+                url: "https://third.example/announce".to_owned(),
+                tier: 1,
+            },
+        ];
+        handle.replace_trackers_with_tiers(&entries);
+        let got: Vec<(String, i32)> = handle
+            .trackers()
+            .into_iter()
+            .map(|info| (info.url, info.tier))
+            .collect();
+        // libtorrent groups announce entries by tier on readback; the explicit
+        // tiers (not positional defaults) must round-trip for each URL.
+        assert_eq!(
+            got,
+            vec![
+                ("udp://first.example:1337/announce".to_owned(), 0),
+                ("https://third.example/announce".to_owned(), 1),
+                ("udp://second.example:1337/announce".to_owned(), 3),
+            ]
+        );
     }
 
     fn wait_for_listen_port(session: &mut LibtorrentSession) -> std::result::Result<u16, String> {
@@ -1814,6 +1891,163 @@ mod tests {
             crate::memory_read_piece_direct(token, &v2_b[..40], 0),
             content_b[..65_536],
             "torrent B's bytes read under B's hash"
+        );
+    }
+
+    #[test]
+    fn fastresume_round_trips_and_rejects_corrupt_or_mismatched_resume_data() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let content_a = b"fastresume-alpha-payload";
+        let content_b = b"fastresume-beta-different-payload";
+        std::fs::write(dir.path().join("alpha.bin"), content_a).expect("write alpha");
+        std::fs::write(dir.path().join("beta.bin"), content_b).expect("write beta");
+        let (torrent_a, hash_a) = torrent_for("alpha.bin", content_a);
+        let (torrent_b, hash_b) = torrent_for("beta.bin", content_b);
+        assert_ne!(hash_a, hash_b);
+
+        // 1. Seed alpha in a disk-backed session and wait until piece 0 is checked/present.
+        let (mut seeder, _) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "fastresume seeder");
+        let handle_a = seeder
+            .add_torrent(&add_params(torrent_a.clone(), dir.path(), "alpha.bin"))
+            .expect("add alpha to seeder");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !handle_a.have_piece(0) {
+            seeder.wait_for_alert(50);
+            let _ = seeder.pop_alerts();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for seeder to verify alpha piece 0"
+            );
+        }
+        let resume_a = handle_a.get_resume_data();
+        assert!(
+            !resume_a.is_empty(),
+            "valid seeded torrent exports resume data"
+        );
+
+        // 2. Round-trip: fresh session loads alpha with resume_a and finishes checking resume data
+        //    with piece 0 present — even when paused (without fastresume, a paused torrent added
+        //    against existing files will not verify pieces via download).
+        let (mut restored, _) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "fastresume restored");
+        let mut params_restored = add_params(torrent_a.clone(), dir.path(), "alpha.bin");
+        params_restored.paused = true;
+        params_restored.resume_data = resume_a.clone();
+        let handle_restored = restored
+            .add_torrent(&params_restored)
+            .expect("add alpha with fastresume");
+        assert_eq!(handle_restored.info_hash().to_lowercase(), hash_a);
+        let mut restored_alerts = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !handle_restored.have_piece(0) {
+            restored.wait_for_alert(50);
+            drain_alerts(&mut restored, &mut restored_alerts);
+            assert!(
+                std::time::Instant::now() < deadline,
+                "fastresume did not restore piece 0; alerts={restored_alerts:?}"
+            );
+        }
+        assert!(
+            !restored_alerts
+                .iter()
+                .any(|a| a.contains("fastresume_rejected")),
+            "unexpected fastresume rejection: {restored_alerts:?}"
+        );
+
+        // 3. Corrupt fastresume bytes must be ignored rather than failing add_torrent.
+        let (mut corrupt_session, _) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "fastresume corrupt");
+        let mut params_corrupt = add_params(torrent_a, dir.path(), "alpha.bin");
+        params_corrupt.resume_data = b"d1:garbage".to_vec();
+        let handle_corrupt = corrupt_session
+            .add_torrent(&params_corrupt)
+            .expect("corrupt resume data falls back to torrent_data");
+        assert_eq!(handle_corrupt.info_hash().to_lowercase(), hash_a);
+
+        // 4. Valid fastresume from torrent A must NOT hijack torrent B (mismatched v1 hash).
+        let (mut mismatch_session, _) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "fastresume mismatch");
+        let empty_dir = tempfile::tempdir().expect("empty dir");
+        let mut params_mismatch = add_params(torrent_b, empty_dir.path(), "beta.bin");
+        params_mismatch.paused = true;
+        params_mismatch.resume_data = resume_a;
+        let handle_mismatch = mismatch_session
+            .add_torrent(&params_mismatch)
+            .expect("mismatched resume data falls back to torrent B");
+        let mut mismatch_alerts = Vec::new();
+        let settle = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while std::time::Instant::now() < settle {
+            mismatch_session.wait_for_alert(50);
+            drain_alerts(&mut mismatch_session, &mut mismatch_alerts);
+        }
+        assert_eq!(
+            handle_mismatch.info_hash().to_lowercase(),
+            hash_b,
+            "mismatched fastresume must not swap in torrent A's info-hash"
+        );
+        assert!(
+            !handle_mismatch.have_piece(0),
+            "mismatched fastresume must not carry over torrent A's piece bitfield; alerts={mismatch_alerts:?}"
+        );
+    }
+
+    #[test]
+    fn fastresume_rejects_mismatched_v2_only_resume_data() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let content_a: Vec<u8> = (0..70_000_u32)
+            .map(|i| u8::try_from((i * 13 + 5) % 251).unwrap_or_default())
+            .collect();
+        let content_b: Vec<u8> = (0..70_000_u32)
+            .map(|i| u8::try_from((i * 31 + 7) % 251).unwrap_or_default())
+            .collect();
+        std::fs::write(dir.path().join("a.bin"), &content_a).expect("write a");
+        std::fs::write(dir.path().join("b.bin"), &content_b).expect("write b");
+        let (torrent_a, _v1_a, v2_a) = v2_only_torrent_for("a.bin", &content_a);
+        let (torrent_b, _v1_b, v2_b) = v2_only_torrent_for("b.bin", &content_b);
+        assert_ne!(v2_a, v2_b);
+
+        let (mut seeder, _) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "v2 seeder");
+        let handle_a = seeder
+            .add_torrent(&add_params(torrent_a, dir.path(), "a.bin"))
+            .expect("add v2 torrent A to seeder");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !handle_a.have_piece(0) {
+            seeder.wait_for_alert(50);
+            let _ = seeder.pop_alerts();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for seeder to verify v2 piece 0"
+            );
+        }
+        let resume_a = handle_a.get_resume_data();
+        assert!(!resume_a.is_empty(), "v2-only torrent exports resume data");
+
+        let (mut mismatch_session, _) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "v2 fastresume mismatch");
+        let empty_dir = tempfile::tempdir().expect("empty dir");
+        let mut params = add_params(torrent_b, empty_dir.path(), "b.bin");
+        params.paused = true;
+        params.resume_data = resume_a;
+        let handle_b = mismatch_session
+            .add_torrent(&params)
+            .expect("mismatched v2 resume falls back to torrent B");
+        assert!(!handle_b.has_v1_info_hash(), "torrent B is v2-only");
+        assert_eq!(
+            ffi::handle_get_info_hash_v2(&handle_b.inner),
+            v2_b,
+            "mismatched v2-only resume must not swap in torrent A's info-hash"
+        );
+        let mut mismatch_alerts = Vec::new();
+        let settle = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while std::time::Instant::now() < settle {
+            mismatch_session.wait_for_alert(50);
+            drain_alerts(&mut mismatch_session, &mut mismatch_alerts);
+        }
+        assert!(
+            !handle_b.have_piece(0),
+            "mismatched v2-only resume must not carry over torrent A's piece bitfield; alerts={mismatch_alerts:?}"
         );
     }
 }

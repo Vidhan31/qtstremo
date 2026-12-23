@@ -522,6 +522,7 @@ impl LibtorrentBackend {
         // Handle stats, metadata, peer search, etc. every 2 seconds
         let session = self.session.clone();
         let metadata_path = self.metadata_path.clone();
+        let storage_mode = self.storage_mode;
         let config = self.config.clone();
         let _save_path = self.save_path.clone();
 
@@ -531,6 +532,10 @@ impl LibtorrentBackend {
             // per torrent instead of every 2 seconds forever.
             let mut metadata_write_warned: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
+            let mut last_resume_save: std::collections::HashMap<String, std::time::Instant> =
+                std::collections::HashMap::new();
+            let mut last_resume_fingerprint: std::collections::HashMap<String, (u64, usize)> =
+                std::collections::HashMap::new();
             loop {
                 interval.tick().await;
 
@@ -544,9 +549,6 @@ impl LibtorrentBackend {
 
                 for mut handle in handles {
                     let status = handle.status();
-                    if status.is_paused {
-                        continue;
-                    }
 
                     // --- Metadata Initialization Logic ---
                     if status.has_metadata {
@@ -598,6 +600,55 @@ impl LibtorrentBackend {
                                 }
                             }
                         }
+
+                        // Persist fastresume data periodically in disk-backed mode
+                        // so restarts skip full disk piece re-verification.
+                        if matches!(storage_mode, LibtorrentStorageMode::DiskBacked) {
+                            let hash_lower = info_hash.to_lowercase();
+                            let due = last_resume_save
+                                .get(&hash_lower)
+                                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(15));
+                            if due && handle.need_save_resume_data() {
+                                let resume_bytes = handle.get_resume_data();
+                                if !resume_bytes.is_empty() {
+                                    use std::hash::{Hash, Hasher};
+                                    let mut hasher =
+                                        std::collections::hash_map::DefaultHasher::new();
+                                    resume_bytes.hash(&mut hasher);
+                                    let fingerprint = (hasher.finish(), resume_bytes.len());
+                                    if last_resume_fingerprint.get(&hash_lower)
+                                        == Some(&fingerprint)
+                                    {
+                                        last_resume_save
+                                            .insert(hash_lower, std::time::Instant::now());
+                                    } else {
+                                        let resume_file =
+                                            metadata_path.join(format!("{hash_lower}.fastresume"));
+                                        let resume_tmp = metadata_path.join(format!(
+                                            "{hash_lower}.fastresume.tmp-{}",
+                                            std::process::id()
+                                        ));
+                                        if let Err(error) =
+                                            std::fs::write(&resume_tmp, &resume_bytes).and_then(
+                                                |()| std::fs::rename(&resume_tmp, &resume_file),
+                                            )
+                                        {
+                                            let _ = std::fs::remove_file(&resume_tmp);
+                                            tracing::debug!(
+                                                info_hash = %info_hash,
+                                                %error,
+                                                "failed to persist torrent fastresume data"
+                                            );
+                                        } else {
+                                            last_resume_fingerprint
+                                                .insert(hash_lower.clone(), fingerprint);
+                                            last_resume_save
+                                                .insert(hash_lower, std::time::Instant::now());
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Do not auto-pause "finished" torrents here. With selective file
@@ -606,6 +657,13 @@ impl LibtorrentBackend {
                     // download readers are about to request more pieces. Cleanup clears
                     // file priorities per stream; pausing here causes slow startup and
                     // stalls when several torrents are active.
+
+                    // Metadata/fastresume persistence above must still run for
+                    // paused torrents so disk-backed streams resume quickly;
+                    // skip the active-torrent tuning below.
+                    if status.is_paused {
+                        continue;
+                    }
 
                     // Tracker/DHT activation and emergency announces are owned by
                     // the playback coordinator. The session's normal announce
@@ -672,6 +730,29 @@ impl LibtorrentBackend {
     }
 }
 
+/// Merge caller/default tracker URLs (in priority order) with native
+/// trackers preserved from the torrent/magnet. Position-based tiers keep
+/// ranked order, while native entries keep their original tier and order.
+fn merge_tracker_entries(
+    ranked_urls: &[String],
+    preserved: &[libtorrent_sys::TrackerEntry],
+) -> Vec<libtorrent_sys::TrackerEntry> {
+    let mut entries: Vec<libtorrent_sys::TrackerEntry> = ranked_urls
+        .iter()
+        .enumerate()
+        .map(|(idx, url)| libtorrent_sys::TrackerEntry {
+            url: url.clone(),
+            tier: i32::try_from(idx).unwrap_or(i32::MAX),
+        })
+        .collect();
+    for native in preserved {
+        if !entries.iter().any(|existing| existing.url == native.url) {
+            entries.push(native.clone());
+        }
+    }
+    entries
+}
+
 impl LibtorrentBackend {
     async fn add_torrent(
         &self,
@@ -689,10 +770,13 @@ impl LibtorrentBackend {
         let mut url_params: Option<libtorrent_sys::AddTorrentParams> = None;
         let mut url_cache_file = PathBuf::new();
         let mut url_cached_data: Option<Vec<u8>> = None;
+        let mut url_resume_data: Option<Vec<u8>> = None;
+        let mut url_magnet_trackers: Vec<String> = Vec::new();
         let mut url_info_hash = String::new();
         if let TorrentSource::Url(url) = &source
             && let Ok(mut params) = libtorrent_sys::parse_magnet(url)
         {
+            url_magnet_trackers = params.trackers.clone();
             // The metadata writer keys its cache file by
             // handle.info_hash() — get_best() truncated to a
             // SHA-1-sized hex string: the v2 hash prefix when a
@@ -722,12 +806,26 @@ impl LibtorrentBackend {
             } else {
                 None
             };
+            let resume_data = if cached_data.is_some()
+                && matches!(self.storage_mode, LibtorrentStorageMode::DiskBacked)
+            {
+                let resume_file = self.metadata_path.join(format!("{}.fastresume", info_hash));
+                if resume_file.exists() {
+                    std::fs::read(&resume_file).ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             url_params = Some(params);
             url_cache_file = cache_file;
             url_cached_data = cached_data;
+            url_resume_data = resume_data;
             url_info_hash = info_hash;
         }
 
+        let is_torrent_bytes = matches!(&source, TorrentSource::Bytes(_));
         let mut session = self.session.write().await;
         let mut handle = match source {
             TorrentSource::Url(url) => match url_params {
@@ -739,6 +837,9 @@ impl LibtorrentBackend {
                         );
                         let mut p = params;
                         p.torrent_data = cached_data;
+                        if let Some(resume_bytes) = url_resume_data {
+                            p.resume_data = resume_bytes;
+                        }
                         p.save_path = save_path.clone();
                         p.paused = true;
                         p.auto_managed = false;
@@ -778,6 +879,7 @@ impl LibtorrentBackend {
                 let params = libtorrent_sys::AddTorrentParams {
                     magnet_uri: String::new(),
                     torrent_data: data,
+                    resume_data: Vec::new(),
                     save_path,
                     name: String::new(),
                     trackers: trackers.clone(),
@@ -796,34 +898,66 @@ impl LibtorrentBackend {
         };
         // Instant Loading Part 2: tracker injection. The playback coordinator
         // owns resume and announce ordering.
-        let mut final_trackers: Vec<String> = trackers.clone();
-        for &t in DEFAULT_TRACKERS {
-            if !final_trackers.iter().any(|existing| existing == t) {
-                final_trackers.push(t.to_string());
+        //
+        // Keep caller-supplied magnet / .torrent metainfo trackers strictly on
+        // the native libtorrent handle so TrackerProber (which does not use
+        // libtorrent's tracker proxy or SSRF controls) never contacts them
+        // directly. Preserve each native tracker's tier and order.
+        let mut preserved_native_trackers: Vec<libtorrent_sys::TrackerEntry> = Vec::new();
+        if is_torrent_bytes {
+            preserved_native_trackers = handle
+                .trackers()
+                .into_iter()
+                .map(|info| libtorrent_sys::TrackerEntry {
+                    url: info.url,
+                    tier: info.tier,
+                })
+                .collect();
+        } else if !url_magnet_trackers.is_empty() {
+            // Only keep the magnet's own trackers (not stale fastresume
+            // trackers loaded from disk), preserving handle order and tiers.
+            for info in handle.trackers() {
+                if url_magnet_trackers.iter().any(|url| url == &info.url)
+                    && !preserved_native_trackers
+                        .iter()
+                        .any(|existing| existing.url == info.url)
+                {
+                    preserved_native_trackers.push(libtorrent_sys::TrackerEntry {
+                        url: info.url,
+                        tier: info.tier,
+                    });
+                }
             }
         }
 
-        for tracker in &final_trackers {
-            handle.add_tracker(tracker, 0);
+        let mut rank_trackers: Vec<String> = trackers.clone();
+        for &t in DEFAULT_TRACKERS {
+            if !rank_trackers.iter().any(|existing| existing == t) {
+                rank_trackers.push(t.to_string());
+            }
         }
 
-        // Background: Rank trackers and re-apply
+        let final_trackers = merge_tracker_entries(&rank_trackers, &preserved_native_trackers);
+
+        // Replace (rather than append) so stale prior-session trackers loaded
+        // from fastresume cannot receive an initial announce before async
+        // ranking finishes.
+        handle.replace_trackers_with_tiers(&final_trackers);
+
+        // Background: Rank only base/default/caller-extra trackers and re-apply
+        // while preserving native magnet / .torrent metainfo trackers.
         let mut rank_handle = handle.clone();
         tokio::spawn(async move {
-            let ranked = TrackerProber::rank_trackers(final_trackers).await;
+            let ranked_urls = TrackerProber::rank_trackers(rank_trackers).await;
+            let ranked = merge_tracker_entries(&ranked_urls, &preserved_native_trackers);
             if rank_handle.is_valid() {
-                rank_handle.replace_trackers(&ranked);
+                rank_handle.replace_trackers_with_tiers(&ranked);
                 tracing::debug!(
                     "Trackers ranked and updated for {}",
                     rank_handle.info_hash()
                 );
             }
         });
-
-        // Add trackers with tier based on position
-        for (idx, tracker) in trackers.iter().enumerate() {
-            handle.add_tracker(tracker, idx as i32);
-        }
 
         let info_hash = handle.info_hash();
         drop(session);

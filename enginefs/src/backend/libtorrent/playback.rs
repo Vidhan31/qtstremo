@@ -16,7 +16,9 @@ use crate::backend::priorities::{
 use super::alerts::LibtorrentAlertHub;
 use super::{LibtorrentStorageMode, LibtorrentTorrentHandle};
 
-const IDLE_PAUSE_GRACE: Duration = Duration::from_secs(15);
+// Keep peers and file priorities warm across brief pauses, seeks, buffering
+// stalls, or HTTP client retries instead of dropping the swarm after 15s.
+const IDLE_PAUSE_GRACE: Duration = Duration::from_secs(60);
 const HLS_ACTIVITY_TTL: Duration = Duration::from_secs(15);
 const FILE_PRIORITY_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 const PAUSE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1325,7 +1327,7 @@ impl LibtorrentPlaybackCoordinator {
     async fn apply_piece_priority_changes(
         &self,
         info_hash: &str,
-        baseline_priority: i32,
+        _baseline_priority: i32,
         changes: &[PiecePriorityChange],
     ) -> Result<()> {
         if changes.is_empty() {
@@ -1349,7 +1351,10 @@ impl LibtorrentPlaybackCoordinator {
         }
         handle.set_piece_priorities(changes.iter().map(|change| match change {
             PiecePriorityChange::Apply(assignment) => (assignment.piece, assignment.priority),
-            PiecePriorityChange::Reset(piece) => (*piece, baseline_priority),
+            // Drop retired window pieces to priority 0 so peers focus on the
+            // active playback/seek window instead of downloading ahead while
+            // the current piece is blocked.
+            PiecePriorityChange::Reset(piece) => (*piece, 0),
         }));
         for change in changes {
             if let PiecePriorityChange::Apply(LibtorrentPiecePriority {
@@ -2260,5 +2265,92 @@ mod tests {
     fn desired_priorities_rejects_out_of_range_index() {
         assert!(desired_priorities(3, 3, 1).is_err());
         assert!(desired_priorities(0, 0, 1).is_err());
+    }
+
+    #[tokio::test]
+    async fn retired_window_pieces_reset_to_zero_not_baseline_priority() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut torrent =
+            b"d4:infod6:lengthi32768e4:name8:test.bin12:piece lengthi16384e6:pieces40:".to_vec();
+        torrent.extend_from_slice(&[
+            0x7d, 0xb6, 0x7b, 0xac, 0xee, 0xec, 0xb3, 0xa4, 0x20, 0xbf, 0x37, 0xa7, 0xbe, 0xca,
+            0x4a, 0x45, 0x18, 0x5f, 0x8f, 0x3c, 0x79, 0x99, 0x6f, 0xbf, 0x59, 0x0a, 0xad, 0x9d,
+            0xa7, 0xce, 0x2f, 0xe0, 0x48, 0x08, 0x23, 0x33, 0x19, 0x13, 0xb6, 0xf0,
+        ]);
+        torrent.extend_from_slice(b"ee");
+
+        let mut raw_session =
+            libtorrent_sys::LibtorrentSession::new_disk_backed(libtorrent_sys::SessionSettings {
+                listen_interfaces: "127.0.0.1:0".to_owned(),
+                enable_dht: false,
+                enable_lsd: false,
+                enable_upnp: false,
+                enable_natpmp: false,
+                ..Default::default()
+            })
+            .expect("disk session");
+        let params = libtorrent_sys::AddTorrentParams {
+            magnet_uri: String::new(),
+            torrent_data: torrent,
+            resume_data: Vec::new(),
+            save_path: dir.path().to_string_lossy().into_owned(),
+            name: String::new(),
+            trackers: Vec::new(),
+            info_hash: String::new(),
+            info_hash_v2: String::new(),
+            paused: true,
+            auto_managed: false,
+            sequential_download: false,
+            upload_limit: 0,
+            download_limit: 0,
+        };
+        let mut handle = raw_session.add_torrent(&params).expect("add torrent");
+        let info_hash = handle.info_hash().to_ascii_lowercase();
+        assert_eq!(info_hash, "9cc3bfebe92966954d5c3b1511291b787a38abcf");
+        handle.set_piece_priorities([(0, 4), (1, 4)]);
+        drop(handle);
+
+        let session = Arc::new(RwLock::new(raw_session));
+        let alerts = Arc::new(LibtorrentAlertHub::new());
+        let coordinator = LibtorrentPlaybackCoordinator::new(
+            Arc::clone(&session),
+            alerts,
+            LibtorrentStorageMode::DiskBacked,
+            crate::backend::BackendConfig::default(),
+        );
+
+        coordinator
+            .apply_piece_priority_changes(
+                &info_hash,
+                4,
+                &[
+                    PiecePriorityChange::Reset(0),
+                    PiecePriorityChange::Apply(piece_priority(1, 7, Some(0))),
+                ],
+            )
+            .await
+            .expect("apply piece priority changes");
+
+        let guard = session.read().await;
+        let updated = guard.find_torrent(&info_hash).expect("find torrent");
+        let priorities = updated.piece_priorities();
+        assert_eq!(
+            priorities.get(0..2),
+            Some(&[0, 7][..]),
+            "retired piece must reset to 0 rather than baseline priority 4"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_pause_grace_keeps_swarm_warm_past_fifteen_seconds() {
+        let mut state = TorrentPlaybackState::new();
+        let start = Instant::now();
+        state.schedule_idle_if_needed(start);
+        let deadline = state.idle_deadline.expect("idle deadline scheduled");
+        assert!(
+            deadline > start + Duration::from_secs(15),
+            "idle pause must stay warm across brief pauses/seeks longer than 15s"
+        );
+        assert_eq!(deadline, start + IDLE_PAUSE_GRACE);
     }
 }

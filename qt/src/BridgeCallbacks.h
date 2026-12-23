@@ -21,17 +21,24 @@ struct DiscoverSyncData;
 struct ImageResultData;
 struct LibrarySyncData;
 struct NavigationStateData;
+struct PlayerEpisodeSummaryData;
+struct PlayerHttpHeaderData;
+struct PlayerLoadMediaData;
 struct PlayerOpeningData;
+struct PlayerSubtitleData;
+struct PlayerSubtitleStyleData;
 struct SettingsSyncData;
 struct SettingsBootstrapData;
 struct StreamingServerConfigData;
 struct TidbSettingsData;
+struct VideoEngineSettingsData;
 struct CloudProfileItem;
 struct CloudProfilesData;
 struct SearchHistoryEntryData;
 struct SearchResultsSyncData;
 struct SearchSuggestionData;
 struct StreamLinkData;
+struct PlayerSkipSegmentData;
 
 void on_ui_loading(std::size_t receiver, bool loading);
 void on_session_started(std::size_t receiver, bool ok, rust::Str error);
@@ -85,6 +92,19 @@ void on_streams_synced(std::size_t receiver, rust::Slice<const StreamLinkData> s
 void on_details_stream_loading_count(std::size_t receiver, std::int32_t count);
 void on_ranking_settings(std::size_t receiver, rust::Str mode, bool show_filtered);
 void on_player_opening(std::size_t receiver, const PlayerOpeningData& data);
+void on_player_load_media(std::size_t receiver, const PlayerLoadMediaData& data);
+void on_player_subtitles_updated(std::size_t receiver, rust::Slice<const PlayerSubtitleData> subtitles);
+void on_player_subtitle_style_synced(std::size_t receiver, const PlayerSubtitleStyleData& data);
+void on_player_episode_summary_updated(std::size_t receiver, const PlayerEpisodeSummaryData& data);
+void on_player_skip_segment(std::size_t receiver, bool visible, rust::Str label);
+void on_player_skip_segments_updated(std::size_t receiver, rust::Slice<const PlayerSkipSegmentData> segments);
+void on_player_sleep_timer_label(std::size_t receiver, rust::Str label);
+void on_player_media_command(std::size_t receiver, rust::Str command, double value);
+void on_player_error(std::size_t receiver, rust::Str message);
+void on_player_close_requested(std::size_t receiver, bool clear_details_stream_view);
+void on_player_episode_fallback_to_details(std::size_t receiver, std::int32_t episode_idx, bool clear_episode_selector);
+void on_streaming_stats_updated(std::size_t receiver, bool available, rust::Str download_speed, rust::Str upload_speed,
+                                std::int32_t peer_count, float stream_progress);
 
 void on_search_local_synced(std::size_t receiver, rust::Slice<const SearchSuggestionData> suggestions);
 void on_search_submitted(std::size_t receiver, rust::Str query);
@@ -97,6 +117,7 @@ void on_board_catalogs_synced(std::size_t receiver, const BoardCatalogsSyncData&
 void on_settings_bootstrapped(std::size_t receiver, const SettingsBootstrapData& data);
 void on_streaming_server_config_updated(std::size_t receiver, const StreamingServerConfigData& data);
 void on_tidb_settings_updated(std::size_t receiver, const TidbSettingsData& data);
+void on_video_engine_settings_updated(std::size_t receiver, const VideoEngineSettingsData& data);
 void on_torrent_cache_size(std::size_t receiver, rust::Str cache_size);
 void on_streaming_logs_text(std::size_t receiver, rust::Str logs_text);
 

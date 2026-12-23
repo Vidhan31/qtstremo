@@ -7,8 +7,10 @@ use client_core::{
         BoardSectionView, BoardSyncView, CalendarCellView, CalendarMediaItemView, CalendarRowView,
         CalendarSyncView, ContentSettingsItemView, ContentSettingsSyncView, DetailsSyncView,
         DetailsUserRatingView, DiscoverSyncView, EpisodeItemView, LibrarySyncView, MediaCardView,
-        PlayerOpeningView, RecentSearchView, SearchResultsSyncView, SearchSuggestionView,
-        SettingsSyncView, SpotlightItemView, StreamLinkView, UiEvent,
+        PlayerEpisodeSelectorView, PlayerHttpHeaderView, PlayerLoadMediaView, PlayerMediaCommand,
+        PlayerOpeningView, PlayerSkipSegmentView, PlayerSubtitleStyleView, PlayerSubtitleView,
+        RecentSearchView, SearchResultsSyncView, SearchSuggestionView, SettingsSyncView,
+        SpotlightItemView, StreamLinkView, UiEvent,
     },
     ui_state::AppUiState,
 };
@@ -512,6 +514,42 @@ pub(crate) fn to_tidb_settings(
     }
 }
 
+pub(crate) fn to_video_engine_settings(
+    view: client_core::ui::VideoEngineSettingsView,
+) -> ffi::VideoEngineSettingsData {
+    ffi::VideoEngineSettingsData {
+        video_renderer: view.video_renderer,
+        hwdec_override: view.hwdec_override,
+        display_resample_sync: view.display_resample_sync,
+        interpolation_mode: view.interpolation_mode,
+        motion_strength: view.motion_strength,
+        dv_p7_el_fallback: view.dv_p7_el_fallback,
+        tone_mapping: view.tone_mapping,
+        target_peak: view.target_peak,
+        deband_preset: view.deband_preset,
+        deinterlace_mode: view.deinterlace_mode,
+        scaling_profile: view.scaling_profile,
+        audio_device: view.audio_device,
+        audio_passthrough_enabled: view.audio_passthrough_enabled,
+        audio_passthrough_codecs: view.audio_passthrough_codecs,
+        audio_channels: view.audio_channels,
+        audio_normalize_downmix: view.audio_normalize_downmix,
+        audio_loudness_preset: view.audio_loudness_preset,
+        volume_max: view.volume_max,
+        audio_pitch_correction: view.audio_pitch_correction,
+        sub_ass_override: view.sub_ass_override,
+        secondary_sub_scale: view.secondary_sub_scale,
+        secondary_sub_pos: view.secondary_sub_pos,
+        sub_hdr_peak: view.sub_hdr_peak,
+        sub_fix_timing: view.sub_fix_timing,
+        cache_preset: view.cache_preset,
+        seek_precision: view.seek_precision,
+        screenshot_format: view.screenshot_format,
+        custom_shader_paths: view.custom_shader_paths,
+        advanced_mpv_options: view.advanced_mpv_options,
+    }
+}
+
 pub(crate) fn to_settings_bootstrap(
     view: client_core::models::settings::SettingsBootstrapView,
 ) -> ffi::SettingsBootstrapData {
@@ -548,6 +586,119 @@ pub(crate) fn to_player_opening(view: PlayerOpeningView) -> ffi::PlayerOpeningDa
         stream_name: view.stream_name,
         is_series: view.is_series,
         active_video_id: view.active_video_id,
+    }
+}
+
+pub(crate) fn to_player_http_header(view: PlayerHttpHeaderView) -> ffi::PlayerHttpHeaderData {
+    ffi::PlayerHttpHeaderData {
+        name: view.name,
+        value: view.value,
+    }
+}
+
+pub(crate) fn to_player_subtitle(view: PlayerSubtitleView) -> ffi::PlayerSubtitleData {
+    ffi::PlayerSubtitleData {
+        id: view.id,
+        lang: view.lang,
+        label: view.label,
+        url: view.url,
+    }
+}
+
+pub(crate) fn to_player_load_media(view: PlayerLoadMediaView) -> ffi::PlayerLoadMediaData {
+    ffi::PlayerLoadMediaData {
+        generation: view.generation,
+        url: view.url,
+        http_headers: view
+            .http_headers
+            .into_iter()
+            .map(to_player_http_header)
+            .collect(),
+        title: view.title,
+        stream_label: view.stream_label,
+        start_offset_secs: view.start_offset_secs,
+        is_series: view.is_series,
+        active_video_id: view.active_video_id,
+        subtitles: view.subtitles.into_iter().map(to_player_subtitle).collect(),
+    }
+}
+
+pub(crate) fn to_player_subtitle_style(
+    view: PlayerSubtitleStyleView,
+) -> ffi::PlayerSubtitleStyleData {
+    ffi::PlayerSubtitleStyleData {
+        language: view.language,
+        auto_select: view.auto_select,
+        font: view.font,
+        size_percent: view.size_percent,
+        bold: view.bold,
+        offset_percent: view.offset_percent,
+        ass_styling: view.ass_styling,
+        text_color_hex: view.text_color_hex,
+        background_color_hex: view.background_color_hex,
+        outline_color_hex: view.outline_color_hex,
+        seek_step_seconds: view.seek_step_seconds,
+        short_seek_step_seconds: view.short_seek_step_seconds,
+        next_video_popup_seconds: view.next_video_popup_seconds,
+        audio_language: view.audio_language,
+    }
+}
+
+pub(crate) fn to_player_skip_segment(view: PlayerSkipSegmentView) -> ffi::PlayerSkipSegmentData {
+    let start_secs = if view.start_secs.is_finite() {
+        view.start_secs.max(0.0)
+    } else {
+        0.0
+    };
+    let end_secs = if view.end_secs.is_finite() {
+        view.end_secs.max(start_secs)
+    } else {
+        start_secs
+    };
+    ffi::PlayerSkipSegmentData {
+        kind: view.kind,
+        label: view.label,
+        start_secs,
+        end_secs,
+    }
+}
+
+pub(crate) fn to_player_episode_summary(
+    view: Option<Box<PlayerEpisodeSelectorView>>,
+) -> ffi::PlayerEpisodeSummaryData {
+    match view {
+        Some(selector) => ffi::PlayerEpisodeSummaryData {
+            has_episode_selector: true,
+            meta_id: selector.meta_id,
+            active_season: selector.active_season,
+            active_episode_idx: selector.active_episode_idx,
+            active_video_id: selector.active_video_id,
+            has_next_episode: selector.has_next_episode,
+            next_episode_title: selector.next_episode_title,
+            series_name: selector.series_name,
+        },
+        None => ffi::PlayerEpisodeSummaryData {
+            has_episode_selector: false,
+            meta_id: String::new(),
+            active_season: -1,
+            active_episode_idx: -1,
+            active_video_id: String::new(),
+            has_next_episode: false,
+            next_episode_title: String::new(),
+            series_name: String::new(),
+        },
+    }
+}
+
+fn to_player_media_command(command: PlayerMediaCommand) -> (&'static str, f64) {
+    match command {
+        PlayerMediaCommand::Play => ("play", 0.0),
+        PlayerMediaCommand::Pause => ("pause", 0.0),
+        PlayerMediaCommand::TogglePause => ("toggle-pause", 0.0),
+        PlayerMediaCommand::Stop => ("stop", 0.0),
+        PlayerMediaCommand::Next => ("next", 0.0),
+        PlayerMediaCommand::SeekRelativeSecs(delta) => ("seek-relative", delta),
+        PlayerMediaCommand::SeekAbsoluteSecs(pos) => ("seek-absolute", pos),
     }
 }
 
@@ -778,6 +929,78 @@ fn dispatch_details_event(receiver: usize, event: UiEvent) {
 }
 
 #[cfg(not(test))]
+fn dispatch_player_event(receiver: usize, event: UiEvent) {
+    match event {
+        UiEvent::PlayerLoadMedia(view) => {
+            let data = to_player_load_media(view);
+            ffi::on_player_load_media(receiver, &data);
+        }
+        UiEvent::PlayerSubtitlesUpdated(subtitles) => {
+            let converted: Vec<ffi::PlayerSubtitleData> =
+                subtitles.into_iter().map(to_player_subtitle).collect();
+            ffi::on_player_subtitles_updated(receiver, &converted);
+        }
+        UiEvent::PlayerSubtitleStyleSynced(view) => {
+            let data = to_player_subtitle_style(view);
+            ffi::on_player_subtitle_style_synced(receiver, &data);
+        }
+        UiEvent::PlayerEpisodeSelectorUpdated(view) => {
+            let data = to_player_episode_summary(view);
+            ffi::on_player_episode_summary_updated(receiver, &data);
+        }
+        UiEvent::PlayerSkipSegment { visible, label } => {
+            ffi::on_player_skip_segment(receiver, visible, &label);
+        }
+        UiEvent::PlayerSkipSegmentsUpdated(segments) => {
+            let converted: Vec<ffi::PlayerSkipSegmentData> = segments
+                .into_iter()
+                .filter(|seg| {
+                    seg.start_secs.is_finite()
+                        && seg.end_secs.is_finite()
+                        && seg.end_secs > seg.start_secs.max(0.0)
+                })
+                .map(to_player_skip_segment)
+                .collect();
+            ffi::on_player_skip_segments_updated(receiver, &converted);
+        }
+        UiEvent::PlayerSleepTimerLabel(label) => {
+            ffi::on_player_sleep_timer_label(receiver, &label);
+        }
+        UiEvent::PlayerMediaCommand(command) => {
+            let (name, value) = to_player_media_command(command);
+            ffi::on_player_media_command(receiver, name, value);
+        }
+        UiEvent::PlayerError(message) => ffi::on_player_error(receiver, &message),
+        UiEvent::PlayerCloseRequested {
+            clear_details_stream_view,
+        } => ffi::on_player_close_requested(receiver, clear_details_stream_view),
+        UiEvent::PlayerEpisodeFallbackToDetails {
+            episode_idx,
+            clear_episode_selector,
+        } => ffi::on_player_episode_fallback_to_details(
+            receiver,
+            episode_idx,
+            clear_episode_selector,
+        ),
+        UiEvent::StreamingStatsUpdated(stats) => {
+            if let Some(stats) = stats {
+                ffi::on_streaming_stats_updated(
+                    receiver,
+                    true,
+                    &stats.download_speed,
+                    &stats.upload_speed,
+                    stats.peer_count,
+                    stats.stream_progress,
+                );
+            } else {
+                ffi::on_streaming_stats_updated(receiver, false, "", "", 0, 0.0);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(not(test))]
 #[expect(
     clippy::too_many_lines,
     reason = "one match per catalog/search/settings domain event keeps the dispatch arms together"
@@ -918,6 +1141,10 @@ fn dispatch_catalog_and_search_event(receiver: usize, event: UiEvent) {
             );
             ffi::on_tidb_settings_updated(receiver, &data);
         }
+        UiEvent::VideoEngineSettingsUpdated(view) => {
+            let data = to_video_engine_settings(view);
+            ffi::on_video_engine_settings_updated(receiver, &data);
+        }
         UiEvent::TorrentCacheSize(cache_size) => {
             ffi::on_torrent_cache_size(receiver, &cache_size);
         }
@@ -1013,6 +1240,24 @@ pub(crate) fn dispatch_ui_event(
         }
         if matches!(
             event,
+            UiEvent::PlayerLoadMedia(_)
+                | UiEvent::PlayerSubtitlesUpdated(_)
+                | UiEvent::PlayerSubtitleStyleSynced(_)
+                | UiEvent::PlayerEpisodeSelectorUpdated(_)
+                | UiEvent::PlayerSkipSegment { .. }
+                | UiEvent::PlayerSkipSegmentsUpdated(_)
+                | UiEvent::PlayerSleepTimerLabel(_)
+                | UiEvent::PlayerMediaCommand(_)
+                | UiEvent::PlayerError(_)
+                | UiEvent::PlayerCloseRequested { .. }
+                | UiEvent::PlayerEpisodeFallbackToDetails { .. }
+                | UiEvent::StreamingStatsUpdated(_)
+        ) {
+            dispatch_player_event(receiver, event);
+            return;
+        }
+        if matches!(
+            event,
             UiEvent::BoardSynced(_)
                 | UiEvent::DiscoverSynced(_)
                 | UiEvent::DiscoverHasNextPage(_)
@@ -1035,6 +1280,7 @@ pub(crate) fn dispatch_ui_event(
                 | UiEvent::SettingsBootstrapped(_)
                 | UiEvent::StreamingServerConfigUpdated { .. }
                 | UiEvent::TidbSettingsUpdated { .. }
+                | UiEvent::VideoEngineSettingsUpdated(_)
                 | UiEvent::TorrentCacheSize(_)
                 | UiEvent::StreamingLogsText(_)
                 | UiEvent::AddonsSynced { .. }
@@ -1157,7 +1403,9 @@ mod tests {
             BoardSectionView, BoardSyncView, CalendarCellView, CalendarMediaItemView,
             CalendarRowView, CalendarSyncView, ContentSettingsItemView, ContentSettingsSyncView,
             DetailsSyncView, DetailsUserRatingView, DiscoverFilterOptionView, DiscoverSyncView,
-            EpisodeItemView, LibrarySyncView, MediaCardView, PlayerOpeningView, RecentSearchView,
+            EpisodeItemView, LibrarySyncView, MediaCardView, PlayerEpisodeSelectorView,
+            PlayerHttpHeaderView, PlayerLoadMediaView, PlayerMediaCommand, PlayerOpeningView,
+            PlayerSkipSegmentView, PlayerSubtitleStyleView, PlayerSubtitleView, RecentSearchView,
             SearchResultsSyncView, SearchSuggestionView, SettingsSyncView, SpotlightItemView,
             StreamLinkView, UiEvent, UiHandle,
         },
@@ -1167,9 +1415,11 @@ mod tests {
         AuthPresence, to_addon_details_sync, to_addon_item, to_addons_sync, to_auth_state,
         to_board_catalogs_sync, to_board_sync, to_calendar_sync, to_content_settings_sync,
         to_details_sync, to_details_user_rating, to_discover_sync, to_library_sync, to_media_card,
-        to_navigation_state, to_player_opening, to_search_history_entry, to_search_results,
-        to_search_suggestion, to_settings_bootstrap, to_settings_sync, to_stream_link,
-        to_streaming_server_config, to_tidb_settings,
+        to_navigation_state, to_player_episode_summary, to_player_load_media,
+        to_player_media_command, to_player_opening, to_player_skip_segment,
+        to_player_subtitle_style, to_search_history_entry, to_search_results, to_search_suggestion,
+        to_settings_bootstrap, to_settings_sync, to_stream_link, to_streaming_server_config,
+        to_tidb_settings, to_video_engine_settings,
     };
     use crate::bridge_impl::{QtUiSink, ping};
 
@@ -1385,6 +1635,47 @@ mod tests {
     }
 
     #[test]
+    fn maps_player_skip_segment_and_sanitizes_bounds() {
+        let valid = to_player_skip_segment(PlayerSkipSegmentView {
+            kind: "recap".to_owned(),
+            label: "Recap".to_owned(),
+            start_secs: 12.5,
+            end_secs: 45.0,
+        });
+        assert_eq!(valid.kind, "recap");
+        assert_eq!(valid.label, "Recap");
+        assert!((valid.start_secs - 12.5).abs() < 0.001);
+        assert!((valid.end_secs - 45.0).abs() < 0.001);
+
+        let sanitized = to_player_skip_segment(PlayerSkipSegmentView {
+            kind: "intro".to_owned(),
+            label: "Intro".to_owned(),
+            start_secs: -10.0,
+            end_secs: f64::NAN,
+        });
+        assert_eq!(sanitized.start_secs, 0.0);
+        assert_eq!(sanitized.end_secs, 0.0);
+
+        let inverted = to_player_skip_segment(PlayerSkipSegmentView {
+            kind: "credits".to_owned(),
+            label: "Credits".to_owned(),
+            start_secs: 100.0,
+            end_secs: 80.0,
+        });
+        assert_eq!(inverted.start_secs, 100.0);
+        assert_eq!(inverted.end_secs, 100.0);
+
+        let infinite = to_player_skip_segment(PlayerSkipSegmentView {
+            kind: "preview".to_owned(),
+            label: "Preview".to_owned(),
+            start_secs: f64::NEG_INFINITY,
+            end_secs: f64::INFINITY,
+        });
+        assert_eq!(infinite.start_secs, 0.0);
+        assert_eq!(infinite.end_secs, 0.0);
+    }
+
+    #[test]
     fn maps_streaming_server_config_and_tidb_projections() {
         // Alternating booleans: any adjacent-field swap in the
         // projection (dht<->pex, proxy hostnames<->peer, ...) flips
@@ -1444,6 +1735,70 @@ mod tests {
         assert!(tidb.show_recap);
         assert!(!tidb.show_credits);
         assert!(tidb.show_preview);
+    }
+
+    #[test]
+    fn maps_video_engine_settings_projection() {
+        let video = to_video_engine_settings(client_core::ui::VideoEngineSettingsView {
+            video_renderer: "gpu".to_owned(),
+            hwdec_override: "vaapi-copy".to_owned(),
+            display_resample_sync: true,
+            interpolation_mode: "motion".to_owned(),
+            motion_strength: 0.4,
+            dv_p7_el_fallback: true,
+            tone_mapping: "bt.2390".to_owned(),
+            target_peak: "standard".to_owned(),
+            deband_preset: "medium".to_owned(),
+            deinterlace_mode: "off".to_owned(),
+            scaling_profile: "high-quality".to_owned(),
+            audio_device: "pipewire/dac".to_owned(),
+            audio_passthrough_enabled: true,
+            audio_passthrough_codecs: vec!["ac3".to_owned(), "truehd".to_owned()],
+            audio_channels: "5.1".to_owned(),
+            audio_normalize_downmix: true,
+            audio_loudness_preset: "night".to_owned(),
+            volume_max: 200,
+            audio_pitch_correction: false,
+            sub_ass_override: "strip".to_owned(),
+            secondary_sub_scale: 0.85,
+            secondary_sub_pos: 12,
+            sub_hdr_peak: "150".to_owned(),
+            sub_fix_timing: true,
+            cache_preset: "large".to_owned(),
+            seek_precision: "keyframe".to_owned(),
+            screenshot_format: "webp".to_owned(),
+            custom_shader_paths: vec!["/s/a.glsl".to_owned()],
+            advanced_mpv_options: vec!["gamma=2".to_owned()],
+        });
+        assert_eq!(video.video_renderer, "gpu");
+        assert_eq!(video.hwdec_override, "vaapi-copy");
+        assert!(video.display_resample_sync);
+        assert_eq!(video.interpolation_mode, "motion");
+        assert!((video.motion_strength - 0.4).abs() < f32::EPSILON);
+        assert!(video.dv_p7_el_fallback);
+        assert_eq!(video.tone_mapping, "bt.2390");
+        assert_eq!(video.target_peak, "standard");
+        assert_eq!(video.deband_preset, "medium");
+        assert_eq!(video.deinterlace_mode, "off");
+        assert_eq!(video.scaling_profile, "high-quality");
+        assert_eq!(video.audio_device, "pipewire/dac");
+        assert!(video.audio_passthrough_enabled);
+        assert_eq!(video.audio_passthrough_codecs, vec!["ac3", "truehd"]);
+        assert_eq!(video.audio_channels, "5.1");
+        assert!(video.audio_normalize_downmix);
+        assert_eq!(video.audio_loudness_preset, "night");
+        assert_eq!(video.volume_max, 200);
+        assert!(!video.audio_pitch_correction);
+        assert_eq!(video.sub_ass_override, "strip");
+        assert!((video.secondary_sub_scale - 0.85).abs() < f32::EPSILON);
+        assert_eq!(video.secondary_sub_pos, 12);
+        assert_eq!(video.sub_hdr_peak, "150");
+        assert!(video.sub_fix_timing);
+        assert_eq!(video.cache_preset, "large");
+        assert_eq!(video.seek_precision, "keyframe");
+        assert_eq!(video.screenshot_format, "webp");
+        assert_eq!(video.custom_shader_paths, vec!["/s/a.glsl"]);
+        assert_eq!(video.advanced_mpv_options, vec!["gamma=2"]);
     }
 
     #[test]
@@ -1698,6 +2053,116 @@ mod tests {
             clear_menus: true,
         });
         assert_eq!(opening.stream_name, "1080p");
+
+        let load_media = to_player_load_media(PlayerLoadMediaView {
+            generation: 7,
+            url: "https://cdn.example/video.mkv".to_owned(),
+            http_headers: vec![PlayerHttpHeaderView {
+                name: "Authorization".to_owned(),
+                value: "Bearer token".to_owned(),
+            }],
+            title: "Odyssey".to_owned(),
+            stream_label: "1080p HDR".to_owned(),
+            start_offset_secs: 42.5,
+            is_series: true,
+            active_video_id: "tt01:1:1".to_owned(),
+            subtitles: vec![PlayerSubtitleView {
+                id: "s1".to_owned(),
+                lang: "eng".to_owned(),
+                label: "English".to_owned(),
+                url: "https://subs.example/en.srt".to_owned(),
+            }],
+        });
+        assert_eq!(load_media.generation, 7);
+        assert_eq!(load_media.http_headers.len(), 1);
+        assert_eq!(load_media.http_headers[0].name, "Authorization");
+        assert_eq!(load_media.http_headers[0].value, "Bearer token");
+        assert_eq!(load_media.subtitles.len(), 1);
+        assert_eq!(load_media.subtitles[0].id, "s1");
+        assert_eq!(load_media.subtitles[0].lang, "eng");
+        assert_eq!(load_media.subtitles[0].label, "English");
+        assert_eq!(load_media.subtitles[0].url, "https://subs.example/en.srt");
+
+        let style = to_player_subtitle_style(PlayerSubtitleStyleView {
+            language: "eng".to_owned(),
+            auto_select: true,
+            font: "Plus Jakarta Sans".to_owned(),
+            size_percent: 110,
+            bold: true,
+            offset_percent: 8,
+            ass_styling: true,
+            text_color_hex: "#FFFFFFFF".to_owned(),
+            background_color_hex: "#00000000".to_owned(),
+            outline_color_hex: "#000000FF".to_owned(),
+            seek_step_seconds: 15.0,
+            short_seek_step_seconds: 5.0,
+            next_video_popup_seconds: 35,
+            audio_language: "eng".to_owned(),
+        });
+        assert_eq!(style.size_percent, 110);
+        assert!(style.ass_styling);
+
+        let ep_summary_none = to_player_episode_summary(None);
+        assert!(!ep_summary_none.has_episode_selector);
+        assert!(!ep_summary_none.has_next_episode);
+        assert_eq!(ep_summary_none.active_season, -1);
+        assert_eq!(ep_summary_none.active_episode_idx, -1);
+        assert_eq!(ep_summary_none.meta_id, "");
+
+        let ep_summary_some =
+            to_player_episode_summary(Some(Box::new(PlayerEpisodeSelectorView {
+                meta_id: "tt1234".to_owned(),
+                seasons: Vec::new(),
+                active_season: 2,
+                episodes: Vec::new(),
+                active_episode_idx: 4,
+                active_video_id: "tt1234:2:5".to_owned(),
+                has_next_episode: true,
+                next_episode_title: "S2E6 — Finale".to_owned(),
+                series_name: "Test Show".to_owned(),
+                series_runtime: String::new(),
+                series_release_year: String::new(),
+                series_description: String::new(),
+                series_logo_url: String::new(),
+                active_season_watched: false,
+            })));
+        assert!(ep_summary_some.has_episode_selector);
+        assert_eq!(ep_summary_some.meta_id, "tt1234");
+        assert_eq!(ep_summary_some.active_season, 2);
+        assert_eq!(ep_summary_some.active_episode_idx, 4);
+        assert_eq!(ep_summary_some.active_video_id, "tt1234:2:5");
+        assert!(ep_summary_some.has_next_episode);
+        assert_eq!(ep_summary_some.next_episode_title, "S2E6 — Finale");
+        assert_eq!(ep_summary_some.series_name, "Test Show");
+
+        assert_eq!(
+            to_player_media_command(PlayerMediaCommand::Play),
+            ("play", 0.0)
+        );
+        assert_eq!(
+            to_player_media_command(PlayerMediaCommand::Pause),
+            ("pause", 0.0)
+        );
+        assert_eq!(
+            to_player_media_command(PlayerMediaCommand::TogglePause),
+            ("toggle-pause", 0.0)
+        );
+        assert_eq!(
+            to_player_media_command(PlayerMediaCommand::Stop),
+            ("stop", 0.0)
+        );
+        assert_eq!(
+            to_player_media_command(PlayerMediaCommand::Next),
+            ("next", 0.0)
+        );
+        assert_eq!(
+            to_player_media_command(PlayerMediaCommand::SeekRelativeSecs(-10.0)),
+            ("seek-relative", -10.0)
+        );
+        assert_eq!(
+            to_player_media_command(PlayerMediaCommand::SeekAbsoluteSecs(123.5)),
+            ("seek-absolute", 123.5)
+        );
 
         let library = to_library_sync(LibrarySyncView {
             has_next_page: true,

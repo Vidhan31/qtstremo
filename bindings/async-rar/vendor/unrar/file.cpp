@@ -14,7 +14,7 @@ File::File()
   AllowExceptions=true;
   PreserveAtime=false;
 #ifdef _WIN_ALL
-  CreateMode=FMF_UNDEFINED;
+  // CreateMode=FMF_UNDEFINED;
 #endif
   ReadErrorMode=FREM_ASK;
   TruncatedAfterReadError=false;
@@ -100,6 +100,12 @@ bool File::Open(const std::wstring &Name,uint Mode)
 
 #else
   int flags=UpdateMode ? O_RDWR:(WriteMode ? O_WRONLY:O_RDONLY);
+
+  // 2025.06.09: We can't just set O_DIRECT for Unix like we set
+  // FILE_FLAG_SEQUENTIAL_SCAN for Windows to minimize disk caching.
+  // O_DIRECT might impose alignment requirements for data size, data address
+  // and file offset. Also it might not be supported by some file systems
+  // and fail with an error.
 #ifdef O_BINARY
   flags|=O_BINARY;
 #if defined(_AIX) && defined(_LARGE_FILE_API)
@@ -155,17 +161,17 @@ bool File::Open(const std::wstring &Name,uint Mode)
 
 
 #if !defined(SFX_MODULE)
-void File::TOpen(const std::wstring &Name)
+void File::TOpen(const std::wstring &Name,uint Mode)
 {
-  if (!WOpen(Name))
+  if (!WOpen(Name,Mode))
     ErrHandler.Exit(RARX_OPEN);
 }
 #endif
 
 
-bool File::WOpen(const std::wstring &Name)
+bool File::WOpen(const std::wstring &Name,uint Mode)
 {
-  if (Open(Name))
+  if (Open(Name,Mode))
     return true;
   ErrHandler.OpenErrorMsg(Name);
   return false;
@@ -174,6 +180,7 @@ bool File::WOpen(const std::wstring &Name)
 
 bool File::Create(const std::wstring &Name,uint Mode)
 {
+  // 2025.09.03: Likely outdated info, see https://www.illumos.org/issues/2000
   // OpenIndiana based NAS and CIFS shares fail to set the file time if file
   // was created in read+write mode and some data was written and not flushed
   // before SetFileTime call. So we should use the write only mode if we plan
@@ -181,7 +188,7 @@ bool File::Create(const std::wstring &Name,uint Mode)
   bool WriteMode=(Mode & FMF_WRITE)!=0;
   bool ShareRead=(Mode & FMF_SHAREREAD)!=0 || File::OpenShared;
 #ifdef _WIN_ALL
-  CreateMode=Mode;
+  // CreateMode=Mode;
   uint Access=WriteMode ? GENERIC_WRITE:GENERIC_READ|GENERIC_WRITE;
   DWORD ShareMode=ShareRead ? FILE_SHARE_READ:0;
 
@@ -206,7 +213,9 @@ bool File::Create(const std::wstring &Name,uint Mode)
 #ifdef FILE_USE_OPEN
   std::string NameA;
   WideToChar(Name,NameA);
-  hFile=open(NameA.c_str(),(O_CREAT|O_TRUNC) | (WriteMode ? O_WRONLY : O_RDWR),0666);
+  // 2026.09.18: Added O_NOFOLLOW as the additional protection against
+  // overwriting the link target.
+  hFile=open(NameA.c_str(),(O_CREAT|O_TRUNC|O_NOFOLLOW) | (WriteMode ? O_WRONLY : O_RDWR),0666);
 #else
   hFile=fopen(NameA.c_str(),WriteMode ? WRITEBINARY:CREATEBINARY);
 #endif
@@ -322,10 +331,13 @@ bool File::Write(const void *Data,size_t Size)
     DWORD Written=0;
     if (HandleType!=FILE_HANDLENORMAL)
     {
-      // writing to stdout can fail in old Windows if data block is too large
+      // Writing to stdout can fail in old Windows if data block is too large.
       const size_t MaxSize=0x4000;
       for (size_t I=0;I<Size;I+=MaxSize)
       {
+        // Stdout and its redirections are blocking pipes, so if WriteFile
+        // returned Success, it has written the exactly requested size
+        // and checking written size is excessive.
         Success=WriteFile(hFile,(byte *)Data+I,(DWORD)Min(Size-I,MaxSize),&Written,NULL)!=FALSE;
         if (!Success)
           break;
@@ -391,14 +403,13 @@ int File::Read(void *Data,size_t Size)
         if (ReadErrorMode==FREM_IGNORE)
         {
           ReadSize=0;
-          for (size_t I=0;I<Size;I+=512)
+          const uint SmallReadSize=512; // After read error attempt to read in smaller blocks.
+          for (size_t I=0;I<Size;I+=SmallReadSize)
           {
             Seek(FilePos+I,SEEK_SET);
-            size_t SizeToRead=Min(Size-I,512);
-            int ReadCode=DirectRead(Data,SizeToRead);
-            ReadSize+=(ReadCode==-1) ? 512:ReadCode;
-            if (ReadSize!=-1)
-              TotalRead+=ReadSize;
+            size_t SizeToRead=Min(Size-I,SmallReadSize);
+            int ReadCode=DirectRead((byte*)Data+I,SizeToRead);
+            ReadSize+=(ReadCode==-1) ? SmallReadSize:ReadCode;
           }
         }
         else
@@ -671,8 +682,10 @@ void File::SetOpenFileTime(RarTime *ftm,RarTime *ftc,RarTime *fta)
   // Workaround for OpenIndiana NAS time bug. If we cannot create a file
   // in write only mode, we need to flush the write buffer before calling
   // SetFileTime or file time will not be changed.
-  if (CreateMode!=FMF_UNDEFINED && (CreateMode & FMF_WRITE)==0)
-    FlushFileBuffers(hFile);
+  // 2025.09.03: Removed this code as likely redundant now,
+  // see https://www.illumos.org/issues/2000
+  // if (CreateMode!=FMF_UNDEFINED && (CreateMode & FMF_WRITE)==0)
+  //  FlushFileBuffers(hFile);
 
   bool sm=ftm!=NULL && ftm->IsSet();
   bool sc=ftc!=NULL && ftc->IsSet();

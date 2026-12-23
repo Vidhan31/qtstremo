@@ -1,7 +1,13 @@
 //! Embedded and standalone HTTP streaming server (`server` / `stream-server`).
 
 use anyhow::Context;
-use axum::{Router, extract::State, http::StatusCode, response::Redirect, routing::get};
+use axum::{
+    Router,
+    extract::State,
+    http::StatusCode,
+    response::Redirect,
+    routing::{get, post},
+};
 use enginefs::EngineFS;
 pub use state::AppState;
 use std::{
@@ -36,6 +42,7 @@ mod cache_cleaner;
 mod diagnostics;
 mod ffmpeg_setup;
 mod local_addon;
+mod net;
 mod routes;
 mod ssdp;
 mod state;
@@ -847,6 +854,7 @@ pub fn build_router(state: AppState) -> Router {
             "/settings",
             get(routes::system::get_settings).post(routes::system::set_settings),
         )
+        .route("/trackers/refresh", post(routes::system::refresh_trackers))
         .route("/list", get(routes::engine::list_engines))
         .route("/removeAll", get(routes::engine::remove_all_engines))
         .route(

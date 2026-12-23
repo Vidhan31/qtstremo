@@ -82,8 +82,12 @@ inline void Copy128(byte *dest,const byte *src)
 
 Rijndael::Rijndael()
 {
-  if (S5[0]==0)
+  static bool TablesInitialized=false;
+  if (!TablesInitialized)
+  {
     GenerateTables();
+    TablesInitialized=true;
+  }
   m_uRounds = 0;
   CBCMode = true; // Always true for RAR.
 #ifdef USE_SSE
@@ -95,15 +99,11 @@ Rijndael::Rijndael()
 }
 
 
-#if defined(USE_SSE) && defined(__GNUC__) && !defined(_MSC_VER)
-static inline void __cpuid(int CPUInfo[4], int InfoType) {
-    __asm__ __volatile__ (
-        "cpuid"
-        : "=a" (CPUInfo[0]), "=b" (CPUInfo[1]), "=c" (CPUInfo[2]), "=d" (CPUInfo[3])
-        : "a" (InfoType), "c" (0)
-    );
+Rijndael::~Rijndael()
+{
+  cleandata(m_initVector,sizeof(m_initVector));
+  cleandata(m_expandedKey,sizeof(m_expandedKey));
 }
-#endif
 
 
 void Rijndael::Init(bool Encrypt,const byte *key,uint keyLen,const byte * initVector)
@@ -112,7 +112,7 @@ void Rijndael::Init(bool Encrypt,const byte *key,uint keyLen,const byte * initVe
   // structure memset'ed before use, these variables are not lost.
 #if defined(USE_SSE)
 
-#if defined(_MSC_VER) || defined(__ANDROID__)
+#ifdef _MSC_VER
   int CPUInfo[4];
   __cpuid(CPUInfo, 0);
   if (CPUInfo[0]>=1) // Check the maximum supported cpuid function.
@@ -127,7 +127,9 @@ void Rijndael::Init(bool Encrypt,const byte *key,uint keyLen,const byte * initVe
 #endif
 
 #elif defined(USE_NEON_AES)
-  #ifdef _APPLE
+  #ifdef _WIN_ARM64
+    AES_Neon=IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE)!=0;
+  #elif defined(_APPLE)
     // getauxval isn't available in OS X
     uint Value=0;
     size_t Size=sizeof(Value);
@@ -298,7 +300,7 @@ void Rijndael::blockEncryptNeon(const byte *input,size_t numBlocks,byte *outBuff
       vst1q_u8(block, vld1q_u8(input));
 
     uint8x16_t data = vld1q_u8(block);
-    for (uint i = 0; i < m_uRounds-1; i++)
+    for (int i = 0; i < m_uRounds-1; i++)
     {
       data = vaeseq_u8(data, vld1q_u8((byte *)m_expandedKey[i]));
       data = vaesmcq_u8(data);

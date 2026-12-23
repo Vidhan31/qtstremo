@@ -26,6 +26,8 @@ SettingsController::SettingsController(BridgeClient* bridge, QObject* parent)
         connect(m_bridge, &BridgeClient::streamingServerConfigUpdated, this,
                 &SettingsController::handleStreamingServerConfigUpdated);
         connect(m_bridge, &BridgeClient::tidbSettingsUpdated, this, &SettingsController::handleTidbSettingsUpdated);
+        connect(m_bridge, &BridgeClient::videoEngineSettingsUpdated, this,
+                &SettingsController::handleVideoEngineSettingsUpdated);
         connect(m_bridge, &BridgeClient::torrentCacheSizeUpdated, this, &SettingsController::handleTorrentCacheSize);
         connect(m_bridge, &BridgeClient::streamingLogsTextUpdated, this, &SettingsController::handleStreamingLogsText);
         const QString currentSpec = m_bridge->logLevelSpec();
@@ -372,6 +374,202 @@ bool SettingsController::tidbShowPreview() const {
     return m_tidbShowPreview;
 }
 
+QString SettingsController::videoRenderer() const {
+    return m_videoRenderer;
+}
+
+QStringList SettingsController::videoRendererOptions() const {
+    return m_videoRendererOptions;
+}
+
+QString SettingsController::hwdecOverride() const {
+    return m_hwdecOverride;
+}
+
+QStringList SettingsController::hwdecOverrideOptions() const {
+    return m_hwdecOverrideOptions;
+}
+
+bool SettingsController::displayResampleSync() const {
+    return m_displayResampleSync;
+}
+
+QString SettingsController::interpolationMode() const {
+    return m_interpolationMode;
+}
+
+QStringList SettingsController::interpolationModeOptions() const {
+    return m_interpolationModeOptions;
+}
+
+double SettingsController::motionStrength() const {
+    return m_motionStrength;
+}
+
+bool SettingsController::dvP7ElFallback() const {
+    return m_dvP7ElFallback;
+}
+
+QString SettingsController::toneMapping() const {
+    return m_toneMapping;
+}
+
+QStringList SettingsController::toneMappingOptions() const {
+    return m_toneMappingOptions;
+}
+
+QString SettingsController::targetPeak() const {
+    return m_targetPeak;
+}
+
+QStringList SettingsController::targetPeakOptions() const {
+    return m_targetPeakOptions;
+}
+
+QString SettingsController::debandPreset() const {
+    return m_debandPreset;
+}
+
+QStringList SettingsController::debandPresetOptions() const {
+    return m_debandPresetOptions;
+}
+
+QString SettingsController::deinterlaceMode() const {
+    return m_deinterlaceMode;
+}
+
+QStringList SettingsController::deinterlaceModeOptions() const {
+    return m_deinterlaceModeOptions;
+}
+
+QString SettingsController::scalingProfile() const {
+    return m_scalingProfile;
+}
+
+QStringList SettingsController::scalingProfileOptions() const {
+    return m_scalingProfileOptions;
+}
+
+QString SettingsController::audioDevice() const {
+    return m_audioDevice;
+}
+
+bool SettingsController::audioPassthroughEnabled() const {
+    return m_audioPassthroughEnabled;
+}
+
+QStringList SettingsController::audioPassthroughCodecs() const {
+    return m_audioPassthroughCodecs;
+}
+
+QStringList SettingsController::supportedPassthroughCodecs() const {
+    return m_supportedPassthroughCodecs;
+}
+
+QString SettingsController::audioChannels() const {
+    return m_audioChannels;
+}
+
+QStringList SettingsController::audioChannelsOptions() const {
+    return m_audioChannelsOptions;
+}
+
+bool SettingsController::audioNormalizeDownmix() const {
+    return m_audioNormalizeDownmix;
+}
+
+QString SettingsController::audioLoudnessPreset() const {
+    return m_audioLoudnessPreset;
+}
+
+QStringList SettingsController::audioLoudnessPresetOptions() const {
+    return m_audioLoudnessPresetOptions;
+}
+
+int SettingsController::volumeMax() const {
+    return m_volumeMax;
+}
+
+QList<int> SettingsController::volumeMaxOptions() const {
+    return m_volumeMaxOptions;
+}
+
+bool SettingsController::audioPitchCorrection() const {
+    return m_audioPitchCorrection;
+}
+
+QString SettingsController::subAssOverride() const {
+    return m_subAssOverride;
+}
+
+QStringList SettingsController::subAssOverrideOptions() const {
+    return m_subAssOverrideOptions;
+}
+
+double SettingsController::secondarySubScale() const {
+    return m_secondarySubScale;
+}
+
+int SettingsController::secondarySubPos() const {
+    return m_secondarySubPos;
+}
+
+QString SettingsController::subHdrPeak() const {
+    return m_subHdrPeak;
+}
+
+QStringList SettingsController::subHdrPeakOptions() const {
+    return m_subHdrPeakOptions;
+}
+
+bool SettingsController::subFixTiming() const {
+    return m_subFixTiming;
+}
+
+QString SettingsController::cachePreset() const {
+    return m_cachePreset;
+}
+
+QStringList SettingsController::cachePresetOptions() const {
+    return m_cachePresetOptions;
+}
+
+QString SettingsController::seekPrecision() const {
+    return m_seekPrecision;
+}
+
+QStringList SettingsController::seekPrecisionOptions() const {
+    return m_seekPrecisionOptions;
+}
+
+QString SettingsController::screenshotFormat() const {
+    return m_screenshotFormat;
+}
+
+QStringList SettingsController::screenshotFormatOptions() const {
+    return m_screenshotFormatOptions;
+}
+
+QStringList SettingsController::customShaderPaths() const {
+    return m_customShaderPaths;
+}
+
+QString SettingsController::customShaderPathsText() const {
+    return m_customShaderPaths.join(QLatin1Char('\n'));
+}
+
+QStringList SettingsController::advancedMpvOptions() const {
+    return m_advancedMpvOptions;
+}
+
+QString SettingsController::advancedMpvOptionsText() const {
+    return m_advancedMpvOptions.join(QLatin1Char('\n'));
+}
+
+QString SettingsController::advancedMpvOptionsError() const {
+    return m_advancedMpvOptionsError;
+}
+
 QString SettingsController::appVersion() const {
     return m_appVersion;
 }
@@ -497,6 +695,347 @@ void SettingsController::setCustomTitlebar(bool enabled) {
         m_customTitlebar != enabled) {
         m_customTitlebar = enabled;
         emit customTitlebarChanged();
+    }
+}
+
+void SettingsController::changeVideoRenderer(const QString& renderer) {
+    const QString normalized =
+        renderer.trimmed().toLower() == QLatin1String("gpu") ? QStringLiteral("gpu") : QStringLiteral("gpu-next");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_video_renderer(val); }) &&
+        m_videoRenderer != normalized) {
+        m_videoRenderer = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeHwdecOverride(const QString& hwdec) {
+    const QString lowered = hwdec.trimmed().toLower();
+    const QString normalized = m_hwdecOverrideOptions.contains(lowered) ? lowered : QStringLiteral("auto");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_hwdec_override(val); }) &&
+        m_hwdecOverride != normalized) {
+        m_hwdecOverride = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setDisplayResampleSync(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_display_resample_sync(val); }) &&
+        m_displayResampleSync != enabled) {
+        m_displayResampleSync = enabled;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeInterpolationMode(const QString& mode) {
+    const QString lowered = mode.trimmed().toLower();
+    const QString normalized = m_interpolationModeOptions.contains(lowered) ? lowered : QStringLiteral("off");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_interpolation_mode(val); }) &&
+        m_interpolationMode != normalized) {
+        m_interpolationMode = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setMotionStrength(double strength) {
+    const float clamped = static_cast<float>(std::clamp(std::isfinite(strength) ? strength : 0.0, -1.0, 1.0));
+    if (dispatch(m_bridge.data(),
+                 [clamped](const auto& session) { session.settings_change_motion_strength(clamped); }) &&
+        std::abs(m_motionStrength - static_cast<double>(clamped)) > 0.001) {
+        m_motionStrength = static_cast<double>(clamped);
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setDvP7ElFallback(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_dv_p7_el_fallback(val); }) &&
+        m_dvP7ElFallback != enabled) {
+        m_dvP7ElFallback = enabled;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeToneMapping(const QString& mode) {
+    const QString lowered = mode.trimmed().toLower();
+    const QString normalized = m_toneMappingOptions.contains(lowered) ? lowered : QStringLiteral("auto");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_tone_mapping(val); }) &&
+        m_toneMapping != normalized) {
+        m_toneMapping = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeTargetPeak(const QString& peak) {
+    const QString lowered = peak.trimmed().toLower();
+    const QString normalized = m_targetPeakOptions.contains(lowered) ? lowered : QStringLiteral("auto");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_target_peak(val); }) &&
+        m_targetPeak != normalized) {
+        m_targetPeak = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeDebandPreset(const QString& preset) {
+    const QString lowered = preset.trimmed().toLower();
+    const QString normalized = m_debandPresetOptions.contains(lowered) ? lowered : QStringLiteral("off");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_deband_preset(val); }) &&
+        m_debandPreset != normalized) {
+        m_debandPreset = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeDeinterlaceMode(const QString& mode) {
+    const QString lowered = mode.trimmed().toLower();
+    const QString normalized = m_deinterlaceModeOptions.contains(lowered) ? lowered : QStringLiteral("auto");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_deinterlace_mode(val); }) &&
+        m_deinterlaceMode != normalized) {
+        m_deinterlaceMode = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeScalingProfile(const QString& profile) {
+    const QString lowered = profile.trimmed().toLower();
+    const QString normalized = m_scalingProfileOptions.contains(lowered) ? lowered : QStringLiteral("balanced");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_scaling_profile(val); }) &&
+        m_scalingProfile != normalized) {
+        m_scalingProfile = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeAudioDevice(const QString& deviceId) {
+    const QString trimmed = deviceId.trimmed();
+    const QString normalized = trimmed.isEmpty() ? QStringLiteral("auto") : trimmed;
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_audio_device(val); }) &&
+        m_audioDevice != normalized) {
+        m_audioDevice = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setAudioPassthroughEnabled(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_audio_passthrough_enabled(val); }) &&
+        m_audioPassthroughEnabled != enabled) {
+        m_audioPassthroughEnabled = enabled;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setAudioPassthroughCodecEnabled(const QString& codec, bool enabled) {
+    const QString lowered = codec.trimmed().toLower();
+    if (!m_supportedPassthroughCodecs.contains(lowered)) {
+        return;
+    }
+    QStringList next = m_audioPassthroughCodecs;
+    if (enabled && !next.contains(lowered)) {
+        next.append(lowered);
+    } else if (!enabled) {
+        next.removeAll(lowered);
+    }
+    const auto vec = toRustStringVec(next);
+    if (dispatch(m_bridge.data(),
+                 [&vec](const auto& session) { session.settings_change_audio_passthrough_codecs(vec); })) {
+        m_audioPassthroughCodecs = next;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+bool SettingsController::hasPassthroughCodec(const QString& codec) const {
+    return m_audioPassthroughCodecs.contains(codec.trimmed().toLower());
+}
+
+void SettingsController::changeAudioChannels(const QString& channels) {
+    const QString lowered = channels.trimmed().toLower();
+    const QString normalized = m_audioChannelsOptions.contains(lowered) ? lowered : QStringLiteral("auto-safe");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_audio_channels(val); }) &&
+        m_audioChannels != normalized) {
+        m_audioChannels = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setAudioNormalizeDownmix(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_audio_normalize_downmix(val); }) &&
+        m_audioNormalizeDownmix != enabled) {
+        m_audioNormalizeDownmix = enabled;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeAudioLoudnessPreset(const QString& preset) {
+    const QString lowered = preset.trimmed().toLower();
+    const QString normalized = m_audioLoudnessPresetOptions.contains(lowered) ? lowered : QStringLiteral("off");
+    if (dispatchString(
+            m_bridge.data(), normalized,
+            [](const auto& session, rust::Str val) { session.settings_change_audio_loudness_preset(val); }) &&
+        m_audioLoudnessPreset != normalized) {
+        m_audioLoudnessPreset = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeVolumeMax(int volumeMax) {
+    const std::uint16_t normalized = volumeMax == 100 ? 100 : (volumeMax == 200 ? 200 : 150);
+    if (dispatch(m_bridge.data(),
+                 [normalized](const auto& session) { session.settings_change_volume_max(normalized); }) &&
+        m_volumeMax != static_cast<int>(normalized)) {
+        m_volumeMax = static_cast<int>(normalized);
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setAudioPitchCorrection(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_audio_pitch_correction(val); }) &&
+        m_audioPitchCorrection != enabled) {
+        m_audioPitchCorrection = enabled;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeSubAssOverride(const QString& mode) {
+    const QString lowered = mode.trimmed().toLower();
+    const QString normalized = m_subAssOverrideOptions.contains(lowered) ? lowered : QStringLiteral("auto");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_sub_ass_override(val); }) &&
+        m_subAssOverride != normalized) {
+        m_subAssOverride = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setSecondarySubScale(double scale) {
+    const float clamped = static_cast<float>(std::clamp(std::isfinite(scale) ? scale : 1.0, 0.5, 2.0));
+    if (dispatch(m_bridge.data(),
+                 [clamped](const auto& session) { session.settings_change_secondary_sub_scale(clamped); }) &&
+        std::abs(m_secondarySubScale - static_cast<double>(clamped)) > 0.001) {
+        m_secondarySubScale = static_cast<double>(clamped);
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setSecondarySubPos(int pos) {
+    const std::uint8_t clamped = static_cast<std::uint8_t>(std::clamp(pos, 0, 100));
+    if (dispatch(m_bridge.data(),
+                 [clamped](const auto& session) { session.settings_change_secondary_sub_pos(clamped); }) &&
+        m_secondarySubPos != static_cast<int>(clamped)) {
+        m_secondarySubPos = static_cast<int>(clamped);
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeSubHdrPeak(const QString& peak) {
+    const QString lowered = peak.trimmed().toLower();
+    const QString normalized = m_subHdrPeakOptions.contains(lowered) ? lowered : QStringLiteral("auto");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_sub_hdr_peak(val); }) &&
+        m_subHdrPeak != normalized) {
+        m_subHdrPeak = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setSubFixTiming(bool enabled) {
+    if (dispatchBool(m_bridge.data(), enabled,
+                     [](const auto& session, bool val) { session.settings_change_sub_fix_timing(val); }) &&
+        m_subFixTiming != enabled) {
+        m_subFixTiming = enabled;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeCachePreset(const QString& preset) {
+    const QString lowered = preset.trimmed().toLower();
+    const QString normalized = m_cachePresetOptions.contains(lowered) ? lowered : QStringLiteral("balanced");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_cache_preset(val); }) &&
+        m_cachePreset != normalized) {
+        m_cachePreset = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeSeekPrecision(const QString& mode) {
+    const QString lowered = mode.trimmed().toLower();
+    const QString normalized = m_seekPrecisionOptions.contains(lowered) ? lowered : QStringLiteral("exact");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_seek_precision(val); }) &&
+        m_seekPrecision != normalized) {
+        m_seekPrecision = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::changeScreenshotFormat(const QString& format) {
+    const QString lowered = format.trimmed().toLower();
+    const QString normalized = m_screenshotFormatOptions.contains(lowered) ? lowered : QStringLiteral("png");
+    if (dispatchString(m_bridge.data(), normalized,
+                       [](const auto& session, rust::Str val) { session.settings_change_screenshot_format(val); }) &&
+        m_screenshotFormat != normalized) {
+        m_screenshotFormat = normalized;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setCustomShaderPathsText(const QString& text) {
+    QStringList lines;
+    for (const QString& line : text.split(QLatin1Char('\n'))) {
+        const QString trimmed = line.trimmed();
+        if (!trimmed.isEmpty()) {
+            lines.append(trimmed);
+        }
+    }
+    const auto vec = toRustStringVec(lines);
+    if (dispatch(m_bridge.data(), [&vec](const auto& session) { session.settings_change_custom_shader_paths(vec); })) {
+        m_customShaderPaths = lines;
+        emit videoEngineSettingsChanged();
+    }
+}
+
+void SettingsController::setAdvancedMpvOptionsText(const QString& text) {
+    QStringList lines;
+    for (const QString& line : text.split(QLatin1Char('\n'))) {
+        const QString trimmed = line.trimmed();
+        if (!trimmed.isEmpty()) {
+            lines.append(trimmed);
+        }
+    }
+    const auto vec = toRustStringVec(lines);
+    QStringList rejected;
+    const bool ok = dispatch(m_bridge.data(), [&vec, &rejected](const auto& session) {
+        const auto res = session.settings_change_advanced_mpv_options(vec);
+        for (const auto& item : res) {
+            rejected.append(QString::fromUtf8(item.data(), static_cast<qsizetype>(item.size())));
+        }
+    });
+    if (ok) {
+        const QString errorMsg = rejected.isEmpty() ? QString() : rejected.join(QStringLiteral("; "));
+        if (m_advancedMpvOptionsError != errorMsg) {
+            m_advancedMpvOptionsError = errorMsg;
+            emit advancedMpvOptionsErrorChanged();
+        }
+    }
+}
+
+void SettingsController::clearAdvancedMpvOptionsError() {
+    if (!m_advancedMpvOptionsError.isEmpty()) {
+        m_advancedMpvOptionsError.clear();
+        emit advancedMpvOptionsErrorChanged();
     }
 }
 
@@ -1166,6 +1705,39 @@ void SettingsController::handleTidbSettingsUpdated(const TidbSettingsState& stat
     m_tidbShowCredits = state.showCredits;
     m_tidbShowPreview = state.showPreview;
     emit tidbChanged();
+}
+
+void SettingsController::handleVideoEngineSettingsUpdated(const VideoEngineSettingsState& state) {
+    m_videoRenderer = state.videoRenderer;
+    m_hwdecOverride = state.hwdecOverride;
+    m_displayResampleSync = state.displayResampleSync;
+    m_interpolationMode = state.interpolationMode;
+    m_motionStrength = static_cast<double>(state.motionStrength);
+    m_dvP7ElFallback = state.dvP7ElFallback;
+    m_toneMapping = state.toneMapping;
+    m_targetPeak = state.targetPeak;
+    m_debandPreset = state.debandPreset;
+    m_deinterlaceMode = state.deinterlaceMode;
+    m_scalingProfile = state.scalingProfile;
+    m_audioDevice = state.audioDevice;
+    m_audioPassthroughEnabled = state.audioPassthroughEnabled;
+    m_audioPassthroughCodecs = state.audioPassthroughCodecs;
+    m_audioChannels = state.audioChannels;
+    m_audioNormalizeDownmix = state.audioNormalizeDownmix;
+    m_audioLoudnessPreset = state.audioLoudnessPreset;
+    m_volumeMax = static_cast<int>(state.volumeMax);
+    m_audioPitchCorrection = state.audioPitchCorrection;
+    m_subAssOverride = state.subAssOverride;
+    m_secondarySubScale = static_cast<double>(state.secondarySubScale);
+    m_secondarySubPos = static_cast<int>(state.secondarySubPos);
+    m_subHdrPeak = state.subHdrPeak;
+    m_subFixTiming = state.subFixTiming;
+    m_cachePreset = state.cachePreset;
+    m_seekPrecision = state.seekPrecision;
+    m_screenshotFormat = state.screenshotFormat;
+    m_customShaderPaths = state.customShaderPaths;
+    m_advancedMpvOptions = state.advancedMpvOptions;
+    emit videoEngineSettingsChanged();
 }
 
 void SettingsController::handleTorrentCacheSize(const QString& cacheSize) {

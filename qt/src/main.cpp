@@ -1,4 +1,5 @@
 #include "BridgeClient.h"
+#include "MpvPlayerController.h"
 #include "ProfilePickerController.h"
 #include "StremioImageProvider.h"
 #include "WindowFocusFilter.h"
@@ -12,10 +13,12 @@
 #include <QMetaObject>
 #include <QQmlComponent>
 #include <QQmlEngine>
+#include <QQuickGraphicsDevice>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QScopedPointer>
 #include <QSocketNotifier>
+#include <QSurfaceFormat>
 #include <QUrl>
 #include <QtQml/QQmlExtensionPlugin>
 
@@ -34,7 +37,12 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <dxgi1_6.h>
 #include <windows.h>
+#include <wrl/client.h>
 #endif
 
 Q_IMPORT_QML_PLUGIN(StremioPlugin)
@@ -239,6 +247,37 @@ void uninstallWindowsCtrlHandler() {
     ::SetConsoleCtrlHandler(windowsCtrlHandler, FALSE);
 }
 
+void selectLowPowerDxgiAdapter(QQuickWindow* window) {
+    if (window == nullptr) {
+        return;
+    }
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDXGIFactory1> factory1;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory1))) || !factory1) {
+        return;
+    }
+    ComPtr<IDXGIFactory6> factory6;
+    if (FAILED(factory1.As(&factory6)) || !factory6) {
+        return;
+    }
+    for (UINT idx = 0;; ++idx) {
+        ComPtr<IDXGIAdapter1> adapter;
+        const HRESULT hr =
+            factory6->EnumAdapterByGpuPreference(idx, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IID_PPV_ARGS(&adapter));
+        if (hr == DXGI_ERROR_NOT_FOUND || FAILED(hr) || !adapter) {
+            break;
+        }
+        DXGI_ADAPTER_DESC1 desc {};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0U) {
+            qCInfo(lcMain).noquote() << QStringLiteral("preferring low-power DXGI adapter: %1")
+                                            .arg(QString::fromWCharArray(desc.Description));
+            window->setGraphicsDevice(QQuickGraphicsDevice::fromAdapter(
+                static_cast<quint32>(desc.AdapterLuid.LowPart), static_cast<qint32>(desc.AdapterLuid.HighPart)));
+            return;
+        }
+    }
+}
+
 } // namespace
 #endif
 
@@ -247,6 +286,13 @@ void uninstallWindowsCtrlHandler() {
 #endif
 
 int main(int argc, char* argv[]) {
+#if defined(Q_OS_UNIX)
+    // A C++ host binary does not inherit Rust std::rt's SIGPIPE suppression;
+    // ignoring SIGPIPE ensures client disconnects (e.g., mpv seeking on the
+    // embedded stream-server or libtorrent peer resets) return EPIPE instead
+    // of terminating the process with exit code 141.
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     try {
         if (stremio::bridge::run_crash_reporter_from_args()) {
             return 0;
@@ -293,6 +339,18 @@ int main(int argc, char* argv[]) {
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
 #endif
 
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+    // Keep the backbuffer strictly opaque (alphaBufferSize=0) so Wayland
+    // qualifies for Direct Scanout and Windows D3D11 stays on a non-DirectComp
+    // flip-discard swapchain eligible for Hardware Independent Flip.
+    QSurfaceFormat surfaceFormat = QSurfaceFormat::defaultFormat();
+    surfaceFormat.setAlphaBufferSize(0);
+#if defined(Q_OS_WIN)
+    surfaceFormat.setSamples(1);
+#endif
+    QSurfaceFormat::setDefaultFormat(surfaceFormat);
+#endif
+
     QGuiApplication app(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
 #if defined(Q_OS_UNIX)
@@ -329,6 +387,7 @@ int main(int argc, char* argv[]) {
 
     auto* imageProvider = stremio::qt::registerStremioImageProviders(engine);
     auto* bridge = engine.singletonInstance<stremio::qt::BridgeClient*>(u"Stremio"_s, u"BridgeClient"_s);
+    auto* player = engine.singletonInstance<stremio::qt::MpvPlayerController*>(u"Stremio"_s, u"MpvPlayerController"_s);
     if (bridge == nullptr) {
         qCWarning(lcMain) << "BridgeClient singleton unavailable; session features are disabled";
     }
@@ -346,14 +405,37 @@ int main(int argc, char* argv[]) {
             stremio::bridge::finalize_logger_guards();
             return 1;
         }
-        const QScopedPointer<QObject> mainRoot(mainComponent.create());
+        // Create in two phases so Windows can select the low-power DXGI adapter
+        // before Main.qml's `visible: true` initializes the scene graph.
+        const QScopedPointer<QObject> mainRoot(mainComponent.beginCreate(engine.rootContext()));
         auto* mainWindow = qobject_cast<QQuickWindow*>(mainRoot.data());
         if (mainWindow == nullptr) {
-            qCCritical(lcMain) << "Main.qml root item is not a QQuickWindow";
+            if (mainComponent.isError()) {
+                for (const auto& error : mainComponent.errors()) {
+                    qCCritical(lcMain).noquote() << error.toString();
+                }
+            } else {
+                qCCritical(lcMain) << "Main.qml root item is not a QQuickWindow";
+            }
+            stremio::bridge::finalize_logger_guards();
+            return 1;
+        }
+#if defined(Q_OS_WIN)
+        selectLowPowerDxgiAdapter(mainWindow);
+#endif
+        mainComponent.completeCreate();
+        if (mainComponent.isError()) {
+            for (const auto& error : mainComponent.errors()) {
+                qCCritical(lcMain).noquote() << error.toString();
+            }
             stremio::bridge::finalize_logger_guards();
             return 1;
         }
         new stremio::qt::WindowFocusFilter(mainWindow);
+        if (player != nullptr) {
+            player->attachWindow(mainWindow);
+            player->attachBridge(bridge);
+        }
         if (bridge != nullptr) {
             QObject::connect(bridge, &stremio::qt::BridgeClient::showWindowRequested, mainWindow, [mainWindow]() {
                 mainWindow->show();
@@ -364,10 +446,15 @@ int main(int argc, char* argv[]) {
         exitCode = QGuiApplication::exec();
     }
 
-    // Tear down AppSession strictly after Main window and Qt's render thread exit.
+    // Tear down AppSession strictly after Main window, Qt's render thread,
+    // and libmpv exit. sceneGraphInvalidated has already freed the render
+    // context on the render thread when mainRoot left scope above.
 #if defined(Q_OS_WIN)
     uninstallWindowsCtrlHandler();
 #endif
+    if (player != nullptr) {
+        player->shutdown();
+    }
     if (imageProvider != nullptr) {
         imageProvider->detach();
     }

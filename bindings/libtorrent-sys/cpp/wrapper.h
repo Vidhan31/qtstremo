@@ -23,6 +23,7 @@ struct TorrentStatus;
 struct FileInfo;
 struct PeerInfo;
 struct TrackerInfo;
+struct TrackerEntry;
 struct AlertInfo;
 struct DhtStats;
 struct SessionStats;
@@ -187,6 +188,8 @@ void handle_add_tracker(TorrentHandle &handle, rust::Str url, int32_t tier);
 void handle_remove_tracker(TorrentHandle &handle, rust::Str url);
 void handle_replace_trackers(TorrentHandle &handle,
                              rust::Slice<const rust::String> urls);
+void handle_replace_trackers_with_tiers(
+    TorrentHandle &handle, rust::Slice<const TrackerEntry> trackers);
 
 // Save/Resume
 void handle_save_resume_data(TorrentHandle &handle);
@@ -198,6 +201,7 @@ bool handle_need_save_resume_data(TorrentHandle const &handle);
 
 AddTorrentParams parse_magnet_uri(rust::Str uri);
 rust::Vec<uint8_t> handle_get_metadata(TorrentHandle const &handle);
+rust::Vec<uint8_t> handle_get_resume_data(TorrentHandle const &handle);
 rust::String make_magnet_uri(TorrentHandle const &handle);
 rust::String libtorrent_version();
 

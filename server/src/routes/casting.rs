@@ -1,9 +1,10 @@
 use crate::error::{AppError, AppResult};
+use crate::net::{checked_resolved_addrs, is_non_public_host};
 use crate::state::AppState;
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path, Query},
+    extract::{Path, Query, State},
     http::header,
     response::{IntoResponse, Response},
     routing::get,
@@ -251,31 +252,122 @@ pub(crate) async fn get_device(Path(dev_id): Path<String>) -> AppResult<Json<cra
     Err(AppError::not_found(format!("Device {dev_id} not found")))
 }
 
-pub(crate) async fn transcode(Query(params): Query<TranscodeParams>) -> AppResult {
-    let video_url = params.video;
+fn is_local_server_url(url: &url::Url, base_origin: Option<&url::Url>, server_port: u16) -> bool {
+    if base_origin.is_some_and(|base| url.origin() == base.origin()) {
+        return true;
+    }
+    if url.port_or_known_default() != Some(server_port) {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
+/// Casting only accepts HTTP(S) inputs. Destinations are limited to the
+/// local Stremio server (which streams torrents and local addons) or public
+/// internet hosts, so the endpoint cannot be used to read local files or
+/// probe private network services through ffmpeg.
+fn validate_casting_input_url(
+    video: &str,
+    base_url: &str,
+    server_port: u16,
+) -> Result<url::Url, AppError> {
+    let url =
+        url::Url::parse(video).map_err(|_| AppError::bad_request("Invalid casting video URL"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(AppError::bad_request(
+            "Casting video URL must use http or https",
+        ));
+    }
+    if url.host().is_none() {
+        return Err(AppError::bad_request(
+            "Casting video URL must include a host",
+        ));
+    }
+    let base_origin = url::Url::parse(base_url).ok();
+    if is_local_server_url(&url, base_origin.as_ref(), server_port) {
+        return Ok(url);
+    }
+    if is_non_public_host(&url) {
+        return Err(AppError::bad_request(
+            "Casting video URL must point to a public host or the local server",
+        ));
+    }
+    Ok(url)
+}
+
+async fn validate_casting_video(
+    video: &str,
+    base_url: &str,
+    server_port: u16,
+) -> Result<url::Url, AppError> {
+    let url = validate_casting_input_url(video, base_url, server_port)?;
+    let base_origin = url::Url::parse(base_url).ok();
+    if is_local_server_url(&url, base_origin.as_ref(), server_port) {
+        return Ok(url);
+    }
+    if let Some(url::Host::Domain(domain)) = url.host() {
+        let port = url.port_or_known_default().unwrap_or(443);
+        let addrs = tokio::net::lookup_host((domain, port))
+            .await
+            .map_err(|_| AppError::bad_request("Failed to resolve casting video host"))?;
+        checked_resolved_addrs(domain, addrs).map_err(|_| {
+            AppError::bad_request(
+                "Casting video URL must point to a public host or the local server",
+            )
+        })?;
+    }
+    Ok(url)
+}
+
+pub(crate) async fn transcode(
+    State(state): State<AppState>,
+    Query(params): Query<TranscodeParams>,
+) -> AppResult {
+    let video_url = validate_casting_video(&params.video, &state.base_url, state.http_addr.port())
+        .await?
+        .to_string();
     let offset = params.time.unwrap_or(0.0);
     let is_fmp4 = params.fmp4.is_some();
     let offset_str = offset.to_string();
 
     let mut cmd = Command::new("ffmpeg");
     cmd.kill_on_drop(true);
-    cmd.args(["-copyts", "-ss", &offset_str, "-i", &video_url])
-        .args([
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-tune",
-            "zerolatency",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-ac",
-            "2",
-            "-threads",
-            "0",
-        ]);
+    cmd.args([
+        "-nostdin",
+        // Refuse redirects: the initial URL is validated above, but ffmpeg
+        // resolves redirect targets itself and could be bounced to a private
+        // address or loopback service.
+        "-max_redirects",
+        "0",
+        "-protocol_whitelist",
+        "http,https,tcp,tls,crypto",
+        "-copyts",
+        "-ss",
+        &offset_str,
+        "-i",
+        &video_url,
+    ])
+    .args([
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-tune",
+        "zerolatency",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-ac",
+        "2",
+        "-threads",
+        "0",
+    ]);
 
     if is_fmp4 {
         cmd.args(["-movflags", "frag_keyframe+empty_moov", "-f", "mp4"]);
@@ -356,7 +448,83 @@ pub(crate) async fn player_control(
 
 #[cfg(test)]
 mod tests {
-    use super::{log_safe_token, sanitize_ffmpeg_line, video_host_for_log};
+    use super::{
+        TranscodeParams, log_safe_token, sanitize_ffmpeg_line, transcode, validate_casting_video,
+        video_host_for_log,
+    };
+    use axum::extract::{Query, State};
+
+    #[tokio::test]
+    async fn casting_input_allows_only_http_local_or_public_targets() {
+        let base = "http://127.0.0.1:11470";
+        for allowed in [
+            "http://127.0.0.1:11470/abc/0/video.mkv?x=1",
+            "http://localhost:11470/abc/0/video.mkv",
+            "https://8.8.8.8:8443/movie.mkv",
+            "http://[2606:4700:4700::1111]/movie.mkv",
+        ] {
+            assert!(
+                validate_casting_video(allowed, base, 11470).await.is_ok(),
+                "{allowed} must be accepted"
+            );
+        }
+        for rejected in [
+            "file:///etc/passwd",
+            "/etc/passwd",
+            "concat:/etc/passwd",
+            "rtsp://8.8.8.8/stream",
+            "ftp://8.8.8.8/movie.mkv",
+            "http://127.0.0.1:9999/local.mkv",
+            "http://localhost:9999/local.mkv",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.1/video.mkv",
+            "http://[::1]:9999/video.mkv",
+        ] {
+            assert!(
+                validate_casting_video(rejected, base, 11470).await.is_err(),
+                "{rejected} must be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn transcode_rejects_disallowed_input_before_spawning_ffmpeg() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let state = crate::state::AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            crate::routes::system::ServerSettings::default(),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+
+        for video in [
+            "file:///etc/passwd",
+            "/etc/passwd",
+            "concat:/etc/passwd",
+            "rtsp://8.8.8.8/stream",
+        ] {
+            let result = transcode(
+                State(state.clone()),
+                Query(TranscodeParams {
+                    video: video.to_owned(),
+                    time: Some(0.0),
+                    _audio_track: None,
+                    fmp4: None,
+                    _subtitles: None,
+                    _subtitles_delay: None,
+                }),
+            )
+            .await;
+            let Err(error) = result else {
+                panic!("{video} must be rejected");
+            };
+            assert!(
+                matches!(error, crate::error::AppError::BadRequest(_)),
+                "{video} must be a bad request: {error}"
+            );
+        }
+    }
 
     #[test]
     fn ffmpeg_lines_and_video_urls_are_sanitized_for_logs() {

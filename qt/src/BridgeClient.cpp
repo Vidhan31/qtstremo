@@ -398,6 +398,66 @@ struct CallbackAccess {
         postToReceiver(receiver, [data](BridgeClient* client) { client->handleRustPlayerOpening(data); });
     }
 
+    static void onPlayerLoadMedia(std::size_t receiver, const PlayerLoadMediaEntry& data) {
+        postToReceiver(receiver, [data](BridgeClient* client) { client->handleRustPlayerLoadMedia(data); });
+    }
+
+    static void onPlayerSubtitlesUpdated(std::size_t receiver, const QVector<PlayerSubtitleEntry>& subtitles) {
+        postToReceiver(receiver,
+                       [subtitles](BridgeClient* client) { client->handleRustPlayerSubtitlesUpdated(subtitles); });
+    }
+
+    static void onPlayerSubtitleStyleSynced(std::size_t receiver, const PlayerSubtitleStyleEntry& data) {
+        postToReceiver(receiver, [data](BridgeClient* client) { client->handleRustPlayerSubtitleStyleSynced(data); });
+    }
+
+    static void onPlayerEpisodeSummaryUpdated(std::size_t receiver, const PlayerEpisodeSummaryEntry& data) {
+        postToReceiver(receiver, [data](BridgeClient* client) { client->handleRustPlayerEpisodeSummaryUpdated(data); });
+    }
+
+    static void onPlayerSkipSegment(std::size_t receiver, bool visible, const QString& label) {
+        postToReceiver(receiver,
+                       [visible, label](BridgeClient* client) { client->handleRustPlayerSkipSegment(visible, label); });
+    }
+
+    static void onPlayerSkipSegmentsUpdated(std::size_t receiver, const QVector<PlayerSkipSegmentEntry>& segments) {
+        postToReceiver(receiver,
+                       [segments](BridgeClient* client) { client->handleRustPlayerSkipSegmentsUpdated(segments); });
+    }
+
+    static void onPlayerSleepTimerLabel(std::size_t receiver, const QString& label) {
+        postToReceiver(receiver, [label](BridgeClient* client) { client->handleRustPlayerSleepTimerLabel(label); });
+    }
+
+    static void onPlayerMediaCommand(std::size_t receiver, const QString& command, double value) {
+        postToReceiver(
+            receiver, [command, value](BridgeClient* client) { client->handleRustPlayerMediaCommand(command, value); });
+    }
+
+    static void onPlayerError(std::size_t receiver, const QString& message) {
+        postToReceiver(receiver, [message](BridgeClient* client) { client->handleRustPlayerError(message); });
+    }
+
+    static void onPlayerCloseRequested(std::size_t receiver, bool clearDetailsStreamView) {
+        postToReceiver(receiver, [clearDetailsStreamView](BridgeClient* client) {
+            client->handleRustPlayerCloseRequested(clearDetailsStreamView);
+        });
+    }
+
+    static void onPlayerEpisodeFallbackToDetails(std::size_t receiver, int episodeIdx, bool clearEpisodeSelector) {
+        postToReceiver(receiver, [episodeIdx, clearEpisodeSelector](BridgeClient* client) {
+            client->handleRustPlayerEpisodeFallbackToDetails(episodeIdx, clearEpisodeSelector);
+        });
+    }
+
+    static void onStreamingStatsUpdated(std::size_t receiver, bool available, const QString& downloadSpeed,
+                                        const QString& uploadSpeed, int peerCount, double streamProgress) {
+        postToReceiver(receiver, [available, downloadSpeed, uploadSpeed, peerCount,
+                                  streamProgress](BridgeClient* client) {
+            client->handleRustStreamingStatsUpdated(available, downloadSpeed, uploadSpeed, peerCount, streamProgress);
+        });
+    }
+
     static void onSearchLocalSynced(std::size_t receiver, const QVector<SearchSuggestionEntry>& suggestions) {
         postToReceiver(receiver,
                        [suggestions](BridgeClient* client) { client->handleRustSearchLocalSynced(suggestions); });
@@ -443,6 +503,11 @@ struct CallbackAccess {
 
     static void onTidbSettingsUpdated(std::size_t receiver, const TidbSettingsState& state) {
         postToReceiver(receiver, [state](BridgeClient* client) { client->handleRustTidbSettingsUpdated(state); });
+    }
+
+    static void onVideoEngineSettingsUpdated(std::size_t receiver, const VideoEngineSettingsState& state) {
+        postToReceiver(receiver,
+                       [state](BridgeClient* client) { client->handleRustVideoEngineSettingsUpdated(state); });
     }
 
     static void onTorrentCacheSize(std::size_t receiver, const QString& cacheSize) {
@@ -538,6 +603,7 @@ struct BridgeClient::Impl {
     std::optional<SettingsBootstrapState> lastSettingsBootstrap;
     std::optional<StreamingServerConfigState> lastStreamingServerConfig;
     std::optional<TidbSettingsState> lastTidbSettings;
+    std::optional<VideoEngineSettingsState> lastVideoEngineSettings;
 };
 
 BridgeClient::BridgeClient(QObject* parent)
@@ -1048,6 +1114,9 @@ void BridgeClient::replaySettingsState() const {
     if (m_impl->lastTidbSettings.has_value()) {
         emit const_cast<BridgeClient*>(this)->tidbSettingsUpdated(*m_impl->lastTidbSettings);
     }
+    if (m_impl->lastVideoEngineSettings.has_value()) {
+        emit const_cast<BridgeClient*>(this)->videoEngineSettingsUpdated(*m_impl->lastVideoEngineSettings);
+    }
 }
 
 void BridgeClient::replayBoardCatalogsState() const {
@@ -1346,6 +1415,55 @@ void BridgeClient::handleRustPlayerOpening(const PlayerOpeningEntry& data) {
     emit playerOpening(data);
 }
 
+void BridgeClient::handleRustPlayerLoadMedia(const PlayerLoadMediaEntry& data) {
+    emit playerLoadMedia(data);
+}
+
+void BridgeClient::handleRustPlayerSubtitlesUpdated(const QVector<PlayerSubtitleEntry>& subtitles) {
+    emit playerSubtitlesUpdated(subtitles);
+}
+
+void BridgeClient::handleRustPlayerSubtitleStyleSynced(const PlayerSubtitleStyleEntry& data) {
+    emit playerSubtitleStyleSynced(data);
+}
+
+void BridgeClient::handleRustPlayerEpisodeSummaryUpdated(const PlayerEpisodeSummaryEntry& data) {
+    emit playerEpisodeSummaryUpdated(data);
+}
+
+void BridgeClient::handleRustPlayerSkipSegment(bool visible, const QString& label) {
+    emit playerSkipSegmentUpdated(visible, label);
+}
+
+void BridgeClient::handleRustPlayerSkipSegmentsUpdated(const QVector<PlayerSkipSegmentEntry>& segments) {
+    emit playerSkipSegmentsUpdated(segments);
+}
+
+void BridgeClient::handleRustPlayerSleepTimerLabel(const QString& label) {
+    emit playerSleepTimerLabelUpdated(label);
+}
+
+void BridgeClient::handleRustPlayerMediaCommand(const QString& command, double value) {
+    emit playerMediaCommandReceived(command, value);
+}
+
+void BridgeClient::handleRustPlayerError(const QString& message) {
+    emit playerErrorReceived(message);
+}
+
+void BridgeClient::handleRustPlayerCloseRequested(bool clearDetailsStreamView) {
+    emit playerCloseRequested(clearDetailsStreamView);
+}
+
+void BridgeClient::handleRustPlayerEpisodeFallbackToDetails(int episodeIdx, bool clearEpisodeSelector) {
+    emit playerEpisodeFallbackToDetails(episodeIdx, clearEpisodeSelector);
+}
+
+void BridgeClient::handleRustStreamingStatsUpdated(bool available, const QString& downloadSpeed,
+                                                   const QString& uploadSpeed, int peerCount, double streamProgress) {
+    emit streamingStatsUpdated(available, downloadSpeed, uploadSpeed, peerCount, streamProgress);
+}
+
 void BridgeClient::handleRustSearchLocalSynced(const QVector<SearchSuggestionEntry>& suggestions) {
     emit searchLocalSynced(suggestions);
 }
@@ -1397,6 +1515,11 @@ void BridgeClient::handleRustStreamingServerConfigUpdated(const StreamingServerC
 void BridgeClient::handleRustTidbSettingsUpdated(const TidbSettingsState& state) {
     m_impl->lastTidbSettings = state;
     emit tidbSettingsUpdated(state);
+}
+
+void BridgeClient::handleRustVideoEngineSettingsUpdated(const VideoEngineSettingsState& state) {
+    m_impl->lastVideoEngineSettings = state;
+    emit videoEngineSettingsUpdated(state);
 }
 
 void BridgeClient::handleRustTorrentCacheSize(const QString& cacheSize) {
@@ -1893,6 +2016,133 @@ void on_player_opening(std::size_t receiver, const PlayerOpeningData& data) {
                                                  });
 }
 
+void on_player_load_media(std::size_t receiver, const PlayerLoadMediaData& data) {
+    QVector<stremio::qt::PlayerHttpHeaderEntry> headers;
+    headers.reserve(static_cast<qsizetype>(data.http_headers.size()));
+    for (const auto& header : data.http_headers) {
+        headers.append(stremio::qt::PlayerHttpHeaderEntry {
+            .name = stremio::qt::toQString(header.name),
+            .value = stremio::qt::toQString(header.value),
+        });
+    }
+    QVector<stremio::qt::PlayerSubtitleEntry> subtitles;
+    subtitles.reserve(static_cast<qsizetype>(data.subtitles.size()));
+    for (const auto& sub : data.subtitles) {
+        subtitles.append(stremio::qt::PlayerSubtitleEntry {
+            .id = stremio::qt::toQString(sub.id),
+            .lang = stremio::qt::toQString(sub.lang),
+            .label = stremio::qt::toQString(sub.label),
+            .url = stremio::qt::toQString(sub.url),
+        });
+    }
+    stremio::qt::CallbackAccess::onPlayerLoadMedia(receiver,
+                                                   stremio::qt::PlayerLoadMediaEntry {
+                                                       .generation = data.generation,
+                                                       .url = stremio::qt::toQString(data.url),
+                                                       .httpHeaders = std::move(headers),
+                                                       .title = stremio::qt::toQString(data.title),
+                                                       .streamLabel = stremio::qt::toQString(data.stream_label),
+                                                       .startOffsetSecs = data.start_offset_secs,
+                                                       .isSeries = data.is_series,
+                                                       .activeVideoId = stremio::qt::toQString(data.active_video_id),
+                                                       .subtitles = std::move(subtitles),
+                                                   });
+}
+
+void on_player_subtitles_updated(std::size_t receiver, rust::Slice<const PlayerSubtitleData> subtitles) {
+    QVector<stremio::qt::PlayerSubtitleEntry> converted;
+    converted.reserve(static_cast<qsizetype>(subtitles.size()));
+    for (const auto& sub : subtitles) {
+        converted.append(stremio::qt::PlayerSubtitleEntry {
+            .id = stremio::qt::toQString(sub.id),
+            .lang = stremio::qt::toQString(sub.lang),
+            .label = stremio::qt::toQString(sub.label),
+            .url = stremio::qt::toQString(sub.url),
+        });
+    }
+    stremio::qt::CallbackAccess::onPlayerSubtitlesUpdated(receiver, converted);
+}
+
+void on_player_subtitle_style_synced(std::size_t receiver, const PlayerSubtitleStyleData& data) {
+    stremio::qt::CallbackAccess::onPlayerSubtitleStyleSynced(
+        receiver, stremio::qt::PlayerSubtitleStyleEntry {
+                      .language = stremio::qt::toQString(data.language),
+                      .autoSelect = data.auto_select,
+                      .font = stremio::qt::toQString(data.font),
+                      .sizePercent = static_cast<int>(data.size_percent),
+                      .bold = data.bold,
+                      .offsetPercent = static_cast<int>(data.offset_percent),
+                      .assStyling = data.ass_styling,
+                      .textColorHex = stremio::qt::toQString(data.text_color_hex),
+                      .backgroundColorHex = stremio::qt::toQString(data.background_color_hex),
+                      .outlineColorHex = stremio::qt::toQString(data.outline_color_hex),
+                      .seekStepSeconds = data.seek_step_seconds,
+                      .shortSeekStepSeconds = data.short_seek_step_seconds,
+                      .nextVideoPopupSeconds = data.next_video_popup_seconds,
+                      .audioLanguage = stremio::qt::toQString(data.audio_language),
+                  });
+}
+
+void on_player_episode_summary_updated(std::size_t receiver, const PlayerEpisodeSummaryData& data) {
+    stremio::qt::CallbackAccess::onPlayerEpisodeSummaryUpdated(
+        receiver, stremio::qt::PlayerEpisodeSummaryEntry {
+                      .hasEpisodeSelector = data.has_episode_selector,
+                      .metaId = stremio::qt::toQString(data.meta_id),
+                      .activeSeason = data.active_season,
+                      .activeEpisodeIdx = data.active_episode_idx,
+                      .activeVideoId = stremio::qt::toQString(data.active_video_id),
+                      .hasNextEpisode = data.has_next_episode,
+                      .nextEpisodeTitle = stremio::qt::toQString(data.next_episode_title),
+                      .seriesName = stremio::qt::toQString(data.series_name),
+                  });
+}
+
+void on_player_skip_segment(std::size_t receiver, bool visible, rust::Str label) {
+    stremio::qt::CallbackAccess::onPlayerSkipSegment(receiver, visible, stremio::qt::toQString(label));
+}
+
+void on_player_skip_segments_updated(std::size_t receiver, rust::Slice<const PlayerSkipSegmentData> segments) {
+    QVector<stremio::qt::PlayerSkipSegmentEntry> converted;
+    converted.reserve(static_cast<qsizetype>(segments.size()));
+    for (const auto& segment : segments) {
+        converted.append(stremio::qt::PlayerSkipSegmentEntry {
+            .kind = stremio::qt::toQString(segment.kind),
+            .label = stremio::qt::toQString(segment.label),
+            .startSecs = segment.start_secs,
+            .endSecs = segment.end_secs,
+        });
+    }
+    stremio::qt::CallbackAccess::onPlayerSkipSegmentsUpdated(receiver, converted);
+}
+
+void on_player_sleep_timer_label(std::size_t receiver, rust::Str label) {
+    stremio::qt::CallbackAccess::onPlayerSleepTimerLabel(receiver, stremio::qt::toQString(label));
+}
+
+void on_player_media_command(std::size_t receiver, rust::Str command, double value) {
+    stremio::qt::CallbackAccess::onPlayerMediaCommand(receiver, stremio::qt::toQString(command), value);
+}
+
+void on_player_error(std::size_t receiver, rust::Str message) {
+    stremio::qt::CallbackAccess::onPlayerError(receiver, stremio::qt::toQString(message));
+}
+
+void on_player_close_requested(std::size_t receiver, bool clear_details_stream_view) {
+    stremio::qt::CallbackAccess::onPlayerCloseRequested(receiver, clear_details_stream_view);
+}
+
+void on_player_episode_fallback_to_details(std::size_t receiver, std::int32_t episode_idx,
+                                           bool clear_episode_selector) {
+    stremio::qt::CallbackAccess::onPlayerEpisodeFallbackToDetails(receiver, episode_idx, clear_episode_selector);
+}
+
+void on_streaming_stats_updated(std::size_t receiver, bool available, rust::Str download_speed, rust::Str upload_speed,
+                                std::int32_t peer_count, float stream_progress) {
+    stremio::qt::CallbackAccess::onStreamingStatsUpdated(receiver, available, stremio::qt::toQString(download_speed),
+                                                         stremio::qt::toQString(upload_speed), peer_count,
+                                                         static_cast<double>(stream_progress));
+}
+
 void on_search_local_synced(std::size_t receiver, rust::Slice<const SearchSuggestionData> suggestions) {
     QVector<stremio::qt::SearchSuggestionEntry> converted;
     converted.reserve(static_cast<qsizetype>(suggestions.size()));
@@ -2090,6 +2340,41 @@ void on_tidb_settings_updated(std::size_t receiver, const TidbSettingsData& data
                                                                      .showCredits = data.show_credits,
                                                                      .showPreview = data.show_preview,
                                                                  });
+}
+
+void on_video_engine_settings_updated(std::size_t receiver, const VideoEngineSettingsData& data) {
+    stremio::qt::CallbackAccess::onVideoEngineSettingsUpdated(
+        receiver, stremio::qt::VideoEngineSettingsState {
+                      .videoRenderer = stremio::qt::toQString(data.video_renderer),
+                      .hwdecOverride = stremio::qt::toQString(data.hwdec_override),
+                      .interpolationMode = stremio::qt::toQString(data.interpolation_mode),
+                      .toneMapping = stremio::qt::toQString(data.tone_mapping),
+                      .targetPeak = stremio::qt::toQString(data.target_peak),
+                      .debandPreset = stremio::qt::toQString(data.deband_preset),
+                      .deinterlaceMode = stremio::qt::toQString(data.deinterlace_mode),
+                      .scalingProfile = stremio::qt::toQString(data.scaling_profile),
+                      .audioDevice = stremio::qt::toQString(data.audio_device),
+                      .audioPassthroughCodecs = stremio::qt::toStringList(data.audio_passthrough_codecs),
+                      .audioChannels = stremio::qt::toQString(data.audio_channels),
+                      .audioLoudnessPreset = stremio::qt::toQString(data.audio_loudness_preset),
+                      .subAssOverride = stremio::qt::toQString(data.sub_ass_override),
+                      .subHdrPeak = stremio::qt::toQString(data.sub_hdr_peak),
+                      .cachePreset = stremio::qt::toQString(data.cache_preset),
+                      .seekPrecision = stremio::qt::toQString(data.seek_precision),
+                      .screenshotFormat = stremio::qt::toQString(data.screenshot_format),
+                      .customShaderPaths = stremio::qt::toStringList(data.custom_shader_paths),
+                      .advancedMpvOptions = stremio::qt::toStringList(data.advanced_mpv_options),
+                      .motionStrength = data.motion_strength,
+                      .secondarySubScale = data.secondary_sub_scale,
+                      .volumeMax = data.volume_max,
+                      .displayResampleSync = data.display_resample_sync,
+                      .dvP7ElFallback = data.dv_p7_el_fallback,
+                      .audioPassthroughEnabled = data.audio_passthrough_enabled,
+                      .audioNormalizeDownmix = data.audio_normalize_downmix,
+                      .audioPitchCorrection = data.audio_pitch_correction,
+                      .secondarySubPos = data.secondary_sub_pos,
+                      .subFixTiming = data.sub_fix_timing,
+                  });
 }
 
 void on_torrent_cache_size(std::size_t receiver, rust::Str cache_size) {

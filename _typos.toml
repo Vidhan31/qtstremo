@@ -24,3 +24,5 @@ flate = "flate"
 caf = "caf"
 # MP4 track box type code (`trak`); without this the hook rewrites it to `track`.
 trak = "trak"
+# Mesa Zink OpenGL-on-Vulkan translation driver.
+zink = "zink"

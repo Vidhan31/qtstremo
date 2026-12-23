@@ -81,7 +81,7 @@ pub struct AppState {
     pub settings_save_lock: Arc<tokio::sync::Mutex<()>>,
     /// Shared outbound HTTP client.
     pub http_client: reqwest::Client,
-    /// HTTP client configured to accept invalid TLS certs for proxy routes.
+    /// HTTP client for proxy routes, with TLS certificate validation enabled.
     pub proxy_http_client: reqwest::Client,
 }
 
@@ -247,7 +247,9 @@ impl AppState {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let proxy_http_client = reqwest::Client::builder()
-            .danger_accept_invalid_certs(true)
+            // Redirects are followed manually in `routes/proxy.rs` so every
+            // hop is validated against the local tracker-refresh route.
+            .redirect(reqwest::redirect::Policy::none())
             .pool_idle_timeout(Some(std::time::Duration::from_secs(90)))
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()
@@ -468,42 +470,41 @@ impl enginefs::TrackerStorage for TrackerStorageBridge {
         }
     }
 
-    fn save_trackers(&self, trackers: Vec<String>, timestamp: i64) {
+    fn save_trackers(
+        &self,
+        trackers: Vec<String>,
+        timestamp: i64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send + '_>> {
         let settings = Arc::clone(&self.settings);
         let settings_path = self.settings_path.clone();
         let settings_update_lock = Arc::clone(&self.settings_update_lock);
 
-        // Spawn async task to update and save
-        tokio::spawn(async move {
-            // Share the settings route's transaction lock: hold it
-            // across snapshot, file write, and the in-memory update so
-            // this writer serializes with `update_settings` instead of
-            // racing its save-then-publish window with a stale snapshot.
+        Box::pin(async move {
+            // Share the settings route's transaction lock: hold it across
+            // snapshot, file write, and the in-memory publish so this writer
+            // serializes with `update_settings` instead of racing its
+            // save-then-publish window with a stale snapshot.
             let _update_guard = settings_update_lock.lock().await;
             let mut guard = settings.write().await;
-            guard.cached_trackers = trackers;
-            guard.trackers_last_updated = timestamp;
-            let json = match serde_json::to_string_pretty(&*guard) {
-                Ok(j) => j,
-                Err(e) => {
-                    tracing::error!("Failed to serialize settings: {}", e);
-                    return;
-                }
-            };
+            let mut next = guard.clone();
+            next.cached_trackers = trackers;
+            next.trackers_last_updated = timestamp;
+            let json = serde_json::to_string_pretty(&next)
+                .map_err(|e| anyhow::anyhow!("Failed to serialize settings: {e}"))?;
 
-            // Same atomic write as `save_settings`: this callback races the
-            // settings route as a second writer of the same file, and a torn
-            // write would make the next load silently fall back to defaults.
-            // The write guard stays held across the write (mirroring
-            // `save_settings` holding its read guard) so this snapshot
-            // cannot land on disk after a newer settings snapshot.
-            match write_settings_atomic(&settings_path, &json).await {
-                Ok(()) => tracing::debug!("Saved cached trackers to settings"),
-                Err(e) => {
+            // Same atomic write as `save_settings`: persist before publishing
+            // to memory so a failed write never leaves memory ahead of disk.
+            write_settings_atomic(&settings_path, &json)
+                .await
+                .map_err(|e| {
                     tracing::error!("Failed to save settings after tracker update: {}", e);
-                }
-            }
-        });
+                    anyhow::anyhow!("Failed to save settings after tracker update: {e}")
+                })?;
+
+            *guard = next;
+            tracing::debug!("Saved cached trackers to settings");
+            Ok(())
+        })
     }
 }
 
@@ -560,7 +561,11 @@ mod tests {
         // snapshot → save → publish window: the tracker writer must
         // not snapshot the pre-update settings and overwrite the file.
         let held = update_lock.lock().await;
-        bridge.save_trackers(vec!["udp://tracker.example".to_owned()], 42);
+        let save_task = tokio::spawn(async move {
+            bridge
+                .save_trackers(vec!["udp://tracker.example".to_owned()], 42)
+                .await
+        });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let on_disk: ServerSettings =
             serde_json::from_str(&tokio::fs::read_to_string(&path).await.expect("read back"))
@@ -571,21 +576,19 @@ mod tests {
         );
 
         drop(held);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            let on_disk: ServerSettings =
-                serde_json::from_str(&tokio::fs::read_to_string(&path).await.expect("read back"))
-                    .expect("saved settings parse");
-            if on_disk.cached_trackers == ["udp://tracker.example"] {
-                assert_eq!(on_disk.trackers_last_updated, 42);
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "tracker save never landed after the lock was released"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        save_task
+            .await
+            .expect("save task join")
+            .expect("tracker save succeeds");
+        let on_disk: ServerSettings =
+            serde_json::from_str(&tokio::fs::read_to_string(&path).await.expect("read back"))
+                .expect("saved settings parse");
+        assert_eq!(on_disk.cached_trackers, ["udp://tracker.example"]);
+        assert_eq!(on_disk.trackers_last_updated, 42);
+        assert_eq!(
+            settings.read().await.cached_trackers,
+            ["udp://tracker.example"]
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

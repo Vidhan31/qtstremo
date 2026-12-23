@@ -197,37 +197,91 @@ async fn proxy_inner(
         Err(err) => return (StatusCode::BAD_REQUEST, err).into_response(),
     };
 
-    let mut req_builder = state
-        .proxy_http_client
-        .request(method.clone(), target.url.clone());
+    let is_tracker_refresh = |url: &url::Url| {
+        url.path().trim_end_matches('/') == "/trackers/refresh"
+            && url.port_or_known_default() == Some(state.http_addr.port())
+    };
 
-    for header_name in ALLOWED_REQUEST_HEADERS {
-        if let Some(value) = headers.get(header_name) {
-            req_builder = req_builder.header(header_name.clone(), value);
-        }
-    }
-
-    for (name, value) in &target.custom_headers {
-        match validated_header(name, value) {
-            Some((header_name, header_value)) => {
-                req_builder = req_builder.header(header_name, header_value);
+    // Do not let the opt-in fetch-anything proxy turn a remote request into
+    // an internal POST to the local-only tracker refresh route (including via
+    // 307/308 redirects).
+    let mut current_method = method.clone();
+    let mut current_url = target.url.clone();
+    let upstream_response = {
+        const MAX_REDIRECTS: usize = 10;
+        let mut hops = 0usize;
+        loop {
+            if current_method == Method::POST && is_tracker_refresh(&current_url) {
+                return (StatusCode::FORBIDDEN, "tracker refresh cannot be proxied")
+                    .into_response();
             }
-            None => return (StatusCode::BAD_REQUEST, "Invalid custom header").into_response(),
-        }
-    }
 
-    let upstream_response = match req_builder.send().await {
-        Ok(reply) => reply,
-        Err(e) => {
-            // Origin only + url-stripped error: target URLs carry tokens.
-            let error = e.without_url();
-            tracing::warn!(
-                method = %method,
-                target_host = %target.url.origin().ascii_serialization(),
-                error = %error,
-                "proxy upstream request failed"
+            let mut req_builder = state
+                .proxy_http_client
+                .request(current_method.clone(), current_url.clone());
+
+            for header_name in ALLOWED_REQUEST_HEADERS {
+                if let Some(value) = headers.get(header_name) {
+                    req_builder = req_builder.header(header_name.clone(), value);
+                }
+            }
+
+            for (name, value) in &target.custom_headers {
+                match validated_header(name, value) {
+                    Some((header_name, header_value)) => {
+                        req_builder = req_builder.header(header_name, header_value);
+                    }
+                    None => {
+                        return (StatusCode::BAD_REQUEST, "Invalid custom header").into_response();
+                    }
+                }
+            }
+
+            let reply = match req_builder.send().await {
+                Ok(reply) => reply,
+                Err(e) => {
+                    // Origin only + url-stripped error: target URLs carry tokens.
+                    let error = e.without_url();
+                    tracing::warn!(
+                        method = %current_method,
+                        target_host = %current_url.origin().ascii_serialization(),
+                        error = %error,
+                        "proxy upstream request failed"
+                    );
+                    return (StatusCode::BAD_GATEWAY, format!("Proxy error: {error}"))
+                        .into_response();
+                }
+            };
+
+            let status = reply.status();
+            let is_redirect = matches!(
+                status,
+                StatusCode::MOVED_PERMANENTLY
+                    | StatusCode::FOUND
+                    | StatusCode::SEE_OTHER
+                    | StatusCode::TEMPORARY_REDIRECT
+                    | StatusCode::PERMANENT_REDIRECT
             );
-            return (StatusCode::BAD_GATEWAY, format!("Proxy error: {error}")).into_response();
+            if is_redirect
+                && hops < MAX_REDIRECTS
+                && let Some(location) = reply
+                    .headers()
+                    .get(header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                && let Ok(next_url) = current_url.join(location)
+            {
+                if matches!(
+                    status,
+                    StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND | StatusCode::SEE_OTHER
+                ) && current_method == Method::POST
+                {
+                    current_method = Method::GET;
+                }
+                current_url = next_url;
+                hops += 1;
+                continue;
+            }
+            break reply;
         }
     };
 

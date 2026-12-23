@@ -171,6 +171,19 @@ signals:
     void detailsStreamLoadingCountChanged(int count);
     void rankingSettingsUpdated(const QString& mode, bool showFiltered);
     void playerOpening(const stremio::qt::PlayerOpeningEntry& data);
+    void playerLoadMedia(const stremio::qt::PlayerLoadMediaEntry& data);
+    void playerSubtitlesUpdated(const QVector<stremio::qt::PlayerSubtitleEntry>& subtitles);
+    void playerSubtitleStyleSynced(const stremio::qt::PlayerSubtitleStyleEntry& data);
+    void playerEpisodeSummaryUpdated(const stremio::qt::PlayerEpisodeSummaryEntry& data);
+    void playerSkipSegmentUpdated(bool visible, const QString& label);
+    void playerSkipSegmentsUpdated(const QVector<stremio::qt::PlayerSkipSegmentEntry>& segments);
+    void playerSleepTimerLabelUpdated(const QString& label);
+    void playerMediaCommandReceived(const QString& command, double value);
+    void playerErrorReceived(const QString& message);
+    void playerCloseRequested(bool clearDetailsStreamView);
+    void playerEpisodeFallbackToDetails(int episodeIdx, bool clearEpisodeSelector);
+    void streamingStatsUpdated(bool available, const QString& downloadSpeed, const QString& uploadSpeed, int peerCount,
+                               double streamProgress);
 
     void searchLocalSynced(const QVector<stremio::qt::SearchSuggestionEntry>& suggestions);
     void searchSubmitted(const QString& query);
@@ -185,6 +198,7 @@ signals:
     void settingsBootstrapped(const stremio::qt::SettingsBootstrapState& state);
     void streamingServerConfigUpdated(const stremio::qt::StreamingServerConfigState& state);
     void tidbSettingsUpdated(const stremio::qt::TidbSettingsState& state);
+    void videoEngineSettingsUpdated(const stremio::qt::VideoEngineSettingsState& state);
     void torrentCacheSizeUpdated(const QString& cacheSize);
     void streamingLogsTextUpdated(const QString& logsText);
 
@@ -241,6 +255,19 @@ private:
     void handleRustDetailsStreamLoadingCount(int count);
     void handleRustRankingSettings(const QString& mode, bool showFiltered);
     void handleRustPlayerOpening(const PlayerOpeningEntry& data);
+    void handleRustPlayerLoadMedia(const PlayerLoadMediaEntry& data);
+    void handleRustPlayerSubtitlesUpdated(const QVector<PlayerSubtitleEntry>& subtitles);
+    void handleRustPlayerSubtitleStyleSynced(const PlayerSubtitleStyleEntry& data);
+    void handleRustPlayerEpisodeSummaryUpdated(const PlayerEpisodeSummaryEntry& data);
+    void handleRustPlayerSkipSegment(bool visible, const QString& label);
+    void handleRustPlayerSkipSegmentsUpdated(const QVector<PlayerSkipSegmentEntry>& segments);
+    void handleRustPlayerSleepTimerLabel(const QString& label);
+    void handleRustPlayerMediaCommand(const QString& command, double value);
+    void handleRustPlayerError(const QString& message);
+    void handleRustPlayerCloseRequested(bool clearDetailsStreamView);
+    void handleRustPlayerEpisodeFallbackToDetails(int episodeIdx, bool clearEpisodeSelector);
+    void handleRustStreamingStatsUpdated(bool available, const QString& downloadSpeed, const QString& uploadSpeed,
+                                         int peerCount, double streamProgress);
     void handleRustSearchLocalSynced(const QVector<SearchSuggestionEntry>& suggestions);
     void handleRustSearchSubmitted(const QString& query);
     void handleRustSearchResultsSynced(const SearchResultsSyncState& state);
@@ -252,6 +279,7 @@ private:
     void handleRustSettingsBootstrapped(const SettingsBootstrapState& state);
     void handleRustStreamingServerConfigUpdated(const StreamingServerConfigState& state);
     void handleRustTidbSettingsUpdated(const TidbSettingsState& state);
+    void handleRustVideoEngineSettingsUpdated(const VideoEngineSettingsState& state);
     void handleRustTorrentCacheSize(const QString& cacheSize);
     void handleRustStreamingLogsText(const QString& logsText);
     void handleRustAddonsSynced(const AddonsSyncState& state);

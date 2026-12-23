@@ -2,39 +2,52 @@
 
 language: en-US
 inheritance: false
+tone_instructions: >-
+  Keep inline comments concise, direct, and actionable; explain user impact briefly and suggest the smallest useful fix.
 
 reviews:
   # Only post high-impact Critical/Major findings inline; fold the rest into the summary.
   profile: quiet
   collapse_walkthrough: true
+  changed_files_summary: false
+  sequence_diagrams: false
+  enable_prompt_for_ai_agents: true
   in_progress_fortune: false
   poem: false
 
   auto_review:
     enabled: true
     drafts: false
+    ignore_usernames:
+      - "dependabot[bot]"
+    ignore_title_keywords:
+      - "WIP"
     # Review once when the PR opens; do NOT re-review every fix commit automatically.
     # Comment `@coderabbitai review` manually if you actually want a second pass.
     auto_incremental_review: false
 
   path_filters:
-    - "!vendor/**"
+    - "!**/vendor/**"
     - "!vcpkg-overlays/**"
     - "!triplets/**"
     - "!licenses/**"
     - "!qt/assets/**"
-    - "!Cargo.lock"
-    - "!CHANGELOG.md"
 
   tools:
-    # Disabled in sandbox (Clippy times out at 180s; Clang-Tidy lacks Qt 6.12 headers).
-    # Enforced locally via Just/pre-commit instead.
+    # Avoid slow, unavailable, or duplicated sandbox analyzers; CI runs Clippy, clang-tidy, and ShellCheck.
     clippy:
       enabled: false
     clang:
       enabled: false
     cppcheck:
       enabled: false
+    languagetool:
+      enabled: false
+    markdownlint:
+      enabled: false
+    shellcheck:
+      enabled: false
+    # Keep fast security/workflow feedback enabled even though CI runs both.
     gitleaks:
       enabled: true
     actionlint:
@@ -43,17 +56,20 @@ reviews:
       enabled: true
 
   path_instructions:
-    - path: "**"
+    - path: "**/*"
       instructions: |
         - Prioritize bugs a real user can hit through normal interaction: crashes, deadlocks, memory/resource leaks, data corruption, broken UI flows, and real security/privacy issues.
+        - Ignore formatting, naming, and style nits; linters and CI own them.
         - Do NOT flag contrived multi-step timing races (e.g., sub-millisecond interleavings requiring simultaneous profile switching, cancelled logins, and network failures) when the worst-case outcome is transient UI state recoverable by retrying or refreshing.
         - Do NOT suggest adding extra locks, state barriers, or queues for theoretical edge cases unless there is concrete data corruption, a permanent hang, or a credential leak.
 
     - path: "client-core/**"
       instructions: |
-        - Upstream `Stremio/stremio-core` is pinned as-is (do not suggest forking it). Its events (`UserAuthenticated`, `AddonsPulledFromAPI`, `UserPulledFromAPI`) carry no request IDs or account keys, and `ActionCtx::Logout` does not abort in-flight futures. Do not flag races that only exist due to these upstream boundaries.
+        - Upstream `Stremio/stremio-core` is pinned as-is (do not suggest forking it). Its events (`UserAuthenticated`, `AddonsPulledFromAPI`, `AddonsPushedToAPI`, `UserPulledFromAPI`) and `ProfilesManager` mutations carry no request IDs or account keys, and `ActionCtx::Logout` does not abort in-flight futures. Do not flag races that only exist due to these upstream boundaries.
         - Keep `client-core` free of Qt and FFI types. Never retain raw passwords in retired/history auth structs.
         - Selected metadata IDs (e.g., `tmdb:...`) can differ from `MetaItem.preview.id` (`tt...`); library projections and mutations must resolve through the same strict preview-ID helper.
+        - Keep `BLOCKLISTED_MPV_OPTIONS` and `BLOCKLISTED_MPV_PREFIXES` in `client-core/src/config.rs` aligned with `isBlocklistedMpvOption` in `qt/src/VideoRenderBackend.h`; never allow renderer, window, timing, ICC, motion-debug, libcurl, or scripting options.
+        - Preserve redacted custom `Debug` implementations on `AppConfig`, `PlayerHttpHeaderView`, `PlayerSubtitleView`, `PlayerLoadMediaView`, and `VideoEngineSettingsView`; never include option values in validation rejection messages.
 
     - path: "core-env/**"
       instructions: |
@@ -64,17 +80,50 @@ reviews:
       instructions: |
         - Rust callbacks must marshal to the Qt GUI thread via `Qt::QueuedConnection`, never emit reentrant signals while holding `sessionMutex`, and never hold mutexes across heavy image scaling.
         - Keep `CallbackGate` alive across in-flight callbacks and reset session-scoped caches on `startSession()`.
+        - Never mark QML-registered C++ classes (`QML_ELEMENT`, `QML_SINGLETON`, `QML_ATTACHED`, or `QML_NAMED_ELEMENT`) `final`; Qt 6.12's `QQmlElement<T>` registration requires derivation and fails on MSVC.
+        - Define `NOMINMAX` before including `<windows.h>` to prevent Windows macros from breaking standard-library and Qt calls.
+        - Keep libmpv `MPV_RENDER_PARAM_ADVANCED_CONTROL = 0` to avoid minimized-window deadlocks and `MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 0` to prevent render-thread stalls for the 120 Hz HUD.
+        - Do not call `beginResetModel()`; use `ModelUtils.h` helpers to update models without invalidating their identity.
+        - Under-QML libmpv drawing runs in `beforeRenderPassRecording` inside `beginExternalCommands()`/`endExternalCommands()`; reset D3D11 state with `ClearState()` or OpenGL state with `QQuickOpenGLUtils::resetOpenGLState()`. Cache Wayland/X11 native display handles on `attachWindow()` (never query GUI native interfaces from the render thread), pass `MPV_RENDER_PARAM_SKIP_RENDERING = 1` when unexposed, minimized, or `0x0`, and gate `mpv_render_context_report_swap()` on `hasNewFrame`.
+        - Tear down `mpv_render_context` on the render thread (`sceneGraphInvalidated` / `QOpenGLContext::aboutToBeDestroyed`); destroy the `QQuickWindow` before `MpvPlayerController::shutdown()` and `bridge->shutdownSession()`.
+        - On D3D11, keep target validation (non-MSAA, non-array, non-mipmapped, `D3D11_BIND_RENDER_TARGET`, `D3D11_USAGE_DEFAULT`, non-sRGB) and the `d3d11va-copy` fallback when `D3D11_CREATE_DEVICE_SINGLETHREADED` is set.
+        - Keep `alphaBufferSize = 0` (and Windows `samples = 1` plus two-phase `beginCreate()`/`completeCreate()` low-power DXGI adapter selection) and Unix `SIGPIPE` ignored in `main.cpp`. Keep `shouldUseFfmpegStream()` scoped to local HTTP streaming-server URLs, and scrub URLs, credentials, and local paths via `sanitizeMediaTargetForLog` in logs and exported diagnostics.
 
     - path: "qt/src/ui/**/*.qml"
       instructions: |
         - Target Qt 6.12 with `QtQuick.Templates`, `pragma ComponentBehavior: Bound`, and `STRICT_AOT=1`.
-        - Any `Text` rendering untrusted remote descriptions (addons, metadata, streams) must set `textFormat: Text.PlainText`.
-        - Gate animations/spinners on `visible && !Theme.reducedMotion`, set `focus: true` on popups using `CloseOnEscape`, and keep the video player viewport a plain opaque rectangle without clipping, blur, or scroll containers.
+        - Any `Text` rendering untrusted remote strings (addon names or descriptions, metadata, or stream data) must set `textFormat: Text.PlainText`.
+        - Gate continuous or looping animations (such as spinners, shimmers, and auto-advancing carousels) on `visible && !Theme.reducedMotion`; set `focus: true` on popups using `CloseOnEscape`.
+        - Keep the QML video viewport transparent so Under-QML libmpv rendering behind the QML scene shows through; the window surface remains opaque black (`alphaBufferSize = 0`). Keep the video area free of rounded clipping, blur, and scroll containers.
+        - Hide inactive player overlays with `visible: false` (never `opacity: 0`) and stop hidden timers/animations so idle playback only wakes at video frame rate.
+        - Outside `Connections`, connect signal handlers with `onSignalName: arg => { ... }`; do not use `function onSignalName(...) { ... }`, which defines an unconnected JavaScript method.
+        - Give `T.Popup.Window` popups/tooltips explicit non-zero `width` and `height` so Wayland does not abort on a `0x0` surface.
+
+    - path: "qt-bridge/**"
+      instructions: |
+        - Keep the `cxx` boundary flat (no nested Rust enums across FFI) and consume `UiEvent` by value in conversions to avoid per-sync string/vec clones.
+        - `QtUiSink` must hold a `Weak` reference to the controller slot (never a strong `Arc`) to avoid shutdown leaks.
+        - Keep file-logger `WorkerGuard`s in a process-lifetime owner (surviving startup retries) and finalize them on clean exit; abort pending image-fetch tasks on `SessionHandle` drop.
+
+    - path: "bindings/**"
+      instructions: |
+        - Keep `unsafe` and FFI boundaries narrow; wrap every `extern "C"` callback callable from C/C++ in `catch_unwind` so panics never unwind across FFI.
+        - Validate raw pointers before dereferencing and handle non-UTF-8 / Windows UTF-16 paths safely without panicking or corrupting raw stored names.
+        - Never hold global storage or session mutexes across blocking I/O or FFI waits.
+        - In `libtorrent-sys` fastresume loading, ignore corrupt bytes safely and reject resume data whose v1 info-hash does not match `torrent_data`.
 
     - path: "{server,enginefs}/**"
       instructions: |
         - Keep `.m3u8`/`.ts` extension matching case-insensitive consistently across dispatchers and parsers.
         - In proxy playlist rewriting, pass HTTP 206 through untouched, never derive `HEAD` `Content-Length` from an empty body, and use checked/saturating arithmetic for seeks and piece priority windows.
+        - Enforce SSRF defenses: keep `PublicOnlyResolver` plus `.no_proxy()` on subtitle proxy fetches to block DNS rebinding; keep `validate_casting_video` as a casting pre-flight check and retain ffmpeg `-nostdin -protocol_whitelist http,https,tcp,tls,crypto`, noting that ffmpeg re-resolves hostnames so the pre-flight check alone does not eliminate DNS rebinding; keep TLS verification enabled on `proxy_http_client`, `/trackers/refresh` loopback-only, and path-traversal flattening in `ffmpeg_setup.rs`.
+        - Keep `.fastresume` persistence atomic (temp file plus rename) and scoped to `DiskBacked` mode; in `TrackerManager::force_refresh()`, never wipe cached trackers to timestamp `0` before the replacement fetch succeeds.
+
+    - path: "{scripts/**,mpv.lock.json,.github/**}"
+      instructions: |
+        - In `scripts/build-mpv-linux.sh`, keep `libplacebo` static (`-Ddefault_library=static`) with hidden symbols (`-Wl,--exclude-libs,ALL`), explicit Meson `-D...=enabled` flags, `curl-config` HTTP/2 and HTTP/3 verification, and `--no-rpath`/`--no-ldconfig` support for Flatpak.
+        - In `scripts/fetch-mpv-windows.ps1` and `mpv.lock.json`, require Client API `>= 2.7` and SHA-256 verification for every downloaded archive, header (including `render_d3d11.h`), and license.
+        - In `.github/**`, keep third-party Actions pinned to full commit SHAs and keep Fedora container `zstd`/`libzstd` upgraded together with `/usr/bin` prepended to `GITHUB_PATH`.
 
 chat:
   auto_reply: true
@@ -82,3 +131,8 @@ chat:
 knowledge_base:
   code_guidelines:
     enabled: true
+    filePatterns:
+      - files: "docs/styling.md"
+        applyTo: "qt/src/ui/**/*.qml"
+      - files: "docs/qmltc.md"
+        applyTo: "qt/CMakeLists.txt, qt/src/main.cpp, qt/src/**/*.qml, qt/src/**/*.h, qt/tests/test_bridge.cpp"

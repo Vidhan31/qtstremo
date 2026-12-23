@@ -341,6 +341,39 @@ struct TidbSettingsState {
     bool showPreview = true;
 };
 
+struct VideoEngineSettingsState {
+    QString videoRenderer = QStringLiteral("gpu-next");
+    QString hwdecOverride = QStringLiteral("auto");
+    QString interpolationMode = QStringLiteral("off");
+    QString toneMapping = QStringLiteral("auto");
+    QString targetPeak = QStringLiteral("auto");
+    QString debandPreset = QStringLiteral("off");
+    QString deinterlaceMode = QStringLiteral("auto");
+    QString scalingProfile = QStringLiteral("balanced");
+    QString audioDevice = QStringLiteral("auto");
+    QStringList audioPassthroughCodecs = {QStringLiteral("ac3"), QStringLiteral("eac3"), QStringLiteral("dts"),
+                                          QStringLiteral("dts-hd"), QStringLiteral("truehd")};
+    QString audioChannels = QStringLiteral("auto-safe");
+    QString audioLoudnessPreset = QStringLiteral("off");
+    QString subAssOverride = QStringLiteral("auto");
+    QString subHdrPeak = QStringLiteral("auto");
+    QString cachePreset = QStringLiteral("balanced");
+    QString seekPrecision = QStringLiteral("exact");
+    QString screenshotFormat = QStringLiteral("png");
+    QStringList customShaderPaths;
+    QStringList advancedMpvOptions;
+    float motionStrength = 0.0F;
+    float secondarySubScale = 1.0F;
+    std::uint16_t volumeMax = 150;
+    bool displayResampleSync = false;
+    bool dvP7ElFallback = false;
+    bool audioPassthroughEnabled = false;
+    bool audioNormalizeDownmix = false;
+    bool audioPitchCorrection = true;
+    std::uint8_t secondarySubPos = 0;
+    bool subFixTiming = false;
+};
+
 struct SettingsBootstrapState {
     QStringList interfaceLanguageOptions;
     bool tidbShowIntro = true;
@@ -357,6 +390,65 @@ struct PlayerOpeningEntry {
     QString streamName;
     bool isSeries = false;
     QString activeVideoId;
+};
+
+struct PlayerHttpHeaderEntry {
+    QString name;
+    QString value;
+};
+
+struct PlayerSubtitleEntry {
+    QString id;
+    QString lang;
+    QString label;
+    QString url;
+};
+
+struct PlayerLoadMediaEntry {
+    std::uint64_t generation = 0;
+    QString url;
+    QVector<PlayerHttpHeaderEntry> httpHeaders;
+    QString title;
+    QString streamLabel;
+    double startOffsetSecs = 0.0;
+    bool isSeries = false;
+    QString activeVideoId;
+    QVector<PlayerSubtitleEntry> subtitles;
+};
+
+struct PlayerSubtitleStyleEntry {
+    QString language;
+    bool autoSelect = true;
+    QString font;
+    int sizePercent = 100;
+    bool bold = false;
+    int offsetPercent = 5;
+    bool assStyling = false;
+    QString textColorHex;
+    QString backgroundColorHex;
+    QString outlineColorHex;
+    float seekStepSeconds = 10.0F;
+    float shortSeekStepSeconds = 5.0F;
+    std::uint32_t nextVideoPopupSeconds = 35;
+    QString audioLanguage;
+};
+
+struct PlayerEpisodeSummaryEntry {
+    bool hasEpisodeSelector = false;
+    QString metaId;
+    int activeSeason = -1;
+    int activeEpisodeIdx = -1;
+    QString activeVideoId;
+    bool hasNextEpisode = false;
+    QString nextEpisodeTitle;
+    QString seriesName;
+};
+
+struct PlayerSkipSegmentEntry {
+    QString kind;
+    QString label;
+    double startSecs = 0.0;
+    double endSecs = 0.0;
 };
 
 struct SearchSuggestionEntry {
@@ -506,8 +598,15 @@ Q_DECLARE_METATYPE(stremio::qt::StreamEntry)
 Q_DECLARE_METATYPE(stremio::qt::SettingsSyncState)
 Q_DECLARE_METATYPE(stremio::qt::StreamingServerConfigState)
 Q_DECLARE_METATYPE(stremio::qt::TidbSettingsState)
+Q_DECLARE_METATYPE(stremio::qt::VideoEngineSettingsState)
 Q_DECLARE_METATYPE(stremio::qt::SettingsBootstrapState)
 Q_DECLARE_METATYPE(stremio::qt::PlayerOpeningEntry)
+Q_DECLARE_METATYPE(stremio::qt::PlayerHttpHeaderEntry)
+Q_DECLARE_METATYPE(stremio::qt::PlayerSubtitleEntry)
+Q_DECLARE_METATYPE(stremio::qt::PlayerLoadMediaEntry)
+Q_DECLARE_METATYPE(stremio::qt::PlayerSubtitleStyleEntry)
+Q_DECLARE_METATYPE(stremio::qt::PlayerEpisodeSummaryEntry)
+Q_DECLARE_METATYPE(stremio::qt::PlayerSkipSegmentEntry)
 Q_DECLARE_METATYPE(stremio::qt::SearchSuggestionEntry)
 Q_DECLARE_METATYPE(stremio::qt::SearchResultsSyncState)
 Q_DECLARE_METATYPE(stremio::qt::AddonItemEntry)

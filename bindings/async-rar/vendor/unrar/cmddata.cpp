@@ -11,7 +11,11 @@ CommandData::CommandData()
 
 void CommandData::Init()
 {
-  RAROptions::Init();
+  // "*this={}" in RAROptions constructor causes the constructor to call itself
+  // infinitely, so we do it in the derived class instead.
+  *(RAROptions*)this={}; // Initialize all fields to default values.
+
+  RAROptions::Init(); // Set all non-default values.
 
   Command.clear();
   ArcName.clear();
@@ -69,9 +73,9 @@ void CommandData::ParseCommandLine(bool Preprocess,int argc, char *argv[])
       break;
     if (!FirstParam) // First parameter is the executable name.
       if (Preprocess)
-        PreprocessArg(Param.data());
+        PreprocessArg(Param.c_str());
       else
-        ParseArg(Param.data());
+        ParseArg(Param.c_str());
   }
 #else
   for (int I=1;I<argc;I++)
@@ -79,9 +83,9 @@ void CommandData::ParseCommandLine(bool Preprocess,int argc, char *argv[])
     std::wstring Arg;
     CharToWide(argv[I],Arg);
     if (Preprocess)
-      PreprocessArg(Arg.data());
+      PreprocessArg(Arg.c_str());
     else
-      ParseArg(Arg.data());
+      ParseArg(Arg.c_str());
   }
 #endif
   if (!Preprocess)
@@ -104,7 +108,7 @@ void CommandData::ParseArg(const wchar *Arg)
       Command=Arg;
 
 
-      Command[0]=toupperw(Command[0]);
+      Command[0]=etoupperw(Command[0]);
       // 'I' and 'S' commands can contain case sensitive strings after
       // the first character, so we must not modify their case.
       // 'S' can contain SFX name, which case is important in Unix.
@@ -139,7 +143,7 @@ void CommandData::ParseArg(const wchar *Arg)
             Arg[L-2]=='.' && (L==2 || L>=3 && IsPathDiv(Arg[L-3])))))
           FolderArg=true;
 
-        wchar CmdChar=toupperw(Command[0]);
+        wchar CmdChar=etoupperw(Command[0]);
         bool Add=wcschr(L"AFUM",CmdChar)!=NULL;
         bool Extract=CmdChar=='X' || CmdChar=='E';
         bool Repair=CmdChar=='R' && Command[1]==0;
@@ -178,7 +182,7 @@ void CommandData::ParseDone()
 {
   if (FileArgs.ItemsCount()==0 && !FileLists)
     FileArgs.AddString(MASKALL);
-  wchar CmdChar=toupperw(Command[0]);
+  wchar CmdChar=etoupperw(Command[0]);
   bool Extract=CmdChar=='X' || CmdChar=='E' || CmdChar=='P';
   if (Test && Extract)
     Test=false;        // Switch '-t' is senseless for 'X', 'E', 'P' commands.
@@ -255,8 +259,8 @@ void CommandData::ReadConfig()
       {
         wchar Cmd[16];
         wcsncpyz(Cmd,Command.c_str(),ASIZE(Cmd));
-        wchar C0=toupperw(Cmd[0]);
-        wchar C1=toupperw(Cmd[1]);
+        wchar C0=etoupperw(Cmd[0]);
+        wchar C1=etoupperw(Cmd[1]);
         if (C0=='I' || C0=='L' || C0=='M' || C0=='S' || C0=='V')
           Cmd[1]=0;
         if (C0=='R' && (C1=='R' || C1=='V'))
@@ -299,13 +303,13 @@ void CommandData::ProcessSwitch(const wchar *Switch)
   if (LargePageAlloc::ProcessSwitch(this,Switch))
     return;
 
-  switch(toupperw(Switch[0]))
+  switch(etoupperw(Switch[0]))
   {
     case '@':
       ListMode=Switch[1]=='+' ? RCLM_ACCEPT_LISTS:RCLM_REJECT_LISTS;
       break;
     case 'A':
-      switch(toupperw(Switch[1]))
+      switch(etoupperw(Switch[1]))
       {
         case 'C':
           ClearArc=true;
@@ -325,7 +329,7 @@ void CommandData::ProcessSwitch(const wchar *Switch)
           if (Switch[2]=='-' && Switch[3]==0)
             GenerateArcName=0;
           else
-            if (toupperw(Switch[2])=='F')
+            if (etoupperw(Switch[2])=='F')
               wcsncpyz(DefGenerateMask,Switch+3,ASIZE(DefGenerateMask));
             else
             {
@@ -338,7 +342,7 @@ void CommandData::ProcessSwitch(const wchar *Switch)
           IgnoreGeneralAttr=true;
           break;
         case 'M':
-          switch(toupperw(Switch[2]))
+          switch(etoupperw(Switch[2]))
           {
             case 0:
             case 'S':
@@ -376,7 +380,7 @@ void CommandData::ProcessSwitch(const wchar *Switch)
             BadSwitch(Switch);
       }
       else
-        switch(toupperw(Switch[1]))
+        switch(etoupperw(Switch[1]))
         {
           case '-':
             DisableComment=true;
@@ -396,7 +400,7 @@ void CommandData::ProcessSwitch(const wchar *Switch)
       if (Switch[2]!=0)
         BadSwitch(Switch);
       else
-        switch(toupperw(Switch[1]))
+        switch(etoupperw(Switch[1]))
         {
           case 'S':
             DisableSortSolid=true;
@@ -404,16 +408,23 @@ void CommandData::ProcessSwitch(const wchar *Switch)
           case 'H':
             OpenShared=true;
             break;
-          case 'F':
-            DeleteFiles=true;
+          case 'A':
+            DeleteArchive=true;
             break;
+
+#ifdef _WIN_ALL // Need it in UnRAR too for -da switch.
+          case 'R':
+            DeleteToRecycleBin=true;
+            break;
+#endif
+
           default:
             BadSwitch(Switch);
             break;
         }
       break;
     case 'E':
-      switch(toupperw(Switch[1]))
+      switch(etoupperw(Switch[1]))
       {
         case 'P':
           switch(Switch[2])
@@ -442,11 +453,11 @@ void CommandData::ProcessSwitch(const wchar *Switch)
         default:
           if (Switch[1]=='+')
           {
-            InclFileAttr|=GetExclAttr(Switch+2,InclDir);
+            InclFileAttr|=GetExclAttr(Switch+2,false,DirMode);
             InclAttrSet=true;
           }
           else
-            ExclFileAttr|=GetExclAttr(Switch+1,ExclDir);
+            ExclFileAttr|=GetExclAttr(Switch+1,true,DirMode);
           break;
       }
       break;
@@ -457,12 +468,14 @@ void CommandData::ProcessSwitch(const wchar *Switch)
         BadSwitch(Switch);
       break;
     case 'H':
-      switch (toupperw(Switch[1]))
+      switch(etoupperw(Switch[1]))
       {
         case 'P':
           EncryptHeaders=true;
           if (Switch[2]!=0)
           {
+            // We use this code for other archive formats too, so MAXPASSWORD
+            // instead of MAXPASSWORD_RAR.
             if (wcslen(Switch+2)>=MAXPASSWORD)
               uiMsg(UIERROR_TRUNCPSW,MAXPASSWORD-1);
             Password.Set(Switch+2);
@@ -515,10 +528,10 @@ void CommandData::ProcessSwitch(const wchar *Switch)
         SetConsoleMsgStream(MSG_NULL);
         break;
       }
-      if (toupperw(Switch[1])=='D')
+      if (etoupperw(Switch[1])=='D')
       {
         for (uint I=2;Switch[I]!=0;I++)
-          switch(toupperw(Switch[I]))
+          switch(etoupperw(Switch[I]))
           {
             case 'Q':
               MsgStream=MSG_ERRONLY;
@@ -569,7 +582,7 @@ void CommandData::ProcessSwitch(const wchar *Switch)
       }
       break;
     case 'K':
-      switch(toupperw(Switch[1]))
+      switch(etoupperw(Switch[1]))
       {
         case 'B':
           KeepBroken=true;
@@ -577,10 +590,36 @@ void CommandData::ProcessSwitch(const wchar *Switch)
         case 0:
           Lock=true;
           break;
+        default:
+          BadSwitch(Switch);
       }
       break;
+    case 'L':
+      if (wcsnicomp(Switch+1,L"IM",2)==0)
+      {
+        switch(etoupperw(Switch[3]))
+        {
+          case 'D':
+            CurDiskWrite=0; // It is already 0 for CLI, just reminder to reset it for GUI in another place.
+            MaxDiskWrite=GetModSize(Switch+4,1);
+            break;
+          case 'M':
+            MaxAllocate=GetModSize(Switch+4,1);
+            break;
+          case 'T':
+            StartRuntime=MonoClock()/CLOCKS_PER_SEC; // CLI sets it here, GUI in another place.
+            MaxRuntime=atoiw(Switch+4);
+            break;
+          default:
+            BadSwitch(Switch);
+            break;
+        }
+        break;
+      }
+      BadSwitch(Switch);
+      break;
     case 'M':
-      switch(toupperw(Switch[1]))
+      switch(etoupperw(Switch[1]))
       {
         case 'C':
           {
@@ -606,7 +645,7 @@ void CommandData::ProcessSwitch(const wchar *Switch)
                   while (IsDigit(*Str))
                     Str++;
                 }
-                switch(toupperw(*(Str++)))
+                switch(etoupperw(*(Str++)))
                 {
 //                  case 'T': Type=FILTER_TEXT;        break;
                   case 'E': Type=FILTER_E8;          break;
@@ -627,10 +666,10 @@ void CommandData::ProcessSwitch(const wchar *Switch)
           break;
         case 'D':
           {
-            bool SetDictLimit=toupperw(Switch[2])=='X';
+            bool SetDictLimit=etoupperw(Switch[2])=='X';
 
             uint64 Size=atoiw(Switch+(SetDictLimit ? 3 : 2));
-            wchar LastChar=toupperw(Switch[wcslen(Switch)-1]);
+            wchar LastChar=etoupperw(Switch[wcslen(Switch)-1]);
             if (IsDigit(LastChar))
               LastChar=SetDictLimit ? 'G':'M'; // Treat -md128 as -md128m and -mdx32 as -mdx32g.
             switch(LastChar)
@@ -651,7 +690,7 @@ void CommandData::ProcessSwitch(const wchar *Switch)
             // 2023.07.22: For 4 GB and less we also check that it is power of 2,
             // so archives are compatible with RAR 5.0+.
             // We allow Size>PACK_MAX_DICT here, so we can use -md[x] to unpack
-            // archives created by future versions with higher PACK_MAX_DICTþ
+            // archives created by future versions with higher PACK_MAX_DICT.
             uint Flags;
             if ((Size=Archive::GetWinSize(Size,Flags))==0 ||
                 Size<=0x100000000ULL && !IsPow2(Size))
@@ -666,11 +705,11 @@ void CommandData::ProcessSwitch(const wchar *Switch)
           }
           break;
         case 'E':
-          if (toupperw(Switch[2])=='S' && Switch[3]==0)
+          if (etoupperw(Switch[2])=='S' && Switch[3]==0)
             SkipEncrypted=true;
           break;
         case 'L':
-          if (toupperw(Switch[2])=='P')
+          if (etoupperw(Switch[2])=='P')
           {
             UseLargePages=true;
             if (!LargePageAlloc::IsPrivilegeAssigned() && LargePageAlloc::AssignConfirmation())
@@ -706,7 +745,7 @@ void CommandData::ProcessSwitch(const wchar *Switch)
     case 'X':
       if (Switch[1]!=0)
       {
-        StringList *Args=toupperw(Switch[0])=='N' ? &InclArgs:&ExclArgs;
+        StringList *Args=etoupperw(Switch[0])=='N' ? &InclArgs:&ExclArgs;
         if (Switch[1]=='@' && !IsWildcard(Switch))
           ReadTextFile(Switch+2,Args,false,true,FilelistCharset,true,true,true);
         else
@@ -714,7 +753,7 @@ void CommandData::ProcessSwitch(const wchar *Switch)
       }
       break;
     case 'O':
-      switch(toupperw(Switch[1]))
+      switch(etoupperw(Switch[1]))
       {
         case '+':
           Overwrite=OVERWRITE_ALL;
@@ -734,12 +773,10 @@ void CommandData::ProcessSwitch(const wchar *Switch)
           SaveHardLinks=true;
           break;
 
-
-#ifdef SAVE_LINKS
         case 'L':
           SaveSymLinks=true;
           for (uint I=2;Switch[I]!=0;I++)
-            switch(toupperw(Switch[I]))
+            switch(etoupperw(Switch[I]))
             {
               case 'A':
                 AbsoluteLinks=true;
@@ -752,7 +789,6 @@ void CommandData::ProcessSwitch(const wchar *Switch)
                 break;
             }
           break;
-#endif
 #ifdef PROPAGATE_MOTW
         case 'M':
           {
@@ -767,7 +803,7 @@ void CommandData::ProcessSwitch(const wchar *Switch)
 #endif
 #ifdef _WIN_ALL
         case 'N':
-          if (toupperw(Switch[2])=='I')
+          if (etoupperw(Switch[2])=='I')
             AllowIncompatNames=true;
           break;
 #endif
@@ -807,8 +843,8 @@ void CommandData::ProcessSwitch(const wchar *Switch)
       break;
 #ifndef SFX_MODULE
     case 'Q':
-      if (toupperw(Switch[1])=='O')
-        switch(toupperw(Switch[2]))
+      if (etoupperw(Switch[1])=='O')
+        switch(etoupperw(Switch[2]))
         {
           case 0:
             QOpenMode=QOPEN_AUTO;
@@ -828,7 +864,7 @@ void CommandData::ProcessSwitch(const wchar *Switch)
       break;
 #endif
     case 'R':
-      switch(toupperw(Switch[1]))
+      switch(etoupperw(Switch[1]))
       {
         case 0:
           Recurse=RECURSE_ALWAYS;
@@ -864,10 +900,56 @@ void CommandData::ProcessSwitch(const wchar *Switch)
         SolidCount=atoiw(&Switch[1]);
       }
       else
-        switch(toupperw(Switch[1]))
+        switch(etoupperw(Switch[1]))
         {
           case 0:
+          case '+':
+          case '=':
             Solid|=SOLID_NORMAL;
+            if (Switch[1]=='=')
+            {
+              uint Par=0;
+              for (const wchar *S=Switch+2;*S!=0;S++)
+              {
+                if (IsDigit(*S))
+                  Par=Par*10+*S-'0';
+                switch(etoupperw(*S))
+                {
+                  case '-':
+                    Solid=SOLID_NONE;
+                    break;
+                  case 'D':
+                    Solid|=SOLID_VOLUME_DEPENDENT;
+                    break;
+                  case 'E':
+                    Solid|=SOLID_FILEEXT;
+                    break;
+                  case 'F':
+                    Solid|=SOLID_COUNT;
+                    SolidCount=Par;
+                    break;
+                  case 'K':
+                    Solid|=SOLID_BLOCK_SIZE;
+                    SolidBlockSize=Par*1024LL;
+                    break;
+                  case 'M':
+                    Solid|=SOLID_BLOCK_SIZE;
+                    SolidBlockSize=Par*1024LL*1024LL;
+                    break;
+                  case 'G':
+                    Solid|=SOLID_BLOCK_SIZE;
+                    SolidBlockSize=Par*1024LL*1024LL*1024LL;
+                    break;
+                  case 'R':
+                    Solid=SOLID_RESET;
+                    break;
+                  case 'V':
+                    Solid|=SOLID_VOLUME_INDEPENDENT;
+                    break;
+                }
+
+              }
+            }
             break;
           case '-':
             Solid=SOLID_NONE;
@@ -883,22 +965,27 @@ void CommandData::ProcessSwitch(const wchar *Switch)
             break;
           case 'I':
             ProhibitConsoleInput();
+            // We do not assign the archive name automatically for -si
+            // if archive name is omitted and require the archive name to
+            // present always. Otherwise for"type arc.rar|rar x -si arc2.rar"
+            // if arc2.rar is a dummy archive name or file inside of arc.rar,
+            // which needs to be extracted.
             UseStdin=Switch[2] ? Switch+2:L"stdin";
             break;
           case 'L':
             if (IsDigit(Switch[2]))
-              FileSizeLess=GetVolSize(Switch+2,1);
+              FileSizeLess=GetModSize(Switch+2,1);
             break;
           case 'M':
             if (IsDigit(Switch[2]))
-              FileSizeMore=GetVolSize(Switch+2,1);
+              FileSizeMore=GetModSize(Switch+2,1);
             break;
           case 'C':
             {
               bool AlreadyBad=false; // Avoid reporting "bad switch" several times.
 
               RAR_CHARSET rch=RCH_DEFAULT;
-              switch(toupperw(Switch[2]))
+              switch(etoupperw(Switch[2]))
               {
                 case 'A':
                   rch=RCH_ANSI;
@@ -922,7 +1009,7 @@ void CommandData::ProcessSwitch(const wchar *Switch)
                   CommentCharset=FilelistCharset=ErrlogCharset=RedirectCharset=rch;
                 else
                   for (uint I=3;Switch[I]!=0 && !AlreadyBad;I++)
-                    switch(toupperw(Switch[I]))
+                    switch(etoupperw(Switch[I]))
                     {
                       case 'C':
                         CommentCharset=rch;
@@ -943,18 +1030,15 @@ void CommandData::ProcessSwitch(const wchar *Switch)
               SetConsoleRedirectCharset(RedirectCharset);
             }
             break;
-
+          default:
+            // 2026.03.11: User tried non-existent -s+
+            BadSwitch(Switch);
+            break;
         }
       break;
     case 'T':
-      switch(toupperw(Switch[1]))
+      switch(etoupperw(Switch[1]))
       {
-        case 'K':
-          ArcTime=ARCTIME_KEEP;
-          break;
-        case 'L':
-          ArcTime=ARCTIME_LATEST;
-          break;
         case 'O':
           SetTimeFilters(Switch+2,true,true);
           break;
@@ -988,13 +1072,13 @@ void CommandData::ProcessSwitch(const wchar *Switch)
         BadSwitch(Switch);
       break;
     case 'V':
-      switch(toupperw(Switch[1]))
+      switch(etoupperw(Switch[1]))
       {
         case 'P':
           VolumePause=true;
           break;
         case 'E':
-          if (toupperw(Switch[2])=='R')
+          if (etoupperw(Switch[2])=='R')
             VersionControl=atoiw(Switch+3)+1;
           break;
         case '-':
@@ -1158,7 +1242,7 @@ bool CommandData::IsSwitch(int Ch)
 
 
 #ifndef SFX_MODULE
-uint CommandData::GetExclAttr(const wchar *Str,bool &Dir)
+uint CommandData::GetExclAttr(const wchar *Str,bool Exclude,DIR_FILTER_MODE &DirMode)
 {
   if (IsDigit(*Str))
     return wcstol(Str,NULL,0);
@@ -1166,10 +1250,13 @@ uint CommandData::GetExclAttr(const wchar *Str,bool &Dir)
   uint Attr=0;
   while (*Str!=0)
   {
-    switch(toupperw(*Str))
+    switch(etoupperw(*Str))
     {
       case 'D':
-        Dir=true;
+        if (Exclude)
+          DirMode=Str[1]=='1' ? DIRFM_EXCLUDE_EMPTY:DIRFM_EXCLUDE_ALL;
+        else
+          DirMode=DIRFM_DIR_ONLY;
         break;
 #ifdef _UNIX
       case 'V':
@@ -1230,7 +1317,9 @@ void CommandData::ReportWrongSwitches(RARFORMAT Format)
 #endif
 
 
-int64 CommandData::GetVolSize(const wchar *S,uint DefMultiplier)
+// Get size for string with optional trailing modifiers like "100m".
+// DefMultiplier defines a multipler if no modifiers are present.
+int64 CommandData::GetModSize(const wchar *S,uint DefMultiplier)
 {
   int64 Size=0,FloatingDivider=0;
   for (uint I=0;S[I]!=0;I++)
@@ -1247,7 +1336,7 @@ int64 CommandData::GetVolSize(const wchar *S,uint DefMultiplier)
   {
     const wchar *ModList=L"bBkKmMgGtT";
     const wchar *Mod=wcschr(ModList,S[wcslen(S)-1]);
-    if (Mod==NULL)
+    if (Mod==nullptr)
       Size*=DefMultiplier;
     else
       for (ptrdiff_t I=2;I<=Mod-ModList;I+=2)

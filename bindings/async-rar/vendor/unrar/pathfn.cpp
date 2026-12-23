@@ -1,11 +1,11 @@
 #include "rar.hpp"
 
-wchar* PointToName(const wchar *Path)
+const wchar* PointToName(const wchar *Path)
 {
   for (int I=(int)wcslen(Path)-1;I>=0;I--)
     if (IsPathDiv(Path[I]))
       return (wchar*)&Path[I+1];
-  return (wchar*)((*Path!=0 && IsDriveDiv(Path[1])) ? Path+2:Path);
+  return *Path!=0 && IsDriveDiv(Path[1]) ? Path+2:Path;
 }
 
 
@@ -67,13 +67,17 @@ size_t ConvertPath(const std::wstring *SrcPath,std::wstring *DestPath)
         }
     }
 
-    // Skip any amount of .\ and ..\ in the beginning of path.
-    for (size_t J=I;J<S.size();J++)
-      if (IsPathDiv(S[J]))
-        I=J+1;
+    // Skip any amount of .\ and ..\ in the beginning of path, also as
+    // any amount of dots in the last path component.
+    for (size_t J=I;J<=S.size();J++)
+      if (J==S.size()) // Reached path end while scanning dots.
+        I=J; // Return the empty path.
       else
-        if (S[J]!='.')
-          break;
+        if (IsPathDiv(S[J]))
+          I=J+1;
+        else
+          if (S[J]!='.')
+            break;
     if (I==DestPos) // If nothing was removed.
       break;
     DestPos=I;
@@ -126,7 +130,7 @@ void SetSFXExt(std::wstring &SFXName)
 
 
 // 'Ext' is an extension with the leading dot, like L".rar".
-wchar *GetExt(const wchar *Name)
+const wchar *GetExt(const wchar *Name)
 {
   return Name==NULL ? NULL:wcsrchr(PointToName(Name),'.');
 }
@@ -169,7 +173,7 @@ bool IsWildcard(const std::wstring &Str)
   size_t StartPos=0;
 #ifdef _WIN_ALL
   // Not treat the special NTFS \\?\d: path prefix as a wildcard.
-  if (Str.rfind(L"\\\\?\\",0)==0)
+  if (starts_with(Str,L"\\\\?\\"))
     StartPos=4;
 #endif
   return Str.find_first_of(L"*?",StartPos)!=std::wstring::npos;
@@ -281,9 +285,15 @@ bool GetAppDataPath(std::wstring &Path,bool Create)
 #if defined(_WIN_ALL)
 bool SHGetPathStrFromIDList(PCIDLIST_ABSOLUTE pidl,std::wstring &Path)
 {
-  std::vector<wchar> Buf(MAX_PATH);
-  bool Success=SHGetPathFromIDList(pidl,Buf.data())!=FALSE;
-  Path=Buf.data();
+  // Allocate size enough for both SHGetPathFromIDList and its *Ex version.
+  std::vector<wchar> Buf(Max(MAXPATHSIZE,MAX_PATH));
+#if _WIN32_WINNT >= _WIN32_WINNT_VISTA // Vista+.
+  bool Success=SHGetPathFromIDListEx(pidl,Buf.data(),(DWORD)Buf.size(),0)!=FALSE;
+#else
+  bool Success=SHGetPathFromIDList(pidl,Buf.data())!=FALSE; // XP, limited to 260 chars.
+#endif
+  if (Success)
+    Path=Buf.data();
   return Success;
 }
 #endif
@@ -294,6 +304,7 @@ void GetRarDataPath(std::wstring &Path,bool Create)
 {
   Path.clear();
 
+  // This option to change %AppData% location is documented in wunrar.chm.
   HKEY hKey;
   if (RegOpenKeyEx(HKEY_CURRENT_USER,L"Software\\WinRAR\\Paths",0,
                    KEY_QUERY_VALUE,&hKey)==ERROR_SUCCESS)
@@ -305,8 +316,8 @@ void GetRarDataPath(std::wstring &Path,bool Create)
       std::vector<wchar> PathBuf(DataSize/sizeof(wchar));
       RegQueryValueEx(hKey,L"AppData",0,NULL,(BYTE *)PathBuf.data(),&DataSize);
       Path=PathBuf.data();
-      RegCloseKey(hKey);
     }
+    RegCloseKey(hKey);
   }
 
   if (Path.empty() || !FileExist(Path))
@@ -328,14 +339,35 @@ bool EnumConfigPaths(uint Number,std::wstring &Path,bool Create)
   };
   if (Number==0)
   {
-    char *EnvStr=getenv("HOME");
-    if (EnvStr!=NULL)
+    const char *EnvStr=getenv("HOME");
+    if (EnvStr!=nullptr)
       CharToWide(EnvStr,Path);
     else
       Path=ConfPath[0];
     return true;
   }
-  Number--;
+  if (Number==1) // According to XDG Base Directory Specification.
+  {
+    const char *EnvStr=getenv("XDG_CONFIG_HOME");
+    if (EnvStr!=nullptr && *EnvStr!=0)
+    {
+      CharToWide(EnvStr,Path);
+      MakeName(Path,L"rar",Path);
+    }
+    else
+    {
+      const char *EnvStr=getenv("HOME");
+      if (EnvStr!=nullptr)
+      {
+        CharToWide(EnvStr,Path);
+        MakeName(Path,L".config/rar",Path);
+      }
+      else
+        Path=ConfPath[0];
+    }
+    return true;
+  }
+  Number-=2;
   if (Number>=ASIZE(ConfPath))
     return false;
   Path=ConfPath[Number];
@@ -512,7 +544,15 @@ bool IsNameUsable(const std::wstring &Name)
 
 void MakeNameUsable(std::wstring &Name,bool Extended)
 {
-  for (size_t I=0;I<Name.size();I++)
+  size_t StartPos=0;
+#ifdef _WIN_ALL
+  // 2025.07.03: Do not replace '?' and ':' in \\?\d: in the beginning of path
+  // in Windows.
+  if (Name.size()>5 && starts_with(Name,L"\\\\?\\") && IsDriveLetter(&Name[4]))
+    StartPos=6;
+#endif
+
+  for (size_t I=StartPos;I<Name.size();I++)
   {
     if (wcschr(Extended ? L"?*<>|\"":L"?*",Name[I])!=NULL || 
         Extended && (uint)Name[I]<32)
@@ -804,7 +844,8 @@ static void GenArcName(std::wstring &ArcName,const std::wstring &GenerateMask,ui
     Pos++;          // Skip '+' in the beginning of time mask.
   }
 
-  std::wstring Mask=!GenerateMask.empty() ? GenerateMask.substr(Pos):L"yyyymmddhhmmss";
+  // Set the default mask for -ag or -ag+, use the specified otherwise.
+  std::wstring Mask=GenerateMask.size()>Pos ? GenerateMask.substr(Pos):L"yyyymmddhhmmss";
 
   bool QuoteMode=false;
   uint MAsMinutes=0; // By default we treat 'M' as months.
@@ -817,24 +858,32 @@ static void GenArcName(std::wstring &ArcName,const std::wstring &GenerateMask,ui
     }
     if (QuoteMode)
       continue;
-    int CurChar=toupperw(Mask[I]);
+    int CurChar=etoupperw(Mask[I]);
     if (CurChar=='H')
       MAsMinutes=2; // Treat next two 'M' after 'H' as minutes.
     if (CurChar=='D' || CurChar=='Y')
       MAsMinutes=0; // Treat 'M' in HHDDMMYY and HHYYMMDD as month.
 
-    if (MAsMinutes>0 && CurChar=='M')
-    {
-      // Replace minutes with 'I'. We use 'M' both for months and minutes,
-      // so we treat as minutes only those 'M', which are found after hours.
-      Mask[I]='I';
-      MAsMinutes--;
-    }
+    if (CurChar=='M')
+      if (MAsMinutes>0)
+      {
+        // Replace minutes with 'I'. We use 'M' both for months and minutes,
+        // so we treat as minutes only those 'M', which are found after hours.
+        Mask[I]='I';
+        MAsMinutes--;
+      }
+      else
+      {
+        // Treat 3 or more 'M' as a month name and replace with 'O'.
+        if (I+2<Mask.size() && etoupperw(Mask[I+1])=='M' && etoupperw(Mask[I+2])=='M')
+          for (uint J=I;J<Mask.size() && etoupperw(Mask[J])=='M';J++)
+            Mask[J]='O';
+      }
     if (CurChar=='N')
     {
       uint Digits=GetDigits(ArcNumber);
       uint NCount=0;
-      while (toupperw(Mask[I+NCount])=='N')
+      while (etoupperw(Mask[I+NCount])=='N')
         NCount++;
 
       // Here we ensure that we have enough 'N' characters to fit all digits
@@ -874,21 +923,30 @@ static void GenArcName(std::wstring &ArcName,const std::wstring &GenerateMask,ui
   if (StartWeekDay%7>=4)
     CurWeek++;
 
-  const size_t FieldSize=11;
-  char Field[10][FieldSize];
+  const size_t FieldSize=20;
+  wchar Field[12][FieldSize];
 
-  snprintf(Field[0],FieldSize,"%04u",rlt.Year);
-  snprintf(Field[1],FieldSize,"%02u",rlt.Month);
-  snprintf(Field[2],FieldSize,"%02u",rlt.Day);
-  snprintf(Field[3],FieldSize,"%02u",rlt.Hour);
-  snprintf(Field[4],FieldSize,"%02u",rlt.Minute);
-  snprintf(Field[5],FieldSize,"%02u",rlt.Second);
-  snprintf(Field[6],FieldSize,"%02u",(uint)CurWeek);
-  snprintf(Field[7],FieldSize,"%u",(uint)WeekDay+1);
-  snprintf(Field[8],FieldSize,"%03u",rlt.yDay+1);
-  snprintf(Field[9],FieldSize,"%05u",ArcNumber);
+  swprintf(Field[0],FieldSize,L"%04u",rlt.Year);
+  swprintf(Field[1],FieldSize,L"%02u",rlt.Month);
+  swprintf(Field[2],FieldSize,L"%02u",rlt.Day);
+  swprintf(Field[3],FieldSize,L"%02u",rlt.Hour);
+  swprintf(Field[4],FieldSize,L"%02u",rlt.Minute);
+  swprintf(Field[5],FieldSize,L"%02u",rlt.Second);
+  swprintf(Field[6],FieldSize,L"%02u",(uint)CurWeek);
+  swprintf(Field[7],FieldSize,L"%u",(uint)WeekDay+1);
+  swprintf(Field[8],FieldSize,L"%03u",rlt.yDay+1);
+  swprintf(Field[9],FieldSize,L"%05u",ArcNumber);
+  wcsncpyz(Field[10],uiGetWeekDayName(rlt.wDay),FieldSize);
+  wcsncpyz(Field[11],GetMonthName(rlt.Month-1),FieldSize);
 
-  const wchar *MaskChars=L"YMDHISWAEN";
+  int LField[sizeof(Field)/sizeof(Field[0])]; // Field lengths.
+  for (size_t I=0;I<ASIZE(LField);I++)
+    LField[I]=(int)wcslen(Field[I]);
+
+  // Mask characters and alignment. 'R' to prefer characters from right if mask
+  // is shorter than field, 'L' - from left.
+  const wchar *MaskChars=L"YMDHISWAENKO";
+  const wchar *MaskAlign=L"RRRRRRRRRRLL";
 
   // How many times every modifier character was encountered in the mask.
   int CField[sizeof(Field)/sizeof(Field[0])]{};
@@ -903,9 +961,16 @@ static void GenArcName(std::wstring &ArcName,const std::wstring &GenerateMask,ui
     }
     if (QuoteMode)
       continue;
-    const wchar *ChPtr=wcschr(MaskChars,toupperw(Mask[I]));
-    if (ChPtr!=NULL)
-      CField[ChPtr-MaskChars]++;
+    const wchar *ChPtr=wcschr(MaskChars,etoupperw(Mask[I]));
+    if (ChPtr!=nullptr)
+    {
+      size_t FieldPos=ChPtr-MaskChars;
+      // Need it only for right aligned masks. It is important to not
+      // exceed the actual field length here, so we do not read beyond
+      // the field buffer here.
+      if (MaskAlign[FieldPos]=='R' && CField[FieldPos]<LField[FieldPos])
+        CField[FieldPos]++;
+    }
    }
 
   wchar DateText[MAX_GENERATE_MASK];
@@ -918,7 +983,7 @@ static void GenArcName(std::wstring &ArcName,const std::wstring &GenerateMask,ui
       QuoteMode=(Mask[I]=='{');
       continue;
     }
-    const wchar *ChPtr=wcschr(MaskChars,toupperw(Mask[I]));
+    const wchar *ChPtr=wcschr(MaskChars,etoupperw(Mask[I]));
     if (ChPtr==NULL || QuoteMode)
     {
       DateText[J]=Mask[I];
@@ -928,33 +993,25 @@ static void GenArcName(std::wstring &ArcName,const std::wstring &GenerateMask,ui
       if (DateText[J]==':')
         DateText[J]='_';
 #endif
+      DateText[++J]=0;
     }
     else
     {
       size_t FieldPos=ChPtr-MaskChars;
-      int CharPos=(int)strlen(Field[FieldPos])-CField[FieldPos]--;
 
-      // CField[FieldPos] shall have exactly 3 "MMM" symbols, so we do not
-      // repeat the month name in case "MMMMMMMM" mask. But since we
-      // decremented CField[FieldPos] above, we compared it with 2.
-      if (FieldPos==1 && CField[FieldPos]==2 &&
-          toupperw(Mask[I+1])=='M' && toupperw(Mask[I+2])=='M')
+      if (MaskAlign[FieldPos]=='L')
       {
-        wcsncpyz(DateText+J,GetMonthName(rlt.Month-1),ASIZE(DateText)-J);
-        J=wcslen(DateText);
-        I+=2;
-        continue;
+        // Process left aligned masks, such as month names or days of week
+        // names, from left to right. Important if mask is shorter than name,
+        // like -agKK.
+        if (CField[FieldPos]<LField[FieldPos])
+          DateText[J++]=Field[FieldPos][CField[FieldPos]++];
       }
-      // If CharPos is negative, we have more modifier characters than
-      // matching time data. We prefer to issue a modifier character
-      // instead of repeating time data from beginning, so user can notice
-      // excessive modifiers added by mistake.
-      if (CharPos<0)
-        DateText[J]=Mask[I];
       else
-        DateText[J]=Field[FieldPos][CharPos];
+        if (CField[FieldPos]>=0)
+          DateText[J++]=Field[FieldPos][LField[FieldPos]-CField[FieldPos]--];
+      DateText[J]=0;
     }
-    DateText[++J]=0;
   }
 
   if (Prefix)
@@ -1074,34 +1131,34 @@ void ConvertToPrecomposed(std::wstring &Name)
 }
 
 
+// Prevent users to accidentally create files, which they might fail to open
+// in their favorite apps or even fail to delete in a file manager.
 void MakeNameCompatible(std::wstring &Name)
 {
   // Remove trailing spaces and dots in file name and in dir names in path.
-  for (int I=0;I<(int)Name.size();I++)
-    if (I+1==Name.size() || IsPathDiv(Name[I+1]))
-      while (I>=0 && (Name[I]=='.' || Name[I]==' '))
+  for (size_t I=0;I<Name.size();I++)
+    if ((Name[I]=='.' || Name[I]==' ') && (I+1==Name.size() || IsPathDiv(Name[I+1])))
+    {
+      // 2024.05.01: Permit several legitimate "dot before separator" cases
+      // including exotic d:.\path1 and d:..\path1 requested by a user.
+      // Leading dots are possible here if specified by user
+      // in the destination path.
+      bool Remove=true;
+      if (Name[I]=='.')
       {
-        if (I==0 && Name[I]==' ')
-        {
-          // Windows 10 Explorer can't rename or delete " " files and folders.
-          Name[I]='_'; // Convert " /path" to "_/path".
-          break;
-        }
-        if (Name[I]=='.')
-        {
-          // 2024.05.01: Permit ./path1, path1/./path2, ../path1,
-          // path1/../path2 and exotic Win32 d:.\path1, d:..\path1 paths
-          // requested by user. Leading dots are possible here if specified
-          // by user in the destination path.
-          if (I==0 || IsPathDiv(Name[I-1]) || I==2 && IsDriveLetter(Name))
-            break;
-          if (I>=1 && Name[I-1]=='.' && (I==1 || IsPathDiv(Name[I-2]) ||
-              I==3 && IsDriveLetter(Name)))
-            break;
-        }
-        Name.erase(I,1);
-        I--;
+        // Permit ./path1, path1/./path2 and d:.\path1.
+        if (I==0 || IsPathDiv(Name[I-1]) || I==2 && IsDriveLetter(Name))
+          Remove=false;
+
+        // Permit ../path1, path1/../path2 and d:..\path1.
+        if (I>=1 && Name[I-1]=='.' && (I==1 || IsPathDiv(Name[I-2]) ||
+            I==3 && IsDriveLetter(Name)))
+          Remove=false;
       }
+
+      if (Remove)
+        Name[I]='_';
+    }
 
   // Rename reserved device names, such as aux.txt to _aux.txt.
   // We check them in path components too, where they are also prohibited.
@@ -1127,15 +1184,15 @@ void MakeNameCompatible(std::wstring &Name)
               break;
             }
             else
-              if (Devices[J][K]!=toupperw(s[K]))
+              if (Devices[J][K]!=etoupperw(s[K]))
                 break;
       if (MatchFound)
       {
         std::wstring OrigName=Name;
         Name.insert(I,1,'_');
 #ifndef SFX_MODULE
-        uiMsg(UIMSG_CORRECTINGNAME,nullptr);
-        uiMsg(UIERROR_RENAMING,nullptr,OrigName,Name);
+        uiMsg(UIMSG_CORRECTINGNAME,L"");
+        uiMsg(UIERROR_RENAMING,L"",OrigName,Name);
 #endif
       }
     }
@@ -1150,7 +1207,7 @@ std::wstring GetModuleFileStr()
 {
   HMODULE hModule=nullptr;
   
-  std::vector<wchar> Path(256);
+  std::vector<wchar> Path(MAX_PATH);
   while (Path.size()<=MAXPATHSIZE)
   {
     if (GetModuleFileName(hModule,Path.data(),(DWORD)Path.size())<Path.size())

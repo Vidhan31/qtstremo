@@ -91,6 +91,37 @@ pub(crate) struct LibtorrentFileStream {
     pub(crate) v2_label_checked: bool,
 }
 
+fn deadline_with_jitter(deadline: i32, stream_id: usize, non_time_critical: bool) -> Option<i32> {
+    if non_time_critical {
+        None
+    } else if deadline == 0 || deadline >= 100_000 {
+        Some(deadline)
+    } else {
+        let jitter = (stream_id % 10) as i32 * 5;
+        Some(deadline.saturating_add(jitter))
+    }
+}
+
+fn adaptive_prefetch_count(download_speed_ema: f64) -> i32 {
+    if download_speed_ema > 10_000_000.0 {
+        8
+    } else if download_speed_ema > 5_000_000.0 {
+        5
+    } else if download_speed_ema > 1_000_000.0 {
+        3
+    } else {
+        2
+    }
+}
+
+fn compute_seek_position(current_pos: u64, file_size: u64, position: std::io::SeekFrom) -> u64 {
+    match position {
+        std::io::SeekFrom::Start(pos) => pos,
+        std::io::SeekFrom::Current(delta) => (current_pos as i64 + delta).max(0) as u64,
+        std::io::SeekFrom::End(delta) => (file_size as i64 + delta).max(0) as u64,
+    }
+}
+
 impl LibtorrentFileStream {
     fn schedule_retry(&mut self, cx: &mut std::task::Context<'_>, delay: Duration) {
         if self.retry_sleep.is_none() {
@@ -124,25 +155,19 @@ impl LibtorrentFileStream {
                 self.playback_intent,
                 PlaybackIntent::InternalProbe | PlaybackIntent::Background
             );
-        let jitter = (self.stream_id % 10) as i32 * 5;
         let assignments = assignments
             .into_iter()
             .filter(|assignment| {
                 assignment.piece_idx >= self.first_piece && assignment.piece_idx <= self.last_piece
             })
-            .map(|assignment| {
-                let deadline_ms = if non_time_critical {
-                    None
-                } else if assignment.deadline == 0 || assignment.deadline >= 100_000 {
-                    Some(assignment.deadline)
-                } else {
-                    Some(assignment.deadline.saturating_add(jitter))
-                };
-                super::playback::LibtorrentPiecePriority {
-                    piece: assignment.piece_idx,
-                    priority: assignment.piece_priority,
-                    deadline_ms,
-                }
+            .map(|assignment| super::playback::LibtorrentPiecePriority {
+                piece: assignment.piece_idx,
+                priority: assignment.piece_priority,
+                deadline_ms: deadline_with_jitter(
+                    assignment.deadline,
+                    self.stream_id,
+                    non_time_critical,
+                ),
             })
             .collect::<Vec<_>>();
         let applied = assignments.len();
@@ -540,15 +565,7 @@ impl tokio::io::AsyncRead for LibtorrentFileStream {
                     let last_piece = self.last_piece;
 
                     // ADAPTIVE PREFETCH COUNT
-                    let prefetch_count: i32 = if self.download_speed_ema > 10_000_000.0 {
-                        8
-                    } else if self.download_speed_ema > 5_000_000.0 {
-                        5
-                    } else if self.download_speed_ema > 1_000_000.0 {
-                        3
-                    } else {
-                        2
-                    };
+                    let prefetch_count = adaptive_prefetch_count(self.download_speed_ema);
 
                     // Spawn background prefetch task (memory-only: read directly from storage)
                     tokio::spawn(async move {
@@ -767,11 +784,7 @@ impl tokio::io::AsyncSeek for LibtorrentFileStream {
         position: std::io::SeekFrom,
     ) -> std::io::Result<()> {
         // Calculate target position
-        let new_pos = match position {
-            std::io::SeekFrom::Start(pos) => pos,
-            std::io::SeekFrom::Current(delta) => (self.current_pos as i64 + delta).max(0) as u64,
-            std::io::SeekFrom::End(delta) => (self.file_size as i64 + delta).max(0) as u64,
-        };
+        let new_pos = compute_seek_position(self.current_pos, self.file_size, position);
 
         // DETERMINISTIC: Preserve route-level metadata classification. Near-tail
         // playback ranges can be real playback, so do not reclassify them here.
@@ -817,5 +830,47 @@ impl tokio::io::AsyncSeek for LibtorrentFileStream {
         }
 
         std::task::Poll::Ready(Ok(pos))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::SeekFrom;
+
+    #[test]
+    fn deadline_with_jitter_respects_criticality_and_sentinel_bounds() {
+        assert_eq!(deadline_with_jitter(500, 3, true), None);
+        assert_eq!(deadline_with_jitter(0, 3, true), None);
+        // Zero and >= 100_000 bypass jitter so urgent/deferred sentinels stay exact.
+        assert_eq!(deadline_with_jitter(0, 3, false), Some(0));
+        assert_eq!(deadline_with_jitter(100_000, 3, false), Some(100_000));
+        assert_eq!(deadline_with_jitter(99_999, 1, false), Some(100_004));
+        // Jitter wraps modulo 10 streams * 5 ms.
+        assert_eq!(deadline_with_jitter(500, 0, false), Some(500));
+        assert_eq!(deadline_with_jitter(500, 9, false), Some(545));
+        assert_eq!(deadline_with_jitter(500, 10, false), Some(500));
+    }
+
+    #[test]
+    fn adaptive_prefetch_count_thresholds_are_strict() {
+        assert_eq!(adaptive_prefetch_count(0.0), 2);
+        assert_eq!(adaptive_prefetch_count(1_000_000.0), 2);
+        assert_eq!(adaptive_prefetch_count(1_000_000.1), 3);
+        assert_eq!(adaptive_prefetch_count(5_000_000.0), 3);
+        assert_eq!(adaptive_prefetch_count(5_000_000.1), 5);
+        assert_eq!(adaptive_prefetch_count(10_000_000.0), 5);
+        assert_eq!(adaptive_prefetch_count(10_000_000.1), 8);
+    }
+
+    #[test]
+    fn compute_seek_position_clamps_negative_offsets_to_zero() {
+        assert_eq!(compute_seek_position(50, 100, SeekFrom::Start(25)), 25);
+        assert_eq!(compute_seek_position(50, 100, SeekFrom::Current(10)), 60);
+        assert_eq!(compute_seek_position(50, 100, SeekFrom::Current(-10)), 40);
+        assert_eq!(compute_seek_position(50, 100, SeekFrom::Current(-51)), 0);
+        assert_eq!(compute_seek_position(50, 100, SeekFrom::End(-20)), 80);
+        assert_eq!(compute_seek_position(50, 100, SeekFrom::End(-101)), 0);
+        assert_eq!(compute_seek_position(50, 100, SeekFrom::End(0)), 100);
     }
 }

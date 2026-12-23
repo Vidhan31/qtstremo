@@ -623,6 +623,7 @@ pub struct AppSession {
     pub content_settings: crate::models::content_settings::ContentSettingsController,
     pub community_addons: CommunityAddonsController,
     pub details: DetailsController,
+    pub player: crate::models::player::PlayerController,
     pub settings: SettingsController,
     pub settings_bootstrap: SettingsBootstrapView,
     pub profiles: crate::models::profiles_manager::ProfilesManagerController,
@@ -664,7 +665,7 @@ impl AppSession {
             ui_state,
             initial_command,
             commands,
-            media_session: _,
+            media_session,
         } = options;
 
         core_env::install_runtime_handle(tokio::runtime::Handle::current());
@@ -848,6 +849,12 @@ impl AppSession {
         });
 
         let community_addons = CommunityAddonsController::new();
+        let player = Arc::new(crate::models::player::PlayerController::new(
+            Arc::clone(&runtime),
+            navigation.clone(),
+            ui.clone(),
+            media_session,
+        ));
         let (event_loop_shutdown, event_loop_shutdown_rx) = tokio::sync::oneshot::channel();
         let event_loop_task = event_loop::start_event_loop(
             rx,
@@ -859,6 +866,7 @@ impl AppSession {
             navigation.clone(),
             Arc::clone(&discord_rpc),
             community_addons.clone(),
+            Arc::clone(&player),
         );
 
         let auth = AuthController::new(Arc::clone(&runtime), ui.clone(), Arc::clone(&ui_state));
@@ -985,6 +993,7 @@ impl AppSession {
             content_settings,
             community_addons,
             details,
+            player: (*player).clone(),
             settings,
             settings_bootstrap,
             profiles: profiles_controller,
@@ -1020,6 +1029,7 @@ impl AppSession {
                 true,
             );
         }
+        self.player.report_unload();
         self.command_task.abort();
         // Signal the event loop to stop emitting UI updates and return `rx`
         // rather than aborting it: dropping `rx` while `stremio-core` effects

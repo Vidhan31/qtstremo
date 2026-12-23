@@ -5,6 +5,7 @@ use crate::updater::version::UpdateChannel;
 use axum::{
     Json,
     extract::{Query, RawQuery, State},
+    http::{HeaderMap, header},
     response::IntoResponse,
 };
 use enginefs::backend::{
@@ -923,6 +924,146 @@ pub(crate) async fn set_settings(
     Ok(Json(SuccessResponse { success: true }))
 }
 
+fn url_host_is_loopback(host: Option<&url::Host<&str>>) -> bool {
+    match host {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(domain)) => {
+            domain.eq_ignore_ascii_case("localhost") || domain.eq_ignore_ascii_case("localhost.")
+        }
+        None => false,
+    }
+}
+
+/// Validate that a loopback tracker-refresh request comes from the local
+/// server itself rather than a cross-origin browser page or a DNS-rebinding
+/// hostname. Non-browser local clients may omit `Origin`; `null` origins are
+/// always rejected.
+fn refresh_request_is_local(state: &AppState, headers: &HeaderMap) -> bool {
+    if let Some(host_header) = headers.get(header::HOST) {
+        let Ok(host) = host_header.to_str() else {
+            return false;
+        };
+        if host.contains(['/', '@', '?', '#']) {
+            return false;
+        }
+        let Ok(parsed) = url::Url::parse(&format!("http://{host}/")) else {
+            return false;
+        };
+        if !url_host_is_loopback(parsed.host().as_ref())
+            || parsed.port_or_known_default() != Some(state.http_addr.port())
+        {
+            return false;
+        }
+    }
+
+    if let Some(origin_header) = headers.get(header::ORIGIN) {
+        let Ok(origin) = origin_header.to_str() else {
+            return false;
+        };
+        if origin.trim().eq_ignore_ascii_case("null") {
+            return false;
+        }
+        let Ok(parsed) = url::Url::parse(origin) else {
+            return false;
+        };
+        if !matches!(parsed.scheme(), "http" | "https")
+            || parsed.path() != "/"
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return false;
+        }
+        if !url_host_is_loopback(parsed.host().as_ref())
+            || parsed.port_or_known_default() != Some(state.http_addr.port())
+        {
+            return false;
+        }
+    }
+
+    true
+}
+
+pub(crate) async fn refresh_trackers(
+    State(state): State<AppState>,
+    crate::state::PeerAddr(peer): crate::state::PeerAddr,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    if !peer.is_some_and(|addr| addr.ip().is_loopback())
+        || !refresh_request_is_local(&state, &headers)
+    {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "success": false,
+                "error": "tracker refresh endpoint is local-only"
+            })),
+        )
+            .into_response();
+    }
+
+    // Fetch deadlines live inside `TrackerManager::fetch_trackers` so an
+    // outer timeout can never cancel `save_trackers` after atomic rename and
+    // leave disk ahead of live in-memory settings.
+    let mut any_updated = false;
+    match state.engine.refresh_trackers().await {
+        Ok(outcome) => {
+            if outcome == enginefs::TrackerRefreshOutcome::Updated {
+                any_updated = true;
+            }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "Manual tracker refresh failed for primary engine");
+            return (
+                axum::http::StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({
+                    "success": false,
+                    "error": "Failed to refresh trackers"
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    if !std::sync::Arc::ptr_eq(&state.engine, &state.download_engine) {
+        match state.download_engine.refresh_trackers().await {
+            Ok(outcome) => {
+                if outcome == enginefs::TrackerRefreshOutcome::Updated {
+                    any_updated = true;
+                }
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "Manual tracker refresh failed for download engine");
+                return (
+                    axum::http::StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({
+                        "success": false,
+                        "error": "Failed to refresh trackers"
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    let status = if any_updated {
+        "updated"
+    } else {
+        "kept_existing"
+    };
+    (
+        axum::http::StatusCode::OK,
+        Json(serde_json::json!({
+            "success": true,
+            "updated": any_updated,
+            "status": status
+        })),
+    )
+        .into_response()
+}
+
 pub(crate) async fn get_device_info() -> Json<DeviceInfoResponse> {
     let profiles = probe_hwaccel().await;
     Json(DeviceInfoResponse {
@@ -1293,6 +1434,21 @@ mod tests {
         }
     }
 
+    fn refresh_headers(entries: &[(&str, &str)]) -> axum::http::HeaderMap {
+        let mut headers = axum::http::HeaderMap::new();
+        for (name, value) in entries {
+            headers.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).expect("header name"),
+                axum::http::HeaderValue::from_str(value).expect("header value"),
+            );
+        }
+        headers
+    }
+
+    fn local_refresh_headers() -> axum::http::HeaderMap {
+        refresh_headers(&[("host", "127.0.0.1:11470")])
+    }
+
     #[tokio::test]
     async fn update_settings_persists_before_applying() {
         let config_dir = tempfile::tempdir().expect("config dir");
@@ -1533,5 +1689,240 @@ mod tests {
                 "no engine may be created for malformed hash {malformed}"
             );
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Covers loopback, header, persistence, and tracker-refresh success/failure paths"
+    )]
+    async fn refresh_trackers_requires_loopback_peer_and_succeeds_locally() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = socket.read(&mut buf).await;
+                let body = "udp://local.example:1337\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let settings = Arc::new(tokio::sync::RwLock::new(ServerSettings {
+            trackers_source_url: format!("http://{addr}/trackers.txt"),
+            ..settings_with("/cache")
+        }));
+        let update_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let storage = Arc::new(crate::state::TrackerStorageBridge::new(
+            Arc::clone(&settings),
+            config_dir.path().join("settings.json"),
+            Arc::clone(&update_lock),
+        ));
+        let engine = Arc::new(
+            enginefs::EngineFS::new_with_storage(
+                engine_root.path().to_path_buf(),
+                enginefs::backend::BackendConfig::default(),
+                Some(storage),
+            )
+            .await
+            .expect("engine with storage"),
+        );
+        let state = AppState {
+            settings_update_lock: update_lock,
+            ..AppState::new_with_shared_settings(engine, settings, config_dir.path().to_path_buf())
+        };
+
+        // Missing and non-loopback peers fail closed with 403.
+        for peer in [
+            None,
+            Some(std::net::SocketAddr::from(([192, 0, 2, 1], 1234))),
+        ] {
+            let resp = refresh_trackers(
+                State(state.clone()),
+                crate::state::PeerAddr(peer),
+                local_refresh_headers(),
+            )
+            .await;
+            assert_eq!(resp.status(), axum::http::StatusCode::FORBIDDEN);
+        }
+
+        // Cross-origin browsers, DNS-rebinding Host headers, and `null`
+        // origins are rejected even from a loopback peer.
+        let local_peer =
+            crate::state::PeerAddr(Some(std::net::SocketAddr::from(([127, 0, 0, 1], 5555))));
+        for headers in [
+            refresh_headers(&[("host", "evil.example:11470")]),
+            refresh_headers(&[("host", "127.0.0.1:9999")]),
+            refresh_headers(&[("host", "127.0.0.1:11470"), ("origin", "null")]),
+            refresh_headers(&[
+                ("host", "127.0.0.1:11470"),
+                ("origin", "https://evil.example"),
+            ]),
+            refresh_headers(&[
+                ("host", "127.0.0.1:11470"),
+                ("origin", "http://127.0.0.1:9999"),
+            ]),
+        ] {
+            let resp = refresh_trackers(State(state.clone()), local_peer, headers).await;
+            assert_eq!(resp.status(), axum::http::StatusCode::FORBIDDEN);
+        }
+
+        // Loopback peer succeeds and persists synchronously before returning.
+        let ok = refresh_trackers(
+            State(state.clone()),
+            local_peer,
+            refresh_headers(&[
+                ("host", "127.0.0.1:11470"),
+                ("origin", "http://127.0.0.1:11470"),
+            ]),
+        )
+        .await;
+        assert_eq!(ok.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(ok.into_body(), 1024)
+            .await
+            .expect("body bytes");
+        let payload: serde_json::Value = serde_json::from_slice(&body).expect("json body");
+        assert_eq!(payload["success"], true);
+        assert_eq!(payload["updated"], true);
+        assert_eq!(payload["status"], "updated");
+        assert_eq!(
+            state.settings.read().await.cached_trackers,
+            ["udp://local.example:1337"]
+        );
+        let on_disk: ServerSettings = serde_json::from_str(
+            &tokio::fs::read_to_string(config_dir.path().join("settings.json"))
+                .await
+                .expect("read persisted settings"),
+        )
+        .expect("parse persisted settings");
+        assert_eq!(on_disk.cached_trackers, ["udp://local.example:1337"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refresh_trackers_reports_kept_existing_on_empty_upstream_list() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = socket.read(&mut buf).await;
+                let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\n\n";
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let existing = vec!["udp://keep.example:1337".to_owned()];
+        let settings = Arc::new(tokio::sync::RwLock::new(ServerSettings {
+            trackers_source_url: format!("http://{addr}/trackers.txt"),
+            cached_trackers: existing.clone(),
+            ..settings_with("/cache")
+        }));
+        let update_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let storage = Arc::new(crate::state::TrackerStorageBridge::new(
+            Arc::clone(&settings),
+            config_dir.path().join("settings.json"),
+            Arc::clone(&update_lock),
+        ));
+        let engine = Arc::new(
+            enginefs::EngineFS::new_with_storage(
+                engine_root.path().to_path_buf(),
+                enginefs::backend::BackendConfig::default(),
+                Some(storage),
+            )
+            .await
+            .expect("engine with storage"),
+        );
+        let state = AppState {
+            settings_update_lock: update_lock,
+            ..AppState::new_with_shared_settings(engine, settings, config_dir.path().to_path_buf())
+        };
+
+        let resp = refresh_trackers(
+            State(state.clone()),
+            crate::state::PeerAddr(Some(std::net::SocketAddr::from(([127, 0, 0, 1], 5555)))),
+            local_refresh_headers(),
+        )
+        .await;
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1024)
+            .await
+            .expect("body bytes");
+        let payload: serde_json::Value = serde_json::from_slice(&body).expect("json body");
+        assert_eq!(payload["success"], true);
+        assert_eq!(payload["updated"], false);
+        assert_eq!(payload["status"], "kept_existing");
+        assert_eq!(state.settings.read().await.cached_trackers, existing);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refresh_trackers_returns_bad_gateway_on_upstream_failure_and_keeps_existing_cache() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = socket.read(&mut buf).await;
+                let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let existing = vec!["udp://keep.example:1337".to_owned()];
+        let settings = Arc::new(tokio::sync::RwLock::new(ServerSettings {
+            trackers_source_url: format!("http://{addr}/trackers.txt"),
+            cached_trackers: existing.clone(),
+            ..settings_with("/cache")
+        }));
+        let update_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let storage = Arc::new(crate::state::TrackerStorageBridge::new(
+            Arc::clone(&settings),
+            config_dir.path().join("settings.json"),
+            Arc::clone(&update_lock),
+        ));
+        let engine = Arc::new(
+            enginefs::EngineFS::new_with_storage(
+                engine_root.path().to_path_buf(),
+                enginefs::backend::BackendConfig::default(),
+                Some(storage),
+            )
+            .await
+            .expect("engine with storage"),
+        );
+        let state = AppState {
+            settings_update_lock: update_lock,
+            ..AppState::new_with_shared_settings(engine, settings, config_dir.path().to_path_buf())
+        };
+
+        let resp = refresh_trackers(
+            State(state.clone()),
+            crate::state::PeerAddr(Some(std::net::SocketAddr::from(([127, 0, 0, 1], 5555)))),
+            local_refresh_headers(),
+        )
+        .await;
+        assert_eq!(resp.status(), axum::http::StatusCode::BAD_GATEWAY);
+        assert_eq!(state.settings.read().await.cached_trackers, existing);
     }
 }

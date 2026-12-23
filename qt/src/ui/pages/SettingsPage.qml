@@ -10,6 +10,7 @@ Item {
     id: settingsPageRoot
 
     property int activeSection: 0
+    property int activePlaybackSection: 0
     property bool showAdvancedTorrent: false
     property bool confirmClearSearchHistory: false
     property int lastAnnouncedInterfaceScale: SettingsController.interfaceScale
@@ -67,6 +68,12 @@ Item {
         }
     }
 
+    onActivePlaybackSectionChanged: {
+        if (activeSection === 1) {
+            settingsFlickable.contentY = 0;
+        }
+    }
+
     Connections {
         target: SettingsController
 
@@ -84,15 +91,34 @@ Item {
         case 0:
             return qsTr("General");
         case 1:
-            return qsTr("Player & Integrations");
+            return qsTr("Playback");
         case 2:
             return qsTr("Catalogs & Streams");
         case 3:
-            return qsTr("Streaming");
+            return qsTr("Account & Integrations");
         case 4:
-            return qsTr("Shortcuts");
+            return qsTr("Streaming");
         case 5:
+            return qsTr("Shortcuts");
+        case 6:
             return qsTr("About");
+        default:
+            return "";
+        }
+    }
+
+    function playbackSectionTitle(index: int): string {
+        switch (index) {
+        case 0:
+            return qsTr("Playback");
+        case 1:
+            return qsTr("Audio");
+        case 2:
+            return qsTr("Video");
+        case 3:
+            return qsTr("Subtitles");
+        case 4:
+            return qsTr("Advanced");
         default:
             return "";
         }
@@ -101,16 +127,18 @@ Item {
     function sectionSubtitle(index: int): string {
         switch (index) {
         case 0:
-            return qsTr("Language preferences, spoiler protection, and input devices.");
+            return qsTr("Language, interface, browsing, and window behavior.");
         case 1:
-            return qsTr("Playback behavior, connected services, and account data.");
+            return qsTr("Choose a category for playback, audio, video, or subtitle settings.");
         case 2:
             return qsTr("Reorder, rename, or hide catalogs across Board, Search, and Streams.");
         case 3:
-            return qsTr("Streaming server endpoints, cache limits, and torrent options.");
+            return qsTr("Connect services and manage your Stremio account and saved data.");
         case 4:
-            return qsTr("Keyboard shortcuts for desktop navigation and window controls.");
+            return qsTr("Streaming server endpoints, cache limits, and torrent options.");
         case 5:
+            return qsTr("Keyboard shortcuts for desktop navigation and window controls.");
+        case 6:
             return qsTr("Application version details, support links, and legal information.");
         default:
             return "";
@@ -124,7 +152,7 @@ Item {
         // Wide-screen left navigation sidebar
         Item {
             visible: !settingsPageRoot.compactLayout
-            Layout.preferredWidth: Math.round(284 * Theme.uiScale)
+            Layout.preferredWidth: Math.round(320 * Theme.uiScale)
             Layout.fillHeight: true
 
             ColumnLayout {
@@ -198,7 +226,7 @@ Item {
                     AppEyebrow {
                         Layout.leftMargin: Theme.spaceLg
                         Layout.bottomMargin: Theme.spaceXs
-                        text: qsTr("PREFERENCES")
+                        text: qsTr("APP & ACCOUNT")
                     }
 
                     SidebarNavButton {
@@ -219,7 +247,7 @@ Item {
                         KeyNavigation.up: navGeneralButton
                         KeyNavigation.down: navCatalogsButton
                         iconName: "play"
-                        text: qsTr("Player & Integrations")
+                        text: qsTr("Playback")
                     }
 
                     SidebarNavButton {
@@ -228,9 +256,20 @@ Item {
                         pageActiveSection: settingsPageRoot.activeSection
                         onActivated: settingsPageRoot.activeSection = sectionIndex
                         KeyNavigation.up: navPlayerButton
-                        KeyNavigation.down: navStreamingButton
+                        KeyNavigation.down: navAccountButton
                         iconName: "filters"
                         text: qsTr("Catalogs & Streams")
+                    }
+
+                    SidebarNavButton {
+                        id: navAccountButton
+                        sectionIndex: 3
+                        pageActiveSection: settingsPageRoot.activeSection
+                        onActivated: settingsPageRoot.activeSection = sectionIndex
+                        KeyNavigation.up: navCatalogsButton
+                        KeyNavigation.down: navStreamingButton
+                        iconName: "settings"
+                        text: qsTr("Account & Integrations")
                     }
                 }
 
@@ -247,10 +286,10 @@ Item {
 
                     SidebarNavButton {
                         id: navStreamingButton
-                        sectionIndex: 3
+                        sectionIndex: 4
                         pageActiveSection: settingsPageRoot.activeSection
                         onActivated: settingsPageRoot.activeSection = sectionIndex
-                        KeyNavigation.up: navCatalogsButton
+                        KeyNavigation.up: navAccountButton
                         KeyNavigation.down: navShortcutsButton
                         iconName: "download"
                         text: qsTr("Streaming")
@@ -258,7 +297,7 @@ Item {
 
                     SidebarNavButton {
                         id: navShortcutsButton
-                        sectionIndex: 4
+                        sectionIndex: 5
                         pageActiveSection: settingsPageRoot.activeSection
                         onActivated: settingsPageRoot.activeSection = sectionIndex
                         KeyNavigation.up: navStreamingButton
@@ -269,7 +308,7 @@ Item {
 
                     SidebarNavButton {
                         id: navAboutButton
-                        sectionIndex: 5
+                        sectionIndex: 6
                         pageActiveSection: settingsPageRoot.activeSection
                         onActivated: settingsPageRoot.activeSection = sectionIndex
                         KeyNavigation.up: navShortcutsButton
@@ -327,7 +366,7 @@ Item {
 
                         AppChip {
                             id: compactPlayerChip
-                            text: qsTr("Player & Integrations")
+                            text: qsTr("Playback")
                             selectionControl: true
                             selected: settingsPageRoot.activeSection === 1
                             Accessible.role: Accessible.PageTab
@@ -351,13 +390,13 @@ Item {
                             Accessible.checkable: false
                             Accessible.checked: false
                             KeyNavigation.left: compactPlayerChip
-                            KeyNavigation.right: compactStreamingChip
+                            KeyNavigation.right: compactAccountChip
                             onClicked: settingsPageRoot.activeSection = 2
                         }
 
                         AppChip {
-                            id: compactStreamingChip
-                            text: qsTr("Streaming")
+                            id: compactAccountChip
+                            text: qsTr("Account & Integrations")
                             selectionControl: true
                             selected: settingsPageRoot.activeSection === 3
                             Accessible.role: Accessible.PageTab
@@ -366,13 +405,13 @@ Item {
                             Accessible.checkable: false
                             Accessible.checked: false
                             KeyNavigation.left: compactCatalogsChip
-                            KeyNavigation.right: compactShortcutsChip
+                            KeyNavigation.right: compactStreamingChip
                             onClicked: settingsPageRoot.activeSection = 3
                         }
 
                         AppChip {
-                            id: compactShortcutsChip
-                            text: qsTr("Shortcuts")
+                            id: compactStreamingChip
+                            text: qsTr("Streaming")
                             selectionControl: true
                             selected: settingsPageRoot.activeSection === 4
                             Accessible.role: Accessible.PageTab
@@ -380,14 +419,14 @@ Item {
                             Accessible.selected: settingsPageRoot.activeSection === 4
                             Accessible.checkable: false
                             Accessible.checked: false
-                            KeyNavigation.left: compactStreamingChip
-                            KeyNavigation.right: compactAboutChip
+                            KeyNavigation.left: compactAccountChip
+                            KeyNavigation.right: compactShortcutsChip
                             onClicked: settingsPageRoot.activeSection = 4
                         }
 
                         AppChip {
-                            id: compactAboutChip
-                            text: qsTr("About")
+                            id: compactShortcutsChip
+                            text: qsTr("Shortcuts")
                             selectionControl: true
                             selected: settingsPageRoot.activeSection === 5
                             Accessible.role: Accessible.PageTab
@@ -395,8 +434,23 @@ Item {
                             Accessible.selected: settingsPageRoot.activeSection === 5
                             Accessible.checkable: false
                             Accessible.checked: false
-                            KeyNavigation.left: compactShortcutsChip
+                            KeyNavigation.left: compactStreamingChip
+                            KeyNavigation.right: compactAboutChip
                             onClicked: settingsPageRoot.activeSection = 5
+                        }
+
+                        AppChip {
+                            id: compactAboutChip
+                            text: qsTr("About")
+                            selectionControl: true
+                            selected: settingsPageRoot.activeSection === 6
+                            Accessible.role: Accessible.PageTab
+                            Accessible.selectable: true
+                            Accessible.selected: settingsPageRoot.activeSection === 6
+                            Accessible.checkable: false
+                            Accessible.checked: false
+                            KeyNavigation.left: compactShortcutsChip
+                            onClicked: settingsPageRoot.activeSection = 6
                         }
                     }
                 }
@@ -434,7 +488,7 @@ Item {
                 }
             }
 
-            // Scrollable settings sections (General, Player & Integrations, Streaming)
+            // Scrollable sections for general, playback, account, streaming, and app details.
             Flickable {
                 id: settingsFlickable
 
@@ -518,6 +572,39 @@ Item {
                             subtitle: settingsPageRoot.sectionSubtitle(settingsPageRoot.activeSection)
                         }
 
+                        Flow {
+                            objectName: "settingsPlaybackCategoryTabs"
+                            visible: settingsPageRoot.activeSection === 1
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceXs
+                            Accessible.role: Accessible.PageTabList
+                            Accessible.name: qsTr("Playback settings categories")
+
+                            Repeater {
+                                id: playbackCategoryTabs
+
+                                model: 5
+
+                                delegate: AppChip {
+                                    required property int index
+
+                                    text: settingsPageRoot.playbackSectionTitle(index)
+                                    selectionControl: true
+                                    selected: settingsPageRoot.activePlaybackSection === index
+                                    Accessible.role: Accessible.PageTab
+                                    Accessible.name: text
+                                    Accessible.selectable: true
+                                    Accessible.selected: settingsPageRoot.activePlaybackSection === index
+                                    Accessible.checkable: false
+                                    Accessible.checked: false
+                                    KeyNavigation.left: index > 0 ? playbackCategoryTabs.itemAt(index - 1) : null
+                                    KeyNavigation.right: index < playbackCategoryTabs.count - 1
+                                                         ? playbackCategoryTabs.itemAt(index + 1) : null
+                                    onClicked: settingsPageRoot.activePlaybackSection = index
+                                }
+                            }
+                        }
+
                         // ==========================================
                         // Section 0: General
                         // ==========================================
@@ -528,7 +615,7 @@ Item {
 
                             SettingsCard {
                                 Layout.fillWidth: true
-                                title: qsTr("Language")
+                                title: qsTr("Language & display")
 
                                 SettingsRow {
                                     title: qsTr("Interface language")
@@ -662,7 +749,7 @@ Item {
 
                             SettingsCard {
                                 Layout.fillWidth: true
-                                title: qsTr("Behavior & input")
+                                title: qsTr("Content preferences")
 
                                 SettingsRow {
                                     title: qsTr("Hide spoilers")
@@ -674,6 +761,11 @@ Item {
                                         onToggled: SettingsController.setHideSpoilers(checked)
                                     }
                                 }
+                            }
+
+                            SettingsCard {
+                                Layout.fillWidth: true
+                                title: qsTr("Input & window")
 
                                 SettingsRow {
                                     title: qsTr("Gamepad support")
@@ -683,28 +775,6 @@ Item {
                                         objectName: "settingsSwitchGamepadSupport"
                                         checked: SettingsController.gamepadSupport
                                         onToggled: SettingsController.setGamepadSupport(checked)
-                                    }
-                                }
-
-                                SettingsRow {
-                                    title: qsTr("Play in background")
-                                    description: qsTr("Keep audio playback active when the app is in the background.")
-
-                                    AppSwitch {
-                                        objectName: "settingsSwitchPlayInBackground"
-                                        checked: SettingsController.playInBackground
-                                        onToggled: SettingsController.setPlayInBackground(checked)
-                                    }
-                                }
-
-                                SettingsRow {
-                                    title: qsTr("Pause on minimize")
-                                    description: qsTr("Automatically pause playback when the window is minimized.")
-
-                                    AppSwitch {
-                                        objectName: "settingsSwitchPauseOnMinimize"
-                                        checked: SettingsController.pauseOnMinimize
-                                        onToggled: SettingsController.setPauseOnMinimize(checked)
                                     }
                                 }
 
@@ -740,7 +810,7 @@ Item {
 
                             SettingsCard {
                                 Layout.fillWidth: true
-                                title: qsTr("Board spotlight")
+                                title: qsTr("Home screen")
 
                                 SettingsRow {
                                     title: qsTr("Enable Board spotlight")
@@ -791,14 +861,18 @@ Item {
                         }
 
                         // ==========================================
-                        // Section 1: Player & Integrations
+                        // Playback and account pages share this settings layout. The category
+                        // chips keep the audio/video controls focused while account controls
+                        // remain grouped under their own top-level destination.
                         // ==========================================
                         ColumnLayout {
-                            visible: settingsPageRoot.activeSection === 1
+                            visible: settingsPageRoot.activeSection === 1 || settingsPageRoot.activeSection === 3
                             Layout.fillWidth: true
                             spacing: Theme.space2xl
 
                             SettingsCard {
+                                visible: settingsPageRoot.activeSection === 1 && settingsPageRoot.activePlaybackSection
+                                         === 0
                                 Layout.fillWidth: true
                                 title: qsTr("Playback")
 
@@ -816,7 +890,6 @@ Item {
                                 SettingsRow {
                                     title: qsTr("Binge watching")
                                     description: qsTr("Automatically play the next episode when the current one ends.")
-                                    showDivider: false
 
                                     AppSwitch {
                                         objectName: "settingsSwitchBingeWatching"
@@ -824,9 +897,1001 @@ Item {
                                         onToggled: SettingsController.setBingeWatching(checked)
                                     }
                                 }
+
+                                SettingsRow {
+                                    title: qsTr("Play in background")
+                                    description: qsTr("Keep audio playback active when the app is in the background.")
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchPlayInBackground"
+                                        checked: SettingsController.playInBackground
+                                        onToggled: SettingsController.setPlayInBackground(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Pause on minimize")
+                                    description: qsTr("Automatically pause playback when the window is minimized.")
+                                    showDivider: false
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchPauseOnMinimize"
+                                        checked: SettingsController.pauseOnMinimize
+                                        onToggled: SettingsController.setPauseOnMinimize(checked)
+                                    }
+                                }
                             }
 
                             SettingsCard {
+                                visible: settingsPageRoot.activeSection === 1 && settingsPageRoot.activePlaybackSection
+                                         === 1
+                                Layout.fillWidth: true
+                                title: qsTr("Audio output & normalization")
+
+                                SettingsRow {
+                                    title: qsTr("Audio output device")
+                                    infoTooltip: qsTr(
+                                                     "Pick which speakers, headphones, or HDMI receiver Stremio plays audio through. Leave on Automatic to follow your system default. If a saved USB or HDMI device is unplugged, playback falls back safely to Automatic.")
+                                    description: MpvPlayerController.audioDeviceMissing ? qsTr(
+                                                                                              "Saved device is currently disconnected; using Automatic output.") :
+                                                                                          qsTr("Select an audio output device or follow the system default.")
+
+                                    AppComboBox {
+                                        objectName: "settingsAudioDeviceCombo"
+                                        Layout.preferredWidth: Math.round(220 * Theme.uiScale)
+                                        model: MpvPlayerController.audioDeviceLabels
+                                        currentIndex: {
+                                            const idx = MpvPlayerController.audioDeviceIds.indexOf(
+                                                      SettingsController.audioDevice);
+                                            return idx >= 0 ? idx : 0;
+                                        }
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < MpvPlayerController.audioDeviceIds.length) {
+                                                SettingsController.changeAudioDevice(
+                                                            MpvPlayerController.audioDeviceIds[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("HDMI / SPDIF bitstream passthrough")
+                                    infoTooltip: qsTr(
+                                                     "Sends untouched surround sound directly to an AV receiver or soundbar that can decode it. While enabled, software volume normalization is bypassed and video sync locks to audio so bitstreams stay glitch-free.")
+                                    description: SettingsController.audioPassthroughEnabled ? qsTr(
+                                                                                                  "Active — display-resampled sync and motion interpolation are paused until passthrough is turned off.") :
+                                                                                              qsTr("Send encoded surround audio directly to your receiver.")
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchAudioPassthrough"
+                                        checked: SettingsController.audioPassthroughEnabled
+                                        onToggled: SettingsController.setAudioPassthroughEnabled(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: SettingsController.audioPassthroughEnabled
+                                    title: qsTr("Passthrough codecs")
+                                    infoTooltip: qsTr(
+                                                     "Choose which surround formats your receiver understands. Unchecked formats are decoded normally by Stremio.")
+                                    description: qsTr("Formats sent directly to your audio receiver.")
+
+                                    Flow {
+                                        Layout.maximumWidth: Math.round(320 * Theme.uiScale)
+                                        spacing: Theme.spaceXs
+
+                                        Repeater {
+                                            model: SettingsController.supportedPassthroughCodecs
+
+                                            delegate: AppChip {
+                                                required property string modelData
+                                                toggleControl: true
+                                                text: modelData === "ac3" ? "AC3" : (modelData === "eac3" ? "EAC3" : (modelData
+                                                                                                                      === "dts"
+                                                                                                                      ? "DTS" : (
+                                                                                                                            modelData
+                                                                                                                            === "dts-hd"
+                                                                                                                            ? "DTS-HD" :
+                                                                                                                              "TRUEHD")))
+                                                selected: SettingsController.audioPassthroughCodecs.indexOf(modelData)
+                                                          >= 0
+                                                onClicked: SettingsController.setAudioPassthroughCodecEnabled(modelData,
+                                                                                                              !selected)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Channel layout")
+                                    infoTooltip: qsTr(
+                                                     "Matches speaker output. Auto-safe adapts to your speakers without dropping channels; choose Stereo or Mono if dialogue sounds quiet or lopsided on headphones or laptop speakers.")
+                                    description: qsTr("Speaker layout or downmix target.")
+
+                                    AppComboBox {
+                                        objectName: "settingsAudioChannelsCombo"
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.audioChannelsOptions
+                                        currentIndex: Math.max(0, SettingsController.audioChannelsOptions.indexOf(
+                                                                   SettingsController.audioChannels))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.audioChannelsOptions.length) {
+                                                SettingsController.changeAudioChannels(
+                                                            SettingsController.audioChannelsOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Normalize downmix")
+                                    infoTooltip: qsTr(
+                                                     "Prevents loud peaks and distortion when surround audio (like 5.1 or 7.1) is mixed down to fewer speakers such as stereo headphones.")
+                                    description: qsTr("Keep volume balanced when downmixing surround tracks.")
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchAudioNormalizeDownmix"
+                                        checked: SettingsController.audioNormalizeDownmix
+                                        onToggled: SettingsController.setAudioNormalizeDownmix(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Loudness / dynamic range")
+                                    infoTooltip: qsTr(
+                                                     "Night mode gently boosts quiet dialogue and softens explosions. Broadcast (EBU R128) keeps overall volume consistent across episodes. Automatically bypassed during HDMI passthrough.")
+                                    description: SettingsController.audioPassthroughEnabled ? qsTr(
+                                                                                                  "Bypassed while HDMI passthrough is enabled.") :
+                                                                                              qsTr("Off keeps original cinema dynamics.")
+
+                                    AppComboBox {
+                                        objectName: "settingsAudioLoudnessCombo"
+                                        enabled: !SettingsController.audioPassthroughEnabled
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.audioLoudnessPresetOptions
+                                        currentIndex: Math.max(0, SettingsController.audioLoudnessPresetOptions.indexOf(
+                                                                   SettingsController.audioLoudnessPreset))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx
+                                                    < SettingsController.audioLoudnessPresetOptions.length) {
+                                                SettingsController.changeAudioLoudnessPreset(
+                                                            SettingsController.audioLoudnessPresetOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Maximum volume cap")
+                                    infoTooltip: qsTr(
+                                                     "Sets how high the player volume slider can boost quiet videos. Above 100% amplifies audio digitally, which can clip very loud scenes.")
+                                    description: qsTr("Upper limit for the player volume slider (%).")
+
+                                    AppComboBox {
+                                        objectName: "settingsVolumeMaxCombo"
+                                        Layout.preferredWidth: Math.round(120 * Theme.uiScale)
+                                        model: SettingsController.volumeMaxOptions
+                                        currentIndex: Math.max(0, SettingsController.volumeMaxOptions.indexOf(
+                                                                   SettingsController.volumeMax))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.volumeMaxOptions.length) {
+                                                SettingsController.changeVolumeMax(
+                                                            SettingsController.volumeMaxOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Pitch correction")
+                                    infoTooltip: qsTr(
+                                                     "Keeps voices sounding natural instead of chipmunk-high or slow-motion low when you change playback speed.")
+                                    description: qsTr("Preserve voice pitch when speeding up or slowing down playback.")
+                                    showDivider: false
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchAudioPitchCorrection"
+                                        checked: SettingsController.audioPitchCorrection
+                                        onToggled: SettingsController.setAudioPitchCorrection(checked)
+                                    }
+                                }
+                            }
+
+                            SettingsCard {
+                                visible: settingsPageRoot.activeSection === 1 && settingsPageRoot.activePlaybackSection
+                                         === 2
+                                Layout.fillWidth: true
+                                title: qsTr("Video, HDR-to-SDR & motion")
+
+                                SettingsRow {
+                                    title: qsTr("Video renderer")
+                                    infoTooltip: qsTr(
+                                                     "gpu-next is the modern renderer with full HDR10, HDR10+, and Dolby Vision support. Only switch to legacy gpu if you hit a graphics-driver bug.")
+                                    description: qsTr(
+                                                     "Default gpu-next handles HDR10, HDR10+, and Dolby Vision. Legacy gpu breaks Dolby Vision Profile 5.")
+
+                                    AppComboBox {
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.videoRendererOptions
+                                        currentIndex: Math.max(0, SettingsController.videoRendererOptions.indexOf(
+                                                                   SettingsController.videoRenderer))
+                                        objectName: "settingsVideoRendererCombo"
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.videoRendererOptions.length) {
+                                                SettingsController.changeVideoRenderer(
+                                                            SettingsController.videoRendererOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Hardware decoder")
+                                    infoTooltip: qsTr(
+                                                     "Uses your GPU's dedicated video chip for cooler, smoother playback. Auto picks the safest option and falls back to software decoding if needed.")
+                                    description: qsTr(
+                                                     "Auto selects hardware decoding with copy fallback. Disabled automatically on software renderers.")
+
+                                    AppComboBox {
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.hwdecOverrideOptions
+                                        currentIndex: Math.max(0, SettingsController.hwdecOverrideOptions.indexOf(
+                                                                   SettingsController.hwdecOverride))
+                                        objectName: "settingsHwdecOverrideCombo"
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.hwdecOverrideOptions.length) {
+                                                SettingsController.changeHwdecOverride(
+                                                            SettingsController.hwdecOverrideOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Display-resampled sync")
+                                    infoTooltip: qsTr(
+                                                     "Matches video frame timing tightly to your monitor's refresh rate to eliminate judder on 60Hz screens. Leave off for VRR/120Hz+ monitors, laptops on battery, or HDMI passthrough.")
+                                    description: MpvPlayerController.passthroughOverridingSync ? qsTr(
+                                                                                                     "Overridden to audio sync while HDMI passthrough is active. Your saved preference will resume when passthrough turns off.") :
+                                                                                                 qsTr("Off (audio sync) is recommended for 120Hz+, VRR, battery, and HDMI passthrough.")
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchDisplayResampleSync"
+                                        enabled: !MpvPlayerController.passthroughOverridingSync
+                                        checked: SettingsController.displayResampleSync
+                                        onToggled: SettingsController.setDisplayResampleSync(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Motion interpolation")
+                                    infoTooltip: qsTr(
+                                                     "Off shows exact original frames. Blend softly smooths uneven frame pacing. Motion synthesizes intermediate frames for extra smoothness when supported by your build (falls back to blend otherwise).")
+                                    description: MpvPlayerController.passthroughOverridingSync ? qsTr(
+                                                                                                     "Paused while HDMI passthrough is active.") :
+                                                                                                 (MpvPlayerController.motionFallbackActive
+                                                                                                  ? qsTr("Motion mode is unavailable on this build; using blend fallback.") :
+                                                                                                    qsTr("Requires display-resampled sync."))
+
+                                    AppComboBox {
+                                        objectName: "settingsInterpolationModeCombo"
+                                        enabled: SettingsController.displayResampleSync &&
+                                                 !MpvPlayerController.passthroughOverridingSync
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.interpolationModeOptions
+                                        currentIndex: Math.max(0, SettingsController.interpolationModeOptions.indexOf(
+                                                                   SettingsController.interpolationMode))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.interpolationModeOptions.length) {
+                                                SettingsController.changeInterpolationMode(
+                                                            SettingsController.interpolationModeOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: SettingsController.interpolationMode === "motion"
+                                    title: qsTr("Motion strength")
+                                    infoTooltip: qsTr(
+                                                     "Fine-tunes how aggressively motion interpolation smooths panning shots. Lower values look more film-like; higher values look smoother but can introduce shimmer.")
+                                    description: {
+                                        const scaled = Math.round(SettingsController.motionStrength * 100);
+                                        const absScaled = Math.abs(scaled);
+                                        const sign = scaled < 0 ? "-" : "";
+                                        const frac = absScaled % 100;
+                                        return qsTr("Current strength: %1%2.%3%4").arg(sign).arg(Math.floor(absScaled
+                                                                                                            / 100)).arg(
+                                                    frac < 10 ? "0" : "").arg(frac);
+                                    }
+
+                                    T.Slider {
+                                        id: motionStrengthSlider
+
+                                        objectName: "settingsMotionStrengthSlider"
+                                        enabled: SettingsController.displayResampleSync &&
+                                                 !MpvPlayerController.passthroughOverridingSync
+                                                 && SettingsController.interpolationMode === "motion"
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        implicitHeight: Theme.touchTargetMin
+                                        from: -1.0
+                                        to: 1.0
+                                        stepSize: 0.05
+                                        value: SettingsController.motionStrength
+                                        Accessible.name: qsTr("Motion interpolation strength")
+                                        onMoved: SettingsController.setMotionStrength(value)
+
+                                        background: Item {
+                                            x: motionStrengthSlider.leftPadding
+                                            y: motionStrengthSlider.topPadding + motionStrengthSlider.availableHeight
+                                               / 2 - height / 2
+                                            width: motionStrengthSlider.availableWidth
+                                            height: Theme.spaceXxs
+
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                radius: Theme.radiusXs
+                                                color: Theme.overlayPressed
+                                            }
+
+                                            Rectangle {
+                                                x: LayoutMirroring.enabled ? (parent.width - width) : 0
+                                                width: motionStrengthSlider.position * parent.width
+                                                height: parent.height
+                                                radius: Theme.radiusXs
+                                                color: motionStrengthSlider.enabled ? Theme.accent : Theme.textMuted
+                                            }
+                                        }
+
+                                        handle: Rectangle {
+                                            x: motionStrengthSlider.leftPadding + motionStrengthSlider.visualPosition * (
+                                                   motionStrengthSlider.availableWidth - width)
+                                            y: motionStrengthSlider.topPadding + motionStrengthSlider.availableHeight
+                                               / 2 - height / 2
+                                            implicitWidth: Theme.iconSm
+                                            implicitHeight: Theme.iconSm
+                                            radius: Theme.radiusPill
+                                            color: motionStrengthSlider.enabled ? Theme.accent : Theme.textMuted
+                                            border.color: motionStrengthSlider.visualFocus ? Theme.focusRingColor :
+                                                                                             "transparent"
+                                            border.width: motionStrengthSlider.visualFocus ? Theme.focusRingWidth : 0
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Tone-mapping algorithm")
+                                    infoTooltip: qsTr(
+                                                     "Controls how bright HDR movies are mapped onto a standard SDR screen. Auto works well for most titles; bt.2390 is popular for preserving highlights, while st2094-40 uses dynamic metadata.")
+                                    description: qsTr("HDR-to-SDR color mapping curve.")
+
+                                    AppComboBox {
+                                        objectName: "settingsToneMappingCombo"
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.toneMappingOptions
+                                        currentIndex: Math.max(0, SettingsController.toneMappingOptions.indexOf(
+                                                                   SettingsController.toneMapping))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.toneMappingOptions.length) {
+                                                SettingsController.changeToneMapping(
+                                                            SettingsController.toneMappingOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("HDR-to-SDR target peak")
+                                    infoTooltip: qsTr(
+                                                     "Tells the renderer how bright your room and display feel. Standard (~203 nits) fits typical lighting, Bright suits sunlit rooms, and Dark lowers highlights for nighttime viewing.")
+                                    description: qsTr("Brightness preset for HDR-to-SDR conversion.")
+
+                                    AppComboBox {
+                                        objectName: "settingsTargetPeakCombo"
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.targetPeakOptions
+                                        currentIndex: Math.max(0, SettingsController.targetPeakOptions.indexOf(
+                                                                   SettingsController.targetPeak))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.targetPeakOptions.length) {
+                                                SettingsController.changeTargetPeak(
+                                                            SettingsController.targetPeakOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Debanding")
+                                    infoTooltip: qsTr(
+                                                     "Smooths blocky color stripes in dark scenes, fog, or animated skies. Higher levels use more GPU power and are automatically lowered when Battery scaling is active.")
+                                    description: MpvPlayerController.debandSuppressedForBattery ? qsTr(
+                                                                                                      "Capped to Low while Battery scaling profile is active.") :
+                                                                                                  qsTr("Reduce color banding artifacts in compressed video.")
+
+                                    AppComboBox {
+                                        objectName: "settingsDebandPresetCombo"
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.debandPresetOptions
+                                        currentIndex: Math.max(0, SettingsController.debandPresetOptions.indexOf(
+                                                                   SettingsController.debandPreset))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.debandPresetOptions.length) {
+                                                SettingsController.changeDebandPreset(
+                                                            SettingsController.debandPresetOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Deinterlacing")
+                                    infoTooltip: qsTr(
+                                                     "Removes horizontal combing lines in older TV broadcasts, live IPTV, and interlaced DVDs. Auto only turns it on when the video is actually interlaced.")
+                                    description: qsTr("Automatically smooth interlaced TV and DVD streams.")
+
+                                    AppComboBox {
+                                        objectName: "settingsDeinterlaceModeCombo"
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.deinterlaceModeOptions
+                                        currentIndex: Math.max(0, SettingsController.deinterlaceModeOptions.indexOf(
+                                                                   SettingsController.deinterlaceMode))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.deinterlaceModeOptions.length) {
+                                                SettingsController.changeDeinterlaceMode(
+                                                            SettingsController.deinterlaceModeOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Scaling quality")
+                                    infoTooltip: qsTr(
+                                                     "Battery saves GPU power with fast bilinear scaling. Balanced is crisp for everyday playback. High-quality uses sharper EWA Lanczos scaling for powerful GPUs. Dithering and HDR tone-mapping stay on in all modes.")
+                                    description: qsTr("Balance sharpness against GPU power draw.")
+
+                                    AppComboBox {
+                                        objectName: "settingsScalingProfileCombo"
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.scalingProfileOptions
+                                        currentIndex: Math.max(0, SettingsController.scalingProfileOptions.indexOf(
+                                                                   SettingsController.scalingProfile))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.scalingProfileOptions.length) {
+                                                SettingsController.changeScalingProfile(
+                                                            SettingsController.scalingProfileOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Dolby Vision Profile 7 fallback")
+                                    infoTooltip: qsTr(
+                                                     "Some dual-layer 4K Blu-ray remuxes have unusual enhancement layers that cause tinting or stutter. Turning this on plays the clean base layer instead.")
+                                    description: qsTr(
+                                                     "Discard the Profile 7 enhancement layer and play the base layer cleanly for problematic remuxes.")
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchDvP7ElFallback"
+                                        checked: SettingsController.dvP7ElFallback
+                                        onToggled: SettingsController.setDvP7ElFallback(checked)
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Screenshot format")
+                                    infoTooltip: qsTr(
+                                                     "PNG is lossless and universally compatible. WebP and JPEG XL (JXL) produce much smaller files with high image quality.")
+                                    description: qsTr("File format saved when capturing video frames.")
+
+                                    AppComboBox {
+                                        objectName: "settingsScreenshotFormatCombo"
+                                        Layout.preferredWidth: Math.round(120 * Theme.uiScale)
+                                        model: SettingsController.screenshotFormatOptions
+                                        currentIndex: Math.max(0, SettingsController.screenshotFormatOptions.indexOf(
+                                                                   SettingsController.screenshotFormat))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.screenshotFormatOptions.length) {
+                                                SettingsController.changeScreenshotFormat(
+                                                            SettingsController.screenshotFormatOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Player & GPU diagnostics")
+                                    infoTooltip: qsTr(
+                                                     "Exports a privacy-safe summary of your renderer, GPU, active settings, and option keys — URLs, passwords, shader file paths, and option values are always scrubbed.")
+                                    description: MpvPlayerController.diagnosticsExportStatus.length > 0
+                                                 ? MpvPlayerController.diagnosticsExportStatus : qsTr(
+                                                       "Copy or save a redacted renderer, GPU, hwdec, and sync report.")
+                                    showDivider: false
+
+                                    RowLayout {
+                                        spacing: Theme.spaceSm
+
+                                        AppButton {
+                                            objectName: "settingsCopyPlayerDiagnosticsButton"
+                                            variant: "secondary"
+                                            buttonRadius: Theme.radiusPill
+                                            text: qsTr("Copy")
+                                            onClicked: MpvPlayerController.copyDiagnostics()
+                                        }
+
+                                        AppButton {
+                                            objectName: "settingsExportPlayerDiagnosticsButton"
+                                            variant: "secondary"
+                                            buttonRadius: Theme.radiusPill
+                                            text: qsTr("Export report")
+                                            onClicked: MpvPlayerController.exportDiagnostics()
+                                        }
+                                    }
+                                }
+                            }
+
+                            SettingsCard {
+                                visible: settingsPageRoot.activeSection === 1 && settingsPageRoot.activePlaybackSection
+                                         === 3
+                                Layout.fillWidth: true
+                                title: qsTr("Subtitles (libass)")
+
+                                SettingsRow {
+                                    title: qsTr("ASS / SSA style override")
+                                    infoTooltip: qsTr(
+                                                     "Controls how strongly your custom subtitle look overrides styled anime/ASS subtitles. Auto follows your synced Stremio profile setting. No preserves original artwork; Scale only resizes; Force applies your font/colors; Strip removes all styling.")
+                                    description: SettingsController.subAssOverride === "auto" ? qsTr(
+                                                                                                    "Auto (currently %1 from your profile).").arg(
+                                                                                                    MpvPlayerController.effectiveAssStylingNoOverride
+                                                                                                    ? qsTr("no override") :
+                                                                                                      qsTr("scale")) :
+                                                                                                qsTr("Explicit local override for ASS/SSA subtitles.")
+
+                                    AppComboBox {
+                                        objectName: "settingsSubAssOverrideCombo"
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.subAssOverrideOptions
+                                        currentIndex: Math.max(0, SettingsController.subAssOverrideOptions.indexOf(
+                                                                   SettingsController.subAssOverride))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.subAssOverrideOptions.length) {
+                                                SettingsController.changeSubAssOverride(
+                                                            SettingsController.subAssOverrideOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Secondary subtitle scale")
+                                    infoTooltip: qsTr(
+                                                     "Makes the second subtitle track (used for bilingual watching) smaller or larger relative to the main subtitle.")
+                                    description: {
+                                        const scaled = Math.round(SettingsController.secondarySubScale * 100);
+                                        const frac = scaled % 100;
+                                        return qsTr("Scale: %1.%2%3×").arg(Math.floor(scaled / 100)).arg(frac < 10 ? "0" :
+                                                                                                                     "").arg(frac);
+                                    }
+
+                                    T.Slider {
+                                        id: secondarySubScaleSlider
+
+                                        objectName: "settingsSecondarySubScaleSlider"
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        implicitHeight: Theme.touchTargetMin
+                                        from: 0.5
+                                        to: 2.0
+                                        stepSize: 0.05
+                                        value: SettingsController.secondarySubScale
+                                        Accessible.name: qsTr("Secondary subtitle scale")
+                                        onMoved: SettingsController.setSecondarySubScale(value)
+
+                                        background: Item {
+                                            x: secondarySubScaleSlider.leftPadding
+                                            y: secondarySubScaleSlider.topPadding
+                                               + secondarySubScaleSlider.availableHeight / 2 - height / 2
+                                            width: secondarySubScaleSlider.availableWidth
+                                            height: Theme.spaceXxs
+
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                radius: Theme.radiusXs
+                                                color: Theme.overlayPressed
+                                            }
+
+                                            Rectangle {
+                                                x: LayoutMirroring.enabled ? (parent.width - width) : 0
+                                                width: secondarySubScaleSlider.position * parent.width
+                                                height: parent.height
+                                                radius: Theme.radiusXs
+                                                color: Theme.accent
+                                            }
+                                        }
+
+                                        handle: Rectangle {
+                                            x: secondarySubScaleSlider.leftPadding
+                                               + secondarySubScaleSlider.visualPosition * (
+                                                   secondarySubScaleSlider.availableWidth - width)
+                                            y: secondarySubScaleSlider.topPadding
+                                               + secondarySubScaleSlider.availableHeight / 2 - height / 2
+                                            implicitWidth: Theme.iconSm
+                                            implicitHeight: Theme.iconSm
+                                            radius: Theme.radiusPill
+                                            color: Theme.accent
+                                            border.color: secondarySubScaleSlider.visualFocus ? Theme.focusRingColor :
+                                                                                                "transparent"
+                                            border.width: secondarySubScaleSlider.visualFocus ? Theme.focusRingWidth : 0
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Secondary subtitle position")
+                                    infoTooltip: qsTr(
+                                                     "Moves the secondary subtitle vertically. 0 places it near the top edge; 100 places it at the bottom.")
+                                    description: qsTr("Vertical position: %1%").arg(SettingsController.secondarySubPos)
+
+                                    T.Slider {
+                                        id: secondarySubPosSlider
+
+                                        objectName: "settingsSecondarySubPosSlider"
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        implicitHeight: Theme.touchTargetMin
+                                        from: 0
+                                        to: 100
+                                        stepSize: 1
+                                        value: SettingsController.secondarySubPos
+                                        Accessible.name: qsTr("Secondary subtitle vertical position")
+                                        onMoved: SettingsController.setSecondarySubPos(Math.round(value))
+
+                                        background: Item {
+                                            x: secondarySubPosSlider.leftPadding
+                                            y: secondarySubPosSlider.topPadding + secondarySubPosSlider.availableHeight
+                                               / 2 - height / 2
+                                            width: secondarySubPosSlider.availableWidth
+                                            height: Theme.spaceXxs
+
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                radius: Theme.radiusXs
+                                                color: Theme.overlayPressed
+                                            }
+
+                                            Rectangle {
+                                                x: LayoutMirroring.enabled ? (parent.width - width) : 0
+                                                width: secondarySubPosSlider.position * parent.width
+                                                height: parent.height
+                                                radius: Theme.radiusXs
+                                                color: Theme.accent
+                                            }
+                                        }
+
+                                        handle: Rectangle {
+                                            x: secondarySubPosSlider.leftPadding + secondarySubPosSlider.visualPosition
+                                               * (secondarySubPosSlider.availableWidth - width)
+                                            y: secondarySubPosSlider.topPadding + secondarySubPosSlider.availableHeight
+                                               / 2 - height / 2
+                                            implicitWidth: Theme.iconSm
+                                            implicitHeight: Theme.iconSm
+                                            radius: Theme.radiusPill
+                                            color: Theme.accent
+                                            border.color: secondarySubPosSlider.visualFocus ? Theme.focusRingColor :
+                                                                                              "transparent"
+                                            border.width: secondarySubPosSlider.visualFocus ? Theme.focusRingWidth : 0
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Image subtitle HDR peak")
+                                    infoTooltip: qsTr(
+                                                     "Caps brightness on Blu-ray (PGS) and DVD (VobSub) image subtitles so bright white text doesn't sear your eyes during dark HDR scenes.")
+                                    description: qsTr("Brightness cap (nits) for PGS/VobSub subtitles in HDR.")
+
+                                    AppComboBox {
+                                        objectName: "settingsSubHdrPeakCombo"
+                                        Layout.preferredWidth: Math.round(140 * Theme.uiScale)
+                                        model: SettingsController.subHdrPeakOptions
+                                        currentIndex: Math.max(0, SettingsController.subHdrPeakOptions.indexOf(
+                                                                   SettingsController.subHdrPeak))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.subHdrPeakOptions.length) {
+                                                SettingsController.changeSubHdrPeak(
+                                                            SettingsController.subHdrPeakOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Fix overlapping subtitle timings")
+                                    infoTooltip: qsTr(
+                                                     "Automatically trims tiny overlaps in poorly timed SRT subtitles so lines don't briefly jump on top of each other.")
+                                    description: qsTr("Smooth out overlapping subtitle timestamps.")
+                                    showDivider: false
+
+                                    AppSwitch {
+                                        objectName: "settingsSwitchSubFixTiming"
+                                        checked: SettingsController.subFixTiming
+                                        onToggled: SettingsController.setSubFixTiming(checked)
+                                    }
+                                }
+                            }
+
+                            SettingsCard {
+                                visible: settingsPageRoot.activeSection === 1 && settingsPageRoot.activePlaybackSection
+                                         === 0
+                                Layout.fillWidth: true
+                                title: qsTr("Streaming & cache")
+
+                                SettingsRow {
+                                    title: qsTr("Stream cache preset")
+                                    infoTooltip: qsTr(
+                                                     "Controls how much video Stremio buffers in RAM. Low saves memory on small devices; Balanced (128 MiB forward / 64 MiB back) suits most connections; Large (512 MiB / 150 MiB) helps with high-bitrate 4K streams.")
+                                    description: qsTr("Memory budget for forward and backward stream buffering.")
+
+                                    AppComboBox {
+                                        objectName: "settingsCachePresetCombo"
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.cachePresetOptions
+                                        currentIndex: Math.max(0, SettingsController.cachePresetOptions.indexOf(
+                                                                   SettingsController.cachePreset))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.cachePresetOptions.length) {
+                                                SettingsController.changeCachePreset(
+                                                            SettingsController.cachePresetOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Seek precision")
+                                    infoTooltip: qsTr(
+                                                     "Exact lands on the precise second you click, even if it takes a brief moment to decode. Keyframe jumps slightly faster to the nearest keyframe.")
+                                    description: qsTr("Balance exact landing timestamp against faster seek jumps.")
+                                    showDivider: false
+
+                                    AppComboBox {
+                                        objectName: "settingsSeekPrecisionCombo"
+                                        Layout.preferredWidth: Math.round(180 * Theme.uiScale)
+                                        model: SettingsController.seekPrecisionOptions
+                                        currentIndex: Math.max(0, SettingsController.seekPrecisionOptions.indexOf(
+                                                                   SettingsController.seekPrecision))
+                                        onActivated: idx => {
+                                            if (idx >= 0 && idx < SettingsController.seekPrecisionOptions.length) {
+                                                SettingsController.changeSeekPrecision(
+                                                            SettingsController.seekPrecisionOptions[idx]);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            SettingsCard {
+                                id: advancedVideoCard
+
+                                property bool expanded: false
+                                property bool shaderPathsDirty: false
+                                property bool advancedMpvDirty: false
+                                property bool syncingEditors: false
+
+                                function syncShaderPathsFromController() {
+                                    if (advancedVideoCard.shaderPathsDirty) {
+                                        return;
+                                    }
+                                    advancedVideoCard.syncingEditors = true;
+                                    shaderPathsArea.text = SettingsController.customShaderPathsText;
+                                    advancedVideoCard.syncingEditors = false;
+                                }
+
+                                function syncAdvancedMpvFromController() {
+                                    if (advancedVideoCard.advancedMpvDirty) {
+                                        return;
+                                    }
+                                    advancedVideoCard.syncingEditors = true;
+                                    advancedMpvArea.text = SettingsController.advancedMpvOptionsText;
+                                    advancedVideoCard.syncingEditors = false;
+                                }
+
+                                Component.onCompleted: {
+                                    syncShaderPathsFromController();
+                                    syncAdvancedMpvFromController();
+                                }
+
+                                Connections {
+                                    target: SettingsController
+
+                                    function onVideoEngineSettingsChanged() {
+                                        advancedVideoCard.syncShaderPathsFromController();
+                                        advancedVideoCard.syncAdvancedMpvFromController();
+                                    }
+                                }
+
+                                visible: settingsPageRoot.activeSection === 1 && settingsPageRoot.activePlaybackSection
+                                         === 4
+                                Layout.fillWidth: true
+                                title: qsTr("Advanced")
+                                subtitle: qsTr(
+                                              "Custom GLSL shaders and validated raw libmpv options (collapsed by default).")
+
+                                SettingsRow {
+                                    title: advancedVideoCard.expanded ? qsTr("Hide advanced controls") : qsTr(
+                                                                            "Show advanced controls")
+                                    description: qsTr(
+                                                     "Only change these if you know what a specific shader or libmpv property does.")
+                                    showDivider: advancedVideoCard.expanded
+
+                                    AppButton {
+                                        objectName: "settingsToggleAdvancedVideoButton"
+                                        variant: "secondary"
+                                        buttonRadius: Theme.radiusPill
+                                        text: advancedVideoCard.expanded ? qsTr("Collapse") : qsTr("Expand")
+                                        onClicked: advancedVideoCard.expanded = !advancedVideoCard.expanded
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: advancedVideoCard.expanded
+                                    title: qsTr("Custom GLSL shader paths")
+                                    infoTooltip: qsTr(
+                                                     "Enter one full .glsl shader file path per line. Missing files are skipped safely, and paths are never written to logs. On Windows Direct3D 11, complex shaders may hit constant-buffer limits.")
+                                    description: MpvPlayerController.shaderNotice.length > 0
+                                                 ? MpvPlayerController.shaderNotice : qsTr(
+                                                       "One file path per line. Leave blank to clear shaders. Complex shaders may hit D3D11 constant-buffer limits on Windows.")
+
+                                    ColumnLayout {
+                                        Layout.preferredWidth: Math.round(320 * Theme.uiScale)
+                                        spacing: Theme.spaceXs
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: Math.round(76 * Theme.uiScale)
+                                            radius: Theme.radiusMd
+                                            color: Theme.settingsControlBackground
+                                            border.width: shaderPathsArea.activeFocus ? Theme.focusRingWidth :
+                                                                                        Theme.borderWidth
+                                            border.color: shaderPathsArea.activeFocus ? Theme.focusRingColor :
+                                                                                        Theme.borderSubtle
+                                            clip: true
+
+                                            T.ScrollView {
+                                                anchors.fill: parent
+
+                                                T.TextArea {
+                                                    id: shaderPathsArea
+
+                                                    objectName: "settingsCustomShaderPathsArea"
+                                                    width: parent.width
+                                                    placeholderText: qsTr("/path/to/shader.glsl")
+                                                    color: Theme.textPrimary
+                                                    placeholderTextColor: Theme.textMuted
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: Theme.fontCaption
+                                                    wrapMode: TextEdit.WrapAnywhere
+                                                    leftPadding: Theme.spaceSm
+                                                    rightPadding: Theme.spaceSm
+                                                    topPadding: Theme.spaceXs
+                                                    bottomPadding: Theme.spaceXs
+                                                    Accessible.name: qsTr("Custom GLSL shader paths")
+                                                    onTextChanged: {
+                                                        if (!advancedVideoCard.syncingEditors) {
+                                                            advancedVideoCard.shaderPathsDirty = text
+                                                                    !== SettingsController.customShaderPathsText;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.alignment: Qt.AlignRight
+                                            spacing: Theme.spaceXs
+
+                                            AppButton {
+                                                variant: "secondary"
+                                                buttonRadius: Theme.radiusPill
+                                                text: qsTr("Clear")
+                                                onClicked: {
+                                                    advancedVideoCard.shaderPathsDirty = false;
+                                                    advancedVideoCard.syncingEditors = true;
+                                                    shaderPathsArea.text = "";
+                                                    advancedVideoCard.syncingEditors = false;
+                                                    SettingsController.setCustomShaderPathsText("");
+                                                }
+                                            }
+
+                                            AppButton {
+                                                variant: "primary"
+                                                buttonRadius: Theme.radiusPill
+                                                text: qsTr("Apply")
+                                                onClicked: {
+                                                    advancedVideoCard.shaderPathsDirty = false;
+                                                    SettingsController.setCustomShaderPathsText(shaderPathsArea.text);
+                                                    advancedVideoCard.syncShaderPathsFromController();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    visible: advancedVideoCard.expanded
+                                    title: qsTr("Raw libmpv options")
+                                    infoTooltip: qsTr(
+                                                     "One key=value option per line. Renderer, window, timing, ICC, motion-debug, filter-knee, libcurl, and scripting options are strictly blocked to protect stability and security.")
+                                    description: SettingsController.advancedMpvOptionsError.length > 0 ? qsTr(
+                                                                                                             "Rejected: %1").arg(
+                                                                                                             SettingsController.advancedMpvOptionsError) :
+                                                                                                         qsTr("Validated key=value overrides. Blocked keys are rejected before saving or applying.")
+                                    showDivider: false
+
+                                    ColumnLayout {
+                                        Layout.preferredWidth: Math.round(320 * Theme.uiScale)
+                                        spacing: Theme.spaceXs
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: Math.round(88 * Theme.uiScale)
+                                            radius: Theme.radiusMd
+                                            color: Theme.settingsControlBackground
+                                            border.width: advancedMpvArea.activeFocus ? Theme.focusRingWidth :
+                                                                                        Theme.borderWidth
+                                            border.color: advancedMpvArea.activeFocus ? Theme.focusRingColor :
+                                                                                        Theme.borderSubtle
+                                            clip: true
+
+                                            T.ScrollView {
+                                                anchors.fill: parent
+
+                                                T.TextArea {
+                                                    id: advancedMpvArea
+
+                                                    objectName: "settingsAdvancedMpvOptionsArea"
+                                                    width: parent.width
+                                                    placeholderText: qsTr("gamma=2\ncontrast=0")
+                                                    color: Theme.textPrimary
+                                                    placeholderTextColor: Theme.textMuted
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: Theme.fontCaption
+                                                    wrapMode: TextEdit.WrapAnywhere
+                                                    leftPadding: Theme.spaceSm
+                                                    rightPadding: Theme.spaceSm
+                                                    topPadding: Theme.spaceXs
+                                                    bottomPadding: Theme.spaceXs
+                                                    Accessible.name: qsTr("Raw libmpv options")
+                                                    onTextChanged: {
+                                                        if (!advancedVideoCard.syncingEditors) {
+                                                            advancedVideoCard.advancedMpvDirty = text
+                                                                    !== SettingsController.advancedMpvOptionsText;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        AppButton {
+                                            Layout.alignment: Qt.AlignRight
+                                            objectName: "settingsApplyAdvancedMpvOptionsButton"
+                                            variant: "primary"
+                                            buttonRadius: Theme.radiusPill
+                                            text: qsTr("Validate & apply")
+                                            onClicked: {
+                                                SettingsController.setAdvancedMpvOptionsText(advancedMpvArea.text);
+                                                if (SettingsController.advancedMpvOptionsError.length === 0) {
+                                                    advancedVideoCard.advancedMpvDirty = false;
+                                                    advancedVideoCard.syncAdvancedMpvFromController();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            SettingsCard {
+                                visible: settingsPageRoot.activeSection === 3
                                 Layout.fillWidth: true
                                 title: qsTr("Integrations")
 
@@ -986,6 +2051,7 @@ Item {
                             }
 
                             SettingsCard {
+                                visible: settingsPageRoot.activeSection === 3
                                 Layout.fillWidth: true
                                 title: qsTr("Data & privacy")
 
@@ -1106,10 +2172,10 @@ Item {
                         }
 
                         // ==========================================
-                        // Section 3: Streaming
+                        // Section 4: Streaming
                         // ==========================================
                         ColumnLayout {
-                            visible: settingsPageRoot.activeSection === 3
+                            visible: settingsPageRoot.activeSection === 4
                             Layout.fillWidth: true
                             spacing: Theme.space2xl
 
@@ -1899,10 +2965,10 @@ Item {
                         }
 
                         // ==========================================
-                        // Section 4: Shortcuts
+                        // Section 5: Shortcuts
                         // ==========================================
                         ColumnLayout {
-                            visible: settingsPageRoot.activeSection === 4
+                            visible: settingsPageRoot.activeSection === 5
                             Layout.fillWidth: true
                             spacing: Theme.space2xl
 
@@ -1979,10 +3045,10 @@ Item {
                         }
 
                         // ==========================================
-                        // Section 5: About
+                        // Section 6: About
                         // ==========================================
                         ColumnLayout {
-                            visible: settingsPageRoot.activeSection === 5
+                            visible: settingsPageRoot.activeSection === 6
                             Layout.fillWidth: true
                             spacing: Theme.space2xl
 

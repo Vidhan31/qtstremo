@@ -10,9 +10,26 @@ Rectangle {
 
     required property Window targetWindow
     property bool showBrand: true
+    property color fillColor: "transparent"
 
     readonly property bool windowActive: targetWindow !== null && targetWindow.active
     readonly property bool windowMaximized: targetWindow !== null && targetWindow.visibility === Window.Maximized
+    readonly property bool interactionActive: {
+        if (fallbackSystemMenu.visible) {
+            return true;
+        }
+        const win = titleBarRoot.targetWindow;
+        const activeItem = win ? win.activeFocusItem : null;
+        if (!activeItem) {
+            return false;
+        }
+        for (let item = activeItem; item; item = item.parent) {
+            if (item === titleBarRoot) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     function toggleMaximized(): void {
         if (titleBarRoot.targetWindow === null) {
@@ -42,7 +59,7 @@ Rectangle {
     }
 
     implicitHeight: Theme.titleBarHeight
-    color: Theme.highContrast ? Theme.railBackground : "transparent"
+    color: Theme.highContrast ? Theme.railBackground : titleBarRoot.fillColor
     LayoutMirroring.enabled: ThemeHelper.systemRightToLeft
     LayoutMirroring.childrenInherit: true
 

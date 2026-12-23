@@ -37,6 +37,25 @@ void OemToExt(const std::string &Src,std::string &Dest)
 // Allows user to select a code page in GUI.
 void ArcCharToWide(const char *Src,std::wstring &Dest,ACTW_ENCODING Encoding)
 {
+  // Optimized code for English only strings. Improved performance on archives
+  // with millions of small files.
+  bool IsLowAscii=true;
+  size_t SrcSize=0;
+  // "unsigned" is important here for correct comparison.
+  for (const unsigned char *S=(const unsigned char *)Src;*S!=0;S++,SrcSize++)
+    if (*S>127)
+    {
+      IsLowAscii=false;
+      break;
+    }
+  if (IsLowAscii)
+  {
+    Dest.resize(SrcSize);
+    for (size_t I=0;Src[I]!=0;I++)
+      Dest[I]=Src[I];
+    return;
+  }
+
 #if defined(_WIN_ALL) // Console Windows RAR.
   if (Encoding==ACTW_UTF8)
     UtfToWide(Src,Dest);
@@ -158,6 +177,9 @@ unsigned char etoupper(unsigned char c)
 
 // Fast toupper for English only input and output. Additionally to speed,
 // it also avoids Turkish small i to big I with dot conversion problem.
+// This problem seems to be Unix only, because according to CharUpperW
+// description, it converts English i to English uppercae I even when
+// the current language is Turkish.
 // We do not define 'c' as 'int' to avoid necessity to cast all
 // signed wchars passed to this function to unsigned char.
 wchar etoupperw(wchar c)
@@ -464,8 +486,8 @@ void PrintfPrepareFmt(const wchar *Org,std::wstring &Cvt)
     if (Org[Src]=='%' && (Src==0 || Org[Src-1]!='%'))
     {
       size_t SPos=Src+1;
-      // Skipping a possible width specifier like %-50s.
-      while (IsDigit(Org[SPos]) || Org[SPos]=='-')
+      // Skipping a possible width specifier like %-50s or %.3s.
+      while (IsDigit(Org[SPos]) || Org[SPos]=='-' || Org[SPos]=='.')
         SPos++;
       if (Org[SPos]=='s')
       {
@@ -556,16 +578,19 @@ void TruncateAtZero(std::wstring &Str)
 }
 
 
-void ReplaceEsc(std::wstring &Str)
+void ReplaceUnsafeChars(std::wstring &Str)
 {
-  std::wstring::size_type Pos=0;
-  while (true)
+  for (size_t I=0;I<Str.size();I++)
   {
-    Pos=Str.find(L'\033',Pos);
-    if (Pos==std::wstring::npos)
-      break;
-    Str[Pos]=L'\'';
-    Str.insert(Pos+1,L"\\033'");
-    Pos+=6;
+    wchar C=Str[I];
+    if (C==0x08 || C==0x0d && Str[I+1]!=0x0a || C==0x1a || C==0x1b || C==0x7f ||
+        C>=0x80 && C<=0x9f || C>=0x202a && C<=0x202e)
+    {
+      // We build unrar.dll without wstrprintf, so we use swprintf here.
+      wchar Replace[20];
+      swprintf(Replace,ASIZE(Replace),L"\\x%02x",C);
+      Str.replace(I,1,Replace);
+      I+=wcslen(Replace)-1;
+    }
   }
 }

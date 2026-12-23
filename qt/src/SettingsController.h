@@ -104,6 +104,55 @@ class SettingsController : public QObject {
     Q_PROPERTY(bool tidbShowCredits READ tidbShowCredits NOTIFY tidbChanged FINAL)
     Q_PROPERTY(bool tidbShowPreview READ tidbShowPreview NOTIFY tidbChanged FINAL)
     Q_PROPERTY(bool customTitlebar READ customTitlebar NOTIFY customTitlebarChanged FINAL)
+    Q_PROPERTY(QString videoRenderer READ videoRenderer NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList videoRendererOptions READ videoRendererOptions CONSTANT FINAL)
+    Q_PROPERTY(QString hwdecOverride READ hwdecOverride NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList hwdecOverrideOptions READ hwdecOverrideOptions CONSTANT FINAL)
+    Q_PROPERTY(bool displayResampleSync READ displayResampleSync NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QString interpolationMode READ interpolationMode NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList interpolationModeOptions READ interpolationModeOptions CONSTANT FINAL)
+    Q_PROPERTY(double motionStrength READ motionStrength NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(bool dvP7ElFallback READ dvP7ElFallback NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QString toneMapping READ toneMapping NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList toneMappingOptions READ toneMappingOptions CONSTANT FINAL)
+    Q_PROPERTY(QString targetPeak READ targetPeak NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList targetPeakOptions READ targetPeakOptions CONSTANT FINAL)
+    Q_PROPERTY(QString debandPreset READ debandPreset NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList debandPresetOptions READ debandPresetOptions CONSTANT FINAL)
+    Q_PROPERTY(QString deinterlaceMode READ deinterlaceMode NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList deinterlaceModeOptions READ deinterlaceModeOptions CONSTANT FINAL)
+    Q_PROPERTY(QString scalingProfile READ scalingProfile NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList scalingProfileOptions READ scalingProfileOptions CONSTANT FINAL)
+    Q_PROPERTY(QString audioDevice READ audioDevice NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(bool audioPassthroughEnabled READ audioPassthroughEnabled NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList audioPassthroughCodecs READ audioPassthroughCodecs NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList supportedPassthroughCodecs READ supportedPassthroughCodecs CONSTANT FINAL)
+    Q_PROPERTY(QString audioChannels READ audioChannels NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList audioChannelsOptions READ audioChannelsOptions CONSTANT FINAL)
+    Q_PROPERTY(bool audioNormalizeDownmix READ audioNormalizeDownmix NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QString audioLoudnessPreset READ audioLoudnessPreset NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList audioLoudnessPresetOptions READ audioLoudnessPresetOptions CONSTANT FINAL)
+    Q_PROPERTY(int volumeMax READ volumeMax NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QList<int> volumeMaxOptions READ volumeMaxOptions CONSTANT FINAL)
+    Q_PROPERTY(bool audioPitchCorrection READ audioPitchCorrection NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QString subAssOverride READ subAssOverride NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList subAssOverrideOptions READ subAssOverrideOptions CONSTANT FINAL)
+    Q_PROPERTY(double secondarySubScale READ secondarySubScale NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(int secondarySubPos READ secondarySubPos NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QString subHdrPeak READ subHdrPeak NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList subHdrPeakOptions READ subHdrPeakOptions CONSTANT FINAL)
+    Q_PROPERTY(bool subFixTiming READ subFixTiming NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QString cachePreset READ cachePreset NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList cachePresetOptions READ cachePresetOptions CONSTANT FINAL)
+    Q_PROPERTY(QString seekPrecision READ seekPrecision NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList seekPrecisionOptions READ seekPrecisionOptions CONSTANT FINAL)
+    Q_PROPERTY(QString screenshotFormat READ screenshotFormat NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList screenshotFormatOptions READ screenshotFormatOptions CONSTANT FINAL)
+    Q_PROPERTY(QStringList customShaderPaths READ customShaderPaths NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QString customShaderPathsText READ customShaderPathsText NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QStringList advancedMpvOptions READ advancedMpvOptions NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QString advancedMpvOptionsText READ advancedMpvOptionsText NOTIFY videoEngineSettingsChanged FINAL)
+    Q_PROPERTY(QString advancedMpvOptionsError READ advancedMpvOptionsError NOTIFY advancedMpvOptionsErrorChanged FINAL)
     Q_PROPERTY(QString appVersion READ appVersion NOTIFY bootstrapChanged FINAL)
     Q_PROPERTY(QString buildVersion READ buildVersion NOTIFY bootstrapChanged FINAL)
 
@@ -185,6 +234,55 @@ public:
     bool tidbShowCredits() const;
     bool tidbShowPreview() const;
     bool customTitlebar() const;
+    QString videoRenderer() const;
+    QStringList videoRendererOptions() const;
+    QString hwdecOverride() const;
+    QStringList hwdecOverrideOptions() const;
+    bool displayResampleSync() const;
+    QString interpolationMode() const;
+    QStringList interpolationModeOptions() const;
+    double motionStrength() const;
+    bool dvP7ElFallback() const;
+    QString toneMapping() const;
+    QStringList toneMappingOptions() const;
+    QString targetPeak() const;
+    QStringList targetPeakOptions() const;
+    QString debandPreset() const;
+    QStringList debandPresetOptions() const;
+    QString deinterlaceMode() const;
+    QStringList deinterlaceModeOptions() const;
+    QString scalingProfile() const;
+    QStringList scalingProfileOptions() const;
+    QString audioDevice() const;
+    bool audioPassthroughEnabled() const;
+    QStringList audioPassthroughCodecs() const;
+    QStringList supportedPassthroughCodecs() const;
+    QString audioChannels() const;
+    QStringList audioChannelsOptions() const;
+    bool audioNormalizeDownmix() const;
+    QString audioLoudnessPreset() const;
+    QStringList audioLoudnessPresetOptions() const;
+    int volumeMax() const;
+    QList<int> volumeMaxOptions() const;
+    bool audioPitchCorrection() const;
+    QString subAssOverride() const;
+    QStringList subAssOverrideOptions() const;
+    double secondarySubScale() const;
+    int secondarySubPos() const;
+    QString subHdrPeak() const;
+    QStringList subHdrPeakOptions() const;
+    bool subFixTiming() const;
+    QString cachePreset() const;
+    QStringList cachePresetOptions() const;
+    QString seekPrecision() const;
+    QStringList seekPrecisionOptions() const;
+    QString screenshotFormat() const;
+    QStringList screenshotFormatOptions() const;
+    QStringList customShaderPaths() const;
+    QString customShaderPathsText() const;
+    QStringList advancedMpvOptions() const;
+    QString advancedMpvOptionsText() const;
+    QString advancedMpvOptionsError() const;
     QString appVersion() const;
     QString buildVersion() const;
 
@@ -243,6 +341,37 @@ public:
     Q_INVOKABLE void setTidbShowCredits(bool enabled);
     Q_INVOKABLE void setTidbShowPreview(bool enabled);
     Q_INVOKABLE void setCustomTitlebar(bool enabled);
+    Q_INVOKABLE void changeVideoRenderer(const QString& renderer);
+    Q_INVOKABLE void changeHwdecOverride(const QString& hwdec);
+    Q_INVOKABLE void setDisplayResampleSync(bool enabled);
+    Q_INVOKABLE void changeInterpolationMode(const QString& mode);
+    Q_INVOKABLE void setMotionStrength(double strength);
+    Q_INVOKABLE void setDvP7ElFallback(bool enabled);
+    Q_INVOKABLE void changeToneMapping(const QString& mode);
+    Q_INVOKABLE void changeTargetPeak(const QString& peak);
+    Q_INVOKABLE void changeDebandPreset(const QString& preset);
+    Q_INVOKABLE void changeDeinterlaceMode(const QString& mode);
+    Q_INVOKABLE void changeScalingProfile(const QString& profile);
+    Q_INVOKABLE void changeAudioDevice(const QString& deviceId);
+    Q_INVOKABLE void setAudioPassthroughEnabled(bool enabled);
+    Q_INVOKABLE void setAudioPassthroughCodecEnabled(const QString& codec, bool enabled);
+    Q_INVOKABLE bool hasPassthroughCodec(const QString& codec) const;
+    Q_INVOKABLE void changeAudioChannels(const QString& channels);
+    Q_INVOKABLE void setAudioNormalizeDownmix(bool enabled);
+    Q_INVOKABLE void changeAudioLoudnessPreset(const QString& preset);
+    Q_INVOKABLE void changeVolumeMax(int volumeMax);
+    Q_INVOKABLE void setAudioPitchCorrection(bool enabled);
+    Q_INVOKABLE void changeSubAssOverride(const QString& mode);
+    Q_INVOKABLE void setSecondarySubScale(double scale);
+    Q_INVOKABLE void setSecondarySubPos(int pos);
+    Q_INVOKABLE void changeSubHdrPeak(const QString& peak);
+    Q_INVOKABLE void setSubFixTiming(bool enabled);
+    Q_INVOKABLE void changeCachePreset(const QString& preset);
+    Q_INVOKABLE void changeSeekPrecision(const QString& mode);
+    Q_INVOKABLE void changeScreenshotFormat(const QString& format);
+    Q_INVOKABLE void setCustomShaderPathsText(const QString& text);
+    Q_INVOKABLE void setAdvancedMpvOptionsText(const QString& text);
+    Q_INVOKABLE void clearAdvancedMpvOptionsError();
     Q_INVOKABLE void setProxyStreamsEnabled(bool enabled);
     Q_INVOKABLE void changeBtEncryptionMode(const QString& mode);
     Q_INVOKABLE void setBtAnonymousMode(bool enabled);
@@ -270,6 +399,8 @@ signals:
     void logLevelChanged();
     void tidbChanged();
     void customTitlebarChanged();
+    void videoEngineSettingsChanged();
+    void advancedMpvOptionsErrorChanged();
 
 private:
     void handleSettingsSynced(const SettingsSyncState& state);
@@ -277,6 +408,7 @@ private:
     void handleSettingsBootstrapped(const SettingsBootstrapState& state);
     void handleStreamingServerConfigUpdated(const StreamingServerConfigState& state);
     void handleTidbSettingsUpdated(const TidbSettingsState& state);
+    void handleVideoEngineSettingsUpdated(const VideoEngineSettingsState& state);
     void handleTorrentCacheSize(const QString& cacheSize);
     void handleStreamingLogsText(const QString& logsText);
     void handleProfileReset();
@@ -365,6 +497,71 @@ private:
     bool m_tidbShowCredits = true;
     bool m_tidbShowPreview = true;
     bool m_customTitlebar = true;
+    QString m_videoRenderer = QStringLiteral("gpu-next");
+    QStringList m_videoRendererOptions = {QStringLiteral("gpu-next"), QStringLiteral("gpu")};
+    QString m_hwdecOverride = QStringLiteral("auto");
+#if defined(Q_OS_WIN)
+    QStringList m_hwdecOverrideOptions = {QStringLiteral("auto"),         QStringLiteral("d3d11va"),
+                                          QStringLiteral("d3d11va-copy"), QStringLiteral("nvdec"),
+                                          QStringLiteral("nvdec-copy"),   QStringLiteral("no")};
+#else
+    QStringList m_hwdecOverrideOptions = {QStringLiteral("auto"),       QStringLiteral("vaapi"),
+                                          QStringLiteral("vaapi-copy"), QStringLiteral("nvdec"),
+                                          QStringLiteral("nvdec-copy"), QStringLiteral("no")};
+#endif
+    bool m_displayResampleSync = false;
+    QString m_interpolationMode = QStringLiteral("off");
+    QStringList m_interpolationModeOptions = {QStringLiteral("off"), QStringLiteral("blend"), QStringLiteral("motion")};
+    double m_motionStrength = 0.0;
+    bool m_dvP7ElFallback = false;
+    QString m_toneMapping = QStringLiteral("auto");
+    QStringList m_toneMappingOptions = {QStringLiteral("auto"), QStringLiteral("bt.2446a"), QStringLiteral("st2094-40"),
+                                        QStringLiteral("bt.2390")};
+    QString m_targetPeak = QStringLiteral("auto");
+    QStringList m_targetPeakOptions = {QStringLiteral("auto"), QStringLiteral("bright"), QStringLiteral("standard"),
+                                       QStringLiteral("dark")};
+    QString m_debandPreset = QStringLiteral("off");
+    QStringList m_debandPresetOptions = {QStringLiteral("off"), QStringLiteral("low"), QStringLiteral("medium"),
+                                         QStringLiteral("high")};
+    QString m_deinterlaceMode = QStringLiteral("auto");
+    QStringList m_deinterlaceModeOptions = {QStringLiteral("auto"), QStringLiteral("off")};
+    QString m_scalingProfile = QStringLiteral("balanced");
+    QStringList m_scalingProfileOptions = {QStringLiteral("battery"), QStringLiteral("balanced"),
+                                           QStringLiteral("high-quality")};
+    QString m_audioDevice = QStringLiteral("auto");
+    bool m_audioPassthroughEnabled = false;
+    QStringList m_audioPassthroughCodecs = {QStringLiteral("ac3"), QStringLiteral("eac3"), QStringLiteral("dts"),
+                                            QStringLiteral("dts-hd"), QStringLiteral("truehd")};
+    QStringList m_supportedPassthroughCodecs = {QStringLiteral("ac3"), QStringLiteral("eac3"), QStringLiteral("dts"),
+                                                QStringLiteral("dts-hd"), QStringLiteral("truehd")};
+    QString m_audioChannels = QStringLiteral("auto-safe");
+    QStringList m_audioChannelsOptions = {QStringLiteral("auto-safe"), QStringLiteral("stereo"), QStringLiteral("mono"),
+                                          QStringLiteral("5.1"), QStringLiteral("7.1")};
+    bool m_audioNormalizeDownmix = false;
+    QString m_audioLoudnessPreset = QStringLiteral("off");
+    QStringList m_audioLoudnessPresetOptions = {QStringLiteral("off"), QStringLiteral("night"),
+                                                QStringLiteral("broadcast")};
+    int m_volumeMax = 150;
+    QList<int> m_volumeMaxOptions = {100, 150, 200};
+    bool m_audioPitchCorrection = true;
+    QString m_subAssOverride = QStringLiteral("auto");
+    QStringList m_subAssOverrideOptions = {QStringLiteral("auto"), QStringLiteral("no"), QStringLiteral("scale"),
+                                           QStringLiteral("force"), QStringLiteral("strip")};
+    double m_secondarySubScale = 1.0;
+    int m_secondarySubPos = 0;
+    QString m_subHdrPeak = QStringLiteral("auto");
+    QStringList m_subHdrPeakOptions = {QStringLiteral("auto"), QStringLiteral("100"), QStringLiteral("150"),
+                                       QStringLiteral("203")};
+    bool m_subFixTiming = false;
+    QString m_cachePreset = QStringLiteral("balanced");
+    QStringList m_cachePresetOptions = {QStringLiteral("low"), QStringLiteral("balanced"), QStringLiteral("large")};
+    QString m_seekPrecision = QStringLiteral("exact");
+    QStringList m_seekPrecisionOptions = {QStringLiteral("exact"), QStringLiteral("keyframe")};
+    QString m_screenshotFormat = QStringLiteral("png");
+    QStringList m_screenshotFormatOptions = {QStringLiteral("png"), QStringLiteral("webp"), QStringLiteral("jxl")};
+    QStringList m_customShaderPaths;
+    QStringList m_advancedMpvOptions;
+    QString m_advancedMpvOptionsError;
     QString m_appVersion;
     QString m_buildVersion;
 };

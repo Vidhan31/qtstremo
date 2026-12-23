@@ -59,6 +59,18 @@ pub fn capture_path(
     timestamp: DateTime<Utc>,
     request_id: u64,
 ) -> PathBuf {
+    capture_path_with_format(directory, title, episode, timestamp, request_id, "png")
+}
+
+#[must_use]
+pub fn capture_path_with_format(
+    directory: &Path,
+    title: &str,
+    episode: Option<&str>,
+    timestamp: DateTime<Utc>,
+    request_id: u64,
+    format: &str,
+) -> PathBuf {
     let mut stem = sanitize_filename_component(title);
     if let Some(episode) = episode.filter(|episode| !episode.trim().is_empty()) {
         stem.push('-');
@@ -68,7 +80,8 @@ pub fn capture_path(
     stem.push_str(&timestamp.format("%Y%m%d-%H%M%S").to_string());
     stem.push('-');
     stem.push_str(&request_id.to_string());
-    directory.join(format!("{stem}.png"))
+    let ext = crate::config::normalize_screenshot_format(format);
+    directory.join(format!("{stem}.{ext}"))
 }
 
 fn sanitize_filename_component(value: &str) -> String {

@@ -1,3 +1,4 @@
+use crate::net::{checked_resolved_addrs, is_non_public_host};
 use crate::state::AppState;
 use axum::{
     Json,
@@ -7,9 +8,57 @@ use axum::{
 };
 use enginefs::backend::{SubtitleTrack, TorrentHandle};
 use futures_util::StreamExt;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::{Deserialize, Serialize};
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::LazyLock;
 use tokio::io::AsyncReadExt;
+
+type DnsError = Box<dyn std::error::Error + Send + Sync>;
+type LookupFuture = Pin<Box<dyn Future<Output = std::io::Result<Vec<SocketAddr>>> + Send>>;
+
+fn system_dns_lookup(host: &str) -> LookupFuture {
+    let host = host.to_owned();
+    Box::pin(async move { Ok(tokio::net::lookup_host((host.as_str(), 0)).await?.collect()) })
+}
+
+/// Resolver that validates every resolved address before reqwest connects.
+/// Because reqwest uses the returned socket addresses directly, the address
+/// checked here is the address connected to (no second DNS lookup window).
+struct PublicOnlyResolver {
+    lookup: fn(&str) -> LookupFuture,
+}
+
+impl PublicOnlyResolver {
+    fn system() -> Self {
+        Self {
+            lookup: system_dns_lookup,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_lookup(lookup: fn(&str) -> LookupFuture) -> Self {
+        Self { lookup }
+    }
+}
+
+impl Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        let lookup = self.lookup;
+        Box::pin(async move {
+            let addrs = lookup(&host)
+                .await
+                .map_err(|error| -> DnsError { Box::new(error) })?;
+            let addrs = checked_resolved_addrs(&host, addrs)
+                .map_err(|error| -> DnsError { Box::new(std::io::Error::other(error)) })?;
+            let addrs: Addrs = Box::new(addrs.into_iter());
+            Ok(addrs)
+        })
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct RpcResponse<T> {
@@ -277,21 +326,72 @@ pub(crate) struct ProxySubtitlesQuery {
 /// `proxy_subtitles_response` follows them manually so every hop's host
 /// is validated with [`is_non_public_host`] (a shared redirect-following
 /// client would silently fetch private targets after a public first hop).
+/// System proxy support is kept: each hop's DNS resolution is validated by
+/// [`preflight_public_host`] before the request, including when a proxy
+/// would resolve the target itself.
 /// Mirrors the shared client's timeouts in `state.rs`.
 static NO_REDIRECT_SUBTITLE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(PublicOnlyResolver::system())
         .pool_idle_timeout(Some(std::time::Duration::from_secs(90)))
         .connect_timeout(std::time::Duration::from_secs(10))
         .build()
         .expect("failed to build no-redirect subtitle client")
 });
 
+type DnsLookup = fn(&str) -> LookupFuture;
+
+/// Validate that `url`'s hostname resolves only to public addresses before
+/// issuing a request. The production client relies on this preflight because
+/// a system HTTP proxy resolves the target hostname itself, bypassing
+/// reqwest's [`PublicOnlyResolver`].
+async fn preflight_public_host(lookup: DnsLookup, url: &url::Url) -> Result<(), Response> {
+    // IP literals were already checked by `is_non_public_host`/redirect checks.
+    if matches!(url.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_))) {
+        return Ok(());
+    }
+    let Some(host) = url.host_str() else {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Subtitle URL must point to a public host",
+        )
+            .into_response());
+    };
+    let addrs = lookup(host).await.map_err(|error| {
+        tracing::warn!(
+            host = %url.origin().ascii_serialization(),
+            error = %error,
+            "failed to resolve subtitle host"
+        );
+        (StatusCode::BAD_GATEWAY, "Failed to resolve subtitle host").into_response()
+    })?;
+    if let Err(error) = checked_resolved_addrs(host, addrs) {
+        tracing::warn!(
+            host = %url.origin().ascii_serialization(),
+            error = %error,
+            "blocked subtitle fetch to non-public resolved address"
+        );
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Subtitle URL must point to a public host",
+        )
+            .into_response());
+    }
+    Ok(())
+}
+
 pub(crate) async fn proxy_subtitles_vtt(
     State(_state): State<AppState>,
     Query(query): Query<ProxySubtitlesQuery>,
 ) -> Response {
-    proxy_subtitles_response(&NO_REDIRECT_SUBTITLE_CLIENT, "vtt", query).await
+    proxy_subtitles_response_with_lookup(
+        &NO_REDIRECT_SUBTITLE_CLIENT,
+        "vtt",
+        query,
+        Some(system_dns_lookup),
+    )
+    .await
 }
 
 pub(crate) async fn proxy_subtitles_ext(
@@ -299,47 +399,13 @@ pub(crate) async fn proxy_subtitles_ext(
     Path(ext): Path<String>,
     Query(query): Query<ProxySubtitlesQuery>,
 ) -> Response {
-    proxy_subtitles_response(&NO_REDIRECT_SUBTITLE_CLIENT, &ext, query).await
-}
-
-/// Whether a subtitle `from` URL points at a non-public host. Subtitle
-/// sources are internet URLs, so loopback/private/link-local targets are
-/// never legitimate here and would let a web page drive fetches (and read
-/// responses) against the viewer's own network. Literal IPs and the
-/// `localhost` name are checked; DNS names that merely *resolve* to
-/// private addresses are not (that needs resolve-and-pin at connect time).
-fn is_non_public_host(url: &url::Url) -> bool {
-    match url.host() {
-        Some(url::Host::Ipv4(ip)) => {
-            ip.is_loopback()
-                || ip.is_private()
-                || ip.is_link_local()
-                || ip.is_unspecified()
-                || ip.is_broadcast()
-        }
-        Some(url::Host::Ipv6(ip)) => {
-            // An IPv4-mapped address (`::ffff:127.0.0.1`) is not covered by
-            // the IPv6 checks below, so apply the IPv4 rules to the mapped
-            // address as well.
-            let mapped_is_non_public = ip.to_ipv4_mapped().is_some_and(|v4| {
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_broadcast()
-            });
-            mapped_is_non_public
-                || ip.is_loopback()
-                || ip.is_unspecified()
-                || (ip.segments()[0] & 0xfe00) == 0xfc00
-                || (ip.segments()[0] & 0xffc0) == 0xfe80
-        }
-        Some(url::Host::Domain(domain)) => {
-            domain.eq_ignore_ascii_case("localhost")
-                || domain.to_ascii_lowercase().ends_with(".localhost")
-        }
-        None => true,
-    }
+    proxy_subtitles_response_with_lookup(
+        &NO_REDIRECT_SUBTITLE_CLIENT,
+        &ext,
+        query,
+        Some(system_dns_lookup),
+    )
+    .await
 }
 
 /// Resolve one redirect `Location` (absolute or relative) against the
@@ -418,10 +484,14 @@ const MAX_SUBTITLE_REDIRECTS: usize = 5;
 async fn fetch_subtitle_url_validating_redirects(
     client: &reqwest::Client,
     url: url::Url,
+    preflight_lookup: Option<DnsLookup>,
 ) -> Result<reqwest::Response, Response> {
     let mut current_url = url;
     let mut redirects_followed = 0_usize;
     loop {
+        if let Some(lookup) = preflight_lookup {
+            preflight_public_host(lookup, &current_url).await?;
+        }
         let resp = match client
             .get(current_url.clone())
             .timeout(std::time::Duration::from_secs(15))
@@ -475,10 +545,20 @@ async fn fetch_subtitle_url_validating_redirects(
     }
 }
 
+#[cfg(test)]
 async fn proxy_subtitles_response(
     client: &reqwest::Client,
     ext: &str,
     query: ProxySubtitlesQuery,
+) -> Response {
+    proxy_subtitles_response_with_lookup(client, ext, query, None).await
+}
+
+async fn proxy_subtitles_response_with_lookup(
+    client: &reqwest::Client,
+    ext: &str,
+    query: ProxySubtitlesQuery,
+    preflight_lookup: Option<DnsLookup>,
 ) -> Response {
     const MAX_SUB_SIZE: usize = 5 * 1024 * 1024;
 
@@ -488,7 +568,7 @@ async fn proxy_subtitles_response(
     };
 
     let log_host = url.origin().ascii_serialization();
-    let resp = match fetch_subtitle_url_validating_redirects(client, url).await {
+    let resp = match fetch_subtitle_url_validating_redirects(client, url, preflight_lookup).await {
         Ok(resp) => resp,
         Err(response) => return response,
     };
@@ -814,6 +894,38 @@ mod tests {
         server.abort();
     }
 
+    fn lookup_loopback(_host: &str) -> LookupFuture {
+        Box::pin(async { Ok(vec![SocketAddr::from(([127, 0, 0, 1], 0))]) })
+    }
+
+    #[tokio::test]
+    async fn hostname_resolving_to_private_address_is_blocked_before_connect() {
+        let (port, hits, server) = serve_once(http_ok("secret local body")).await;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(PublicOnlyResolver::with_lookup(lookup_loopback))
+            .no_proxy()
+            .build()
+            .expect("client");
+        let url = format!("http://blocked.example:{port}/subs.srt");
+        let (status, body) = response_status_and_body(
+            proxy_subtitles_response(&client, "vtt", proxy_query(&url)).await,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_GATEWAY,
+            "private DNS result must fail the fetch: {body}"
+        );
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "private resolved address must never be contacted"
+        );
+        assert!(!body.contains("secret local body"));
+        server.abort();
+    }
+
     #[tokio::test]
     async fn upstream_error_status_is_not_served_as_subtitles() {
         let (port, hits, server) = serve_once(
@@ -1035,6 +1147,70 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+        server.await.expect("upstream task");
+    }
+
+    fn lookup_public_or_blocked(host: &str) -> LookupFuture {
+        let blocked = host.starts_with("blocked.");
+        Box::pin(async move {
+            let ip = if blocked {
+                [127, 0, 0, 1]
+            } else {
+                [93, 184, 216, 34]
+            };
+            Ok(vec![SocketAddr::from((ip, 0))])
+        })
+    }
+
+    #[tokio::test]
+    async fn dns_preflight_blocks_private_resolution_before_fetch() {
+        let (port, hits, server) = serve_once(http_ok("secret local body")).await;
+        let client = client_resolving_to(port);
+        let url = format!("http://blocked.example:{port}/subs.srt");
+        let (status, body) = response_status_and_body(
+            proxy_subtitles_response_with_lookup(
+                &client,
+                "vtt",
+                proxy_query(&url),
+                Some(lookup_loopback),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "private DNS result must never be fetched"
+        );
+        assert!(!body.contains("secret local body"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn dns_preflight_checks_each_redirect_hop() {
+        let (port, hits, server) = serve_sequence(vec![
+            "HTTP/1.1 302 Found\r\nLocation: http://blocked.example/secret.srt\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_owned(),
+        ])
+        .await;
+        let client = no_redirect_client_resolving_to(port);
+        let (status, _) = response_status_and_body(
+            proxy_subtitles_response_with_lookup(
+                &client,
+                "vtt",
+                proxy_query(&format!("http://example.com:{port}/subs.srt")),
+                Some(lookup_public_or_blocked),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "redirect target resolving to a private address must not be fetched"
+        );
         server.await.expect("upstream task");
     }
 }
