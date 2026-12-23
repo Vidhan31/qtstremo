@@ -338,7 +338,7 @@ private:
     bool isCurrentPlaylistEntryLoaded() const;
     void reconcilePlaylistEntryLoaded();
     void rebuildSubtitleTrackList();
-    void loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool selectAsPrimary);
+    QString loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool selectAsPrimary);
     void maybeAutoLoadPreferredAddonSubtitle();
     void updateTrackList(const void* mpvNodePtr);
     void updateAudioDeviceList(const void* mpvNodePtr);
@@ -455,6 +455,7 @@ private:
     QStringList m_audioDeviceIds = {QStringLiteral("auto")};
     QStringList m_audioDeviceLabels = {QStringLiteral("Automatic")};
     QString m_effectiveAudioDevice = QStringLiteral("auto");
+    bool m_audioDevicesEnumerated = false;
     bool m_audioDeviceMissing = false;
     bool m_passthroughOverridingSync = false;
     bool m_motionFallbackActive = false;
@@ -516,6 +517,7 @@ private:
     QSet<std::uint64_t> m_pendingScreenshotRequests;
     std::uint64_t m_nextSubAddReplyId = 1000;
     QString m_pendingSecondarySubtitleUrl;
+    QString m_pendingSecondarySubtitleAddonUrl;
     PlayerSubtitleStyleEntry m_subtitleStyle {};
     int m_targetWidth = 0;
     int m_targetHeight = 0;

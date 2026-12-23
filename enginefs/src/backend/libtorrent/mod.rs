@@ -534,6 +534,8 @@ impl LibtorrentBackend {
                 std::collections::HashSet::new();
             let mut last_resume_save: std::collections::HashMap<String, std::time::Instant> =
                 std::collections::HashMap::new();
+            let mut last_resume_fingerprint: std::collections::HashMap<String, (u64, usize)> =
+                std::collections::HashMap::new();
             loop {
                 interval.tick().await;
 
@@ -609,24 +611,40 @@ impl LibtorrentBackend {
                             if due && handle.need_save_resume_data() {
                                 let resume_bytes = handle.get_resume_data();
                                 if !resume_bytes.is_empty() {
-                                    let resume_file =
-                                        metadata_path.join(format!("{hash_lower}.fastresume"));
-                                    let resume_tmp = metadata_path.join(format!(
-                                        "{hash_lower}.fastresume.tmp-{}",
-                                        std::process::id()
-                                    ));
-                                    if let Err(error) = std::fs::write(&resume_tmp, &resume_bytes)
-                                        .and_then(|()| std::fs::rename(&resume_tmp, &resume_file))
+                                    use std::hash::{Hash, Hasher};
+                                    let mut hasher =
+                                        std::collections::hash_map::DefaultHasher::new();
+                                    resume_bytes.hash(&mut hasher);
+                                    let fingerprint = (hasher.finish(), resume_bytes.len());
+                                    if last_resume_fingerprint.get(&hash_lower)
+                                        == Some(&fingerprint)
                                     {
-                                        let _ = std::fs::remove_file(&resume_tmp);
-                                        tracing::debug!(
-                                            info_hash = %info_hash,
-                                            %error,
-                                            "failed to persist torrent fastresume data"
-                                        );
-                                    } else {
                                         last_resume_save
                                             .insert(hash_lower, std::time::Instant::now());
+                                    } else {
+                                        let resume_file =
+                                            metadata_path.join(format!("{hash_lower}.fastresume"));
+                                        let resume_tmp = metadata_path.join(format!(
+                                            "{hash_lower}.fastresume.tmp-{}",
+                                            std::process::id()
+                                        ));
+                                        if let Err(error) =
+                                            std::fs::write(&resume_tmp, &resume_bytes).and_then(
+                                                |()| std::fs::rename(&resume_tmp, &resume_file),
+                                            )
+                                        {
+                                            let _ = std::fs::remove_file(&resume_tmp);
+                                            tracing::debug!(
+                                                info_hash = %info_hash,
+                                                %error,
+                                                "failed to persist torrent fastresume data"
+                                            );
+                                        } else {
+                                            last_resume_fingerprint
+                                                .insert(hash_lower.clone(), fingerprint);
+                                            last_resume_save
+                                                .insert(hash_lower, std::time::Instant::now());
+                                        }
                                     }
                                 }
                             }

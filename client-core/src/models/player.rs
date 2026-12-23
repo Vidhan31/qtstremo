@@ -1282,6 +1282,10 @@ impl PlayerController {
         if let Some(load) = new_load_event {
             let start_position_secs = load.start_offset_secs;
             self.ui.emit(UiEvent::PlayerLoadMedia(load));
+            self.runtime.dispatch(RuntimeAction {
+                field: Some(AppModelField::Player),
+                action: Action::Player(ActionPlayer::PausedChanged { paused: false }),
+            });
             self.media_session.set_playback(
                 PlaybackStatus::Playing,
                 duration_to_i64(start_position_secs),

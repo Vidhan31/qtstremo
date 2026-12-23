@@ -247,6 +247,9 @@ impl AppState {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let proxy_http_client = reqwest::Client::builder()
+            // Redirects are followed manually in `routes/proxy.rs` so every
+            // hop is validated against the local tracker-refresh route.
+            .redirect(reqwest::redirect::Policy::none())
             .pool_idle_timeout(Some(std::time::Duration::from_secs(90)))
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()

@@ -14,6 +14,22 @@ Rectangle {
 
     readonly property bool windowActive: targetWindow !== null && targetWindow.active
     readonly property bool windowMaximized: targetWindow !== null && targetWindow.visibility === Window.Maximized
+    readonly property bool interactionActive: {
+        if (fallbackSystemMenu.visible) {
+            return true;
+        }
+        const win = titleBarRoot.targetWindow;
+        const activeItem = win ? win.activeFocusItem : null;
+        if (!activeItem) {
+            return false;
+        }
+        for (let item = activeItem; item; item = item.parent) {
+            if (item === titleBarRoot) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     function toggleMaximized(): void {
         if (titleBarRoot.targetWindow === null) {

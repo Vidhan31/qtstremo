@@ -1018,6 +1018,7 @@ void MpvPlayerController::shutdown() {
     m_pendingSubAddRequests.clear();
     m_pendingScreenshotRequests.clear();
     m_pendingSecondarySubtitleUrl.clear();
+    m_pendingSecondarySubtitleAddonUrl.clear();
     m_userChangedSubtitle = false;
     m_autoSelectedAddonSubtitle = false;
     m_autoSelectedAddonUrl.clear();
@@ -1104,6 +1105,7 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
     m_requestedAddonUrls.clear();
     m_pendingSubAddRequests.clear();
     m_pendingSecondarySubtitleUrl.clear();
+    m_pendingSecondarySubtitleAddonUrl.clear();
     m_userChangedSubtitle = false;
     m_autoSelectedAddonSubtitle = false;
     m_autoSelectedAddonUrl.clear();
@@ -1149,7 +1151,14 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
     const int err = mpv_command_async(m_mpv, loadfileReplyId, cmd);
     if (err < 0) {
         m_pendingLoadfileRequests.remove(loadfileReplyId);
-        setLastError(QStringLiteral("Failed to load media: %1").arg(QString::fromUtf8(mpv_error_string(err))));
+        const QString message =
+            QStringLiteral("Failed to load media: %1").arg(QString::fromUtf8(mpv_error_string(err)));
+        setLastError(message);
+        if (generation > 0 && !m_bridge.isNull()) {
+            dispatchString(m_bridge, message, [generation](const auto& session, rust::Str text) {
+                session.player_report_error(generation, text);
+            });
+        }
         return;
     }
 
@@ -1301,15 +1310,15 @@ void MpvPlayerController::rebuildSubtitleTrackList() {
     }
 }
 
-void MpvPlayerController::loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool selectAsPrimary) {
+QString MpvPlayerController::loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool selectAsPrimary) {
 #if STREMIO_HAS_LIBMPV
     if (m_mpv == nullptr || sub.url.isEmpty() || m_requestedAddonUrls.contains(sub.url)) {
-        return;
+        return {};
     }
     if (!isPublicHttpUrl(sub.url)) {
         qCWarning(lcMpv).noquote() << QStringLiteral("refusing addon subtitle with disallowed URL: %1")
                                           .arg(sanitizeMediaTargetForLog(sub.url));
-        return;
+        return {};
     }
     const QString playbackUrl = m_httpHeadersActive
                                     ? proxiedSubtitleUrl(m_bridge.isNull() ? QString() : m_bridge->serverUrl(), sub.url)
@@ -1319,7 +1328,7 @@ void MpvPlayerController::loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool
                                           "refusing addon subtitle without a valid streaming server proxy: %1")
                                           .arg(sanitizeMediaTargetForLog(sub.url));
         setStatusMessage(QStringLiteral("Could not load subtitle track."));
-        return;
+        return {};
     }
     const QByteArray urlUtf8 = playbackUrl.toUtf8();
     const QByteArray labelUtf8 = sub.label.toUtf8();
@@ -1335,14 +1344,16 @@ void MpvPlayerController::loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool
                                           .arg(sanitizeMediaTargetForLog(playbackUrl),
                                                QString::fromUtf8(mpv_error_string(err)));
         setStatusMessage(QStringLiteral("Could not load subtitle track."));
-        return;
+        return {};
     }
     m_requestedAddonUrls.insert(sub.url);
     m_pendingSubAddRequests.insert(replyId, sub.url);
     rebuildSubtitleTrackList();
+    return playbackUrl;
 #else
     Q_UNUSED(sub);
     Q_UNUSED(selectAsPrimary);
+    return {};
 #endif
 }
 
@@ -1473,6 +1484,7 @@ void MpvPlayerController::updateTrackList(const void* mpvNodePtr) {
     }
     if (pendingSecondaryResolvedId > 0) {
         m_pendingSecondarySubtitleUrl.clear();
+        m_pendingSecondarySubtitleAddonUrl.clear();
         selectSecondarySubtitleTrack(pendingSecondaryResolvedId);
     }
 #else
@@ -1533,6 +1545,7 @@ void MpvPlayerController::updateAudioDeviceList(const void* mpvNodePtr) {
     const bool listChanged = (m_audioDeviceIds != nextIds || m_audioDeviceLabels != nextLabels);
     const bool effectiveChanged = (m_effectiveAudioDevice != nextEffective || m_audioDeviceMissing != savedMissing);
 
+    m_audioDevicesEnumerated = true;
     m_audioDeviceIds = std::move(nextIds);
     m_audioDeviceLabels = std::move(nextLabels);
     m_effectiveAudioDevice = nextEffective;
@@ -1735,6 +1748,7 @@ void MpvPlayerController::stop() {
     m_requestedAddonUrls.clear();
     m_pendingSubAddRequests.clear();
     m_pendingSecondarySubtitleUrl.clear();
+    m_pendingSecondarySubtitleAddonUrl.clear();
     m_userChangedSubtitle = false;
     m_autoSelectedAddonSubtitle = false;
     m_autoSelectedAddonUrl.clear();
@@ -2058,6 +2072,7 @@ void MpvPlayerController::selectSecondarySubtitleTrack(int trackId) {
     }
     if (trackId == 0) {
         m_pendingSecondarySubtitleUrl.clear();
+        m_pendingSecondarySubtitleAddonUrl.clear();
         setPropertyStringOrWarn(m_mpv, "secondary-sid", "no");
         return;
     }
@@ -2066,13 +2081,17 @@ void MpvPlayerController::selectSecondarySubtitleTrack(int trackId) {
         if (idx >= 0 && idx < m_addonSubtitles.size()) {
             const PlayerSubtitleEntry& sub = m_addonSubtitles[idx];
             if (!m_requestedAddonUrls.contains(sub.url)) {
-                m_pendingSecondarySubtitleUrl = sub.url;
-                loadAddonSubtitle(sub, false);
+                const QString loadedUrl = loadAddonSubtitle(sub, false);
+                if (!loadedUrl.isEmpty()) {
+                    m_pendingSecondarySubtitleUrl = loadedUrl;
+                    m_pendingSecondarySubtitleAddonUrl = sub.url;
+                }
             }
         }
         return;
     }
     m_pendingSecondarySubtitleUrl.clear();
+    m_pendingSecondarySubtitleAddonUrl.clear();
     std::int64_t val = trackId;
     const int err = mpv_set_property_async(m_mpv, 0, "secondary-sid", MPV_FORMAT_INT64, &val);
     if (err < 0) {
@@ -2462,7 +2481,7 @@ void MpvPlayerController::applyVideoEngineSettings(const VideoEngineSettingsStat
 
 void MpvPlayerController::applyAudioSettings() {
     const QString spdif = resolveEffectiveAudioSpdif();
-    const bool savedMissing = m_videoSettings.audioDevice != QLatin1String("auto") && m_audioDeviceIds.size() > 1 &&
+    const bool savedMissing = m_videoSettings.audioDevice != QLatin1String("auto") && m_audioDevicesEnumerated &&
                               !m_audioDeviceIds.contains(m_videoSettings.audioDevice);
     const QString nextEffectiveDevice =
         savedMissing || m_videoSettings.audioDevice.isEmpty() ? QStringLiteral("auto") : m_videoSettings.audioDevice;
@@ -3326,8 +3345,9 @@ void MpvPlayerController::drainEvents() {
                     }
                     if (event->error < 0) {
                         m_requestedAddonUrls.remove(subUrl);
-                        if (m_pendingSecondarySubtitleUrl == subUrl) {
+                        if (m_pendingSecondarySubtitleAddonUrl == subUrl || m_pendingSecondarySubtitleUrl == subUrl) {
                             m_pendingSecondarySubtitleUrl.clear();
+                            m_pendingSecondarySubtitleAddonUrl.clear();
                         }
                         rebuildSubtitleTrackList();
                         setStatusMessage(QStringLiteral("Could not load subtitle track."));

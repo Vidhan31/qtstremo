@@ -14,6 +14,7 @@ T.ApplicationWindow {
     readonly property bool profilePickerActive: ProfilePickerController.open && AuthController.authenticated
     readonly property bool inPlayerRoute: workspaceActive && NavigationState.showPlayer
     property bool playerHudVisible: true
+    property bool playerTitleBarActive: false
     readonly property bool overlayPlayerTitleBar: window.inPlayerRoute && SettingsController.customTitlebar
                                                   && window.visibility !== Window.FullScreen
     readonly property bool inDetailsRoute: workspaceActive && !inPlayerRoute && NavigationState.showDetails
@@ -374,6 +375,7 @@ T.ApplicationWindow {
                 enabled: !window.profilePickerActive
                 isFullscreen: window.visibility === Window.FullScreen
                 titleBarInset: window.overlayPlayerTitleBar ? Theme.titleBarHeight : 0
+                externalInteractionActive: window.overlayPlayerTitleBar && window.playerTitleBarActive
                 onControlsVisibleChanged: window.playerHudVisible = controlsVisible
                 onFullscreenToggleRequested: {
                     window.visibility = (window.visibility === Window.FullScreen) ? Window.Windowed : Window.FullScreen;
@@ -398,6 +400,9 @@ T.ApplicationWindow {
                 showBrand: true
                 fillColor: "transparent"
                 height: Theme.titleBarHeight
+                onInteractionActiveChanged: window.playerTitleBarActive = interactionActive
+                Component.onCompleted: window.playerTitleBarActive = interactionActive
+                Component.onDestruction: window.playerTitleBarActive = false
             }
         }
     }

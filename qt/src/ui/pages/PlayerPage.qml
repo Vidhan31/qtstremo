@@ -15,6 +15,7 @@ Item {
 
     property bool controlsVisible: true
     property bool keepControlsVisible: false
+    property bool externalInteractionActive: false
     property bool statsVisible: false
     property bool isFullscreen: false
     property int titleBarInset: 0
@@ -44,8 +45,9 @@ Item {
         }
         return false;
     }
-    readonly property bool canAutoHideControls: MpvPlayerController.playing && !keepControlsVisible && !isSeeking &&
-                                                !anyPopupOpen && !anyControlFocused
+    readonly property bool canAutoHideControls: MpvPlayerController.playing && !keepControlsVisible &&
+                                                !externalInteractionActive && !isSeeking && !anyPopupOpen &&
+                                                !anyControlFocused
     readonly property real maxPopupHeight: Math.max(180, playerPageRoot.height - playerPageRoot.titleBarInset - Theme.topBarHeight
                                                     - bottomBar.height - Theme.spaceLg)
     readonly property string mediaDisplayTitle: MpvPlayerController.openingTitle.length > 0
@@ -1558,6 +1560,14 @@ Item {
                 from: 0
                 to: Math.max(100, MpvPlayerController.volumeMax)
                 Accessible.name: qsTr("Volume level")
+                Accessible.onIncreaseAction: {
+                    volumeSlider.increase();
+                    MpvPlayerController.setVolume(volumeSlider.value);
+                }
+                Accessible.onDecreaseAction: {
+                    volumeSlider.decrease();
+                    MpvPlayerController.setVolume(volumeSlider.value);
+                }
                 Component.onCompleted: volumeSlider.value = MpvPlayerController.volume
                 onMoved: MpvPlayerController.setVolume(value)
 
@@ -2066,6 +2076,14 @@ Item {
                     stepSize: 0.05
                     value: MpvPlayerController.panscan
                     Accessible.name: qsTr("Ultrawide zoom panscan")
+                    Accessible.onIncreaseAction: {
+                        panscanSlider.increase();
+                        MpvPlayerController.setPanscan(panscanSlider.value);
+                    }
+                    Accessible.onDecreaseAction: {
+                        panscanSlider.decrease();
+                        MpvPlayerController.setPanscan(panscanSlider.value);
+                    }
                     onMoved: MpvPlayerController.setPanscan(value)
 
                     background: Item {
