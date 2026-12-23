@@ -3977,7 +3977,17 @@ private slots:
         QVERIFY(isBlocklistedMpvOption(QStringLiteral("tone-mapping-knee-default")));
         QVERIFY(isBlocklistedMpvOption(QStringLiteral("--curl-ssl-verify")));
         QVERIFY(isBlocklistedMpvOption(QStringLiteral("motion-algo")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("scripts-append")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("http-header-fields-append")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("vo-toggle")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("http-header-fields-set")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("scripts-add")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("http-header-fields-pre")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("vo-clr")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("scripts-del")));
+        QVERIFY(isBlocklistedMpvOption(QStringLiteral("http-header-fields-remove")));
         QVERIFY(!isBlocklistedMpvOption(QStringLiteral("gamma")));
+        QVERIFY(!isBlocklistedMpvOption(QStringLiteral("contrast-append")));
 
         // Ephemeral session controls clamp inputs and reset on stop().
         controller.setAspectRatioOverride(QStringLiteral("21:9"));

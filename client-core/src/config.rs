@@ -104,6 +104,12 @@ const BLOCKLISTED_MPV_OPTIONS: &[&str] = &[
 
 const BLOCKLISTED_MPV_PREFIXES: &[&str] = &["curl-", "tone-mapping-knee-"];
 
+// mpv list-valued options accept action suffixes such as `-append`, `-set`,
+// `-add`, `-pre`, `-clr`, `-del`, `-remove`, and `-toggle`.
+const MPV_LIST_ACTION_SUFFIXES: [&str; 8] = [
+    "-append", "-set", "-add", "-pre", "-clr", "-del", "-remove", "-toggle",
+];
+
 /// Normalizes a persisted or user-supplied video renderer name to a supported value.
 #[must_use]
 pub fn normalize_video_renderer(raw: &str) -> &'static str {
@@ -374,9 +380,11 @@ pub fn is_blocklisted_mpv_option(raw_key: &str) -> bool {
     if key.is_empty() {
         return true;
     }
-    // mpv list-valued options accept mutation suffixes such as `-append`.
     // Apply the app-owned option policy to the underlying option as well.
-    let base_key = key.strip_suffix("-append").unwrap_or(&key);
+    let base_key = MPV_LIST_ACTION_SUFFIXES
+        .iter()
+        .find_map(|suffix| key.strip_suffix(suffix))
+        .unwrap_or(&key);
     if BLOCKLISTED_MPV_OPTIONS.contains(&base_key) {
         return true;
     }
@@ -1114,6 +1122,15 @@ mod tests {
             "--no-curl-follow-redirects",
             "stream-lavf-o",
             "http-header-fields",
+            "scripts-append",
+            "http-header-fields-append",
+            "vo-toggle",
+            "http-header-fields-set",
+            "scripts-add",
+            "http-header-fields-pre",
+            "vo-clr",
+            "scripts-del",
+            "http-header-fields-remove",
             "script",
             "input-ipc-server",
             "include",

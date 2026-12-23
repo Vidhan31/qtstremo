@@ -252,7 +252,20 @@ inline bool isBlocklistedMpvOption(const QString& rawKey) {
     if (key.isEmpty()) {
         return true;
     }
-    const QString baseKey = key.endsWith(QLatin1String("-append")) ? key.left(key.size() - 7) : key;
+    // mpv list-valued options accept action suffixes such as `-append`,
+    // `-set`, `-add`, `-pre`, `-clr`, `-del`, `-remove`, and `-toggle`.
+    // Apply the app-owned option policy to the underlying option as well.
+    QString baseKey = key;
+    static const QStringList kListActionSuffixes = {
+        QStringLiteral("-append"), QStringLiteral("-remove"), QStringLiteral("-toggle"), QStringLiteral("-set"),
+        QStringLiteral("-add"),    QStringLiteral("-pre"),    QStringLiteral("-clr"),    QStringLiteral("-del"),
+    };
+    for (const QString& suffix : kListActionSuffixes) {
+        if (baseKey.endsWith(suffix)) {
+            baseKey.chop(suffix.size());
+            break;
+        }
+    }
     if (baseKey.startsWith(QLatin1String("curl-")) || baseKey.startsWith(QLatin1String("tone-mapping-knee-"))) {
         return true;
     }

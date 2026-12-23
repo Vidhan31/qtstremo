@@ -1364,6 +1364,12 @@ void MpvPlayerController::maybeAutoLoadPreferredAddonSubtitle() {
             m_autoSelectedAddonSubtitle = true;
             m_autoSelectedAddonUrl = sub.url;
             loadAddonSubtitle(sub, true);
+            if (!m_requestedAddonUrls.contains(sub.url)) {
+                // Synchronous failure inside loadAddonSubtitle: allow a later
+                // attempt instead of leaving auto-selection latched.
+                m_autoSelectedAddonSubtitle = false;
+                m_autoSelectedAddonUrl.clear();
+            }
             break;
         }
     }
