@@ -1320,9 +1320,9 @@ QString MpvPlayerController::loadAddonSubtitle(const PlayerSubtitleEntry& sub, b
                                           .arg(sanitizeMediaTargetForLog(sub.url));
         return {};
     }
-    const QString playbackUrl = m_httpHeadersActive
-                                    ? proxiedSubtitleUrl(m_bridge.isNull() ? QString() : m_bridge->serverUrl(), sub.url)
-                                    : sub.url;
+    QString playbackUrl = m_httpHeadersActive
+                              ? proxiedSubtitleUrl(m_bridge.isNull() ? QString() : m_bridge->serverUrl(), sub.url)
+                              : sub.url;
     if (playbackUrl.isEmpty()) {
         qCWarning(lcMpv).noquote() << QStringLiteral(
                                           "refusing addon subtitle without a valid streaming server proxy: %1")
