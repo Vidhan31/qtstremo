@@ -42,9 +42,11 @@ const BLOCKLISTED_MPV_OPTIONS: &[&str] = &[
     "wayland-edge-pixels-resize",
     "x11-bypass-compositor",
     "win32-raw-pointer",
-    // Explicitly disallowed ICC & motion-debug options.
+    // Explicitly disallowed ICC, video timing, & motion-debug options.
+    "icc-profile",
     "icc-profile-auto",
     "icc-force-contrast",
+    "video-sync",
     "motion-visualize",
     "motion-algo",
     // Micro-tuning filter and tone-mapping knee knobs.
@@ -397,18 +399,17 @@ pub fn parse_and_validate_mpv_option(line: &str) -> Result<String, &'static str>
         return Err("expected key=value format");
     };
     let key = raw_key.trim();
-    let stripped = key.trim_start_matches('-').to_ascii_lowercase();
-    if stripped.is_empty()
-        || !stripped
+    let canonical_key = key.trim_start_matches('-').to_ascii_lowercase();
+    if canonical_key.is_empty()
+        || !canonical_key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
         return Err("option key contains invalid characters");
     }
-    if is_blocklisted_mpv_option(key) {
+    if is_blocklisted_mpv_option(&canonical_key) {
         return Err("option is blocked by renderer/security policy");
     }
-    let canonical_key = key.trim_start_matches('-').to_ascii_lowercase();
     let value = raw_value.trim();
     Ok(format!("{canonical_key}={value}"))
 }
@@ -1092,9 +1093,13 @@ mod tests {
             "video-timing-offset",
             "target-prim",
             "target-trc",
+            "icc-profile",
+            "--no-icc-profile",
             "icc-profile-auto",
             "--no-icc-profile-auto",
             "icc-force-contrast",
+            "video-sync",
+            "--no-video-sync",
             "motion-algo",
             "motion-visualize",
             "scale",

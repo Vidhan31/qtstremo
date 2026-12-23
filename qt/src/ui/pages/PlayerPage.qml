@@ -60,6 +60,7 @@ Item {
                                                           MpvPlayerController.audioDelaySecs) > 0.001 || Math.abs(
                                                           MpvPlayerController.subDelaySecs) > 0.001
                                                       || MpvPlayerController.sessionDeinterlaceOverride.length > 0
+                                                      || MpvPlayerController.hasSessionDebandOverride
     readonly property list<string> sleepLabels: [qsTr("Off"), qsTr("15 min"), qsTr("30 min"), qsTr("45 min"), qsTr(
             "1 hour"), qsTr("2 hours"), qsTr("End of episode"), qsTr("End of next episode")]
     readonly property string diagnosticsLabel: {
@@ -1058,11 +1059,14 @@ Item {
         Rectangle {
             id: seekPreviewPill
 
-            readonly property real previewRatio: seekHover.hovered && seekSlider.availableWidth > 0 ? Math.max(0, Math.min(
-                                                                                                                   1, (seekHover.point.position.x
-                                                                                                                       - seekSlider.leftPadding)
-                                                                                                                   / seekSlider.availableWidth)) :
-                                                                                                      0
+            readonly property real previewRatio: {
+                if (!seekHover.hovered || seekSlider.availableWidth <= 0) {
+                    return 0;
+                }
+                const raw = Math.max(0, Math.min(1, (seekHover.point.position.x - seekSlider.leftPadding)
+                                                 / seekSlider.availableWidth));
+                return ThemeHelper.systemRightToLeft ? (1 - raw) : raw;
+            }
             readonly property real previewSeconds: previewRatio * MpvPlayerController.duration
             readonly property real maxPillWidth: Math.max(80, bottomBar.width - Theme.spaceMd * 2)
 
@@ -1169,6 +1173,7 @@ Item {
 
                         // 2. Buffered progress
                         Rectangle {
+                            x: ThemeHelper.systemRightToLeft ? seekTrack.width - width : 0
                             width: MpvPlayerController.duration > 0 ? Math.min(1, Math.max(0,
                                                                                            MpvPlayerController.bufferedPosition
                                                                                            / MpvPlayerController.duration))
@@ -1201,9 +1206,10 @@ Item {
                                                                                                              / dur)) : 0
 
                                 visible: dur > 0 && clampedEnd > clampedStart
-                                x: clampedStart * seekTrack.width
                                 width: Math.max(Theme.highContrast ? 3 : 2, (clampedEnd - clampedStart)
                                                 * seekTrack.width)
+                                x: ThemeHelper.systemRightToLeft ? seekTrack.width - clampedEnd * seekTrack.width :
+                                                                   clampedStart * seekTrack.width
                                 height: seekTrack.height
                                 radius: Theme.radiusXs
                                 color: playerPageRoot.skipSegmentColor(segKind)
@@ -1215,7 +1221,8 @@ Item {
 
                         // 4. Played progress
                         Rectangle {
-                            width: seekSlider.visualPosition * seekTrack.width
+                            x: ThemeHelper.systemRightToLeft ? seekTrack.width - width : 0
+                            width: seekSlider.position * seekTrack.width
                             height: seekTrack.height
                             radius: Theme.radiusXs
                             color: Theme.accent
@@ -1233,10 +1240,11 @@ Item {
                                                                 < MpvPlayerController.chapterTimes.length
                                                                 ? MpvPlayerController.chapterTimes[index] : -1
                                 readonly property real ratio: dur > 0 ? Math.max(0, Math.min(1, chapSec / dur)) : 0
+                                readonly property real mappedRatio: ThemeHelper.systemRightToLeft ? (1 - ratio) : ratio
                                 readonly property int tickWidth: Theme.highContrast ? 3 : 2
 
                                 visible: dur > 0 && chapSec > 0.001 && chapSec < dur
-                                x: Math.max(0, Math.min(seekTrack.width - tickWidth, ratio * seekTrack.width - tickWidth
+                                x: Math.max(0, Math.min(seekTrack.width - tickWidth, mappedRatio * seekTrack.width - tickWidth
                                                         / 2))
                                 y: -1
                                 width: tickWidth
@@ -1251,8 +1259,11 @@ Item {
                     handle: Rectangle {
                         readonly property int handleSize: (seekHover.hovered || seekSlider.pressed) ? Theme.iconSm + 2 :
                                                                                                       Theme.iconSm - 2
+                        readonly property real mappedPosition: ThemeHelper.systemRightToLeft ? (1
+                                                                                                - seekSlider.position) :
+                                                                                               seekSlider.position
 
-                        x: seekSlider.leftPadding + seekSlider.visualPosition * (seekSlider.availableWidth - width)
+                        x: seekSlider.leftPadding + mappedPosition * (seekSlider.availableWidth - width)
                         y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
                         implicitWidth: handleSize
                         implicitHeight: handleSize
@@ -1537,7 +1548,8 @@ Item {
                     }
 
                     Rectangle {
-                        width: volumeSlider.visualPosition * parent.width
+                        x: ThemeHelper.systemRightToLeft ? parent.width - width : 0
+                        width: volumeSlider.position * parent.width
                         height: parent.height
                         radius: Theme.radiusXs
                         color: Theme.accent
@@ -1545,7 +1557,10 @@ Item {
                 }
 
                 handle: Rectangle {
-                    x: volumeSlider.leftPadding + volumeSlider.visualPosition * (volumeSlider.availableWidth - width)
+                    readonly property real mappedPosition: ThemeHelper.systemRightToLeft ? (1 - volumeSlider.position) :
+                                                                                           volumeSlider.position
+
+                    x: volumeSlider.leftPadding + mappedPosition * (volumeSlider.availableWidth - width)
                     y: volumeSlider.topPadding + volumeSlider.availableHeight / 2 - height / 2
                     implicitWidth: Theme.iconSm - 1
                     implicitHeight: Theme.iconSm - 1
@@ -2040,7 +2055,8 @@ Item {
                         }
 
                         Rectangle {
-                            width: panscanSlider.visualPosition * parent.width
+                            x: ThemeHelper.systemRightToLeft ? parent.width - width : 0
+                            width: panscanSlider.position * parent.width
                             height: parent.height
                             radius: Theme.radiusXs
                             color: Theme.accent
@@ -2048,8 +2064,11 @@ Item {
                     }
 
                     handle: Rectangle {
-                        x: panscanSlider.leftPadding + panscanSlider.visualPosition * (panscanSlider.availableWidth
-                                                                                       - width)
+                        readonly property real mappedPosition: ThemeHelper.systemRightToLeft ? (1
+                                                                                                - panscanSlider.position) :
+                                                                                               panscanSlider.position
+
+                        x: panscanSlider.leftPadding + mappedPosition * (panscanSlider.availableWidth - width)
                         y: panscanSlider.topPadding + panscanSlider.availableHeight / 2 - height / 2
                         implicitWidth: Theme.iconSm
                         implicitHeight: Theme.iconSm

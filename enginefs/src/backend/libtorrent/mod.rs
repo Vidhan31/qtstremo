@@ -780,6 +780,7 @@ impl LibtorrentBackend {
             url_info_hash = info_hash;
         }
 
+        let is_torrent_bytes = matches!(&source, TorrentSource::Bytes(_));
         let mut session = self.session.write().await;
         let mut handle = match source {
             TorrentSource::Url(url) => match url_params {
@@ -852,15 +853,34 @@ impl LibtorrentBackend {
         };
         // Instant Loading Part 2: tracker injection. The playback coordinator
         // owns resume and announce ordering.
-        let mut final_trackers: Vec<String> = trackers.clone();
-        for t in url_magnet_trackers {
-            if !final_trackers.iter().any(|existing| existing == &t) {
-                final_trackers.push(t);
+        //
+        // Keep caller-supplied magnet / .torrent metainfo trackers strictly on
+        // the native libtorrent handle so TrackerProber (which does not use
+        // libtorrent's tracker proxy or SSRF controls) never contacts them
+        // directly.
+        let mut preserved_native_trackers: Vec<String> = url_magnet_trackers;
+        if is_torrent_bytes {
+            for info in handle.trackers() {
+                if !preserved_native_trackers
+                    .iter()
+                    .any(|existing| existing == &info.url)
+                {
+                    preserved_native_trackers.push(info.url);
+                }
             }
         }
+
+        let mut rank_trackers: Vec<String> = trackers.clone();
         for &t in DEFAULT_TRACKERS {
+            if !rank_trackers.iter().any(|existing| existing == t) {
+                rank_trackers.push(t.to_string());
+            }
+        }
+
+        let mut final_trackers: Vec<String> = rank_trackers.clone();
+        for t in &preserved_native_trackers {
             if !final_trackers.iter().any(|existing| existing == t) {
-                final_trackers.push(t.to_string());
+                final_trackers.push(t.clone());
             }
         }
 
@@ -869,10 +889,16 @@ impl LibtorrentBackend {
         // ranking finishes.
         handle.replace_trackers(&final_trackers);
 
-        // Background: Rank trackers and re-apply
+        // Background: Rank only base/default/caller-extra trackers and re-apply
+        // while preserving native magnet / .torrent metainfo trackers.
         let mut rank_handle = handle.clone();
         tokio::spawn(async move {
-            let ranked = TrackerProber::rank_trackers(final_trackers).await;
+            let mut ranked = TrackerProber::rank_trackers(rank_trackers).await;
+            for t in preserved_native_trackers {
+                if !ranked.iter().any(|existing| existing == &t) {
+                    ranked.push(t);
+                }
+            }
             if rank_handle.is_valid() {
                 rank_handle.replace_trackers(&ranked);
                 tracing::debug!(

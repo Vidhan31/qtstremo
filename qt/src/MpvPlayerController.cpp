@@ -177,8 +177,9 @@ QString formatAddonSubtitleLabel(const PlayerSubtitleEntry& sub) {
 #if defined(Q_OS_WIN)
 class WindowsPowerEventFilter final : public QAbstractNativeEventFilter {
 public:
-    explicit WindowsPowerEventFilter(std::function<void()> onSuspend)
-        : m_onSuspend(std::move(onSuspend)) { }
+    WindowsPowerEventFilter(std::function<void()> onSuspend, std::function<void()> onResume)
+        : m_onSuspend(std::move(onSuspend))
+        , m_onResume(std::move(onResume)) { }
 
     bool nativeEventFilter(const QByteArray& eventType, void* message, qintptr* /*result*/) override {
         if (eventType != QByteArrayLiteral("windows_generic_MSG") &&
@@ -186,14 +187,19 @@ public:
             return false;
         }
         const auto* msg = static_cast<const MSG*>(message);
-        if (msg != nullptr && msg->message == WM_POWERBROADCAST && msg->wParam == PBT_APMSUSPEND && m_onSuspend) {
-            m_onSuspend();
+        if (msg != nullptr && msg->message == WM_POWERBROADCAST) {
+            if (msg->wParam == PBT_APMSUSPEND && m_onSuspend) {
+                m_onSuspend();
+            } else if ((msg->wParam == PBT_APMRESUMEAUTOMATIC || msg->wParam == PBT_APMRESUMESUSPEND) && m_onResume) {
+                m_onResume();
+            }
         }
         return false;
     }
 
 private:
     std::function<void()> m_onSuspend;
+    std::function<void()> m_onResume;
 };
 #endif
 
@@ -412,6 +418,10 @@ double MpvPlayerController::subDelaySecs() const {
 
 QString MpvPlayerController::sessionDeinterlaceOverride() const {
     return m_sessionDeinterlaceOverride;
+}
+
+bool MpvPlayerController::hasSessionDebandOverride() const {
+    return m_hasSessionDebandOverride;
 }
 
 bool MpvPlayerController::sessionDebandActive() const {
@@ -2717,6 +2727,14 @@ void MpvPlayerController::handleSystemSuspending() {
     }
 }
 
+void MpvPlayerController::handleSystemResuming() {
+    if (m_shuttingDown || !m_active || !m_hasMedia || m_renderBackend == nullptr) {
+        return;
+    }
+    qCInfo(lcMpv) << "system resumed from sleep; recreating libmpv render context";
+    m_renderBackend->requestContextRecreate();
+}
+
 void MpvPlayerController::connectSleepMonitor() {
 #if defined(Q_OS_LINUX) && defined(STREMIO_HAS_DBUS) && STREMIO_HAS_DBUS
     if (m_sleepMonitorConnected) {
@@ -2730,7 +2748,8 @@ void MpvPlayerController::connectSleepMonitor() {
     if (m_sleepMonitorConnected || QGuiApplication::instance() == nullptr) {
         return;
     }
-    m_windowsPowerFilter = std::make_unique<WindowsPowerEventFilter>([this]() { handleSystemSuspending(); });
+    m_windowsPowerFilter = std::make_unique<WindowsPowerEventFilter>([this]() { handleSystemSuspending(); },
+                                                                     [this]() { handleSystemResuming(); });
     QGuiApplication::instance()->installNativeEventFilter(m_windowsPowerFilter.get());
     m_sleepMonitorConnected = true;
 #endif
@@ -2765,9 +2784,8 @@ void MpvPlayerController::onPrepareForSleep(bool goingToSleep) {
     }
     if (goingToSleep) {
         handleSystemSuspending();
-    } else if (m_renderBackend != nullptr) {
-        qCInfo(lcMpv) << "system resumed from sleep; recreating libmpv render context";
-        m_renderBackend->requestContextRecreate();
+    } else {
+        handleSystemResuming();
     }
 }
 #endif

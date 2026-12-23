@@ -73,6 +73,7 @@ class MpvPlayerController : public QObject {
     Q_PROPERTY(double audioDelaySecs READ audioDelaySecs NOTIFY sessionControlsChanged FINAL)
     Q_PROPERTY(double subDelaySecs READ subDelaySecs NOTIFY sessionControlsChanged FINAL)
     Q_PROPERTY(QString sessionDeinterlaceOverride READ sessionDeinterlaceOverride NOTIFY sessionControlsChanged FINAL)
+    Q_PROPERTY(bool hasSessionDebandOverride READ hasSessionDebandOverride NOTIFY sessionControlsChanged FINAL)
     Q_PROPERTY(bool sessionDebandActive READ sessionDebandActive NOTIFY sessionControlsChanged FINAL)
     Q_PROPERTY(double playbackSpeed READ playbackSpeed NOTIFY playbackStateChanged FINAL)
     Q_PROPERTY(QString activeRenderer READ activeRenderer NOTIFY diagnosticsChanged FINAL)
@@ -163,6 +164,7 @@ public:
     double audioDelaySecs() const;
     double subDelaySecs() const;
     QString sessionDeinterlaceOverride() const;
+    bool hasSessionDebandOverride() const;
     bool sessionDebandActive() const;
     double playbackSpeed() const;
     QString activeRenderer() const;
@@ -368,6 +370,7 @@ private:
     void setDiagnosticsExportStatus(const QString& status);
     void attachMediaControls();
     void handleSystemSuspending();
+    void handleSystemResuming();
     void connectSleepMonitor();
     void disconnectSleepMonitor();
     void handleBackendDiagnosticsChanged();

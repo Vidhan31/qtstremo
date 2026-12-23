@@ -1673,6 +1673,41 @@ Item {
                                 id: advancedVideoCard
 
                                 property bool expanded: false
+                                property bool shaderPathsDirty: false
+                                property bool advancedMpvDirty: false
+                                property bool syncingEditors: false
+
+                                function syncShaderPathsFromController() {
+                                    if (advancedVideoCard.shaderPathsDirty) {
+                                        return;
+                                    }
+                                    advancedVideoCard.syncingEditors = true;
+                                    shaderPathsArea.text = SettingsController.customShaderPathsText;
+                                    advancedVideoCard.syncingEditors = false;
+                                }
+
+                                function syncAdvancedMpvFromController() {
+                                    if (advancedVideoCard.advancedMpvDirty) {
+                                        return;
+                                    }
+                                    advancedVideoCard.syncingEditors = true;
+                                    advancedMpvArea.text = SettingsController.advancedMpvOptionsText;
+                                    advancedVideoCard.syncingEditors = false;
+                                }
+
+                                Component.onCompleted: {
+                                    syncShaderPathsFromController();
+                                    syncAdvancedMpvFromController();
+                                }
+
+                                Connections {
+                                    target: SettingsController
+
+                                    function onVideoEngineSettingsChanged() {
+                                        advancedVideoCard.syncShaderPathsFromController();
+                                        advancedVideoCard.syncAdvancedMpvFromController();
+                                    }
+                                }
 
                                 visible: settingsPageRoot.activeSection === 1 && settingsPageRoot.activePlaybackSection
                                          === 4
@@ -1715,7 +1750,8 @@ Item {
                                             Layout.preferredHeight: Math.round(76 * Theme.uiScale)
                                             radius: Theme.radiusMd
                                             color: Theme.settingsControlBackground
-                                            border.width: Theme.borderWidth
+                                            border.width: shaderPathsArea.activeFocus ? Theme.focusRingWidth :
+                                                                                        Theme.borderWidth
                                             border.color: shaderPathsArea.activeFocus ? Theme.focusRingColor :
                                                                                         Theme.borderSubtle
                                             clip: true
@@ -1728,7 +1764,6 @@ Item {
 
                                                     objectName: "settingsCustomShaderPathsArea"
                                                     width: parent.width
-                                                    text: SettingsController.customShaderPathsText
                                                     placeholderText: qsTr("/path/to/shader.glsl")
                                                     color: Theme.textPrimary
                                                     placeholderTextColor: Theme.textMuted
@@ -1740,6 +1775,12 @@ Item {
                                                     topPadding: Theme.spaceXs
                                                     bottomPadding: Theme.spaceXs
                                                     Accessible.name: qsTr("Custom GLSL shader paths")
+                                                    onTextChanged: {
+                                                        if (!advancedVideoCard.syncingEditors) {
+                                                            advancedVideoCard.shaderPathsDirty = text
+                                                                    !== SettingsController.customShaderPathsText;
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1753,7 +1794,10 @@ Item {
                                                 buttonRadius: Theme.radiusPill
                                                 text: qsTr("Clear")
                                                 onClicked: {
+                                                    advancedVideoCard.shaderPathsDirty = false;
+                                                    advancedVideoCard.syncingEditors = true;
                                                     shaderPathsArea.text = "";
+                                                    advancedVideoCard.syncingEditors = false;
                                                     SettingsController.setCustomShaderPathsText("");
                                                 }
                                             }
@@ -1762,8 +1806,11 @@ Item {
                                                 variant: "primary"
                                                 buttonRadius: Theme.radiusPill
                                                 text: qsTr("Apply")
-                                                onClicked: SettingsController.setCustomShaderPathsText(
-                                                               shaderPathsArea.text)
+                                                onClicked: {
+                                                    advancedVideoCard.shaderPathsDirty = false;
+                                                    SettingsController.setCustomShaderPathsText(shaderPathsArea.text);
+                                                    advancedVideoCard.syncShaderPathsFromController();
+                                                }
                                             }
                                         }
                                     }
@@ -1789,7 +1836,8 @@ Item {
                                             Layout.preferredHeight: Math.round(88 * Theme.uiScale)
                                             radius: Theme.radiusMd
                                             color: Theme.settingsControlBackground
-                                            border.width: Theme.borderWidth
+                                            border.width: advancedMpvArea.activeFocus ? Theme.focusRingWidth :
+                                                                                        Theme.borderWidth
                                             border.color: advancedMpvArea.activeFocus ? Theme.focusRingColor :
                                                                                         Theme.borderSubtle
                                             clip: true
@@ -1802,7 +1850,6 @@ Item {
 
                                                     objectName: "settingsAdvancedMpvOptionsArea"
                                                     width: parent.width
-                                                    text: SettingsController.advancedMpvOptionsText
                                                     placeholderText: qsTr("gamma=2\ncontrast=0")
                                                     color: Theme.textPrimary
                                                     placeholderTextColor: Theme.textMuted
@@ -1814,6 +1861,12 @@ Item {
                                                     topPadding: Theme.spaceXs
                                                     bottomPadding: Theme.spaceXs
                                                     Accessible.name: qsTr("Raw libmpv options")
+                                                    onTextChanged: {
+                                                        if (!advancedVideoCard.syncingEditors) {
+                                                            advancedVideoCard.advancedMpvDirty = text
+                                                                    !== SettingsController.advancedMpvOptionsText;
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1824,8 +1877,13 @@ Item {
                                             variant: "primary"
                                             buttonRadius: Theme.radiusPill
                                             text: qsTr("Validate & apply")
-                                            onClicked: SettingsController.setAdvancedMpvOptionsText(
-                                                           advancedMpvArea.text)
+                                            onClicked: {
+                                                SettingsController.setAdvancedMpvOptionsText(advancedMpvArea.text);
+                                                if (SettingsController.advancedMpvOptionsError.length === 0) {
+                                                    advancedVideoCard.advancedMpvDirty = false;
+                                                    advancedVideoCard.syncAdvancedMpvFromController();
+                                                }
+                                            }
                                         }
                                     }
                                 }

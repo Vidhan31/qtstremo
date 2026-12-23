@@ -1591,6 +1591,18 @@ impl PlayerController {
                 video_id = %next_video.id,
                 "no binge-matched stream for next episode; falling back to details"
             );
+            if !meta_id.is_empty() {
+                let media_type = prev_selected
+                    .meta_request
+                    .as_ref()
+                    .map(|req| req.path.r#type.clone());
+                crate::models::details::load_meta_details_for_video(
+                    &self.runtime,
+                    meta_id,
+                    media_type,
+                    Some(next_video.id),
+                );
+            }
             self.ui.emit(UiEvent::PlayerEpisodeFallbackToDetails {
                 episode_idx: -1,
                 clear_episode_selector: true,

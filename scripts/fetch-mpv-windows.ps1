@@ -53,6 +53,8 @@ if ($null -eq $artifact) {
 
 if ([string]::IsNullOrWhiteSpace($OutputDir)) {
     $OutputDir = Join-Path $repoRoot ($artifact.directory -replace '/', '\')
+} elseif (-not [System.IO.Path]::IsPathRooted($OutputDir)) {
+    $OutputDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).ProviderPath $OutputDir))
 }
 
 $binDir = Join-Path $OutputDir 'bin'
