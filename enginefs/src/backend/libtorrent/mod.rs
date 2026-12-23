@@ -547,9 +547,6 @@ impl LibtorrentBackend {
 
                 for mut handle in handles {
                     let status = handle.status();
-                    if status.is_paused {
-                        continue;
-                    }
 
                     // --- Metadata Initialization Logic ---
                     if status.has_metadata {
@@ -643,6 +640,13 @@ impl LibtorrentBackend {
                     // file priorities per stream; pausing here causes slow startup and
                     // stalls when several torrents are active.
 
+                    // Metadata/fastresume persistence above must still run for
+                    // paused torrents so disk-backed streams resume quickly;
+                    // skip the active-torrent tuning below.
+                    if status.is_paused {
+                        continue;
+                    }
+
                     // Tracker/DHT activation and emergency announces are owned by
                     // the playback coordinator. The session's normal announce
                     // schedule remains active while downloading; this monitor
@@ -706,6 +710,29 @@ impl LibtorrentBackend {
             }
         }
     }
+}
+
+/// Merge caller/default tracker URLs (in priority order) with native
+/// trackers preserved from the torrent/magnet. Position-based tiers keep
+/// ranked order, while native entries keep their original tier and order.
+fn merge_tracker_entries(
+    ranked_urls: &[String],
+    preserved: &[libtorrent_sys::TrackerEntry],
+) -> Vec<libtorrent_sys::TrackerEntry> {
+    let mut entries: Vec<libtorrent_sys::TrackerEntry> = ranked_urls
+        .iter()
+        .enumerate()
+        .map(|(idx, url)| libtorrent_sys::TrackerEntry {
+            url: url.clone(),
+            tier: i32::try_from(idx).unwrap_or(i32::MAX),
+        })
+        .collect();
+    for native in preserved {
+        if !entries.iter().any(|existing| existing.url == native.url) {
+            entries.push(native.clone());
+        }
+    }
+    entries
 }
 
 impl LibtorrentBackend {
@@ -857,15 +884,30 @@ impl LibtorrentBackend {
         // Keep caller-supplied magnet / .torrent metainfo trackers strictly on
         // the native libtorrent handle so TrackerProber (which does not use
         // libtorrent's tracker proxy or SSRF controls) never contacts them
-        // directly.
-        let mut preserved_native_trackers: Vec<String> = url_magnet_trackers;
+        // directly. Preserve each native tracker's tier and order.
+        let mut preserved_native_trackers: Vec<libtorrent_sys::TrackerEntry> = Vec::new();
         if is_torrent_bytes {
+            preserved_native_trackers = handle
+                .trackers()
+                .into_iter()
+                .map(|info| libtorrent_sys::TrackerEntry {
+                    url: info.url,
+                    tier: info.tier,
+                })
+                .collect();
+        } else if !url_magnet_trackers.is_empty() {
+            // Only keep the magnet's own trackers (not stale fastresume
+            // trackers loaded from disk), preserving handle order and tiers.
             for info in handle.trackers() {
-                if !preserved_native_trackers
-                    .iter()
-                    .any(|existing| existing == &info.url)
+                if url_magnet_trackers.iter().any(|url| url == &info.url)
+                    && !preserved_native_trackers
+                        .iter()
+                        .any(|existing| existing.url == info.url)
                 {
-                    preserved_native_trackers.push(info.url);
+                    preserved_native_trackers.push(libtorrent_sys::TrackerEntry {
+                        url: info.url,
+                        tier: info.tier,
+                    });
                 }
             }
         }
@@ -877,41 +919,27 @@ impl LibtorrentBackend {
             }
         }
 
-        let mut final_trackers: Vec<String> = rank_trackers.clone();
-        for t in &preserved_native_trackers {
-            if !final_trackers.iter().any(|existing| existing == t) {
-                final_trackers.push(t.clone());
-            }
-        }
+        let final_trackers = merge_tracker_entries(&rank_trackers, &preserved_native_trackers);
 
         // Replace (rather than append) so stale prior-session trackers loaded
         // from fastresume cannot receive an initial announce before async
         // ranking finishes.
-        handle.replace_trackers(&final_trackers);
+        handle.replace_trackers_with_tiers(&final_trackers);
 
         // Background: Rank only base/default/caller-extra trackers and re-apply
         // while preserving native magnet / .torrent metainfo trackers.
         let mut rank_handle = handle.clone();
         tokio::spawn(async move {
-            let mut ranked = TrackerProber::rank_trackers(rank_trackers).await;
-            for t in preserved_native_trackers {
-                if !ranked.iter().any(|existing| existing == &t) {
-                    ranked.push(t);
-                }
-            }
+            let ranked_urls = TrackerProber::rank_trackers(rank_trackers).await;
+            let ranked = merge_tracker_entries(&ranked_urls, &preserved_native_trackers);
             if rank_handle.is_valid() {
-                rank_handle.replace_trackers(&ranked);
+                rank_handle.replace_trackers_with_tiers(&ranked);
                 tracing::debug!(
                     "Trackers ranked and updated for {}",
                     rank_handle.info_hash()
                 );
             }
         });
-
-        // Add trackers with tier based on position
-        for (idx, tracker) in trackers.iter().enumerate() {
-            handle.add_tracker(tracker, idx as i32);
-        }
 
         let info_hash = handle.info_hash();
         drop(session);

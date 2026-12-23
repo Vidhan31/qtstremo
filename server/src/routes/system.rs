@@ -5,6 +5,7 @@ use crate::updater::version::UpdateChannel;
 use axum::{
     Json,
     extract::{Query, RawQuery, State},
+    http::{HeaderMap, header},
     response::IntoResponse,
 };
 use enginefs::backend::{
@@ -923,11 +924,76 @@ pub(crate) async fn set_settings(
     Ok(Json(SuccessResponse { success: true }))
 }
 
+fn url_host_is_loopback(host: Option<&url::Host<&str>>) -> bool {
+    match host {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(domain)) => {
+            domain.eq_ignore_ascii_case("localhost") || domain.eq_ignore_ascii_case("localhost.")
+        }
+        None => false,
+    }
+}
+
+/// Validate that a loopback tracker-refresh request comes from the local
+/// server itself rather than a cross-origin browser page or a DNS-rebinding
+/// hostname. Non-browser local clients may omit `Origin`; `null` origins are
+/// always rejected.
+fn refresh_request_is_local(state: &AppState, headers: &HeaderMap) -> bool {
+    if let Some(host_header) = headers.get(header::HOST) {
+        let Ok(host) = host_header.to_str() else {
+            return false;
+        };
+        if host.contains(['/', '@', '?', '#']) {
+            return false;
+        }
+        let Ok(parsed) = url::Url::parse(&format!("http://{host}/")) else {
+            return false;
+        };
+        if !url_host_is_loopback(parsed.host().as_ref())
+            || parsed.port_or_known_default() != Some(state.http_addr.port())
+        {
+            return false;
+        }
+    }
+
+    if let Some(origin_header) = headers.get(header::ORIGIN) {
+        let Ok(origin) = origin_header.to_str() else {
+            return false;
+        };
+        if origin.trim().eq_ignore_ascii_case("null") {
+            return false;
+        }
+        let Ok(parsed) = url::Url::parse(origin) else {
+            return false;
+        };
+        if !matches!(parsed.scheme(), "http" | "https")
+            || parsed.path() != "/"
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return false;
+        }
+        if !url_host_is_loopback(parsed.host().as_ref())
+            || parsed.port_or_known_default() != Some(state.http_addr.port())
+        {
+            return false;
+        }
+    }
+
+    true
+}
+
 pub(crate) async fn refresh_trackers(
     State(state): State<AppState>,
     crate::state::PeerAddr(peer): crate::state::PeerAddr,
+    headers: HeaderMap,
 ) -> axum::response::Response {
-    if !peer.is_some_and(|addr| addr.ip().is_loopback()) {
+    if !peer.is_some_and(|addr| addr.ip().is_loopback())
+        || !refresh_request_is_local(&state, &headers)
+    {
         return (
             axum::http::StatusCode::FORBIDDEN,
             Json(serde_json::json!({
@@ -1368,6 +1434,21 @@ mod tests {
         }
     }
 
+    fn refresh_headers(entries: &[(&str, &str)]) -> axum::http::HeaderMap {
+        let mut headers = axum::http::HeaderMap::new();
+        for (name, value) in entries {
+            headers.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).expect("header name"),
+                axum::http::HeaderValue::from_str(value).expect("header value"),
+            );
+        }
+        headers
+    }
+
+    fn local_refresh_headers() -> axum::http::HeaderMap {
+        refresh_headers(&[("host", "127.0.0.1:11470")])
+    }
+
     #[tokio::test]
     async fn update_settings_persists_before_applying() {
         let config_dir = tempfile::tempdir().expect("config dir");
@@ -1611,6 +1692,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Covers loopback, header, persistence, and tracker-refresh success/failure paths"
+    )]
     async fn refresh_trackers_requires_loopback_peer_and_succeeds_locally() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1663,14 +1748,44 @@ mod tests {
             None,
             Some(std::net::SocketAddr::from(([192, 0, 2, 1], 1234))),
         ] {
-            let resp = refresh_trackers(State(state.clone()), crate::state::PeerAddr(peer)).await;
+            let resp = refresh_trackers(
+                State(state.clone()),
+                crate::state::PeerAddr(peer),
+                local_refresh_headers(),
+            )
+            .await;
+            assert_eq!(resp.status(), axum::http::StatusCode::FORBIDDEN);
+        }
+
+        // Cross-origin browsers, DNS-rebinding Host headers, and `null`
+        // origins are rejected even from a loopback peer.
+        let local_peer =
+            crate::state::PeerAddr(Some(std::net::SocketAddr::from(([127, 0, 0, 1], 5555))));
+        for headers in [
+            refresh_headers(&[("host", "evil.example:11470")]),
+            refresh_headers(&[("host", "127.0.0.1:9999")]),
+            refresh_headers(&[("host", "127.0.0.1:11470"), ("origin", "null")]),
+            refresh_headers(&[
+                ("host", "127.0.0.1:11470"),
+                ("origin", "https://evil.example"),
+            ]),
+            refresh_headers(&[
+                ("host", "127.0.0.1:11470"),
+                ("origin", "http://127.0.0.1:9999"),
+            ]),
+        ] {
+            let resp = refresh_trackers(State(state.clone()), local_peer, headers).await;
             assert_eq!(resp.status(), axum::http::StatusCode::FORBIDDEN);
         }
 
         // Loopback peer succeeds and persists synchronously before returning.
         let ok = refresh_trackers(
             State(state.clone()),
-            crate::state::PeerAddr(Some(std::net::SocketAddr::from(([127, 0, 0, 1], 5555)))),
+            local_peer,
+            refresh_headers(&[
+                ("host", "127.0.0.1:11470"),
+                ("origin", "http://127.0.0.1:11470"),
+            ]),
         )
         .await;
         assert_eq!(ok.status(), axum::http::StatusCode::OK);
@@ -1742,6 +1857,7 @@ mod tests {
         let resp = refresh_trackers(
             State(state.clone()),
             crate::state::PeerAddr(Some(std::net::SocketAddr::from(([127, 0, 0, 1], 5555)))),
+            local_refresh_headers(),
         )
         .await;
         assert_eq!(resp.status(), axum::http::StatusCode::OK);
@@ -1803,6 +1919,7 @@ mod tests {
         let resp = refresh_trackers(
             State(state.clone()),
             crate::state::PeerAddr(Some(std::net::SocketAddr::from(([127, 0, 0, 1], 5555)))),
+            local_refresh_headers(),
         )
         .await;
         assert_eq!(resp.status(), axum::http::StatusCode::BAD_GATEWAY);

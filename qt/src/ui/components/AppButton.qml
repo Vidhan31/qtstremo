@@ -135,6 +135,7 @@ T.Button {
         Text {
             visible: appButtonRoot.text.length > 0
             text: appButtonRoot.text
+            textFormat: Text.PlainText
             color: appButtonRoot.resolvedTextColor
             font.family: Theme.fontFamily
             font.pixelSize: appButtonRoot.fontPixelSize

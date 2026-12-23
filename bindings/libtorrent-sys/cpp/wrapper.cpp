@@ -517,8 +517,24 @@ session_add_torrent(Session &session, AddTorrentParams const &params) {
         {reinterpret_cast<const char *>(params.resume_data.data()),
          static_cast<std::ptrdiff_t>(params.resume_data.size())},
         resume_ec);
-    if (!resume_ec && (!p.ti || !resume.info_hashes.has_v1() ||
-                       resume.info_hashes.v1 == p.ti->info_hashes().v1)) {
+    // A fastresume only belongs to this torrent when both hash versions
+    // (presence and value) match the loaded torrent metadata. Checking only
+    // v1 would accept a v2-only resume from a different torrent.
+    const bool resume_matches = [&]() {
+      if (!p.ti)
+        return true;
+      const auto &resume_hashes = resume.info_hashes;
+      const auto &torrent_hashes = p.ti->info_hashes();
+      if (resume_hashes.has_v1() != torrent_hashes.has_v1() ||
+          resume_hashes.has_v2() != torrent_hashes.has_v2())
+        return false;
+      if (resume_hashes.has_v1() && resume_hashes.v1 != torrent_hashes.v1)
+        return false;
+      if (resume_hashes.has_v2() && resume_hashes.v2 != torrent_hashes.v2)
+        return false;
+      return true;
+    }();
+    if (!resume_ec && resume_matches) {
       auto saved_ti = std::move(p.ti);
       p = std::move(resume);
       if (saved_ti) {
@@ -1239,6 +1255,20 @@ void handle_replace_trackers(TorrentHandle &handle,
   for (const auto &url : urls)
     trackers.emplace_back(std::string(url.data(), url.size()));
   handle.handle.replace_trackers(trackers);
+}
+
+void handle_replace_trackers_with_tiers(
+    TorrentHandle &handle, rust::Slice<const TrackerEntry> trackers) {
+  std::vector<lt::announce_entry> entries;
+  entries.reserve(trackers.size());
+  for (const auto &tracker : trackers) {
+    lt::announce_entry entry(
+        std::string(tracker.url.data(), tracker.url.size()));
+    entry.tier = static_cast<std::uint8_t>(
+        std::clamp(tracker.tier, 0, 255));
+    entries.push_back(std::move(entry));
+  }
+  handle.handle.replace_trackers(entries);
 }
 
 // ============================================================================

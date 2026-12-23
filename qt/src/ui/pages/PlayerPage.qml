@@ -31,6 +31,21 @@ Item {
     readonly property bool isSeeking: seekSlider.pressed
     readonly property bool anyPopupOpen: volumePopup.visible || audioPopup.visible || subtitlePopup.visible
                                          || speedPopup.visible || sleepPopup.visible || morePopup.visible
+    readonly property bool anyControlFocused: {
+        const win = playerPageRoot.Window.window;
+        const activeItem = win ? win.activeFocusItem : null;
+        if (!activeItem || activeItem === playerPageRoot) {
+            return false;
+        }
+        for (let item = activeItem; item; item = item.parent) {
+            if (item === playerPageRoot) {
+                return true;
+            }
+        }
+        return false;
+    }
+    readonly property bool canAutoHideControls: MpvPlayerController.playing && !keepControlsVisible && !isSeeking &&
+                                                !anyPopupOpen && !anyControlFocused
     readonly property real maxPopupHeight: Math.max(180, playerPageRoot.height - playerPageRoot.titleBarInset - Theme.topBarHeight
                                                     - bottomBar.height - Theme.spaceLg)
     readonly property string mediaDisplayTitle: MpvPlayerController.openingTitle.length > 0
@@ -255,8 +270,7 @@ Item {
 
     function revealControls(): void {
         playerPageRoot.controlsVisible = true;
-        if (MpvPlayerController.playing && !playerPageRoot.keepControlsVisible && !playerPageRoot.isSeeking &&
-                !playerPageRoot.anyPopupOpen) {
+        if (playerPageRoot.canAutoHideControls) {
             autoHideTimer.restart();
         } else {
             autoHideTimer.stop();
@@ -394,6 +408,17 @@ Item {
             autoHideTimer.stop();
         } else {
             playerPageRoot.revealControls();
+        }
+    }
+
+    onAnyControlFocusedChanged: {
+        if (playerPageRoot.anyControlFocused) {
+            autoHideTimer.stop();
+            playerPageRoot.controlsVisible = true;
+        } else if (playerPageRoot.controlsVisible) {
+            playerPageRoot.revealControls();
+        } else {
+            autoHideTimer.stop();
         }
     }
 
@@ -552,8 +577,7 @@ Item {
         }
 
         function onPlaybackStateChanged(): void {
-            if (MpvPlayerController.playing && !playerPageRoot.keepControlsVisible && !playerPageRoot.isSeeking &&
-                    !playerPageRoot.anyPopupOpen) {
+            if (playerPageRoot.canAutoHideControls) {
                 autoHideTimer.restart();
             } else {
                 autoHideTimer.stop();
@@ -623,8 +647,7 @@ Item {
         repeat: false
         running: false
         onTriggered: {
-            if (MpvPlayerController.playing && !playerPageRoot.keepControlsVisible && !playerPageRoot.isSeeking &&
-                    !playerPageRoot.anyPopupOpen) {
+            if (playerPageRoot.canAutoHideControls) {
                 playerPageRoot.controlsVisible = false;
             }
         }
@@ -671,6 +694,9 @@ Item {
                 if (playerPageRoot.controlsVisible && MpvPlayerController.playing &&
                         !playerPageRoot.keepControlsVisible) {
                     autoHideTimer.stop();
+                    if (playerPageRoot.anyControlFocused) {
+                        playerPageRoot.forceActiveFocus();
+                    }
                     playerPageRoot.controlsVisible = false;
                 } else {
                     playerPageRoot.revealControls();

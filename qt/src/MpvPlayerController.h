@@ -126,6 +126,9 @@ public:
 
     static MpvPlayerController* create(QQmlEngine* qmlEngine, QJSEngine* jsEngine);
     static bool shouldUseFfmpegStream(const QString& url, const QString& serverUrl);
+    static bool isAllowedAddonSubtitleUrl(const QString& rawUrl);
+    static bool isAllowedPlaybackUrl(const QString& rawUrl, const QString& serverUrl);
+    static QString proxiedSubtitleUrl(const QString& serverUrl, const QString& subtitleUrl);
 
     bool backendAvailable() const;
     bool debugMediaInputEnabled() const;
@@ -332,6 +335,8 @@ private:
                            std::uint64_t generation);
     void applyHttpHeaders(const QVector<PlayerHttpHeaderEntry>& headers);
     void applySubtitleStyle(const PlayerSubtitleStyleEntry& style);
+    bool isCurrentPlaylistEntryLoaded() const;
+    void reconcilePlaylistEntryLoaded();
     void rebuildSubtitleTrackList();
     void loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool selectAsPrimary);
     void maybeAutoLoadPreferredAddonSubtitle();
@@ -404,6 +409,9 @@ private:
     mpv_handle* m_mpv = nullptr;
     std::uint64_t m_streamGeneration = 0;
     std::int64_t m_activePlaylistEntryId = 0;
+    std::int64_t m_startedPlaylistEntryId = 0;
+    std::int64_t m_loadedPlaylistEntryId = 0;
+    bool m_httpHeadersActive = false;
     bool m_active = false;
     bool m_hasMedia = false;
     bool m_fileLoaded = false;
@@ -425,6 +433,7 @@ private:
     bool m_hasSubtitleStyle = false;
     bool m_userChangedSubtitle = false;
     bool m_autoSelectedAddonSubtitle = false;
+    QString m_autoSelectedAddonUrl;
     double m_position = 0.0;
     double m_resumeRecoveryPosition = 0.0;
     double m_duration = 0.0;

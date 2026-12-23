@@ -129,20 +129,51 @@ inline QString sanitizeMediaTargetForLog(const QString& target) {
         const QString prefix = trimmed.left(schemeStart);
         const QString scheme = trimmed.mid(schemeStart, schemeEnd - schemeStart).toLower();
         if (scheme == QLatin1String("file")) {
-            const qsizetype lastSlash = trimmed.lastIndexOf(QLatin1Char('/'));
-            return prefix + (lastSlash >= schemeEnd + 3 ? QStringLiteral("file://.../") + trimmed.mid(lastSlash + 1)
-                                                        : QStringLiteral("file://<redacted>"));
+            const qsizetype queryStart = trimmed.indexOf(QLatin1Char('?'), schemeEnd + 3);
+            const qsizetype fragmentStart = trimmed.indexOf(QLatin1Char('#'), schemeEnd + 3);
+            qsizetype suffixStart = -1;
+            if (queryStart >= 0 && fragmentStart >= 0) {
+                suffixStart = qMin(queryStart, fragmentStart);
+            } else {
+                suffixStart = queryStart >= 0 ? queryStart : fragmentStart;
+            }
+            const QString fileTarget = suffixStart >= 0 ? trimmed.left(suffixStart) : trimmed;
+            const qsizetype lastSlash = fileTarget.lastIndexOf(QLatin1Char('/'));
+            QString cleaned =
+                prefix + (lastSlash >= schemeEnd + 3 ? QStringLiteral("file://.../") + fileTarget.mid(lastSlash + 1)
+                                                     : QStringLiteral("file://<redacted>"));
+            if (queryStart >= 0) {
+                cleaned += QStringLiteral("?<redacted>");
+            }
+            if (fragmentStart >= 0) {
+                cleaned += QStringLiteral("#<redacted>");
+            }
+            return cleaned;
         }
-        qsizetype cut = trimmed.indexOf(QLatin1Char('?'), schemeEnd + 3);
-        const qsizetype hash = trimmed.indexOf(QLatin1Char('#'), schemeEnd + 3);
-        if (hash >= 0 && (cut < 0 || hash < cut)) {
-            cut = hash;
+        const qsizetype queryStart = trimmed.indexOf(QLatin1Char('?'), schemeEnd + 3);
+        const qsizetype fragmentStart = trimmed.indexOf(QLatin1Char('#'), schemeEnd + 3);
+        qsizetype suffixStart = -1;
+        if (queryStart >= 0 && fragmentStart >= 0) {
+            suffixStart = qMin(queryStart, fragmentStart);
+        } else {
+            suffixStart = queryStart >= 0 ? queryStart : fragmentStart;
         }
-        QString cleaned = cut >= 0 ? trimmed.left(cut) + QStringLiteral("?<redacted>") : trimmed;
-        const qsizetype at = cleaned.indexOf(QLatin1Char('@'), schemeEnd + 3);
+        QString cleaned = suffixStart >= 0 ? trimmed.left(suffixStart) : trimmed;
         const qsizetype pathStart = cleaned.indexOf(QLatin1Char('/'), schemeEnd + 3);
-        if (at >= 0 && (pathStart < 0 || at < pathStart)) {
-            cleaned.replace(schemeEnd + 3, at - (schemeEnd + 3), QStringLiteral("<redacted>"));
+        const qsizetype authorityEnd = pathStart >= 0 ? pathStart : cleaned.size();
+        const qsizetype at = cleaned.indexOf(QLatin1Char('@'), schemeEnd + 3);
+        if (at >= 0 && at < authorityEnd) {
+            cleaned.remove(schemeEnd + 3, at - (schemeEnd + 3) + 1);
+        }
+        const qsizetype cleanedPathStart = cleaned.indexOf(QLatin1Char('/'), schemeEnd + 3);
+        if (cleanedPathStart >= 0) {
+            cleaned = cleaned.left(cleanedPathStart) + QStringLiteral("/<redacted>");
+        }
+        if (queryStart >= 0) {
+            cleaned += QStringLiteral("?<redacted>");
+        }
+        if (fragmentStart >= 0) {
+            cleaned += QStringLiteral("#<redacted>");
         }
         return cleaned;
     }
@@ -221,7 +252,8 @@ inline bool isBlocklistedMpvOption(const QString& rawKey) {
     if (key.isEmpty()) {
         return true;
     }
-    if (key.startsWith(QLatin1String("curl-")) || key.startsWith(QLatin1String("tone-mapping-knee-"))) {
+    const QString baseKey = key.endsWith(QLatin1String("-append")) ? key.left(key.size() - 7) : key;
+    if (baseKey.startsWith(QLatin1String("curl-")) || baseKey.startsWith(QLatin1String("tone-mapping-knee-"))) {
         return true;
     }
     static const QStringList kBlocked = {
@@ -298,7 +330,7 @@ inline bool isBlocklistedMpvOption(const QString& rawKey) {
         QStringLiteral("input-default-bindings"),
         QStringLiteral("input-vo-keyboard"),
     };
-    return kBlocked.contains(key);
+    return kBlocked.contains(baseKey);
 }
 
 struct PlayerEngineDiagnosticsInfo {

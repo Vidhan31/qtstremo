@@ -84,6 +84,12 @@ if (-not $Force -and (Test-Path -LiteralPath $stampPath) -and (Test-Path -Litera
     }
 }
 
+# The stamp is only valid for a fully verified install. Remove it before any
+# reprovisioning can replace files so a failed run cannot bless a partial SDK.
+if (Test-Path -LiteralPath $stampPath) {
+    Remove-Item -LiteralPath $stampPath -Force
+}
+
 $tempBase = if (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
 $workDir = Join-Path $tempBase ("stremio-mpv-" + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $workDir | Out-Null

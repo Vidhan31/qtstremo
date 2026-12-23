@@ -339,6 +339,11 @@ pub(crate) async fn transcode(
     cmd.kill_on_drop(true);
     cmd.args([
         "-nostdin",
+        // Refuse redirects: the initial URL is validated above, but ffmpeg
+        // resolves redirect targets itself and could be bounced to a private
+        // address or loopback service.
+        "-max_redirects",
+        "0",
         "-protocol_whitelist",
         "http,https,tcp,tls,crypto",
         "-copyts",

@@ -4,11 +4,13 @@
 #include "ControllerUtils.h"
 #include "qt_bridge_cxx/lib.h"
 
+#include <QAbstractSocket>
 #include <QByteArray>
 #include <QClipboard>
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QHostAddress>
 #include <QJSEngine>
 #include <QLoggingCategory>
 #include <QMetaObject>
@@ -17,6 +19,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QUrl>
+#include <QUrlQuery>
 
 #if defined(Q_OS_LINUX) && defined(STREMIO_HAS_DBUS) && STREMIO_HAS_DBUS
 #include <QDBusConnection>
@@ -77,9 +80,11 @@ enum PropertyId : std::uint64_t {
 };
 
 QString sanitizeMpvLogText(const QString& text) {
-    static const QRegularExpression kUrlQueryRe(QStringLiteral(R"((https?://[^\s?#'"]+)\?[^\s#'"]+)"));
+    static const QRegularExpression kUrlRe(QStringLiteral(R"([A-Za-z][A-Za-z0-9+.-]*://[^\s<>'"]+)"));
+    static const QRegularExpression kLocalPathRe(QStringLiteral(R"((^|[\s"'(=])((?:[A-Za-z]:[\\/]|/)[^\r\n]*))"));
     QString sanitized = text.trimmed();
-    sanitized.replace(kUrlQueryRe, QStringLiteral(R"(\1?<redacted>)"));
+    sanitized.replace(kUrlRe, QStringLiteral("<redacted-url>"));
+    sanitized.replace(kLocalPathRe, QStringLiteral(R"(\1<redacted-path>)"));
     return sanitized;
 }
 
@@ -137,13 +142,156 @@ QString sanitizeChapterTitle(const QString& raw) {
     return raw.simplified();
 }
 
-bool isAllowedAddonMediaUrl(const QString& rawUrl) {
+bool ipv4InNetwork(quint32 ip, quint32 network, int prefixLength) {
+    const quint32 mask =
+        prefixLength <= 0 ? 0U : (0xFFFFFFFFU << static_cast<unsigned>(32 - std::clamp(prefixLength, 0, 32)));
+    return (ip & mask) == (network & mask);
+}
+
+bool isNonPublicIpv4(quint32 ip) {
+    struct Network {
+        quint32 network;
+        int prefixLength;
+    };
+    static constexpr Network kNonPublicNetworks[] = {
+        {0x00000000U, 8},  // 0.0.0.0/8
+        {0x0A000000U, 8},  // 10.0.0.0/8
+        {0x64400000U, 10}, // 100.64.0.0/10
+        {0x7F000000U, 8},  // 127.0.0.0/8
+        {0xA9FE0000U, 16}, // 169.254.0.0/16
+        {0xAC100000U, 12}, // 172.16.0.0/12
+        {0xC0000000U, 24}, // 192.0.0.0/24
+        {0xC0000200U, 24}, // 192.0.2.0/24
+        {0xC0586300U, 24}, // 192.88.99.0/24
+        {0xC0A80000U, 16}, // 192.168.0.0/16
+        {0xC6120000U, 15}, // 198.18.0.0/15
+        {0xC6336400U, 24}, // 198.51.100.0/24
+        {0xCB007100U, 24}, // 203.0.113.0/24
+        {0xE0000000U, 4},  // 224.0.0.0/4
+        {0xF0000000U, 4},  // 240.0.0.0/4
+    };
+    for (const Network& entry : kNonPublicNetworks) {
+        if (ipv4InNetwork(ip, entry.network, entry.prefixLength)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isNonPublicIpv6(const QHostAddress& address) {
+    bool mappedOk = false;
+    const quint32 mapped = address.toIPv4Address(&mappedOk);
+    if (mappedOk) {
+        return isNonPublicIpv4(mapped);
+    }
+    if (address.isLoopback() || address.isNull()) {
+        return true;
+    }
+    const Q_IPV6ADDR segments = address.toIPv6Address();
+    bool allZero = true;
+    for (const quint8 byte : segments.c) {
+        if (byte != 0) {
+            allZero = false;
+            break;
+        }
+    }
+    if (allZero) {
+        return true;
+    }
+    if ((segments.c[0] & 0xFEU) == 0xFCU) {
+        return true; // fc00::/7 unique local
+    }
+    if (segments.c[0] == 0xFEU && (segments.c[1] & 0xC0U) == 0x80U) {
+        return true; // fe80::/10 link local
+    }
+    if (segments.c[0] == 0xFFU) {
+        return true; // ff00::/8 multicast
+    }
+    if (segments.c[0] == 0x20U && segments.c[1] == 0x01U && segments.c[2] == 0x0DU && segments.c[3] == 0xB8U) {
+        return true; // 2001:db8::/32 documentation
+    }
+    return false;
+}
+
+bool hostIsNonPublic(QString host) {
+    host = host.trimmed().toLower();
+    while (host.endsWith(QLatin1Char('.'))) {
+        host.chop(1);
+    }
+    if (host.isEmpty()) {
+        return true;
+    }
+    if (host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']'))) {
+        host = host.mid(1, host.size() - 2);
+    }
+    const QString withoutZone = host.contains(QLatin1Char(':')) && host.contains(QLatin1Char('%'))
+                                    ? host.section(QLatin1Char('%'), 0, 0)
+                                    : host;
+    QHostAddress address;
+    if (address.setAddress(withoutZone)) {
+        if (address.protocol() == QAbstractSocket::IPv4Protocol) {
+            return isNonPublicIpv4(address.toIPv4Address());
+        }
+        return isNonPublicIpv6(address);
+    }
+    if (host.contains(QLatin1Char(':'))) {
+        // Malformed or zone-scoped IPv6 literal: never treat it as a hostname.
+        return true;
+    }
+    return host == QLatin1String("localhost") || host.endsWith(QLatin1String(".localhost"));
+}
+
+bool isPublicHttpUrl(const QString& rawUrl) {
     const QUrl url(rawUrl.trimmed());
     if (!url.isValid() || url.host().isEmpty()) {
         return false;
     }
     const QString scheme = url.scheme().toLower();
-    return scheme == QLatin1String("http") || scheme == QLatin1String("https");
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) {
+        return false;
+    }
+    return !hostIsNonPublic(url.host());
+}
+
+bool sameUrlOrigin(const QUrl& left, const QUrl& right) {
+    if (!left.isValid() || !right.isValid()) {
+        return false;
+    }
+    const QString leftScheme = left.scheme().toLower();
+    const QString rightScheme = right.scheme().toLower();
+    if (leftScheme.isEmpty() || leftScheme != rightScheme) {
+        return false;
+    }
+    if (left.host().isEmpty() || left.host().compare(right.host(), Qt::CaseInsensitive) != 0) {
+        return false;
+    }
+    const int leftDefaultPort = leftScheme == QLatin1String("https") ? 443 : 80;
+    const int rightDefaultPort = rightScheme == QLatin1String("https") ? 443 : 80;
+    return left.port(leftDefaultPort) == right.port(rightDefaultPort);
+}
+
+QString buildProxiedSubtitleUrl(const QString& serverUrl, const QString& subtitleUrl) {
+    const QUrl base(serverUrl.trimmed());
+    if (!base.isValid() || base.host().isEmpty()) {
+        return {};
+    }
+    const QString scheme = base.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) {
+        return {};
+    }
+    if (!isPublicHttpUrl(subtitleUrl)) {
+        return {};
+    }
+    QUrl proxyUrl(base);
+    QString basePath = proxyUrl.path();
+    while (basePath.endsWith(QLatin1Char('/'))) {
+        basePath.chop(1);
+    }
+    proxyUrl.setPath(basePath + QStringLiteral("/subtitles.vtt"));
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("from"), subtitleUrl.trimmed());
+    proxyUrl.setQuery(query);
+    return proxyUrl.toString(QUrl::FullyEncoded);
 }
 
 constexpr double kChapterRestartThresholdSecs = 3.0;
@@ -247,6 +395,31 @@ bool MpvPlayerController::debugMediaInputEnabled() const {
 #else
     return qEnvironmentVariableIsSet("STREMIO_DEBUG_PLAYER_INPUT");
 #endif
+}
+
+bool MpvPlayerController::isAllowedAddonSubtitleUrl(const QString& rawUrl) {
+    return isPublicHttpUrl(rawUrl);
+}
+
+bool MpvPlayerController::isAllowedPlaybackUrl(const QString& rawUrl, const QString& serverUrl) {
+    if (isPublicHttpUrl(rawUrl)) {
+        return true;
+    }
+    const QUrl url(rawUrl.trimmed());
+    const QString scheme = url.scheme().toLower();
+    if (!url.isValid() || url.host().isEmpty() ||
+        (scheme != QLatin1String("http") && scheme != QLatin1String("https"))) {
+        return false;
+    }
+    const QUrl server(serverUrl.trimmed());
+    if (!server.isValid() || server.host().isEmpty()) {
+        return false;
+    }
+    return sameUrlOrigin(url, server);
+}
+
+QString MpvPlayerController::proxiedSubtitleUrl(const QString& serverUrl, const QString& subtitleUrl) {
+    return buildProxiedSubtitleUrl(serverUrl, subtitleUrl);
 }
 
 bool MpvPlayerController::shouldUseFfmpegStream(const QString& url, const QString& serverUrl) {
@@ -817,6 +990,9 @@ void MpvPlayerController::shutdown() {
 #endif
     m_streamGeneration = 0;
     m_activePlaylistEntryId = 0;
+    m_startedPlaylistEntryId = 0;
+    m_loadedPlaylistEntryId = 0;
+    m_httpHeadersActive = false;
     m_active = false;
     m_hasMedia = false;
     m_fileLoaded = false;
@@ -844,6 +1020,7 @@ void MpvPlayerController::shutdown() {
     m_pendingSecondarySubtitleUrl.clear();
     m_userChangedSubtitle = false;
     m_autoSelectedAddonSubtitle = false;
+    m_autoSelectedAddonUrl.clear();
     clearChapterState();
     clearSkipSegmentList();
     updatePlayingState();
@@ -892,7 +1069,12 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
     }
 
     m_resumeRecoveryPending = false;
-    applyHttpHeaders(headers);
+    const QUrl parsedMediaUrl(trimmed);
+    const bool mediaIsHttps =
+        parsedMediaUrl.isValid() && parsedMediaUrl.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0;
+    const QVector<PlayerHttpHeaderEntry> effectiveHeaders = mediaIsHttps ? headers : QVector<PlayerHttpHeaderEntry> {};
+    applyHttpHeaders(effectiveHeaders);
+    m_httpHeadersActive = !effectiveHeaders.isEmpty();
 
     if (std::isfinite(startOffsetSecs) && startOffsetSecs > 0.5) {
         const QByteArray startUtf8 = QByteArray::number(startOffsetSecs, 'f', 3);
@@ -904,6 +1086,8 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
     const bool hasResumeOffset = std::isfinite(startOffsetSecs) && startOffsetSecs > 0.5;
     m_streamGeneration = generation;
     m_activePlaylistEntryId = 0;
+    m_startedPlaylistEntryId = 0;
+    m_loadedPlaylistEntryId = 0;
     m_fileLoaded = false;
     m_seeking = hasResumeOffset;
     m_bufferedPosition = 0.0;
@@ -922,6 +1106,7 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
     m_pendingSecondarySubtitleUrl.clear();
     m_userChangedSubtitle = false;
     m_autoSelectedAddonSubtitle = false;
+    m_autoSelectedAddonUrl.clear();
     m_audioTrackIds.clear();
     m_audioTrackLabels.clear();
     m_embeddedSubtitleIds.clear();
@@ -938,7 +1123,7 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
 
     qCInfo(lcMpv).noquote() << QStringLiteral("loading media: %1 (headers=%2, start=%3s, subs=%4)")
                                    .arg(sanitizeMediaTargetForLog(trimmed))
-                                   .arg(headers.size())
+                                   .arg(effectiveHeaders.size())
                                    .arg(startOffsetSecs > 0.5 ? startOffsetSecs : 0.0, 0, 'f', 1)
                                    .arg(subtitles.size());
 
@@ -1121,12 +1306,22 @@ void MpvPlayerController::loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool
     if (m_mpv == nullptr || sub.url.isEmpty() || m_requestedAddonUrls.contains(sub.url)) {
         return;
     }
-    if (!isAllowedAddonMediaUrl(sub.url)) {
+    if (!isPublicHttpUrl(sub.url)) {
         qCWarning(lcMpv).noquote() << QStringLiteral("refusing addon subtitle with disallowed URL: %1")
                                           .arg(sanitizeMediaTargetForLog(sub.url));
         return;
     }
-    const QByteArray urlUtf8 = sub.url.toUtf8();
+    const QString playbackUrl = m_httpHeadersActive
+                                    ? proxiedSubtitleUrl(m_bridge.isNull() ? QString() : m_bridge->serverUrl(), sub.url)
+                                    : sub.url;
+    if (playbackUrl.isEmpty()) {
+        qCWarning(lcMpv).noquote() << QStringLiteral(
+                                          "refusing addon subtitle without a valid streaming server proxy: %1")
+                                          .arg(sanitizeMediaTargetForLog(sub.url));
+        setStatusMessage(QStringLiteral("Could not load subtitle track."));
+        return;
+    }
+    const QByteArray urlUtf8 = playbackUrl.toUtf8();
     const QByteArray labelUtf8 = sub.label.toUtf8();
     const QByteArray langUtf8 = sub.lang.toUtf8();
     const char* flag = selectAsPrimary ? "select" : "auto";
@@ -1137,7 +1332,7 @@ void MpvPlayerController::loadAddonSubtitle(const PlayerSubtitleEntry& sub, bool
     const int err = mpv_command_async(m_mpv, replyId, cmd);
     if (err < 0) {
         qCWarning(lcMpv).noquote() << QStringLiteral("failed to attach subtitle %1: %2")
-                                          .arg(sanitizeMediaTargetForLog(sub.url),
+                                          .arg(sanitizeMediaTargetForLog(playbackUrl),
                                                QString::fromUtf8(mpv_error_string(err)));
         setStatusMessage(QStringLiteral("Could not load subtitle track."));
         return;
@@ -1162,11 +1357,12 @@ void MpvPlayerController::maybeAutoLoadPreferredAddonSubtitle() {
         return;
     }
     for (const auto& sub : m_addonSubtitles) {
-        if (sub.url.isEmpty() || m_requestedAddonUrls.contains(sub.url)) {
+        if (sub.url.isEmpty() || m_requestedAddonUrls.contains(sub.url) || !isPublicHttpUrl(sub.url)) {
             continue;
         }
         if (sub.lang.trimmed().compare(preferredLang, Qt::CaseInsensitive) == 0) {
             m_autoSelectedAddonSubtitle = true;
+            m_autoSelectedAddonUrl = sub.url;
             loadAddonSubtitle(sub, true);
             break;
         }
@@ -1486,6 +1682,9 @@ void MpvPlayerController::stop() {
     const bool hadBridgeStream = m_streamGeneration > 0;
     m_streamGeneration = 0;
     m_activePlaylistEntryId = 0;
+    m_startedPlaylistEntryId = 0;
+    m_loadedPlaylistEntryId = 0;
+    m_httpHeadersActive = false;
     m_pendingLoadfileRequests.clear();
     m_resumeRecoveryPending = false;
 
@@ -1532,6 +1731,7 @@ void MpvPlayerController::stop() {
     m_pendingSecondarySubtitleUrl.clear();
     m_userChangedSubtitle = false;
     m_autoSelectedAddonSubtitle = false;
+    m_autoSelectedAddonUrl.clear();
     m_audioTrackIds.clear();
     m_audioTrackLabels.clear();
     m_embeddedSubtitleIds.clear();
@@ -2258,10 +2458,14 @@ void MpvPlayerController::applyAudioSettings() {
     const QString spdif = resolveEffectiveAudioSpdif();
     const bool savedMissing = m_videoSettings.audioDevice != QLatin1String("auto") && m_audioDeviceIds.size() > 1 &&
                               !m_audioDeviceIds.contains(m_videoSettings.audioDevice);
+    const QString nextEffectiveDevice =
+        savedMissing || m_videoSettings.audioDevice.isEmpty() ? QStringLiteral("auto") : m_videoSettings.audioDevice;
+    const bool deviceStateChanged =
+        m_effectiveAudioDevice != nextEffectiveDevice || m_audioDeviceMissing != savedMissing;
     m_audioDeviceMissing = savedMissing;
-    m_effectiveAudioDevice = savedMissing ? QStringLiteral("auto") : m_videoSettings.audioDevice;
-    if (m_effectiveAudioDevice.isEmpty()) {
-        m_effectiveAudioDevice = QStringLiteral("auto");
+    m_effectiveAudioDevice = nextEffectiveDevice;
+    if (deviceStateChanged) {
+        emit audioDevicesChanged();
     }
 
 #if STREMIO_HAS_LIBMPV
@@ -2586,6 +2790,9 @@ void MpvPlayerController::applyAdvancedMpvOptions() {
     restoreRemovedAdvancedMpvOptions();
 
     QStringList appliedKeys = m_appliedAdvancedOptionKeys;
+#if STREMIO_HAS_LIBMPV
+    bool filterChainReplaced = false;
+#endif
     for (const QString& entry : m_videoSettings.advancedMpvOptions) {
         const qsizetype eq = entry.indexOf(QLatin1Char('='));
         if (eq <= 0) {
@@ -2611,6 +2818,7 @@ void MpvPlayerController::applyAdvancedMpvOptions() {
                 qCWarning(lcMpv).noquote() << QStringLiteral("failed to apply advanced mpv option: %1").arg(key);
                 continue;
             }
+            filterChainReplaced = filterChainReplaced || key == QLatin1String("vf");
         }
 #else
         Q_UNUSED(value);
@@ -2620,6 +2828,12 @@ void MpvPlayerController::applyAdvancedMpvOptions() {
         }
     }
     m_appliedAdvancedOptionKeys = appliedKeys;
+#if STREMIO_HAS_LIBMPV
+    if (filterChainReplaced) {
+        m_dv7FilterApplied = false;
+        applyDv7Filter();
+    }
+#endif
 }
 
 void MpvPlayerController::applySessionVideoControls() {
@@ -2820,7 +3034,8 @@ void MpvPlayerController::handlePlayerOpening(const PlayerOpeningEntry& data) {
 }
 
 void MpvPlayerController::handlePlayerLoadMedia(const PlayerLoadMediaEntry& data) {
-    if (!isAllowedAddonMediaUrl(data.url)) {
+    const QString serverUrl = m_bridge.isNull() ? QString() : m_bridge->serverUrl();
+    if (!isAllowedPlaybackUrl(data.url, serverUrl)) {
         qCWarning(lcMpv).noquote()
             << QStringLiteral("refusing addon media with disallowed URL: %1").arg(sanitizeMediaTargetForLog(data.url));
         setLastError(QStringLiteral("This stream URL scheme is not allowed in the built-in player."));
@@ -2990,8 +3205,24 @@ void MpvPlayerController::setFallbackWarning(const QString& warning) {
     }
 }
 
+bool MpvPlayerController::isCurrentPlaylistEntryLoaded() const {
+    return m_fileLoaded && m_activePlaylistEntryId > 0 && m_startedPlaylistEntryId == m_activePlaylistEntryId &&
+           m_loadedPlaylistEntryId == m_activePlaylistEntryId;
+}
+
+void MpvPlayerController::reconcilePlaylistEntryLoaded() {
+    if (m_activePlaylistEntryId <= 0 || m_startedPlaylistEntryId != m_activePlaylistEntryId ||
+        m_loadedPlaylistEntryId != m_activePlaylistEntryId) {
+        return;
+    }
+    if (!m_fileLoaded) {
+        m_fileLoaded = true;
+        maybeAutoLoadPreferredAddonSubtitle();
+    }
+}
+
 void MpvPlayerController::reportPositionToBridge() {
-    if (m_fileLoaded && m_streamGeneration > 0 && !m_bridge.isNull()) {
+    if (isCurrentPlaylistEntryLoaded() && m_streamGeneration > 0 && !m_bridge.isNull()) {
         const std::uint64_t gen = m_streamGeneration;
         const double pos = m_position;
         const double dur = m_duration;
@@ -3011,9 +3242,22 @@ void MpvPlayerController::drainEvents() {
             break;
         }
         switch (event->event_id) {
+            case MPV_EVENT_START_FILE: {
+                const auto* startFile = static_cast<const mpv_event_start_file*>(event->data);
+                if (startFile == nullptr || startFile->playlist_entry_id <= 0) {
+                    break;
+                }
+                m_startedPlaylistEntryId = startFile->playlist_entry_id;
+                m_loadedPlaylistEntryId = 0;
+                m_fileLoaded = false;
+                break;
+            }
             case MPV_EVENT_FILE_LOADED:
-                m_fileLoaded = true;
-                maybeAutoLoadPreferredAddonSubtitle();
+                if (m_startedPlaylistEntryId <= 0) {
+                    break;
+                }
+                m_loadedPlaylistEntryId = m_startedPlaylistEntryId;
+                reconcilePlaylistEntryLoaded();
                 break;
             case MPV_EVENT_PLAYBACK_RESTART:
                 if (m_seeking) {
@@ -3045,6 +3289,7 @@ void MpvPlayerController::drainEvents() {
                                         std::strcmp(map->keys[i], "playlist_entry_id") == 0 &&
                                         map->values[i].format == MPV_FORMAT_INT64) {
                                         m_activePlaylistEntryId = map->values[i].u.int64;
+                                        reconcilePlaylistEntryLoaded();
                                         break;
                                     }
                                 }
@@ -3066,6 +3311,13 @@ void MpvPlayerController::drainEvents() {
                 if (it != m_pendingSubAddRequests.end()) {
                     const QString subUrl = std::move(it.value());
                     m_pendingSubAddRequests.erase(it);
+                    const bool wasAutoSelected = m_autoSelectedAddonUrl == subUrl;
+                    if (wasAutoSelected) {
+                        m_autoSelectedAddonUrl.clear();
+                        if (event->error < 0) {
+                            m_autoSelectedAddonSubtitle = false;
+                        }
+                    }
                     if (event->error < 0) {
                         m_requestedAddonUrls.remove(subUrl);
                         if (m_pendingSecondarySubtitleUrl == subUrl) {
@@ -3100,6 +3352,9 @@ void MpvPlayerController::drainEvents() {
                         }
                         break;
                     case kPropTimePos:
+                        if (!isCurrentPlaylistEntryLoaded()) {
+                            break;
+                        }
                         if (prop->format == MPV_FORMAT_DOUBLE && prop->data != nullptr) {
                             const double nextPos = *static_cast<double*>(prop->data);
                             // Ignore transient 0s reports while a resume/initial seek is still landing.
@@ -3124,6 +3379,9 @@ void MpvPlayerController::drainEvents() {
                         }
                         break;
                     case kPropEofReached:
+                        if (!isCurrentPlaylistEntryLoaded()) {
+                            break;
+                        }
                         if (prop->format == MPV_FORMAT_FLAG && prop->data != nullptr) {
                             const bool nextEof = *static_cast<int*>(prop->data) != 0;
                             if (m_eofReached != nextEof) {
@@ -3131,7 +3389,8 @@ void MpvPlayerController::drainEvents() {
                                 m_eofReached = nextEof;
                                 emit playbackStateChanged();
                                 updatePlayingState();
-                                if (enteredEof && m_fileLoaded && m_streamGeneration > 0 && !m_bridge.isNull()) {
+                                if (enteredEof && isCurrentPlaylistEntryLoaded() && m_streamGeneration > 0 &&
+                                    !m_bridge.isNull()) {
                                     const std::uint64_t gen = m_streamGeneration;
                                     m_bridge->withActiveSession(
                                         [gen](const auto& session) { session.player_report_ended(gen); });
@@ -3300,15 +3559,20 @@ void MpvPlayerController::drainEvents() {
                 if (endFile == nullptr) {
                     break;
                 }
-                if (endFile->reason == MPV_END_FILE_REASON_REDIRECT && m_activePlaylistEntryId > 0 &&
-                    endFile->playlist_entry_id == m_activePlaylistEntryId && endFile->playlist_insert_num_entries > 0) {
-                    m_activePlaylistEntryId = endFile->playlist_insert_id;
+                if (endFile->reason == MPV_END_FILE_REASON_REDIRECT) {
+                    if (m_activePlaylistEntryId > 0 && endFile->playlist_entry_id == m_activePlaylistEntryId &&
+                        endFile->playlist_insert_num_entries > 0) {
+                        m_activePlaylistEntryId = endFile->playlist_insert_id;
+                        m_startedPlaylistEntryId = 0;
+                        m_loadedPlaylistEntryId = 0;
+                        m_fileLoaded = false;
+                    }
+                    break;
+                }
+                if (m_activePlaylistEntryId <= 0 || endFile->playlist_entry_id != m_activePlaylistEntryId) {
                     break;
                 }
                 if (endFile->reason == MPV_END_FILE_REASON_ERROR) {
-                    if (m_activePlaylistEntryId <= 0 || endFile->playlist_entry_id != m_activePlaylistEntryId) {
-                        break;
-                    }
                     const QString message =
                         QStringLiteral("Playback error: %1").arg(QString::fromUtf8(mpv_error_string(endFile->error)));
                     setLastError(message);
@@ -3319,6 +3583,9 @@ void MpvPlayerController::drainEvents() {
                         });
                     }
                 }
+                m_fileLoaded = false;
+                m_startedPlaylistEntryId = 0;
+                m_loadedPlaylistEntryId = 0;
                 break;
             }
             case MPV_EVENT_LOG_MESSAGE: {

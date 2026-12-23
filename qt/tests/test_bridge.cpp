@@ -3630,7 +3630,7 @@ private slots:
 
         // Media target redaction strips queries, credentials, and full local paths.
         QCOMPARE(sanitizeMediaTargetForLog(QStringLiteral("https://user:secret@cdn.example/video.mkv?token=abc#frag")),
-                 QStringLiteral("https://<redacted>@cdn.example/video.mkv?<redacted>"));
+                 QStringLiteral("https://cdn.example/<redacted>?<redacted>#<redacted>"));
         QCOMPARE(sanitizeMediaTargetForLog(QStringLiteral("file:///home/dev/Movies/sample.mkv")),
                  QStringLiteral("file://.../sample.mkv"));
         QCOMPARE(sanitizeMediaTargetForLog(QStringLiteral("/home/dev/Movies/sample.mkv")),
@@ -4246,6 +4246,96 @@ private slots:
         QCOMPARE(controller.resumeRecoveryWasPausedForTest(), false);
 
         controller.shutdown();
+    }
+
+    void playerUrlValidationSubtitleProxyAndHudFocus() {
+        using namespace stremio::qt;
+
+        // Non-public addon media/subtitle hosts are rejected; configured
+        // streaming server origins remain playable even on loopback/LAN.
+        for (const QString& allowed :
+             {QStringLiteral("https://cdn.example/video.mkv"), QStringLiteral("http://8.8.8.8/video"),
+              QStringLiteral("http://[2606:4700:4700::1111]/video")}) {
+            QVERIFY2(MpvPlayerController::isAllowedAddonSubtitleUrl(allowed), qPrintable(allowed));
+            QVERIFY2(MpvPlayerController::isAllowedPlaybackUrl(allowed, QString()), qPrintable(allowed));
+        }
+        for (const QString& rejected :
+             {QStringLiteral("http://127.0.0.1:11470/x"), QStringLiteral("http://localhost/x"),
+              QStringLiteral("http://foo.localhost/x"), QStringLiteral("http://10.0.0.1/x"),
+              QStringLiteral("http://172.16.0.1/x"), QStringLiteral("http://192.168.1.1/x"),
+              QStringLiteral("http://169.254.169.254/x"), QStringLiteral("http://100.64.0.1/x"),
+              QStringLiteral("http://192.0.2.1/x"), QStringLiteral("http://[::1]/x"),
+              QStringLiteral("http://[fe80::1]/x"), QStringLiteral("http://[fd00::1]/x"),
+              QStringLiteral("http://[2001:db8::1]/x"), QStringLiteral("http://[::ffff:127.0.0.1]/x"),
+              QStringLiteral("ftp://example.com/x"), QStringLiteral("file:///etc/passwd")}) {
+            QVERIFY2(!MpvPlayerController::isAllowedAddonSubtitleUrl(rejected), qPrintable(rejected));
+            QVERIFY2(!MpvPlayerController::isAllowedPlaybackUrl(rejected, QString()), qPrintable(rejected));
+        }
+        QVERIFY(MpvPlayerController::isAllowedPlaybackUrl(QStringLiteral("http://192.168.1.50:11470/abc/0"),
+                                                          QStringLiteral("http://192.168.1.50:11470/")));
+        QVERIFY(MpvPlayerController::isAllowedPlaybackUrl(QStringLiteral("http://127.0.0.1:11470/abc/0"),
+                                                          QStringLiteral("http://127.0.0.1:11470")));
+        QVERIFY(!MpvPlayerController::isAllowedPlaybackUrl(QStringLiteral("http://192.168.1.50:11471/abc/0"),
+                                                           QStringLiteral("http://192.168.1.50:11470/")));
+        QVERIFY(!MpvPlayerController::isAllowedPlaybackUrl(QStringLiteral("http://127.0.0.1:11470/abc/0"), QString()));
+
+        // Addon subtitles with active HTTP headers are fetched through the local
+        // streaming server proxy URL, preserving the original URL as the query value.
+        const QString proxy = MpvPlayerController::proxiedSubtitleUrl(QStringLiteral("http://127.0.0.1:11470/"),
+                                                                      QStringLiteral("https://subs.example/en.srt"));
+        QVERIFY(!proxy.isEmpty());
+        const QUrl proxyUrl(proxy);
+        QCOMPARE(proxyUrl.scheme(), QStringLiteral("http"));
+        QCOMPARE(proxyUrl.host(), QStringLiteral("127.0.0.1"));
+        QCOMPARE(proxyUrl.port(), 11470);
+        QCOMPARE(proxyUrl.path(), QStringLiteral("/subtitles.vtt"));
+        QCOMPARE(QUrlQuery(proxyUrl).queryItemValue(QStringLiteral("from")),
+                 QStringLiteral("https://subs.example/en.srt"));
+        QVERIFY(MpvPlayerController::proxiedSubtitleUrl(QStringLiteral("not a url"),
+                                                        QStringLiteral("https://subs.example/en.srt"))
+                    .isEmpty());
+        QVERIFY(MpvPlayerController::proxiedSubtitleUrl(QStringLiteral("http://127.0.0.1:11470/"),
+                                                        QStringLiteral("http://127.0.0.1/private.srt"))
+                    .isEmpty());
+
+        // A focused HUD control keeps auto-hide disabled until focus returns to the page root.
+        QQmlEngine engine;
+        registerStremioImageProviders(engine);
+        auto* qmlPlayer = engine.singletonInstance<MpvPlayerController*>(QStringLiteral("Stremio"),
+                                                                         QStringLiteral("MpvPlayerController"));
+        QVERIFY(qmlPlayer != nullptr);
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/Stremio/PlayerPage.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QQuickWindow window;
+        window.resize(800, 600);
+        QScopedPointer<QQuickItem> page(qobject_cast<QQuickItem*>(component.create(engine.rootContext())));
+        QVERIFY(!page.isNull());
+        page->setParentItem(window.contentItem());
+        page->setSize(QSizeF(window.width(), window.height()));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        page->forceActiveFocus(Qt::OtherFocusReason);
+        QTRY_VERIFY(!page->property("anyControlFocused").toBool());
+        QQuickItem* focusableControl = nullptr;
+        const auto children = page->findChildren<QQuickItem*>();
+        for (QQuickItem* child : children) {
+            if (child != page.data() && child->isVisible() &&
+                child->property("iconName").toString() == QStringLiteral("chevron-back")) {
+                focusableControl = child;
+                break;
+            }
+        }
+        QVERIFY(focusableControl != nullptr);
+        focusableControl->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(focusableControl->hasActiveFocus());
+        QTRY_VERIFY(page->property("anyControlFocused").toBool());
+        QVERIFY(!page->property("canAutoHideControls").toBool());
+        page->forceActiveFocus(Qt::OtherFocusReason);
+        QTRY_VERIFY(!page->property("anyControlFocused").toBool());
+        page.reset();
+        window.hide();
+        qmlPlayer->shutdown();
     }
 
     void playerPlaceholderPageFormattingAndEscapePrecedence() {

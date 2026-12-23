@@ -197,6 +197,15 @@ async fn proxy_inner(
         Err(err) => return (StatusCode::BAD_REQUEST, err).into_response(),
     };
 
+    // Do not let the opt-in fetch-anything proxy turn a remote request into
+    // an internal POST to the local-only tracker refresh route.
+    if method == Method::POST
+        && target.url.path().trim_end_matches('/') == "/trackers/refresh"
+        && target.url.port_or_known_default() == Some(state.http_addr.port())
+    {
+        return (StatusCode::FORBIDDEN, "tracker refresh cannot be proxied").into_response();
+    }
+
     let mut req_builder = state
         .proxy_http_client
         .request(method.clone(), target.url.clone());

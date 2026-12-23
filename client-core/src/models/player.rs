@@ -110,10 +110,71 @@ fn statistics_request_for_selected(selected: &Selected) -> Option<StatisticsRequ
     }
 }
 
+const NON_PUBLIC_IPV4_NETWORKS: [([u8; 4], u8); 15] = [
+    ([0, 0, 0, 0], 8),
+    ([10, 0, 0, 0], 8),
+    ([100, 64, 0, 0], 10),
+    ([127, 0, 0, 0], 8),
+    ([169, 254, 0, 0], 16),
+    ([172, 16, 0, 0], 12),
+    ([192, 0, 0, 0], 24),
+    ([192, 0, 2, 0], 24),
+    ([192, 88, 99, 0], 24),
+    ([192, 168, 0, 0], 16),
+    ([198, 18, 0, 0], 15),
+    ([198, 51, 100, 0], 24),
+    ([203, 0, 113, 0], 24),
+    ([224, 0, 0, 0], 4),
+    ([240, 0, 0, 0], 4),
+];
+
+fn ipv4_in_network(ip: std::net::Ipv4Addr, network: [u8; 4], prefix: u8) -> bool {
+    let mask = u32::MAX << (32 - u32::from(prefix));
+    (u32::from_be_bytes(ip.octets()) & mask) == (u32::from_be_bytes(network) & mask)
+}
+
+fn is_non_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || NON_PUBLIC_IPV4_NETWORKS
+            .iter()
+            .any(|&(network, prefix)| ipv4_in_network(ip, network, prefix))
+}
+
+fn is_non_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_non_public_ipv4(v4);
+    }
+    let segments = ip.segments();
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || (segments[0] & 0xfe00) == 0xfc00
+        || (segments[0] & 0xffc0) == 0xfe80
+        || (segments[0] & 0xff00) == 0xff00
+        || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+}
+
+fn is_non_public_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => is_non_public_ipv4(ip),
+        Some(url::Host::Ipv6(ip)) => is_non_public_ipv6(ip),
+        Some(url::Host::Domain(domain)) => {
+            domain.eq_ignore_ascii_case("localhost")
+                || domain.to_ascii_lowercase().ends_with(".localhost")
+        }
+        None => true,
+    }
+}
+
 /// Resolves a core [`Selected`] stream into a direct URL and HTTP request headers.
 ///
 fn is_allowed_addon_url(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty())
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(|h| !h.is_empty())
+        && !is_non_public_host(url)
 }
 
 /// Resolves the selected stream into a playable URL and request headers.
@@ -143,14 +204,18 @@ pub fn resolve_stream(
             "This stream URL scheme is not allowed in the built-in player.",
         )),
         StreamSource::Url { url } => {
-            let http_headers = extract_request_headers(
-                selected
-                    .stream
-                    .behavior_hints
-                    .proxy_headers
-                    .as_ref()
-                    .map(|headers| &headers.request),
-            );
+            let http_headers = if url.scheme() == "https" {
+                extract_request_headers(
+                    selected
+                        .stream
+                        .behavior_hints
+                        .proxy_headers
+                        .as_ref()
+                        .map(|headers| &headers.request),
+                )
+            } else {
+                Vec::new()
+            };
             Ok(ResolvedStream {
                 url: url.to_string(),
                 http_headers,
@@ -1215,7 +1280,12 @@ impl PlayerController {
             emit_skip_segment(&self.ui, skip_update);
         }
         if let Some(load) = new_load_event {
+            let start_position_secs = load.start_offset_secs;
             self.ui.emit(UiEvent::PlayerLoadMedia(load));
+            self.media_session.set_playback(
+                PlaybackStatus::Playing,
+                duration_to_i64(start_position_secs),
+            );
         }
         if let Some(request) = initial_stats_request {
             self.runtime.dispatch(RuntimeAction {
@@ -1862,7 +1932,22 @@ impl PlayerController {
         let state_ref = Arc::clone(&self.state);
         let runtime = Arc::clone(&self.runtime);
         let task = handle.spawn(async move {
-            let Some(hash) = fetch_opensub_hash(&url).await else {
+            let hash = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                for attempt in 0..4 {
+                    if let Some(hash) = fetch_opensub_hash(&url).await {
+                        return Some(hash);
+                    }
+                    if attempt < 3 {
+                        let delay_ms = 250 * (attempt + 1);
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    }
+                }
+                None
+            })
+            .await
+            .ok()
+            .flatten();
+            let Some(hash) = hash else {
                 return;
             };
             let video_params_dispatch = {
@@ -2265,6 +2350,70 @@ mod tests {
         let debug_str = format!("{resolved:?}");
         assert!(!debug_str.contains("topsecret"), "{debug_str}");
         assert!(!debug_str.contains("sekrit"), "{debug_str}");
+    }
+
+    #[test]
+    fn resolve_direct_plain_http_does_not_forward_origin_credentials() {
+        let mut headers = HashMap::new();
+        headers.insert("Authorization".to_owned(), "Bearer sekrit".to_owned());
+        headers.insert("Referer".to_owned(), "https://example.com".to_owned());
+        let selected = http_selected("http://cdn.example/video.mkv", Some(headers));
+        let resolved = resolve_stream(&selected, None).expect("plain http resolves");
+        assert_eq!(resolved.http_headers.len(), 0);
+    }
+
+    #[test]
+    fn addon_urls_reject_non_public_hosts_for_media_and_subtitles() {
+        for blocked in [
+            "http://127.0.0.1:11470/video.mkv",
+            "http://localhost:8080/video.mkv",
+            "http://sub.localhost/video.mkv",
+            "http://10.0.0.5/video.mkv",
+            "http://192.168.1.10/video.mkv",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::1]/video.mkv",
+            "http://[fd00::1]/video.mkv",
+        ] {
+            let selected = http_selected(blocked, None);
+            assert!(
+                resolve_stream(&selected, None).is_err(),
+                "{blocked} should be rejected"
+            );
+        }
+
+        let private_sub = Subtitles {
+            id: "bad-host".to_owned(),
+            lang: "eng".to_owned(),
+            url: Url::parse("http://127.0.0.1/secret.srt").expect("valid url"),
+            label: None,
+            sub_group: None,
+            sub_group_offset: None,
+            fonts: vec![],
+        };
+        let public_sub = Subtitles {
+            id: "ok-public".to_owned(),
+            lang: "eng".to_owned(),
+            url: Url::parse("https://subs.example/ok.srt").expect("valid url"),
+            label: None,
+            sub_group: None,
+            sub_group_offset: None,
+            fonts: vec![],
+        };
+        let player = Player {
+            selected: Some(Selected {
+                stream: Stream {
+                    subtitles: vec![private_sub, public_sub],
+                    ..Default::default()
+                },
+                stream_request: None,
+                meta_request: None,
+                subtitles_path: None,
+            }),
+            ..Default::default()
+        };
+        let collected = collect_subtitles(&player);
+        assert_eq!(collected.len(), 1);
+        assert_eq!(collected[0].url, "https://subs.example/ok.srt");
     }
 
     #[test]

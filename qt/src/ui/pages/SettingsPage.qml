@@ -985,6 +985,7 @@ Item {
 
                                             delegate: AppChip {
                                                 required property string modelData
+                                                toggleControl: true
                                                 text: modelData === "ac3" ? "AC3" : (modelData === "eac3" ? "EAC3" : (modelData
                                                                                                                       === "dts"
                                                                                                                       ? "DTS" : (

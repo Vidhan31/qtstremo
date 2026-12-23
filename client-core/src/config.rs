@@ -374,12 +374,15 @@ pub fn is_blocklisted_mpv_option(raw_key: &str) -> bool {
     if key.is_empty() {
         return true;
     }
-    if BLOCKLISTED_MPV_OPTIONS.contains(&key.as_str()) {
+    // mpv list-valued options accept mutation suffixes such as `-append`.
+    // Apply the app-owned option policy to the underlying option as well.
+    let base_key = key.strip_suffix("-append").unwrap_or(&key);
+    if BLOCKLISTED_MPV_OPTIONS.contains(&base_key) {
         return true;
     }
     BLOCKLISTED_MPV_PREFIXES
         .iter()
-        .any(|prefix| key.starts_with(prefix))
+        .any(|prefix| base_key.starts_with(prefix))
 }
 
 /// Parses and validates a single `key=value` mpv option line against syntax and blocklist rules.

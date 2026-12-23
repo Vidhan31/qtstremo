@@ -8,10 +8,10 @@ T.Button {
     id: appChipRoot
 
     property bool selected: false
-    // Only selection controls (sort, season, filter-option chips) expose
-    // checkable state as mutually exclusive radio buttons; link-action
-    // chips stay plain buttons.
+    // `selectionControl` is for mutually exclusive choices. `toggleControl`
+    // exposes independently selectable options such as passthrough codecs.
     property bool selectionControl: false
+    property bool toggleControl: false
     property string accessibleName: ""
     property string accessibleDescription: ""
     property color labelColor: Theme.textSecondary
@@ -24,11 +24,18 @@ T.Button {
     leftPadding: Theme.spaceMd
     rightPadding: Theme.spaceMd
     focusPolicy: Qt.StrongFocus
-    Accessible.role: selectionControl ? Accessible.RadioButton : Accessible.Button
+    Accessible.role: selectionControl ? Accessible.RadioButton : (toggleControl ? Accessible.CheckBox :
+                                                                                  Accessible.Button)
     Accessible.name: accessibleName.length > 0 ? accessibleName : text
     Accessible.description: accessibleDescription
-    Accessible.checkable: selectionControl
-    Accessible.checked: selectionControl && selected
+    Accessible.checkable: selectionControl || toggleControl
+    Accessible.checked: (selectionControl || toggleControl) && selected
+    Accessible.onPressAction: appChipRoot.click()
+    Accessible.onToggleAction: {
+        if (selectionControl || toggleControl) {
+            appChipRoot.click();
+        }
+    }
 
     background: Rectangle {
         radius: Theme.radiusPill
