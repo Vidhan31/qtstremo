@@ -101,20 +101,20 @@ runs:
           )
         fi
         # shellcheck disable=SC2086
-        dnf install -y \
+        dnf install -y --setopt=install_weak_deps=False \
           "${BASE_PKGS[@]}" \
           "${QT_MPV_PKGS[@]}" \
           ${EXTRA_PACKAGES}
         if [[ "${WITH_QT_MPV}" == "true" ]]; then
           if ! rpm -q rpmfusion-free-release >/dev/null 2>&1; then
-            dnf install -y \
+            dnf install -y --setopt=install_weak_deps=False \
               "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
           fi
-          dnf install -y --allowerasing ffmpeg ffmpeg-devel
+          dnf install -y --allowerasing --setopt=install_weak_deps=False ffmpeg ffmpeg-devel
         fi
         # Fedora 45's base image ships zstd 1.5.7 linked against libzstd
         # 1.5.7, but the transaction above upgrades libzstd to 1.6.0 while
         # leaving the CLI behind ("already installed"), which makes every
         # `zstd` invocation fail its library-version check. Upgrade both
         # together so the matched pair comes from the same release.
-        dnf upgrade -y zstd libzstd
+        dnf upgrade -y --cacheonly zstd libzstd || dnf upgrade -y zstd libzstd
