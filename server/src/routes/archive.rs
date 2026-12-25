@@ -680,13 +680,6 @@ async fn stream_file(
             tracing::error!(entry = %entry_name, error = %error, "failed to seek archive entry to end");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
-    reader
-        .seek(tokio::io::SeekFrom::Start(0))
-        .await
-        .map_err(|error| {
-            tracing::error!(entry = %entry_name, error = %error, "failed to seek archive entry to start");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
 
     // 4. Handle Range Requests
     let mut start = 0;
