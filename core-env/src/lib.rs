@@ -482,7 +482,7 @@ impl DesktopEnv {
         })?;
 
         let elapsed = start.elapsed().as_millis();
-        if elapsed > 300 {
+        if elapsed > 2_000 {
             tracing::warn!(
                 url = %log_url,
                 status = %resp.status(),

@@ -395,7 +395,7 @@ async fn send_request_with_limit(
     })?;
     let elapsed = start.elapsed().as_millis();
     let status = response.status();
-    if elapsed > 300 {
+    if elapsed > 2_000 {
         tracing::warn!(url = %log_url, %status, elapsed_ms = elapsed, "Core API request took longer than threshold");
     } else {
         tracing::debug!(url = %log_url, %status, elapsed_ms = elapsed, "Core API request completed");
