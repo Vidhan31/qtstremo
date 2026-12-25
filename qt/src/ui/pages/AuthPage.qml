@@ -72,7 +72,7 @@ Rectangle {
 
     Image {
         anchors.fill: parent
-        source: "qrc:/qt/qml/Stremio/assets/images/intro-background.png"
+        source: authPageRoot.visible ? "qrc:/qt/qml/Stremio/assets/images/intro-background.png" : ""
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         cache: false

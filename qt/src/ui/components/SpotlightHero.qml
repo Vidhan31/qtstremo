@@ -381,7 +381,8 @@ Item {
                             anchors.bottom: parent.bottom
                             width: Math.min(parent.width, 360)
                             height: 96
-                            source: slideItem.logoSource
+                            source: (slideItem.isActive || slideItem.visible || slideItem.isAdjacent)
+                                    ? slideItem.logoSource : ""
                             fillMode: Image.PreserveAspectFit
                             horizontalAlignment: Image.AlignLeft
                             verticalAlignment: Image.AlignBottom
