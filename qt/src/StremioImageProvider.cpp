@@ -247,9 +247,10 @@ QImage decodeDeliveredImage(bool ok, bool encoded, std::uint32_t width, std::uin
         }
         const QImage view(reinterpret_cast<const uchar*>(data.constData()), static_cast<int>(width),
                           static_cast<int>(height), static_cast<int>(width * 4U), QImage::Format_RGBA8888);
-        // `copy()` so the image owns its pixels (the view aliases `data`),
-        // then shrink without upscaling when a smaller size was requested.
-        image = scaleIfRequested(view.copy(), requestedSize);
+        // `scaleIfRequested` and `toSceneGraphFormat` both produce an owning
+        // image (Format_RGBA8888 is always converted to RGB32 or
+        // ARGB32_Premultiplied), so we avoid an extra full-buffer copy here.
+        image = scaleIfRequested(view, requestedSize);
     }
 
     if (image.isNull()) {
