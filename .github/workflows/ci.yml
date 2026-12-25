@@ -565,8 +565,46 @@ jobs:
           cmake --build --preset build-ci-sanitizer
           ctest --preset test-ci-sanitizer --output-on-failure
 
+  rust-windows-clippy:
+    name: Windows Rust (clippy)
+    runs-on: windows-latest
+    needs: [detect-changes]
+    if: toJSON(inputs.run_windows) != 'false' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true')
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # VS2026's MSVC 14.52 STL headers static-assert Clang 22+ (STL1000)
+      # when parsed by bindgen's libclang (autocxx in async-rar/async-sevenz).
+      BINDGEN_EXTRA_CLANG_ARGS: '-D__clang_major__=22'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-windows-v3-static-md-release
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          components: clippy
+          cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v2-rust-win-clippy
+      # --keep-going checks every crate that does not depend on a failed
+      # one, so one run reports all independent lint failures at once.
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+
   rust-windows:
-    name: Windows Rust (clippy, nextest, server)
+    name: Windows Rust (nextest, server)
     runs-on: windows-latest
     needs: [detect-changes]
     if: toJSON(inputs.run_windows) != 'false' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true')
@@ -596,7 +634,6 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: stable
-          components: clippy
           cache: false
       - name: Install Windows CI tools
         uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
@@ -605,12 +642,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-rust-win
-      # Clippy before nextest so lint failures surface without first
-      # compiling and running the whole workspace test suite.
-      # --keep-going checks every crate that does not depend on a failed
-      # one, so one run reports all independent lint failures at once.
-      - name: Run Clippy
-        run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
       - name: Run Rust workspace tests (nextest)
         id: nextest
         run: cargo nextest run --locked --workspace --profile ci
