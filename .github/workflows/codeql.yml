@@ -143,7 +143,9 @@ jobs:
           cmake -B qt/build-codeql -S qt -GNinja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}" \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DSTREMIO_CARGO_PROFILE=dev \
+            -DENABLE_LTO=OFF
       - name: Pre-build Rust bridge (excluded from C++ CodeQL tracing)
         run: cmake --build qt/build-codeql --target qt_bridge_cxx
       - name: Initialize CodeQL
