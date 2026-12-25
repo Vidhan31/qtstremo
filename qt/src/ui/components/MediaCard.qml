@@ -116,7 +116,7 @@ T.Button {
 
                 anchors.fill: parent
                 visible: false
-                layer.enabled: true
+                layer.enabled: posterShape.visible
                 layer.smooth: true
                 Accessible.ignored: true
 

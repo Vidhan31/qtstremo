@@ -28,7 +28,7 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: appAvatarRoot.border.width
         visible: false
-        layer.enabled: true
+        layer.enabled: avatarShape.visible
         layer.smooth: true
         source: appAvatarRoot.avatarSource.length > 0 ? appAvatarRoot.avatarSource : (appAvatarRoot.guest
                                                                                       ? "qrc:/qt/qml/Stremio/assets/images/anonymous.png" :

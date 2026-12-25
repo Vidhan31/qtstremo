@@ -59,7 +59,7 @@ Rectangle {
         sourceSize.height: 48
         smooth: true
         visible: false
-        layer.enabled: true
+        layer.enabled: backdropShape.visible
         layer.smooth: true
         Accessible.ignored: true
     }
