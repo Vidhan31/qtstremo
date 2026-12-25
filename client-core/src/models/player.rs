@@ -609,16 +609,43 @@ pub fn extract_tidb_target(
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TidbVisibility {
+    intro: bool,
+    recap: bool,
+    credits: bool,
+    preview: bool,
+}
+
+impl TidbVisibility {
+    fn from_config(cfg: &config::AppConfig) -> Self {
+        Self {
+            intro: cfg.tidb_show_intro,
+            recap: cfg.tidb_show_recap,
+            credits: cfg.tidb_show_credits,
+            preview: cfg.tidb_show_preview,
+        }
+    }
+
+    fn current() -> Self {
+        config::with_config(Self::from_config)
+    }
+
+    fn is_enabled(self, segment_type: &str) -> bool {
+        match segment_type {
+            "intro" => self.intro,
+            "recap" => self.recap,
+            "credits" => self.credits,
+            "preview" => self.preview,
+            _ => false,
+        }
+    }
+}
+
 /// Returns whether a `TheIntroDB` segment type is enabled in local app config.
 #[must_use]
 pub fn is_tidb_segment_enabled(segment_type: &str, cfg: &config::AppConfig) -> bool {
-    match segment_type {
-        "intro" => cfg.tidb_show_intro,
-        "recap" => cfg.tidb_show_recap,
-        "credits" => cfg.tidb_show_credits,
-        "preview" => cfg.tidb_show_preview,
-        _ => false,
-    }
+    TidbVisibility::from_config(cfg).is_enabled(segment_type)
 }
 
 /// Human-readable label for a skip-segment button.
@@ -724,6 +751,20 @@ pub fn resolve_effective_skip_segments(
     duration_secs: f64,
     cfg: &config::AppConfig,
 ) -> Vec<TidbSegment> {
+    resolve_effective_skip_segments_with_visibility(
+        tidb_segments,
+        upstream_intro_outro,
+        duration_secs,
+        TidbVisibility::from_config(cfg),
+    )
+}
+
+fn resolve_effective_skip_segments_with_visibility(
+    tidb_segments: &[TidbSegment],
+    upstream_intro_outro: Option<&IntroOutro>,
+    duration_secs: f64,
+    visibility: TidbVisibility,
+) -> Vec<TidbSegment> {
     let primary = sanitize_skip_segments(tidb_segments, duration_secs);
     let chosen = if !primary.is_empty() {
         primary
@@ -737,7 +778,7 @@ pub fn resolve_effective_skip_segments(
     };
     chosen
         .into_iter()
-        .filter(|segment| is_tidb_segment_enabled(&segment.segment_type, cfg))
+        .filter(|segment| visibility.is_enabled(&segment.segment_type))
         .collect()
 }
 
@@ -830,6 +871,8 @@ struct PlayerSessionState {
     tidb_task: Option<tokio::task::JoinHandle<()>>,
     upstream_intro_outro: Option<IntroOutro>,
     effective_skip_segments: Vec<TidbSegment>,
+    last_skip_inputs: Option<(u64, TidbVisibility)>,
+    skip_inputs_dirty: bool,
     last_emitted_timeline_segments: Vec<PlayerSkipSegmentView>,
     active_skip_segment: Option<TidbSegment>,
     video_params_dispatched: bool,
@@ -866,6 +909,8 @@ impl Default for PlayerSessionState {
             tidb_task: None,
             upstream_intro_outro: None,
             effective_skip_segments: Vec::new(),
+            last_skip_inputs: None,
+            skip_inputs_dirty: true,
             last_emitted_timeline_segments: Vec::new(),
             active_skip_segment: None,
             video_params_dispatched: false,
@@ -1048,7 +1093,7 @@ impl PlayerController {
 
         let server_fallback = streaming_server_url
             .cloned()
-            .or_else(|| Url::parse(&config::load_config().server_url).ok());
+            .or_else(|| config::with_config(|cfg| Url::parse(&cfg.server_url).ok()));
         let subtitles = collect_subtitles(player);
         let episode_selector = build_episode_selector(player, Utc::now());
         let meta_preview = player
@@ -1082,7 +1127,7 @@ impl PlayerController {
                 .as_ref()
                 .is_some_and(|req| req.path.r#type == "series");
         let tidb_target = extract_tidb_target(selected, player.series_info.as_ref());
-        let cfg = config::load_config();
+        let visibility = TidbVisibility::current();
 
         let (
             new_load_event,
@@ -1129,6 +1174,8 @@ impl PlayerController {
                 state.tidb_segments.clear();
                 state.upstream_intro_outro = None;
                 state.effective_skip_segments.clear();
+                state.last_skip_inputs = None;
+                state.skip_inputs_dirty = true;
                 state.last_emitted_timeline_segments.clear();
                 state.active_skip_segment = None;
                 state.video_params_dispatched = false;
@@ -1193,9 +1240,12 @@ impl PlayerController {
             let (timeline_segments_update, skip_update) = if is_new_load {
                 (None, SkipSegmentChange::Unchanged)
             } else {
-                state.upstream_intro_outro.clone_from(&player.intro_outro);
+                if state.upstream_intro_outro != player.intro_outro {
+                    state.upstream_intro_outro.clone_from(&player.intro_outro);
+                    state.skip_inputs_dirty = true;
+                }
                 let pos = state.last_position_secs;
-                recompute_skip_state(&mut state, pos, &cfg)
+                recompute_skip_state(&mut state, pos, visibility)
             };
 
             let emit_subtitles = if !is_new_load && state.last_emitted_subtitles != subtitles {
@@ -1349,7 +1399,7 @@ impl PlayerController {
         let duration_clean = sanitize_duration_secs(duration_secs);
         let time_ms = secs_to_millis(position_secs);
         let duration_ms = secs_to_millis(duration_clean);
-        let cfg = config::load_config();
+        let visibility = TidbVisibility::current();
 
         let (
             dispatch_time_ms,
@@ -1382,7 +1432,7 @@ impl PlayerController {
             let duration_i64 = duration_to_i64(state.last_duration_secs);
             let tidb_request = next_tidb_request(&mut state, duration_i64);
             let (timeline_segments_update, skip_update) =
-                recompute_skip_state(&mut state, position_secs, &cfg);
+                recompute_skip_state(&mut state, position_secs, visibility);
             let meta_update = duration_changed
                 .then(|| refresh_meta_update(&mut state, duration_i64))
                 .flatten();
@@ -1449,7 +1499,7 @@ impl PlayerController {
         let duration_clean = sanitize_duration_secs(duration_secs);
         let time_ms = secs_to_millis(position_secs);
         let duration_ms = secs_to_millis(duration_clean);
-        let cfg = config::load_config();
+        let cfg = TidbVisibility::current();
 
         let (paused, timeline_segments_update, skip_update) = {
             let mut state = self
@@ -1465,7 +1515,7 @@ impl PlayerController {
             }
             state.progress.record_seek(time_ms);
             let (timeline_segments_update, skip_update) =
-                recompute_skip_state(&mut state, position_secs, &cfg);
+                recompute_skip_state(&mut state, position_secs, cfg);
             (state.last_paused, timeline_segments_update, skip_update)
         };
 
@@ -1908,6 +1958,8 @@ impl PlayerController {
             state.tidb_segments.clear();
             state.upstream_intro_outro = None;
             state.effective_skip_segments.clear();
+            state.last_skip_inputs = None;
+            state.skip_inputs_dirty = true;
             state.last_emitted_timeline_segments.clear();
             state.active_skip_segment = None;
             state.video_params_dispatched = false;
@@ -2009,7 +2061,7 @@ impl PlayerController {
             target.episode,
             duration_secs,
             move |segments| {
-                let cfg = config::load_config();
+                let visibility = TidbVisibility::current();
                 let (timeline_update, skip_update) = {
                     let mut state = state_ref
                         .lock()
@@ -2019,7 +2071,8 @@ impl PlayerController {
                     }
                     let pos = state.last_position_secs;
                     state.tidb_segments = segments;
-                    recompute_skip_state(&mut state, pos, &cfg)
+                    state.skip_inputs_dirty = true;
+                    recompute_skip_state(&mut state, pos, visibility)
                 };
                 if let Some(timeline) = timeline_update {
                     ui.emit(UiEvent::PlayerSkipSegmentsUpdated(timeline));
@@ -2173,22 +2226,30 @@ enum SkipSegmentChange {
 fn recompute_skip_state(
     state: &mut PlayerSessionState,
     position_secs: f64,
-    cfg: &config::AppConfig,
+    visibility: TidbVisibility,
 ) -> (Option<Vec<PlayerSkipSegmentView>>, SkipSegmentChange) {
-    let effective = resolve_effective_skip_segments(
-        &state.tidb_segments,
-        state.upstream_intro_outro.as_ref(),
-        state.last_duration_secs,
-        cfg,
-    );
-    let views = build_timeline_segment_views(&effective);
-    let timeline_update = if state.last_emitted_timeline_segments == views {
+    let inputs = (state.last_duration_secs.to_bits(), visibility);
+    let timeline_update = if !state.skip_inputs_dirty && state.last_skip_inputs == Some(inputs) {
         None
     } else {
-        state.last_emitted_timeline_segments.clone_from(&views);
-        Some(views)
+        let effective = resolve_effective_skip_segments_with_visibility(
+            &state.tidb_segments,
+            state.upstream_intro_outro.as_ref(),
+            state.last_duration_secs,
+            visibility,
+        );
+        let views = build_timeline_segment_views(&effective);
+        let update = if state.last_emitted_timeline_segments == views {
+            None
+        } else {
+            state.last_emitted_timeline_segments.clone_from(&views);
+            Some(views)
+        };
+        state.effective_skip_segments = effective;
+        state.last_skip_inputs = Some(inputs);
+        state.skip_inputs_dirty = false;
+        update
     };
-    state.effective_skip_segments = effective;
     let next_skip =
         theintrodb::check_active_segment(position_secs, &state.effective_skip_segments).cloned();
     let skip_change = if next_skip == state.active_skip_segment {
@@ -3784,8 +3845,11 @@ mod tests {
             start_secs: 300.0,
             end_secs: 360.0,
         }];
-        let (timeline, change) =
-            recompute_skip_state(&mut state, 20.0, &config::AppConfig::default());
+        let (timeline, change) = recompute_skip_state(
+            &mut state,
+            20.0,
+            TidbVisibility::from_config(&config::AppConfig::default()),
+        );
         drop(state);
         assert_eq!(
             timeline.as_ref().map(|v| (v.len(), v[0].kind.as_str())),
