@@ -47,6 +47,26 @@ public:
     void setCatalogs(QVector<BoardCatalogEntry> catalogs);
     void clear();
 
+    Q_INVOKABLE QList<int> selectedRows() const;
+    Q_INVOKABLE QStringList groupKeys(const QString& query) const;
+    Q_INVOKABLE QList<int> rowsForGroup(const QString& groupKey, const QString& query) const;
+    Q_INVOKABLE QString addonNameForGroup(const QString& groupKey) const;
+    Q_INVOKABLE int countMatching(const QString& query) const;
+
+    Q_INVOKABLE QString catalogIdAt(int row) const;
+    Q_INVOKABLE QString catalogTypeAt(int row) const;
+    Q_INVOKABLE QString addonNameAt(int row) const;
+    Q_INVOKABLE QString addonBaseAt(int row) const;
+    Q_INVOKABLE QString displayTitleAt(int row) const;
+    Q_INVOKABLE bool selectedAt(int row) const;
+    Q_INVOKABLE int selectedIndexAt(int row) const;
+    Q_INVOKABLE bool isDefaultAt(int row) const;
+    Q_INVOKABLE bool loadingAt(int row) const;
+    Q_INVOKABLE QString errorMessageAt(int row) const;
+    Q_INVOKABLE QString previewBackgroundSourceAt(int row) const;
+    Q_INVOKABLE QString previewLogoSourceAt(int row) const;
+    Q_INVOKABLE int previewCountAt(int row) const;
+
 signals:
     void countChanged();
 
