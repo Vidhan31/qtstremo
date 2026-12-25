@@ -2249,7 +2249,8 @@ mod tests {
                      etag TEXT,
                      last_modified TEXT,
                      stored_at INTEGER NOT NULL,
-                     validated_at INTEGER NOT NULL
+                     validated_at INTEGER NOT NULL,
+                     accessed_at INTEGER NOT NULL
                  );",
             )
             .await
