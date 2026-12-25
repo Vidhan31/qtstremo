@@ -68,6 +68,7 @@ struct DiscordWorker<C: IpcClient, F: Fn() -> C> {
     desired_activity: Option<ActivityState>,
     next_retry_at: Instant,
     retry_delay: Duration,
+    logged_connect_failure: bool,
 }
 
 impl<C: IpcClient, F: Fn() -> C> DiscordWorker<C, F> {
@@ -79,6 +80,7 @@ impl<C: IpcClient, F: Fn() -> C> DiscordWorker<C, F> {
             desired_activity: None,
             next_retry_at: Instant::now(),
             retry_delay: INITIAL_RETRY_DELAY,
+            logged_connect_failure: false,
         }
     }
 
@@ -141,17 +143,27 @@ impl<C: IpcClient, F: Fn() -> C> DiscordWorker<C, F> {
                 self.client = Some(next_client);
                 self.retry_delay = INITIAL_RETRY_DELAY;
                 self.next_retry_at = Instant::now();
+                self.logged_connect_failure = false;
                 if let Some(activity) = self.desired_activity.clone() {
                     self.publish_activity(&activity);
                 }
             }
             Err(error) => {
                 let retry_delay = self.schedule_retry();
-                tracing::warn!(
-                    %error,
-                    retry_in_seconds = retry_delay.as_secs(),
-                    "Discord RPC connection unavailable; retry scheduled"
-                );
+                if self.logged_connect_failure {
+                    tracing::debug!(
+                        %error,
+                        retry_in_seconds = retry_delay.as_secs(),
+                        "Discord RPC connection still unavailable; retry scheduled"
+                    );
+                } else {
+                    self.logged_connect_failure = true;
+                    tracing::warn!(
+                        %error,
+                        retry_in_seconds = retry_delay.as_secs(),
+                        "Discord RPC connection unavailable; retry scheduled"
+                    );
+                }
             }
         }
     }
@@ -209,6 +221,7 @@ impl<C: IpcClient, F: Fn() -> C> DiscordWorker<C, F> {
         self.desired_activity = None;
         self.retry_delay = INITIAL_RETRY_DELAY;
         self.next_retry_at = Instant::now();
+        self.logged_connect_failure = false;
         if let Some(mut current_client) = self.client.take() {
             tracing::info!("Discord RPC disconnecting");
             if let Err(error) = current_client.close() {
