@@ -340,7 +340,7 @@ mod bridge_impl {
             can_play: bool,
         }
 
-        /// Full Details / MetaPreview snapshot.
+        /// Full Details / `MetaPreview` snapshot.
         #[derive(Debug, Clone, PartialEq)]
         struct DetailsSyncData {
             media_id: String,
