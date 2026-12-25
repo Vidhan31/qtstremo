@@ -17,6 +17,7 @@ Item {
         if (visible) {
             A11y.say(libraryPageRoot, qsTr("%1 page").arg(qsTr("Library")), false);
             libraryGrid.forceActiveFocus();
+            libraryGrid.checkPagination();
         }
     }
 
@@ -185,7 +186,7 @@ Item {
                 T.ScrollBar.vertical: AppScrollBar {}
 
                 function checkPagination(): void {
-                    if (!LibraryController.hasNextPage) {
+                    if (!libraryPageRoot.visible || !LibraryController.hasNextPage || contentHeight <= 0) {
                         return;
                     }
                     if (contentHeight <= height || contentY + height >= contentHeight - 360) {
