@@ -475,14 +475,18 @@ void AddonsController::handleAddonsSynced(const AddonsSyncState& state) {
     m_syncedItems = state.items;
     m_officialHasNextPage = state.hasNextPage;
 
-    m_installedTransportUrls.clear();
+    QSet<QString> nextInstalled;
     for (const auto& item : m_syncedItems) {
         if (item.isInstalled) {
-            m_installedTransportUrls.insert(item.transportUrl);
+            nextInstalled.insert(item.transportUrl);
         }
     }
+    const bool installedChanged = (nextInstalled != m_installedTransportUrls);
+    m_installedTransportUrls = std::move(nextInstalled);
 
-    rebuildVisibleItems();
+    if (m_activeSource != QStringLiteral("Community") || installedChanged) {
+        rebuildVisibleItems();
+    }
     if (m_detailsOpen) {
         emit detailsChanged();
     }
