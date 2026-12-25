@@ -349,7 +349,14 @@ DialogShell {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             focus: true
-            T.ScrollBar.vertical: AppScrollBar {}
+            T.ScrollBar.vertical: AppScrollBar {
+                id: detailsPreviewScrollBar
+            }
+
+            SmoothWheelHandler {
+                targetFlickable: detailsPreviewFlickable
+                verticalScrollBar: detailsPreviewScrollBar
+            }
             Keys.onUpPressed: {
                 if (contentHeight > height) {
                     contentY = Math.max(0, contentY - 40);

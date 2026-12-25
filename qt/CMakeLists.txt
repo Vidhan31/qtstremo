@@ -74,6 +74,7 @@ set(_stremio_qt_components
     QuickLayouts
     QuickTemplates2
     Svg
+    ShaderTools
 )
 set(_stremio_qmltc_libs "")
 if(STREMIO_ENABLE_QMLTC)
@@ -384,6 +385,7 @@ set(STREMIO_QML_FILES
     src/ui/components/PasswordResetDialog.qml
     src/ui/components/PopupPanel.qml
     src/ui/components/ProfilePickerView.qml
+    src/ui/components/RoundedImage.qml
     src/ui/components/RowButtonBackground.qml
     src/ui/components/SettingsCard.qml
     src/ui/components/SettingsRow.qml
@@ -391,6 +393,7 @@ set(STREMIO_QML_FILES
     src/ui/components/ShortcutKeyBadge.qml
     src/ui/components/SidebarNavButton.qml
     src/ui/components/SkeletonBlock.qml
+    src/ui/components/SmoothWheelHandler.qml
     src/ui/components/SpotlightCatalogsDialog.qml
     src/ui/components/SpotlightHero.qml
     src/ui/components/TaxonomySection.qml
@@ -559,6 +562,14 @@ qt_add_qml_module(stremio_qt_ui
         ${STREMIO_ICON_ASSETS}
         ${STREMIO_IMAGE_ASSETS}
         ${STREMIO_FONT_ASSETS}
+)
+
+qt_add_shaders(stremio_qt_ui "stremio_shaders"
+    PREFIX "/qt/qml/Stremio/shaders"
+    BASE
+        src/ui/shaders
+    FILES
+        src/ui/shaders/rounded_image.frag
 )
 
 # qmlcachegen- and qmltc-generated TUs are compiled as part of

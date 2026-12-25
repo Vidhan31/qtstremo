@@ -333,6 +333,13 @@ int main(int argc, char* argv[]) {
     }
 #endif
 
+    // Qt 6.6+ sets Flickable's default wheel deceleration to 15000 px/s^2,
+    // which kills momentum and makes mouse-wheel scrolling feel heavy on tall
+    // content. Lower it unless the user explicitly configured it.
+    if (qEnvironmentVariableIsEmpty("QT_QUICK_FLICKABLE_WHEEL_DECELERATION")) {
+        qputenv("QT_QUICK_FLICKABLE_WHEEL_DECELERATION", "5000");
+    }
+
 #if defined(Q_OS_WIN)
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);
 #elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS)

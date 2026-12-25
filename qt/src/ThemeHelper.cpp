@@ -184,6 +184,13 @@ int ThemeHelper::avatarPresetCount() const {
     return kAvatarPresetCount;
 }
 
+int ThemeHelper::wheelScrollLines() const {
+    if (qGuiApp == nullptr || qGuiApp->styleHints() == nullptr) {
+        return 3;
+    }
+    return std::max(1, qGuiApp->styleHints()->wheelScrollLines());
+}
+
 QString ThemeHelper::avatarPresetUrl(int index) const {
     return avatarPresetImageUrl(index);
 }

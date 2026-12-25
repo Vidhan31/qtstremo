@@ -17,7 +17,7 @@ Rectangle {
     border.color: skeletonBlockRoot.glassy ? Theme.skeletonGlassBorder : (Theme.highContrast ? Theme.borderSubtle :
                                                                                                "transparent")
     border.width: (skeletonBlockRoot.glassy || Theme.highContrast) ? Theme.borderWidth : 0
-    clip: true
+    clip: skeletonBlockRoot.animating && skeletonBlockRoot.radius === 0
     // Item.clip only clips to the bounding rectangle, so a rectangular
     // shimmer band paints into the square corners outside a rounded
     // block. Mask the animated layer to the rounded outline instead.
@@ -35,7 +35,7 @@ Rectangle {
         radius: skeletonBlockRoot.radius
         color: "white"
         visible: false
-        layer.enabled: true
+        layer.enabled: skeletonBlockRoot.animating && skeletonBlockRoot.radius > 0
         Accessible.ignored: true
     }
 

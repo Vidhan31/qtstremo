@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Shapes
 import QtQuick.Templates as T
 import Stremio
 
@@ -43,50 +42,22 @@ Rectangle {
         }
     }
 
-    Image {
+    RoundedImage {
         id: backdropImage
 
         anchors.fill: parent
-        source: DetailsController.posterSource.length > 0 ? DetailsController.posterSource :
-                                                            DetailsController.backgroundSource
-        fillMode: Image.PreserveAspectCrop
+        sourceUrl: DetailsController.posterSource.length > 0 ? DetailsController.posterSource :
+                                                               DetailsController.backgroundSource
+        radius: Theme.radiusLg
         asynchronous: true
         cache: false
         retainWhileLoading: false
         // Low-resolution decode keeps the backdrop soft behind the card
         // content without a runtime blur effect.
-        sourceSize.width: 48
-        sourceSize.height: 48
-        smooth: true
-        visible: false
-        layer.enabled: true
-        layer.smooth: true
-        Accessible.ignored: true
-    }
-
-    Shape {
-        id: backdropShape
-
-        anchors.fill: backdropImage
-        preferredRendererType: Shape.CurveRenderer
-        opacity: (!metaPreviewPaneRoot.showLoadingSkeleton && DetailsController.hasContent && backdropImage.status
-                  === Image.Ready) ? 0.5 : 0.0
-        visible: opacity > 0.0
-        Accessible.ignored: true
-
-        ShapePath {
-            strokeWidth: -1
-            strokeColor: "transparent"
-            fillItem: backdropImage
-
-            PathRectangle {
-                x: 0
-                y: 0
-                width: backdropShape.width
-                height: backdropShape.height
-                radius: Theme.radiusLg
-            }
-        }
+        sourceMaxWidth: 48
+        sourceMaxHeight: 48
+        animateFadeIn: false
+        opacity: (!metaPreviewPaneRoot.showLoadingSkeleton && DetailsController.hasContent && ready) ? 0.5 : 0.0
     }
 
     Rectangle {
@@ -293,7 +264,14 @@ Rectangle {
 
             // The overlay bar lives at the pane's outer edge, inside the
             // content's right margin, so it never covers text or chips.
-            T.ScrollBar.vertical: AppScrollBar {}
+            T.ScrollBar.vertical: AppScrollBar {
+                id: previewScrollBar
+            }
+
+            SmoothWheelHandler {
+                targetFlickable: previewFlickable
+                verticalScrollBar: previewScrollBar
+            }
 
             // Tabbing to a chip below the fold must scroll it into view
             // (mirrors the DetailsPage/Settings flickable pattern).

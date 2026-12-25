@@ -173,6 +173,7 @@ Item {
                 anchors.fill: parent
                 clip: true
                 cacheBuffer: 600
+                reuseItems: true
                 boundsBehavior: Flickable.StopAtBounds
                 cellWidth: Math.floor(width / cols)
                 cellHeight: Theme.cardPosterHeight + 56
@@ -182,7 +183,14 @@ Item {
                 Accessible.role: Accessible.List
                 Accessible.name: qsTr("Library items")
 
-                T.ScrollBar.vertical: AppScrollBar {}
+                T.ScrollBar.vertical: AppScrollBar {
+                    id: libraryScrollBar
+                }
+
+                SmoothWheelHandler {
+                    targetFlickable: libraryGrid
+                    verticalScrollBar: libraryScrollBar
+                }
 
                 function checkPagination(): void {
                     if (!LibraryController.hasNextPage) {
@@ -218,10 +226,16 @@ Item {
             }
 
             // Loading skeleton
-            DiscoverSkeleton {
+            Loader {
                 anchors.fill: parent
-                visible: libraryPageRoot.showLoadingSkeleton
-                Accessible.name: qsTr("Loading library")
+                active: libraryPageRoot.showLoadingSkeleton
+                visible: active
+
+                sourceComponent: Component {
+                    DiscoverSkeleton {
+                        Accessible.name: qsTr("Loading library")
+                    }
+                }
             }
 
             // Empty / signed-out state

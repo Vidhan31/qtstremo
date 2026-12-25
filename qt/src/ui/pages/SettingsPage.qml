@@ -502,7 +502,14 @@ Item {
                 boundsBehavior: Flickable.StopAtBounds
                 clip: true
 
-                T.ScrollBar.vertical: AppScrollBar {}
+                T.ScrollBar.vertical: AppScrollBar {
+                    id: settingsScrollBar
+                }
+
+                SmoothWheelHandler {
+                    targetFlickable: settingsFlickable
+                    verticalScrollBar: settingsScrollBar
+                }
 
                 function ensureVisible(item: Item): void {
                     if (item === null) {

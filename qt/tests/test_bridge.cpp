@@ -33,6 +33,7 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QMutexLocker>
+#include <QPointingDevice>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQmlExtensionPlugin>
@@ -48,6 +49,7 @@
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QWheelEvent>
 #include <QtTest/QTest>
 #if STREMIO_HAS_LIBMPV
 #include <mpv/client.h>
@@ -4655,6 +4657,136 @@ private slots:
         QCOMPARE(qmlPlayer->skipSegmentCount(), 0);
 
         controller.shutdown();
+    }
+
+    void smoothWheelHandlerScrollsResponsively() {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(QByteArrayLiteral(R"QML(
+            import QtQuick
+            import Stremio
+
+            Flickable {
+                id: flick
+                width: 400
+                height: 300
+                contentWidth: 400
+                contentHeight: 2000
+                flickDeceleration: 3200
+                maximumFlickVelocity: 4500
+                boundsBehavior: Flickable.StopAtBounds
+
+                SmoothWheelHandler {
+                    targetFlickable: flick
+                }
+            }
+        )QML"),
+                          QUrl(QStringLiteral("qrc:/qt/qml/Stremio/TestSmoothWheel.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+
+        QQuickWindow window;
+        window.resize(400, 300);
+        QScopedPointer<QObject> obj(component.create());
+        auto* flick = qobject_cast<QQuickItem*>(obj.data());
+        QVERIFY(flick != nullptr);
+        flick->setParentItem(window.contentItem());
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        const QPointF localPos(200.0, 150.0);
+        const QPointF globalPos = window.mapToGlobal(localPos);
+
+        const auto waitForScrollSettle = [flick]() {
+            QTest::qWait(220);
+            qreal prev = flick->property("contentY").toReal();
+            for (int i = 0; i < 10; ++i) {
+                QTest::qWait(25);
+                const qreal cur = flick->property("contentY").toReal();
+                if (qAbs(cur - prev) < 0.01 && !flick->property("flicking").toBool()) {
+                    return;
+                }
+                prev = cur;
+            }
+        };
+
+        // One discrete mouse-wheel notch down settles crisply past Qt's 72px
+        // default without touchpad-like flick coasting.
+        {
+            QWheelEvent down(localPos, globalPos, QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                             Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(&window, &down);
+            QVERIFY(down.isAccepted());
+        }
+        QVERIFY(!flick->property("flicking").toBool());
+        waitForScrollSettle();
+        const qreal afterOneDown = flick->property("contentY").toReal();
+        QVERIFY2(afterOneDown >= 90.0 && afterOneDown <= 150.0,
+                 qPrintable(QStringLiteral("Unexpected single-notch scroll distance: %1").arg(afterOneDown)));
+
+        // Wayland discrete mouse wheels can report device.type == TouchPad (4)
+        // and non-zero pixelDelta (e.g. ±15px) alongside angleDelta ±120 with
+        // Qt::NoScrollPhase; they must still use the boosted mouse path.
+        QPointingDevice waylandWheelDevice(QStringLiteral("wayland-wheel"), 42, QInputDevice::DeviceType::TouchPad,
+                                           QPointingDevice::PointerType::Generic, QInputDevice::Capability::Scroll, 1,
+                                           0, QStringLiteral("seat0"));
+        {
+            QWheelEvent waylandDown(localPos, globalPos, QPoint(0, -15), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                                    Qt::NoScrollPhase, false, Qt::MouseEventNotSynthesized, &waylandWheelDevice);
+            QCoreApplication::sendEvent(&window, &waylandDown);
+            QVERIFY(waylandDown.isAccepted());
+        }
+        QVERIFY(!flick->property("flicking").toBool());
+        waitForScrollSettle();
+        const qreal afterWaylandDown = flick->property("contentY").toReal() - afterOneDown;
+        QVERIFY2(
+            afterWaylandDown >= 90.0 && afterWaylandDown <= 150.0,
+            qPrintable(QStringLiteral("Unexpected Wayland discrete wheel scroll distance: %1").arg(afterWaylandDown)));
+
+        // Consecutive notches accumulate cleanly to 2x step without coasting.
+        const qreal beforeBurst = flick->property("contentY").toReal();
+        {
+            QWheelEvent down1(localPos, globalPos, QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                              Qt::NoScrollPhase, false);
+            QWheelEvent down2(localPos, globalPos, QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                              Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(&window, &down1);
+            QCoreApplication::sendEvent(&window, &down2);
+        }
+        waitForScrollSettle();
+        const qreal afterTwoMore = flick->property("contentY").toReal() - beforeBurst;
+        QVERIFY2(qAbs(afterTwoMore - afterOneDown * 2.0) < 2.0,
+                 qPrintable(QStringLiteral("Expected two notches (%1) to match 2x one notch (%2)")
+                                .arg(afterTwoMore)
+                                .arg(afterOneDown)));
+
+        // One discrete notch up pivots cleanly back toward 0.
+        const qreal beforeUp = flick->property("contentY").toReal();
+        {
+            QWheelEvent up(localPos, globalPos, QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
+                           Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(&window, &up);
+            QVERIFY(up.isAccepted());
+        }
+        waitForScrollSettle();
+        QVERIFY(qAbs((beforeUp - flick->property("contentY").toReal()) - afterOneDown) < 2.0);
+
+        // Phased touchpad pixelDelta events scroll 1:1 without kinetic flick.
+        const qreal beforeTouch = flick->property("contentY").toReal();
+        {
+            QWheelEvent touch(localPos, globalPos, QPoint(0, -40), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                              Qt::ScrollUpdate, false);
+            QCoreApplication::sendEvent(&window, &touch);
+            QVERIFY2(touch.isAccepted(), "Expected Flickable to accept touchpad pixelDelta event");
+        }
+        QCoreApplication::processEvents();
+        QVERIFY(!flick->property("flicking").toBool());
+        const qreal afterTouch = flick->property("contentY").toReal();
+        QVERIFY2(qAbs(afterTouch - (beforeTouch + 40.0)) < 0.5,
+                 qPrintable(QStringLiteral("touch pixelDelta contentY=%1 expected=%2 (afterOneDown=%3, beforeUp=%4)")
+                                .arg(afterTouch)
+                                .arg(beforeTouch + 40.0)
+                                .arg(afterOneDown)
+                                .arg(beforeUp)));
     }
 };
 

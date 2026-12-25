@@ -221,6 +221,7 @@ Item {
                              && DiscoverController.errorMessage.length === 0 && DiscoverController.itemsModel.count > 0
                     clip: true
                     cacheBuffer: 600
+                    reuseItems: true
                     boundsBehavior: Flickable.StopAtBounds
                     cellWidth: Math.floor(width / cols)
                     cellHeight: cardTargetHeight + 56
@@ -229,7 +230,14 @@ Item {
                     Accessible.role: Accessible.List
                     Accessible.name: qsTr("Discover catalogs")
 
-                    T.ScrollBar.vertical: AppScrollBar {}
+                    T.ScrollBar.vertical: AppScrollBar {
+                        id: discoverScrollBar
+                    }
+
+                    SmoothWheelHandler {
+                        targetFlickable: discoverGrid
+                        verticalScrollBar: discoverScrollBar
+                    }
 
                     onContentYChanged: checkPagination()
                     onContentHeightChanged: checkPagination()
@@ -290,16 +298,22 @@ Item {
                 }
 
                 // Loading state
-                DiscoverSkeleton {
-                    id: catalogLoadingState
-
+                Loader {
                     anchors.fill: parent
-                    visible: discoverPageRoot.showLoadingSkeleton
-                    landscape: discoverGrid.isLandscape
-                    square: discoverGrid.isSquare
-                    onVisibleChanged: {
-                        if (visible && discoverPageRoot.visible) {
-                            A11y.say(catalogLoadingState, qsTr("Loading catalog"), false);
+                    active: discoverPageRoot.showLoadingSkeleton
+                    visible: active
+
+                    sourceComponent: Component {
+                        DiscoverSkeleton {
+                            id: catalogLoadingState
+
+                            landscape: discoverGrid.isLandscape
+                            square: discoverGrid.isSquare
+                            Component.onCompleted: {
+                                if (discoverPageRoot.visible) {
+                                    A11y.say(catalogLoadingState, qsTr("Loading catalog"), false);
+                                }
+                            }
                         }
                     }
                 }

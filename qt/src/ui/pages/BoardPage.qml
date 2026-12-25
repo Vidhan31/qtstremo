@@ -141,12 +141,20 @@ Item {
                 spacing: Theme.space2xl
                 clip: true
                 cacheBuffer: 600
+                reuseItems: true
                 boundsBehavior: Flickable.StopAtBounds
                 model: BoardController.sectionsModel
                 Accessible.role: Accessible.List
                 Accessible.name: qsTr("Board catalogs")
 
-                T.ScrollBar.vertical: AppScrollBar {}
+                T.ScrollBar.vertical: AppScrollBar {
+                    id: boardScrollBar
+                }
+
+                SmoothWheelHandler {
+                    targetFlickable: boardList
+                    verticalScrollBar: boardScrollBar
+                }
 
                 header: Column {
                     width: boardList.width
@@ -160,21 +168,13 @@ Item {
                         visible: boardPageRoot.spotlightActive
                         onActiveSlideActionItemChanged: boardPageRoot.spotlightActionItem = activeSlideActionItem
                         Component.onCompleted: boardPageRoot.spotlightActionItem = activeSlideActionItem
-                        // Intersect the hero's actual bounds, mapped
-                        // into the list's content coordinates, with
-                        // the list viewport rect. Reading contentX/Y
-                        // and the hero size also re-runs this binding
-                        // on scroll/resize (mapToItem reads transforms
-                        // the binding engine cannot track by itself).
+                        // The hero sits at y = 0 in the header, so pure
+                        // arithmetic tracks viewport intersection without
+                        // calling mapToItem() on every scroll tick.
                         inViewport: {
-                            const heroTopLeft = spotlightHero.mapToItem(boardList.contentItem, Qt.point(0, 0));
-                            const heroRight = heroTopLeft.x + spotlightHero.width;
-                            const heroBottom = heroTopLeft.y + spotlightHero.height;
-                            const viewportRight = boardList.contentX + boardList.width;
-                            const viewportBottom = boardList.contentY + boardList.height;
-                            return boardPageRoot.visible && boardPageRoot.spotlightActive && heroTopLeft.x
-                                    < viewportRight && heroRight > boardList.contentX && heroTopLeft.y < viewportBottom
-                                    && heroBottom > boardList.contentY;
+                            const scrollY = boardList.contentY - boardList.originY;
+                            return boardPageRoot.visible && boardPageRoot.spotlightActive && scrollY
+                                    < boardPageRoot.spotlightHeroHeight && scrollY + boardList.height > 0;
                         }
                     }
 
@@ -241,22 +241,28 @@ Item {
                 }
             }
 
-            BoardSkeleton {
+            Loader {
                 anchors.fill: parent
-                visible: boardPageRoot.showLoadingSkeleton
-                horizontalInset: boardPageRoot.railInset + Theme.spaceXl
-                rightInset: Theme.spaceXl
-                showHero: BoardController.spotlightEnabled
-                heroHeight: boardPageRoot.spotlightHeroHeight > 0 ? boardPageRoot.spotlightHeroHeight : Math.max(400,
-                                                                                                                 Math.min(Math.round(
-                                                                                                                              boardPageRoot.width
-                                                                                                                              * 0.58), Math.round(
-                                                                                                                              boardPageRoot.effectiveViewportHeight
-                                                                                                                              * (boardPageRoot.expandedHeroLayout
-                                                                                                                                 ? 0.72 : 0.60))))
-                onVisibleChanged: {
-                    if (visible && boardPageRoot.visible) {
-                        A11y.say(boardPageRoot, qsTr("Loading your catalogs"), false);
+                active: boardPageRoot.showLoadingSkeleton
+                visible: active
+
+                sourceComponent: Component {
+                    BoardSkeleton {
+                        horizontalInset: boardPageRoot.railInset + Theme.spaceXl
+                        rightInset: Theme.spaceXl
+                        showHero: BoardController.spotlightEnabled
+                        heroHeight: boardPageRoot.spotlightHeroHeight > 0 ? boardPageRoot.spotlightHeroHeight : Math.max(
+                                                                                400, Math.min(Math.round(
+                                                                                                  boardPageRoot.width
+                                                                                                  * 0.58), Math.round(
+                                                                                                  boardPageRoot.effectiveViewportHeight
+                                                                                                  * (boardPageRoot.expandedHeroLayout
+                                                                                                     ? 0.72 : 0.60))))
+                        Component.onCompleted: {
+                            if (boardPageRoot.visible) {
+                                A11y.say(boardPageRoot, qsTr("Loading your catalogs"), false);
+                            }
+                        }
                     }
                 }
             }

@@ -1,8 +1,6 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Shapes
-import QtQuick.Layouts
 import QtQuick.Templates as T
 import Stremio
 
@@ -44,8 +42,40 @@ T.Button {
                                                                                             square ? Theme.cardSquareHeight :
                                                                                                      Theme.cardPosterHeight))
 
-    readonly property bool focusWithin: activeFocus || dismissButton.activeFocus || markWatchedButton.activeFocus
-                                        || removeFromLibraryButton.activeFocus || quickPlayButton.activeFocus
+    property bool hoverControlsFocused: false
+    property bool hoverActionsActive: false
+
+    readonly property bool hasHoverActions: mediaCardRoot.dismissible || mediaCardRoot.libraryActionsEnabled
+                                            || mediaCardRoot.canPlay
+    readonly property bool wantHoverActions: mediaCardRoot.hasHoverActions && (mediaCardRoot.hovered
+                                                                               || mediaCardRoot.focusWithin)
+    readonly property bool focusWithin: activeFocus || hoverControlsFocused
+
+    function syncHoverActions(): void {
+        if (!mediaCardRoot.wantHoverActions) {
+            mediaCardRoot.hoverActionsActive = false;
+        }
+    }
+
+    onWantHoverActionsChanged: {
+        if (mediaCardRoot.wantHoverActions) {
+            hoverUnloadTimer.stop();
+            mediaCardRoot.hoverActionsActive = true;
+        } else {
+            // Defer unloading by one event-loop turn so Tab moving between
+            // the card and one of its child action buttons never tears down
+            // the Loader between activeFocusChanged(false) and (true).
+            hoverUnloadTimer.start();
+        }
+    }
+
+    Timer {
+        id: hoverUnloadTimer
+
+        interval: 0
+        repeat: false
+        onTriggered: mediaCardRoot.syncHoverActions()
+    }
 
     readonly property string accessibleDescription: {
         var text = mediaCardRoot.description;
@@ -91,88 +121,44 @@ T.Button {
 
     background: Item {}
 
-    contentItem: ColumnLayout {
-        spacing: Theme.spaceXs
-
+    contentItem: Item {
         Rectangle {
             id: posterFrame
 
-            Layout.alignment: Qt.AlignHCenter
-            Layout.preferredWidth: mediaCardRoot.cardW
-            Layout.preferredHeight: mediaCardRoot.posterH
+            anchors.top: parent.top
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: mediaCardRoot.cardW
+            height: mediaCardRoot.posterH
             radius: Theme.radiusMd
-            color: posterImage.status === Image.Ready ? "transparent" : Theme.surface
+            color: posterImage.ready ? "transparent" : Theme.surface
 
             AppIcon {
                 anchors.centerIn: parent
-                visible: posterImage.status !== Image.Ready
+                visible: !posterImage.ready
                 iconName: mediaCardRoot.mediaType === "series" ? "episodes" : "play"
                 iconSize: Theme.icon3xl
                 tintColor: Theme.textMuted
             }
 
-            Item {
-                id: posterTextureContainer
+            RoundedImage {
+                id: posterImage
 
                 anchors.fill: parent
-                visible: false
-                layer.enabled: true
-                layer.smooth: true
-                Accessible.ignored: true
+                sourceUrl: mediaCardRoot.posterSource
+                radius: Theme.radiusMd
+                asynchronous: true
+                cache: true
+                retainWhileLoading: false
+                mipmap: false
+                sourceMaxWidth: ThemeHelper.cappedLogicalSize(mediaCardRoot.cardW, Screen.devicePixelRatio, 512)
+                sourceMaxHeight: ThemeHelper.cappedLogicalSize(mediaCardRoot.posterH, Screen.devicePixelRatio, 512)
+                zoom: ((mediaCardRoot.hovered || mediaCardRoot.visualFocus) && !Theme.reducedMotion) ? 1.06 : 1.0
 
-                Image {
-                    id: posterImage
-
-                    anchors.fill: parent
-                    source: mediaCardRoot.posterSource
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    cache: true
-                    retainWhileLoading: false
-                    mipmap: false
-                    sourceSize.width: ThemeHelper.cappedLogicalSize(mediaCardRoot.cardW, Screen.devicePixelRatio, 512)
-                    sourceSize.height: ThemeHelper.cappedLogicalSize(mediaCardRoot.posterH, Screen.devicePixelRatio,
-                                                                     512)
-                    scale: ((mediaCardRoot.hovered || mediaCardRoot.visualFocus) && !Theme.reducedMotion) ? 1.06 : 1.0
-                    Accessible.ignored: true
-
-                    Behavior on scale {
-                        enabled: !Theme.reducedMotion
-                        ScaleAnimator {
-                            duration: Theme.animNormal
-                            easing.type: Easing.OutCubic
-                        }
-                    }
-                }
-            }
-
-            Shape {
-                id: posterShape
-
-                anchors.fill: posterTextureContainer
-                preferredRendererType: Shape.CurveRenderer
-                opacity: posterImage.status === Image.Ready ? 1.0 : 0.0
-                visible: opacity > 0.0
-                Accessible.ignored: true
-
-                Behavior on opacity {
+                Behavior on zoom {
                     enabled: !Theme.reducedMotion
                     NumberAnimation {
-                        duration: Theme.animFast
-                    }
-                }
-
-                ShapePath {
-                    strokeWidth: -1
-                    strokeColor: "transparent"
-                    fillItem: posterTextureContainer
-
-                    PathRectangle {
-                        x: 0
-                        y: 0
-                        width: posterShape.width
-                        height: posterShape.height
-                        radius: Theme.radiusMd
+                        duration: Theme.animNormal
+                        easing.type: Easing.OutCubic
                     }
                 }
             }
@@ -238,70 +224,99 @@ T.Button {
                 }
             }
 
-            // Continue Watching remove button
-            AppIconButton {
-                id: dismissButton
+            // Hover/focus action buttons are instantiated lazily so idle
+            // cards in scrolling lists/grids carry zero ToolTip/TextMetrics
+            // or icon-button overhead.
+            Loader {
+                id: hoverActionsLoader
 
-                visible: mediaCardRoot.dismissible && (mediaCardRoot.hovered || mediaCardRoot.focusWithin)
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.margins: Theme.spaceSm
-                iconName: "close"
-                iconSize: Theme.iconXs
-                buttonSize: Theme.touchTargetMin
-                fillColor: Theme.scrim
-                tooltipText: qsTr("Remove from Continue Watching")
-                onClicked: mediaCardRoot.dismissRequested()
-            }
+                anchors.fill: parent
+                active: mediaCardRoot.hoverActionsActive
 
-            // Library card hover actions (mark watched/unwatched, remove from library)
-            Row {
-                visible: mediaCardRoot.libraryActionsEnabled && !mediaCardRoot.dismissible && (mediaCardRoot.hovered
-                                                                                               || mediaCardRoot.focusWithin)
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.margins: Theme.spaceSm
-                spacing: Theme.spaceXs
-
-                AppIconButton {
-                    id: markWatchedButton
-
-                    iconName: mediaCardRoot.showCheckmark ? "eye-off" : "eye"
-                    iconSize: Theme.iconSm
-                    buttonSize: Theme.touchTargetMin
-                    fillColor: Theme.scrim
-                    tooltipText: mediaCardRoot.showCheckmark ? qsTr("Mark as Unwatched") : qsTr("Mark as Watched")
-                    onClicked: mediaCardRoot.toggleWatchedRequested()
+                onActiveChanged: {
+                    if (!active) {
+                        mediaCardRoot.hoverControlsFocused = false;
+                    }
                 }
 
-                AppIconButton {
-                    id: removeFromLibraryButton
+                sourceComponent: Component {
+                    Item {
+                        id: hoverActionsRoot
 
-                    iconName: "remove-from-library"
-                    iconSize: Theme.iconSm
-                    buttonSize: Theme.touchTargetMin
-                    fillColor: Theme.scrim
-                    hoverColor: Theme.danger
-                    tooltipText: qsTr("Remove from Library")
-                    onClicked: mediaCardRoot.removeRequested()
+                        readonly property bool anyFocused: dismissButton.activeFocus || markWatchedButton.activeFocus
+                                                           || removeFromLibraryButton.activeFocus
+                                                           || quickPlayButton.activeFocus
+
+                        onAnyFocusedChanged: mediaCardRoot.hoverControlsFocused = anyFocused
+                        Component.onDestruction: mediaCardRoot.hoverControlsFocused = false
+
+                        // Continue Watching remove button
+                        AppIconButton {
+                            id: dismissButton
+
+                            visible: mediaCardRoot.dismissible
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.margins: Theme.spaceSm
+                            iconName: "close"
+                            iconSize: Theme.iconXs
+                            buttonSize: Theme.touchTargetMin
+                            fillColor: Theme.scrim
+                            tooltipText: qsTr("Remove from Continue Watching")
+                            onClicked: mediaCardRoot.dismissRequested()
+                        }
+
+                        // Library card hover actions (mark watched/unwatched, remove from library)
+                        Row {
+                            visible: mediaCardRoot.libraryActionsEnabled && !mediaCardRoot.dismissible
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.margins: Theme.spaceSm
+                            spacing: Theme.spaceXs
+
+                            AppIconButton {
+                                id: markWatchedButton
+
+                                iconName: mediaCardRoot.showCheckmark ? "eye-off" : "eye"
+                                iconSize: Theme.iconSm
+                                buttonSize: Theme.touchTargetMin
+                                fillColor: Theme.scrim
+                                tooltipText: mediaCardRoot.showCheckmark ? qsTr("Mark as Unwatched") : qsTr(
+                                                                               "Mark as Watched")
+                                onClicked: mediaCardRoot.toggleWatchedRequested()
+                            }
+
+                            AppIconButton {
+                                id: removeFromLibraryButton
+
+                                iconName: "remove-from-library"
+                                iconSize: Theme.iconSm
+                                buttonSize: Theme.touchTargetMin
+                                fillColor: Theme.scrim
+                                hoverColor: Theme.danger
+                                tooltipText: qsTr("Remove from Library")
+                                onClicked: mediaCardRoot.removeRequested()
+                            }
+                        }
+
+                        // Quick play button on hover
+                        AppIconButton {
+                            id: quickPlayButton
+
+                            visible: mediaCardRoot.canPlay
+                            anchors.centerIn: parent
+                            iconName: "play"
+                            iconSize: Theme.icon2xl
+                            buttonSize: Math.round(58 * Theme.uiScale)
+                            fillColor: Theme.scrim
+                            hoverColor: Theme.accent
+                            pressedColor: Theme.accentPressed
+                            iconColor: Theme.textOnAccent
+                            tooltipText: qsTr("Play %1").arg(mediaCardRoot.title)
+                            onClicked: mediaCardRoot.playRequested()
+                        }
+                    }
                 }
-            }
-
-            // Quick play button on hover
-            AppIconButton {
-                id: quickPlayButton
-
-                visible: mediaCardRoot.canPlay && (mediaCardRoot.hovered || mediaCardRoot.focusWithin)
-                anchors.centerIn: parent
-                iconName: "play"
-                iconSize: Theme.icon2xl
-                buttonSize: Math.round(58 * Theme.uiScale)
-                fillColor: Theme.scrim
-                hoverColor: Theme.accent
-                pressedColor: Theme.accentPressed
-                iconColor: Theme.textOnAccent
-                tooltipText: qsTr("Play %1").arg(mediaCardRoot.title)
-                onClicked: mediaCardRoot.playRequested()
             }
 
             // Progress bar (progress is exposed via the card description)
@@ -330,8 +345,11 @@ T.Button {
         Text {
             id: titleText
 
-            Layout.fillWidth: true
-            Layout.preferredHeight: titleText.implicitHeight
+            anchors.top: posterFrame.bottom
+            anchors.topMargin: Theme.spaceXs
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: titleText.implicitHeight
             text: mediaCardRoot.title
             textFormat: Text.PlainText
             Accessible.ignored: true

@@ -259,7 +259,14 @@ Item {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: DetailsController.title
 
-                T.ScrollBar.vertical: AppScrollBar {}
+                T.ScrollBar.vertical: AppScrollBar {
+                    id: leftDetailsScrollBar
+                }
+
+                SmoothWheelHandler {
+                    targetFlickable: leftFlickable
+                    verticalScrollBar: leftDetailsScrollBar
+                }
 
                 // Tabbing to a control below the fold must scroll it into
                 // view (mirrors the Settings flickable pattern).
@@ -817,7 +824,14 @@ Item {
                         Accessible.role: Accessible.List
                         Accessible.name: qsTr("Episodes")
 
-                        T.ScrollBar.vertical: AppScrollBar {}
+                        T.ScrollBar.vertical: AppScrollBar {
+                            id: episodesScrollBar
+                        }
+
+                        SmoothWheelHandler {
+                            targetFlickable: episodesList
+                            verticalScrollBar: episodesScrollBar
+                        }
 
                         delegate: T.Button {
                             id: epItem
@@ -1059,7 +1073,14 @@ Item {
                         Accessible.role: Accessible.List
                         Accessible.name: qsTr("Streams")
 
-                        T.ScrollBar.vertical: AppScrollBar {}
+                        T.ScrollBar.vertical: AppScrollBar {
+                            id: streamsScrollBar
+                        }
+
+                        SmoothWheelHandler {
+                            targetFlickable: streamsList
+                            verticalScrollBar: streamsScrollBar
+                        }
 
                         delegate: T.Button {
                             id: streamDelegate

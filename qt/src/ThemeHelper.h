@@ -20,6 +20,7 @@ class ThemeHelper : public QObject {
     Q_PROPERTY(bool systemHighContrast READ systemHighContrast NOTIFY systemHighContrastChanged FINAL)
     Q_PROPERTY(bool systemRightToLeft READ systemRightToLeft NOTIFY systemRightToLeftChanged FINAL)
     Q_PROPERTY(int avatarPresetCount READ avatarPresetCount CONSTANT FINAL)
+    Q_PROPERTY(int wheelScrollLines READ wheelScrollLines CONSTANT FINAL)
     // OS application-font point size relative to the bundled-font baseline
     // (12pt), clamped to [0.85, 1.5]. Lets the OS text-size setting reach
     // pixelSize-based QML typography. 1.0 when no GUI application exists.
@@ -45,6 +46,7 @@ public:
     Q_INVOKABLE QUrl mediaImageUrl(const QString& rawUrl) const;
 
     int avatarPresetCount() const;
+    int wheelScrollLines() const;
     /// Upstream-hosted preset picture URL for `index`
     /// (0..avatarPresetCount-1), or empty when out of range.
     Q_INVOKABLE QString avatarPresetUrl(int index) const;

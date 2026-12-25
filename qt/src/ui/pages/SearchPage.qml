@@ -86,12 +86,20 @@ Item {
                 anchors.fill: parent
                 spacing: Theme.space2xl
                 clip: true
+                reuseItems: true
                 boundsBehavior: Flickable.StopAtBounds
                 model: SearchController.resultsModel
                 Accessible.role: Accessible.List
                 Accessible.name: qsTr("Search results")
 
-                T.ScrollBar.vertical: AppScrollBar {}
+                T.ScrollBar.vertical: AppScrollBar {
+                    id: searchScrollBar
+                }
+
+                SmoothWheelHandler {
+                    targetFlickable: searchResultsList
+                    verticalScrollBar: searchScrollBar
+                }
 
                 delegate: CatalogShelf {
                     id: searchShelf
@@ -107,14 +115,20 @@ Item {
                 }
             }
 
-            BoardSkeleton {
+            Loader {
                 anchors.fill: parent
-                visible: SearchController.loading && SearchController.resultsModel.count === 0
-                showHero: false
-                horizontalInset: 0
-                rightInset: 0
-                shelfCount: 2
-                Accessible.name: qsTr("Searching")
+                active: SearchController.loading && SearchController.resultsModel.count === 0
+                visible: active
+
+                sourceComponent: Component {
+                    BoardSkeleton {
+                        showHero: false
+                        horizontalInset: 0
+                        rightInset: 0
+                        shelfCount: 2
+                        Accessible.name: qsTr("Searching")
+                    }
+                }
             }
 
             PageState {

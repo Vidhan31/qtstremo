@@ -537,7 +537,14 @@ Item {
                     spacing: Theme.spaceSm
                     model: CalendarController.selectedDayItemsModel
 
-                    T.ScrollBar.vertical: AppScrollBar {}
+                    T.ScrollBar.vertical: AppScrollBar {
+                        id: selectedDayScrollBar
+                    }
+
+                    SmoothWheelHandler {
+                        targetFlickable: selectedDayList
+                        verticalScrollBar: selectedDayScrollBar
+                    }
 
                     delegate: T.AbstractButton {
                         id: dayItemDelegate

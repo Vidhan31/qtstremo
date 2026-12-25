@@ -320,7 +320,14 @@ Item {
                 onContentHeightChanged: checkPagination()
                 onCountChanged: checkPagination()
 
-                T.ScrollBar.vertical: AppScrollBar {}
+                T.ScrollBar.vertical: AppScrollBar {
+                    id: addonsScrollBar
+                }
+
+                SmoothWheelHandler {
+                    targetFlickable: addonsGridView
+                    verticalScrollBar: addonsScrollBar
+                }
 
                 footer: Item {
                     width: addonsGridView.availableWidth

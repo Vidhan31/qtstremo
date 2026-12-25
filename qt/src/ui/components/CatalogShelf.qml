@@ -85,6 +85,10 @@ ColumnLayout {
     }
 
     spacing: Theme.spaceMd
+    ListView.onReused: {
+        shelfList.contentX = 0;
+        shelfList.currentIndex = 0;
+    }
     Component.onCompleted: {
         catalogShelfRoot.shelfCompleted = true;
         catalogShelfRoot.emitVisibleIfNeeded();
@@ -192,24 +196,31 @@ ColumnLayout {
         onClicked: catalogShelfRoot.retryTriggered(catalogShelfRoot.catalogIndex)
     }
 
-    RowLayout {
-        visible: catalogShelfRoot.loading && (catalogShelfRoot.cardsModel === null || catalogShelfRoot.cardsModel.count
-                                              === 0)
+    Loader {
+        active: catalogShelfRoot.loading && (catalogShelfRoot.cardsModel === null || catalogShelfRoot.cardsModel.count
+                                             === 0)
+        visible: active
         Layout.leftMargin: catalogShelfRoot.horizontalInset
         Layout.rightMargin: catalogShelfRoot.rightInset
-        spacing: Theme.spaceMd
 
-        Repeater {
-            model: 6
+        sourceComponent: Component {
+            RowLayout {
+                spacing: Theme.spaceMd
 
-            delegate: SkeletonBlock {
-                required property int index
+                Repeater {
+                    model: 6
 
-                implicitWidth: catalogShelfRoot.isLandscape ? Theme.cardLandscapeWidth : Theme.cardWidth
-                implicitHeight: catalogShelfRoot.isLandscape ? Theme.cardLandscapeHeight : (catalogShelfRoot.isSquare
-                                                                                            ? Theme.cardSquareHeight :
-                                                                                              Theme.cardPosterHeight)
-                radius: Theme.radiusMd
+                    delegate: SkeletonBlock {
+                        required property int index
+
+                        implicitWidth: catalogShelfRoot.isLandscape ? Theme.cardLandscapeWidth : Theme.cardWidth
+                        implicitHeight: catalogShelfRoot.isLandscape ? Theme.cardLandscapeHeight : (
+                                                                           catalogShelfRoot.isSquare
+                                                                           ? Theme.cardSquareHeight :
+                                                                             Theme.cardPosterHeight)
+                        radius: Theme.radiusMd
+                    }
+                }
             }
         }
     }
@@ -226,6 +237,7 @@ ColumnLayout {
         spacing: Theme.spaceLg
         clip: true
         cacheBuffer: 400
+        reuseItems: true
         boundsBehavior: Flickable.StopAtBounds
         highlightFollowsCurrentItem: true
         keyNavigationEnabled: true

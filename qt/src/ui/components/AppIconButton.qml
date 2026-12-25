@@ -42,63 +42,72 @@ T.Button {
     // Size comes from TextMetrics, not implicit size: a window popup
     // is created before its content is laid out, so implicit size
     // reads zero at open and Wayland kills the app over a 0x0 window.
-    property TextMetrics toolTipMetrics: TextMetrics {
-        text: appToolTip.shownText
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontCaption
-        font.weight: Font.Medium
-    }
+    readonly property string shownToolTipText: appIconButtonRoot.tooltipText.length > 0 ? appIconButtonRoot.tooltipText :
+                                                                                          appIconButtonRoot.accessibleName
 
-    T.ToolTip {
-        id: appToolTip
+    Loader {
+        active: appIconButtonRoot.shownToolTipText.length > 0 && appIconButtonRoot.enabled && (
+                    appIconButtonRoot.hovered || appIconButtonRoot.visualFocus)
 
-        readonly property string shownText: appIconButtonRoot.tooltipText.length > 0 ? appIconButtonRoot.tooltipText :
-                                                                                       appIconButtonRoot.accessibleName
+        sourceComponent: Component {
+            T.ToolTip {
+                id: appToolTip
 
-        text: shownText
-        visible: shownText.length > 0 && appIconButtonRoot.enabled && (appIconButtonRoot.hovered
-                                                                       || appIconButtonRoot.visualFocus)
-        delay: 400
-        timeout: 10000
-        popupType: T.Popup.Window
-        margins: 4
-        width: appIconButtonRoot.toolTipMetrics.advanceWidth + leftPadding + rightPadding
-        height: appIconButtonRoot.toolTipMetrics.height + topPadding + bottomPadding
-        leftPadding: Theme.spaceMd
-        rightPadding: Theme.spaceMd
-        topPadding: Theme.spaceSm
-        bottomPadding: Theme.spaceSm
-        x: Math.round((appIconButtonRoot.width - width) / 2)
-        y: appIconButtonRoot.height + 6
+                parent: appIconButtonRoot
+                text: appIconButtonRoot.shownToolTipText
+                visible: true
+                delay: 400
+                timeout: 10000
+                popupType: T.Popup.Window
+                margins: 4
+                width: toolTipMetrics.advanceWidth + leftPadding + rightPadding
+                height: toolTipMetrics.height + topPadding + bottomPadding
+                leftPadding: Theme.spaceMd
+                rightPadding: Theme.spaceMd
+                topPadding: Theme.spaceSm
+                bottomPadding: Theme.spaceSm
+                x: Math.round((appIconButtonRoot.width - width) / 2)
+                y: appIconButtonRoot.height + 6
 
-        background: PopupPanel {}
+                TextMetrics {
+                    id: toolTipMetrics
 
-        contentItem: Text {
-            text: appToolTip.text
-            textFormat: Text.PlainText
-            color: Theme.textPrimary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontCaption
-            font.weight: Font.Medium
-        }
+                    text: appToolTip.text
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontCaption
+                    font.weight: Font.Medium
+                }
 
-        enter: Transition {
-            NumberAnimation {
-                property: "opacity"
-                from: 0.0
-                to: 1.0
-                duration: Theme.animFast
-                easing.type: Easing.OutCubic
-            }
-        }
+                background: PopupPanel {}
 
-        exit: Transition {
-            NumberAnimation {
-                property: "opacity"
-                from: 1.0
-                to: 0.0
-                duration: Theme.animFast
-                easing.type: Easing.OutCubic
+                contentItem: Text {
+                    text: appToolTip.text
+                    textFormat: Text.PlainText
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontCaption
+                    font.weight: Font.Medium
+                }
+
+                enter: Transition {
+                    NumberAnimation {
+                        property: "opacity"
+                        from: 0.0
+                        to: 1.0
+                        duration: Theme.animFast
+                        easing.type: Easing.OutCubic
+                    }
+                }
+
+                exit: Transition {
+                    NumberAnimation {
+                        property: "opacity"
+                        from: 1.0
+                        to: 0.0
+                        duration: Theme.animFast
+                        easing.type: Easing.OutCubic
+                    }
+                }
             }
         }
     }

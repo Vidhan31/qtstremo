@@ -200,7 +200,14 @@ ColumnLayout {
         model: ContentSettingsController.itemsModel
         Accessible.name: qsTr("Catalog customization items")
 
-        T.ScrollBar.vertical: AppScrollBar {}
+        T.ScrollBar.vertical: AppScrollBar {
+            id: customizationScrollBar
+        }
+
+        SmoothWheelHandler {
+            targetFlickable: customizationList
+            verticalScrollBar: customizationScrollBar
+        }
 
         delegate: Rectangle {
             id: itemRow
