@@ -35,7 +35,7 @@ Rectangle {
         radius: skeletonBlockRoot.radius
         color: "white"
         visible: false
-        layer.enabled: true
+        layer.enabled: skeletonBlockRoot.layer.enabled
         Accessible.ignored: true
     }
 
