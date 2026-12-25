@@ -2077,12 +2077,16 @@ fn next_tidb_request(
     if duration_i64 < TIDB_MIN_DURATION_SECS {
         return None;
     }
-    let target = state.tidb_target.clone()?;
-    let key = (state.generation, target.clone(), duration_i64);
-    if state.tidb_fetched_key.as_ref() == Some(&key) {
+    let target = state.tidb_target.as_ref()?;
+    if let Some((prev_gen, prev_target, prev_duration)) = state.tidb_fetched_key.as_ref()
+        && *prev_gen == state.generation
+        && prev_target == target
+        && prev_duration.abs_diff(duration_i64) <= 5
+    {
         return None;
     }
-    state.tidb_fetched_key = Some(key);
+    let target = target.clone();
+    state.tidb_fetched_key = Some((state.generation, target.clone(), duration_i64));
     Some((state.generation, target, duration_i64))
 }
 
