@@ -716,6 +716,7 @@ jobs:
           $cmakeArgs = @('--preset', 'windows-msvc-release', '-DSTREMIO_ENABLE_LIBMPV_D3D11=ON')
           if ($env:IS_PULL_REQUEST -eq 'true') {
             $cmakeArgs += '-DSTREMIO_CARGO_PROFILE=dev'
+            $cmakeArgs += '-DENABLE_LTO=OFF'
           }
           cmake @cmakeArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
