@@ -389,6 +389,12 @@ impl LibtorrentBackend {
             let mut last_hash_warn: std::collections::HashMap<String, std::time::Instant> =
                 std::collections::HashMap::new();
 
+            // Scope direct memory reads/labels to this session: the same
+            // torrent may live in another memory session whose copy must
+            // never satisfy this session's alerts. The token is immutable for
+            // the lifetime of the session, so read it once before the loop.
+            let memory_token = alert_session.read().await.memory_session_token();
+
             loop {
                 interval.tick().await;
 
@@ -396,10 +402,6 @@ impl LibtorrentBackend {
                     let mut session = alert_session.write().await;
                     session.pop_alerts()
                 };
-                // Scope direct memory reads/labels to this session: the
-                // same torrent may live in another memory session whose
-                // copy must never satisfy this session's alerts.
-                let memory_token = alert_session.read().await.memory_session_token();
 
                 for mut alert in alerts {
                     // Wake priority, pause, and piece-byte waiters before doing
@@ -411,29 +413,32 @@ impl LibtorrentBackend {
                     // lifecycle milestones, torrent/tracker errors, and
                     // session-level alerts (empty info_hash) that the hub
                     // drops without a trace.
-                    let alert_message = alerts::alert_message_for_log(&alert.message);
                     match alerts::summarize_alert(&alert) {
                         Some((tracing::Level::INFO, note)) => tracing::info!(
                             what = %alert.what,
                             category = alert.category,
                             info_hash = %alert.info_hash,
-                            alert_message = %alert_message,
+                            alert_message = %alerts::alert_message_for_log(&alert.message),
                             "{note}"
                         ),
                         Some((tracing::Level::WARN, note)) => tracing::warn!(
                             what = %alert.what,
                             category = alert.category,
                             info_hash = %alert.info_hash,
-                            alert_message = %alert_message,
+                            alert_message = %alerts::alert_message_for_log(&alert.message),
                             "{note}"
                         ),
-                        Some((_, note)) => tracing::debug!(
-                            what = %alert.what,
-                            category = alert.category,
-                            info_hash = %alert.info_hash,
-                            alert_message = %alert_message,
-                            "{note}"
-                        ),
+                        Some((_, note)) => {
+                            if tracing::enabled!(tracing::Level::DEBUG) {
+                                tracing::debug!(
+                                    what = %alert.what,
+                                    category = alert.category,
+                                    info_hash = %alert.info_hash,
+                                    alert_message = %alerts::alert_message_for_log(&alert.message),
+                                    "{note}"
+                                );
+                            }
+                        }
                         None => {}
                     }
 
@@ -450,16 +455,18 @@ impl LibtorrentBackend {
                             tracing::warn!(
                                 piece = alert.piece_index,
                                 info_hash = %alert.info_hash,
-                                alert_message = %alert_message,
+                                alert_message = %alerts::alert_message_for_log(&alert.message),
                                 "piece hash validation failed; libtorrent will retry"
                             );
                         }
                     }
 
-                    if alert.alert_type == performance_alert_type {
+                    if alert.alert_type == performance_alert_type
+                        && tracing::enabled!(tracing::Level::DEBUG)
+                    {
                         tracing::debug!(
                             info_hash = %alert.info_hash,
-                            alert_message = %alert_message,
+                            alert_message = %alerts::alert_message_for_log(&alert.message),
                             "libtorrent performance warning"
                         );
                     }
