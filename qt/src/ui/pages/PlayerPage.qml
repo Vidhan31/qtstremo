@@ -380,6 +380,270 @@ Item {
         bottomPadding: Theme.spaceXxs
     }
 
+    // Center-zero bipolar slider with fine nudge buttons and a click-to-reset offset pill.
+    component DelaySyncControl: ColumnLayout {
+        id: delayRoot
+
+        required property string labelText
+        property string shortcutHint: ""
+        required property double valueSecs
+        required property double stepSecs
+        required property double rangeSecs
+        required property string accessibleLabel
+
+        readonly property int valueMs: Math.round(valueSecs * 1000)
+        readonly property bool isNonZero: Math.abs(valueSecs) > 0.001
+        readonly property string formattedValue: (valueMs > 0 ? "+" : "") + valueMs + " ms"
+        readonly property int buttonSize: Math.max(Theme.touchTargetMin, Math.round(32 * Theme.uiScale))
+
+        signal stepped(double deltaSeconds)
+        signal movedTo(double valueSeconds)
+        signal resetRequested
+
+        Layout.fillWidth: true
+        spacing: Math.round(3 * Theme.uiScale)
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceXs
+
+            Text {
+                text: delayRoot.labelText
+                color: Theme.textSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontMicro
+                font.weight: Font.Medium
+                elide: Text.ElideRight
+            }
+
+            Text {
+                visible: delayRoot.shortcutHint.length > 0
+                text: delayRoot.shortcutHint
+                color: Theme.textMuted
+                font.family: Theme.fontMono
+                font.pixelSize: Math.max(10, Math.round(10 * Theme.uiScale))
+            }
+
+            Item {
+                Layout.fillWidth: true
+            }
+
+            T.AbstractButton {
+                id: resetPill
+
+                enabled: delayRoot.isNonZero
+                hoverEnabled: true
+                focusPolicy: Qt.StrongFocus
+                implicitWidth: offsetLabel.implicitWidth + Theme.spaceSm * 2
+                implicitHeight: Math.round(22 * Theme.uiScale)
+                Accessible.role: Accessible.Button
+                Accessible.name: delayRoot.isNonZero ? qsTr("Reset %1 to 0 milliseconds").arg(
+                                                           delayRoot.accessibleLabel) : qsTr("%1 is 0 milliseconds").arg(
+                                                           delayRoot.accessibleLabel)
+                T.ToolTip.visible: hovered && delayRoot.isNonZero
+                T.ToolTip.text: qsTr("Click to reset to 0 ms")
+                T.ToolTip.delay: 350
+                onClicked: delayRoot.resetRequested()
+
+                background: Rectangle {
+                    radius: Theme.radiusPill
+                    color: !delayRoot.isNonZero ? "transparent" : (resetPill.down ? Theme.accentPressed : (
+                                                                                        resetPill.hovered
+                                                                                        ? Theme.overlayHover :
+                                                                                          Theme.accentSoft))
+                    border.color: resetPill.visualFocus ? Theme.focusRingColor : "transparent"
+                    border.width: resetPill.visualFocus ? Theme.focusRingWidth : 0
+                }
+
+                contentItem: Text {
+                    id: offsetLabel
+
+                    text: delayRoot.formattedValue
+                    color: delayRoot.isNonZero ? Theme.accentBright : Theme.textPrimary
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.fontMicro
+                    font.weight: delayRoot.isNonZero ? Font.DemiBold : Font.Normal
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceXs
+
+            T.AbstractButton {
+                id: minusBtn
+
+                Layout.preferredWidth: delayRoot.buttonSize
+                Layout.preferredHeight: delayRoot.buttonSize
+                hoverEnabled: true
+                focusPolicy: Qt.StrongFocus
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Decrease %1 by %2 milliseconds").arg(delayRoot.accessibleLabel).arg(Math.round(
+                                                                                                               delayRoot.stepSecs
+                                                                                                               * 1000))
+                onClicked: delayRoot.stepped(-delayRoot.stepSecs)
+
+                background: Rectangle {
+                    radius: Theme.radiusPill
+                    color: minusBtn.down ? Theme.overlayPressed : (minusBtn.hovered ? Theme.settingsControlHover :
+                                                                                      Theme.settingsControlBackground)
+                    border.color: minusBtn.visualFocus ? Theme.focusRingColor : (Theme.highContrast ? Theme.border :
+                                                                                                      "transparent")
+                    border.width: minusBtn.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
+                }
+
+                contentItem: Text {
+                    text: "−"
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBodyLg
+                    font.weight: Font.Medium
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            T.Slider {
+                id: delaySlider
+
+                readonly property real mappedPosition: ThemeHelper.systemRightToLeft ? (1 - position) : position
+
+                Layout.fillWidth: true
+                implicitHeight: delayRoot.buttonSize
+                from: -delayRoot.rangeSecs
+                to: delayRoot.rangeSecs
+                stepSize: delayRoot.stepSecs
+                value: Math.max(-delayRoot.rangeSecs, Math.min(delayRoot.rangeSecs, delayRoot.valueSecs))
+                Accessible.name: delayRoot.accessibleLabel
+                Accessible.onIncreaseAction: {
+                    delaySlider.increase();
+                    delayRoot.movedTo(delaySlider.value);
+                }
+                Accessible.onDecreaseAction: {
+                    delaySlider.decrease();
+                    delayRoot.movedTo(delaySlider.value);
+                }
+                onMoved: delayRoot.movedTo(value)
+
+                background: Item {
+                    x: delaySlider.leftPadding
+                    y: delaySlider.topPadding + delaySlider.availableHeight / 2 - height / 2
+                    width: delaySlider.availableWidth
+                    height: Math.max(Theme.spaceSm, Math.round(10 * Theme.uiScale))
+
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width
+                        height: Theme.spaceXxs
+                        radius: Theme.radiusXs
+                        color: Theme.overlayPressed
+                    }
+
+                    Rectangle {
+                        readonly property real centerX: parent.width / 2
+                        readonly property real handleX: delaySlider.mappedPosition * parent.width
+
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: Math.min(centerX, handleX)
+                        width: Math.abs(handleX - centerX)
+                        height: Theme.spaceXxs
+                        radius: Theme.radiusXs
+                        color: Theme.accent
+                        visible: width > 1
+                    }
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 2
+                        height: Math.round(10 * Theme.uiScale)
+                        radius: 1
+                        color: delayRoot.isNonZero ? Theme.textMuted : Theme.textPrimary
+                    }
+                }
+
+                handle: Rectangle {
+                    x: delaySlider.leftPadding + delaySlider.mappedPosition * (delaySlider.availableWidth - width)
+                    y: delaySlider.topPadding + delaySlider.availableHeight / 2 - height / 2
+                    implicitWidth: Theme.iconSm
+                    implicitHeight: Theme.iconSm
+                    radius: Theme.radiusPill
+                    color: delayRoot.isNonZero ? Theme.textPrimary : Theme.textSecondary
+                    border.color: delaySlider.visualFocus ? Theme.focusRingColor : (delaySlider.pressed ? Theme.accent :
+                                                                                                          "transparent")
+                    border.width: delaySlider.visualFocus ? Theme.focusRingWidth : (delaySlider.pressed ? 2 : 0)
+                    scale: Theme.reducedMotion ? 1.0 : (delaySlider.pressed ? 1.16 : (delaySlider.hovered ? 1.08 : 1.0))
+
+                    Behavior on scale {
+                        enabled: !Theme.reducedMotion
+                        NumberAnimation {
+                            duration: Theme.animFast
+                        }
+                    }
+                }
+            }
+
+            T.AbstractButton {
+                id: plusBtn
+
+                Layout.preferredWidth: delayRoot.buttonSize
+                Layout.preferredHeight: delayRoot.buttonSize
+                hoverEnabled: true
+                focusPolicy: Qt.StrongFocus
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Increase %1 by %2 milliseconds").arg(delayRoot.accessibleLabel).arg(Math.round(
+                                                                                                               delayRoot.stepSecs
+                                                                                                               * 1000))
+                onClicked: delayRoot.stepped(delayRoot.stepSecs)
+
+                background: Rectangle {
+                    radius: Theme.radiusPill
+                    color: plusBtn.down ? Theme.overlayPressed : (plusBtn.hovered ? Theme.settingsControlHover :
+                                                                                    Theme.settingsControlBackground)
+                    border.color: plusBtn.visualFocus ? Theme.focusRingColor : (Theme.highContrast ? Theme.border :
+                                                                                                     "transparent")
+                    border.width: plusBtn.visualFocus ? Theme.focusRingWidth : Theme.borderWidth
+                }
+
+                contentItem: Text {
+                    text: "+"
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBodyLg
+                    font.weight: Font.Medium
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: delayRoot.buttonSize + Theme.spaceXs
+            Layout.rightMargin: delayRoot.buttonSize + Theme.spaceXs
+
+            Text {
+                text: qsTr("Earlier")
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Math.max(10, Math.round(10 * Theme.uiScale))
+            }
+
+            Item {
+                Layout.fillWidth: true
+            }
+
+            Text {
+                text: qsTr("Later")
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Math.max(10, Math.round(10 * Theme.uiScale))
+            }
+        }
+    }
+
     onTargetSubMarginChanged: {
         if (Theme.reducedMotion) {
             subMarginAnim.stop();
@@ -1618,26 +1882,27 @@ Item {
         }
     }
 
-    // Audio Track Popup
+    // Audio Track & Sync Popup
     T.Popup {
         id: audioPopup
 
-        readonly property real listHeight: Math.min(Math.round(280 * Theme.uiScale), audioListColumn.implicitHeight)
+        readonly property real listHeight: Math.min(Math.round(240 * Theme.uiScale), audioListColumn.implicitHeight)
 
         parent: playerPageRoot
         x: Math.max(Theme.spaceMd, Math.min(playerPageRoot.width - width - Theme.spaceMd, bottomColumn.x
                                             + audioButton.x + audioButton.width - width))
         y: Math.max(playerPageRoot.titleBarInset + Theme.topBarHeight + Theme.spaceSm, bottomBar.y + bottomColumn.y
                     - height - Theme.spaceSm)
-        width: Math.round(300 * Theme.uiScale)
-        height: Math.min(playerPageRoot.maxPopupHeight, audioHeader.implicitHeight + Theme.spaceXxs + listHeight
-                         + padding * 2)
+        width: Math.round(330 * Theme.uiScale)
+        height: Math.min(playerPageRoot.maxPopupHeight, audioColumn.implicitHeight + padding * 2)
         padding: Theme.spaceSm
         focus: true
         closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
         background: PopupPanel {}
 
         contentItem: ColumnLayout {
+            id: audioColumn
+
             spacing: Theme.spaceXxs
 
             MenuSectionLabel {
@@ -1680,44 +1945,64 @@ Item {
                     }
                 }
             }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Theme.borderWidth
+                Layout.topMargin: Theme.spaceXs
+                Layout.bottomMargin: Theme.spaceXs
+                color: Theme.popupDivider
+                Accessible.ignored: true
+            }
+
+            DelaySyncControl {
+                Layout.leftMargin: Theme.spaceXs
+                Layout.rightMargin: Theme.spaceXs
+                Layout.bottomMargin: Theme.spaceXxs
+                labelText: qsTr("Audio delay")
+                shortcutHint: qsTr("[ / ]")
+                valueSecs: MpvPlayerController.audioDelaySecs
+                stepSecs: 0.05
+                rangeSecs: 2.0
+                accessibleLabel: qsTr("audio delay")
+                onStepped: function (deltaSeconds) {
+                    MpvPlayerController.stepAudioDelay(deltaSeconds);
+                }
+                onMovedTo: function (valueSeconds) {
+                    MpvPlayerController.stepAudioDelay(valueSeconds - MpvPlayerController.audioDelaySecs);
+                }
+                onResetRequested: MpvPlayerController.resetAudioDelay()
+            }
         }
     }
 
-    // Subtitle Track Popup (Primary & optional Secondary)
+    // Subtitle Track & Sync Popup (Primary & optional Secondary)
     T.Popup {
         id: subtitlePopup
 
         readonly property bool hasSubtitles: MpvPlayerController.subtitleTrackIds.length > 0
         readonly property bool hasSecondaryChoice: MpvPlayerController.subtitleTrackIds.length > 1
-        readonly property real primaryListHeight: hasSubtitles ? Math.min(Math.round(220 * Theme.uiScale),
+        readonly property real primaryListHeight: hasSubtitles ? Math.min(Math.round(200 * Theme.uiScale),
                                                                           subListColumn.implicitHeight) : 0
-        readonly property real secondaryListHeight: hasSecondaryChoice ? Math.min(Math.round(140 * Theme.uiScale),
+        readonly property real secondaryListHeight: hasSecondaryChoice ? Math.min(Math.round(130 * Theme.uiScale),
                                                                                   secondarySubListColumn.implicitHeight) :
                                                                          0
-        readonly property real computedHeight: subtitleHeader.implicitHeight + Theme.touchTargetMin + (hasSubtitles
-                                                                                                       ? primaryListHeight
-                                                                                                         + Theme.spaceXxs :
-                                                                                                         subtitleEmptyText.implicitHeight
-                                                                                                         + Theme.spaceXs)
-                                               + (hasSecondaryChoice ? Theme.borderWidth
-                                                                       + secondaryHeader.implicitHeight
-                                                                       + Theme.touchTargetMin + secondaryListHeight
-                                                                       + Theme.spaceSm * 2 : 0) + padding * 2
-                                               + Theme.spaceSm
 
         parent: playerPageRoot
         x: Math.max(Theme.spaceMd, Math.min(playerPageRoot.width - width - Theme.spaceMd, bottomColumn.x
                                             + subtitleButton.x + subtitleButton.width - width))
         y: Math.max(playerPageRoot.titleBarInset + Theme.topBarHeight + Theme.spaceSm, bottomBar.y + bottomColumn.y
                     - height - Theme.spaceSm)
-        width: Math.round(300 * Theme.uiScale)
-        height: Math.min(playerPageRoot.maxPopupHeight, computedHeight)
+        width: Math.round(330 * Theme.uiScale)
+        height: Math.min(playerPageRoot.maxPopupHeight, subtitleColumn.implicitHeight + padding * 2)
         padding: Theme.spaceSm
         focus: true
         closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
         background: PopupPanel {}
 
         contentItem: ColumnLayout {
+            id: subtitleColumn
+
             spacing: 2
 
             MenuSectionLabel {
@@ -1847,6 +2132,36 @@ Item {
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontCaption
             }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Theme.borderWidth
+                Layout.topMargin: Theme.spaceXs
+                Layout.bottomMargin: Theme.spaceXs
+                color: Theme.popupDivider
+                visible: subtitlePopup.hasSubtitles
+                Accessible.ignored: true
+            }
+
+            DelaySyncControl {
+                Layout.leftMargin: Theme.spaceXs
+                Layout.rightMargin: Theme.spaceXs
+                Layout.bottomMargin: Theme.spaceXxs
+                visible: subtitlePopup.hasSubtitles
+                labelText: qsTr("Subtitle delay")
+                shortcutHint: qsTr("Z / X")
+                valueSecs: MpvPlayerController.subDelaySecs
+                stepSecs: 0.1
+                rangeSecs: 5.0
+                accessibleLabel: qsTr("subtitle delay")
+                onStepped: function (deltaSeconds) {
+                    MpvPlayerController.stepSubDelay(deltaSeconds);
+                }
+                onMovedTo: function (valueSeconds) {
+                    MpvPlayerController.stepSubDelay(valueSeconds - MpvPlayerController.subDelaySecs);
+                }
+                onResetRequested: MpvPlayerController.resetSubDelay()
+            }
         }
     }
 
@@ -1956,7 +2271,7 @@ Item {
         }
     }
 
-    // Per-session Video, Sync & Quick Toggles Popover (ephemeral, never persisted)
+    // Per-session Video & Processing Popover (ephemeral, never persisted)
     T.Popup {
         id: morePopup
 
@@ -1967,7 +2282,7 @@ Item {
                                             + moreButton.width - width))
         y: Math.max(playerPageRoot.titleBarInset + Theme.topBarHeight + Theme.spaceSm, bottomBar.y + bottomColumn.y
                     - height - Theme.spaceSm)
-        width: Math.round(330 * Theme.uiScale)
+        width: Math.round(360 * Theme.uiScale)
         height: Math.min(playerPageRoot.maxPopupHeight, computedHeight)
         padding: Theme.spaceMd
         focus: true
@@ -1989,7 +2304,7 @@ Item {
 
                     MenuSectionLabel {
                         leftPadding: 0
-                        text: qsTr("Video & Sync (This Session)")
+                        text: qsTr("Video (This Session)")
                     }
 
                     AppInfoTooltip {
@@ -2146,77 +2461,18 @@ Item {
                     }
                 }
 
-                RowLayout {
+                Rectangle {
                     Layout.fillWidth: true
-                    spacing: Theme.spaceXs
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: qsTr("Audio delay ([ / ])")
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontMicro
-                    }
-
-                    AppButton {
-                        variant: "secondary"
-                        text: qsTr("-50ms")
-                        onClicked: MpvPlayerController.stepAudioDelay(-0.05)
-                    }
-
-                    Text {
-                        Layout.preferredWidth: Math.round(58 * Theme.uiScale)
-                        horizontalAlignment: Text.AlignHCenter
-                        text: qsTr("%1ms").arg(Math.round(MpvPlayerController.audioDelaySecs * 1000))
-                        color: Theme.textPrimary
-                        font.family: Theme.fontMono
-                        font.pixelSize: Theme.fontMicro
-                    }
-
-                    AppButton {
-                        variant: "secondary"
-                        text: qsTr("+50ms")
-                        onClicked: MpvPlayerController.stepAudioDelay(0.05)
-                    }
+                    Layout.preferredHeight: Theme.borderWidth
+                    Layout.topMargin: Theme.spaceXxs
+                    Layout.bottomMargin: Theme.spaceXxs
+                    color: Theme.popupDivider
+                    Accessible.ignored: true
                 }
 
-                RowLayout {
+                ColumnLayout {
                     Layout.fillWidth: true
                     spacing: Theme.spaceXs
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: qsTr("Subtitle delay (Z / X)")
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontMicro
-                    }
-
-                    AppButton {
-                        variant: "secondary"
-                        text: qsTr("-100ms")
-                        onClicked: MpvPlayerController.stepSubDelay(-0.1)
-                    }
-
-                    Text {
-                        Layout.preferredWidth: Math.round(58 * Theme.uiScale)
-                        horizontalAlignment: Text.AlignHCenter
-                        text: qsTr("%1ms").arg(Math.round(MpvPlayerController.subDelaySecs * 1000))
-                        color: Theme.textPrimary
-                        font.family: Theme.fontMono
-                        font.pixelSize: Theme.fontMicro
-                    }
-
-                    AppButton {
-                        variant: "secondary"
-                        text: qsTr("+100ms")
-                        onClicked: MpvPlayerController.stepSubDelay(0.1)
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.spaceSm
 
                     Text {
                         Layout.fillWidth: true
@@ -2224,25 +2480,31 @@ Item {
                         color: Theme.textSecondary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontMicro
+                        elide: Text.ElideRight
                     }
 
-                    AppChip {
-                        text: qsTr("Auto")
-                        selected: MpvPlayerController.sessionDeinterlaceOverride === ""
-                                  || MpvPlayerController.sessionDeinterlaceOverride === "auto"
-                        onClicked: MpvPlayerController.setSessionDeinterlaceOverride("auto")
-                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceXs
 
-                    AppChip {
-                        text: qsTr("On")
-                        selected: MpvPlayerController.sessionDeinterlaceOverride === "yes"
-                        onClicked: MpvPlayerController.setSessionDeinterlaceOverride("yes")
-                    }
+                        AppChip {
+                            text: qsTr("Auto")
+                            selected: MpvPlayerController.sessionDeinterlaceOverride === ""
+                                      || MpvPlayerController.sessionDeinterlaceOverride === "auto"
+                            onClicked: MpvPlayerController.setSessionDeinterlaceOverride("auto")
+                        }
 
-                    AppChip {
-                        text: qsTr("Off")
-                        selected: MpvPlayerController.sessionDeinterlaceOverride === "no"
-                        onClicked: MpvPlayerController.setSessionDeinterlaceOverride("no")
+                        AppChip {
+                            text: qsTr("On")
+                            selected: MpvPlayerController.sessionDeinterlaceOverride === "yes"
+                            onClicked: MpvPlayerController.setSessionDeinterlaceOverride("yes")
+                        }
+
+                        AppChip {
+                            text: qsTr("Off")
+                            selected: MpvPlayerController.sessionDeinterlaceOverride === "no"
+                            onClicked: MpvPlayerController.setSessionDeinterlaceOverride("no")
+                        }
                     }
                 }
 
@@ -2256,6 +2518,7 @@ Item {
                         color: Theme.textSecondary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontMicro
+                        elide: Text.ElideRight
                     }
 
                     AppSwitch {
