@@ -117,7 +117,7 @@ is_runtime_lib() {
       libwayland-*.so.* | libX11*.so.* | libxcb*.so.* | libXext.so.* | \
       libXfixes.so.* | libXrender.so.* | libXrandr.so.* | libXcursor.so.* | \
       libXi.so.* | libXinerama.so.* | libXss.so.* | libXv.so.* | \
-      libXpresent.so.* | libXau.so.* | libXdmcp.so.* | libICE.so.* | libSM.so.* | \
+      libXau.so.* | libXdmcp.so.* | libICE.so.* | libSM.so.* | \
       libxkbcommon*.so.* | \
       libdbus-1.so.* | libglib-2.0.so.* | libgobject-2.0.so.* | \
       libgio-2.0.so.* | libgmodule-2.0.so.* | libgthread-2.0.so.* | \
@@ -127,24 +127,23 @@ is_runtime_lib() {
       libasound.so.* | libpulse*.so.* | libpipewire-*.so.* | libjack.so.* | \
       libpcre2-*.so.* | libffi.so.* | libsystemd.so.* | libudev.so.* | \
       libcap.so.* | libblkid.so.* | libmount.so.* | libselinux.so.* | \
-      libuuid.so.* | libgpg-error.so.* | libgcrypt.so.* | libkrb5*.so.* | \
-      libk5crypto.so.* | libcom_err.so.* | libkeyutils.so.* | \
-      libgmp.so.* | libnettle.so.* | libhogweed.so.* | libtasn1.so.* | \
+      libuuid.so.* | libgpg-error.so.* | libgcrypt.so.* | \
+      libgmp.so.* | libtasn1.so.* | \
       libp11-kit.so.* | libidn2.so.* | libunistring.so.* | libgnutls.so.* | \
-      libssl.so.* | libcrypto.so.* | libcurl.so.* | \
+      libcurl.so.* | \
       libxml2.so.* | libsqlite3.so.* | libattr.so.* | libacl.so.* | \
       libseccomp.so.* | libaudit.so.* | libpam.so.* | \
       libnspr4.so* | libnss3.so* | libnssutil3.so* | libsmime3.so* | \
       libplds4.so* | libplc4.so* | \
       libopenal.so.* | libsndfile.so.* | libvorbis*.so.* | libogg.so.* | \
       libFLAC.so.* | libopus.so.* | libmpg123.so.* | libmp3lame.so.* | \
-      libva*.so.* | libvdpau.so.* | libdisplay-info.so.* | \
+      libva*.so.* | libvdpau.so.* | \
       liblcms2.so.* | libfribidi.so.* | libthai.so.* | libdatrie.so.* | \
       libpixman-1.so.* | libcairo*.so.* | libpango*.so.* | \
       libgdk_pixbuf-2.0.so.* | libatk-*.so.* | libepoxy.so.* | \
-      libfdk-aac.so.* | libvpx.so.* | libdav1d.so.* | libaom.so.* | \
-      libsvt-av1*.so.* | libx264.so.* | libx265.so.* | libtheora*.so.* | \
-      libspeex.so.* | libsoxr.so.* | libsamplerate.so.* | \
+      libvpx.so.* | libdav1d.so.* | libaom.so.* | \
+      libsvt-av1*.so.* | \
+      libspeex.so.* | libsamplerate.so.* | \
       libgraphite2.so.* | libb2.so.* | libbrotli*.so.* | \
       libcups.so.* | libavahi-*.so.* | libproxy.so.* | \
       libgstreamer-*.so.* | libgst*.so.* | libelf.so.* | libdw.so.* | \
@@ -153,8 +152,8 @@ is_runtime_lib() {
       libinput.so.* | libevdev.so.* | libgudev-1.0.so.* | libwacom.so.* | \
       libmd.so.* | libbsd.so.* | libssh2.so.* | libnghttp2.so.* | \
       libnghttp3.so.* | libngtcp2*.so.* | libpsl.so.* | \
-      libopenjp2.so.* | libjxl*.so.* | librsvg-2.so.* | \
-      libdouble-conversion.so.* | libzimg.so.* | \
+      libopenjp2.so.* | librsvg-2.so.* | \
+      libdouble-conversion.so.* | \
       libXcomposite.so.* | libXdamage.so.* | libXtst.so.* | \
       libxshmfence.so.* | libxcb-randr.so.*)
       return 0
