@@ -47,6 +47,7 @@ jobs:
       tag_name: ${{ steps.meta.outputs.tag_name }}
       version: ${{ steps.meta.outputs.version }}
       msix_version: ${{ steps.meta.outputs.msix_version }}
+      source_sha: ${{ steps.meta.outputs.source_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,6 +55,7 @@ jobs:
       - name: Compute release version
         id: meta
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag_name }}
@@ -61,15 +63,40 @@ jobs:
           set -euo pipefail
           if [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${INPUT_TAG}" ]]; then
             tag="${INPUT_TAG}"
+            if ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" 2>&1)"; then
+              obj_type="$(jq -r '.object.type' <<<"${ref_json}")"
+              obj_sha="$(jq -r '.object.sha' <<<"${ref_json}")"
+              while [[ "${obj_type}" == "tag" ]]; do
+                ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}")"
+                obj_type="$(jq -r '.object.type' <<<"${ref_json}")"
+                obj_sha="$(jq -r '.object.sha' <<<"${ref_json}")"
+              done
+              if [[ "${obj_type}" != "commit" ]]; then
+                echo "::error::Tag '${tag}' resolved to unexpected object type '${obj_type}' (${obj_sha})"
+                exit 1
+              fi
+              source_sha="${obj_sha}"
+            elif grep -q 'HTTP 404' <<<"${ref_json}"; then
+              source_sha="${GITHUB_SHA}"
+            else
+              echo "::error::Failed to query tag '${tag}': ${ref_json}"
+              exit 1
+            fi
           else
             tag="${REF_NAME}"
+            source_sha="${GITHUB_SHA}"
           fi
 
           if [[ "${tag}" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)(-.+)?$ ]]; then
             version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
             msix_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}.0"
           else
-            cmake_ver="$(sed -nE 's/^project\(StremioQt VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' qt/CMakeLists.txt | awk 'NR==1')"
+            if [[ "${source_sha}" == "${GITHUB_SHA}" ]]; then
+              cmake_text="$(cat qt/CMakeLists.txt)"
+            else
+              cmake_text="$(gh api -H 'Accept: application/vnd.github.raw' "repos/${GITHUB_REPOSITORY}/contents/qt/CMakeLists.txt?ref=${source_sha}")"
+            fi
+            cmake_ver="$(sed -nE 's/^project\(StremioQt VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' <<<"${cmake_text}" | awk 'NR==1')"
             if [[ -z "${cmake_ver}" ]]; then
               echo "::error::Could not determine version from tag '${tag}' or qt/CMakeLists.txt"
               exit 1
@@ -82,12 +109,14 @@ jobs:
             echo "tag_name=${tag}"
             echo "version=${version}"
             echo "msix_version=${msix_version}"
+            echo "source_sha=${source_sha}"
           } >> "${GITHUB_OUTPUT}"
-          echo "Resolved tag=${tag}, version=${version}, msix_version=${msix_version}"
+          echo "Resolved tag=${tag}, source_sha=${source_sha}, version=${version}, msix_version=${msix_version}"
 
   linux-build:
     name: Build Linux Release (Fedora 45)
     runs-on: ubuntu-24.04
+    needs: [prepare]
     container:
       image: quay.io/fedora/fedora:45
     defaults:
@@ -104,6 +133,7 @@ jobs:
           echo "/usr/bin" >> "${GITHUB_PATH}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
           submodules: true
           persist-credentials: false
       - name: Install Linux Qt & mpv dependencies
@@ -194,6 +224,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
           persist-credentials: false
       - name: Download staged Flatpak payload
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -250,11 +281,14 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      signing_mode: ${{ steps.package.outputs.signing_mode }}
     env:
       BINDGEN_EXTRA_CLANG_ARGS: '-D__clang_major__=22'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
           submodules: true
           persist-credentials: false
       - name: Set up Python
@@ -322,6 +356,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
       - name: Stage, pack, and sign MSIX package
+        id: package
         shell: pwsh
         env:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
@@ -368,6 +403,7 @@ jobs:
           $pfxPath = Join-Path $env:RUNNER_TEMP 'msix-signing.pfx'
           $pfxPassword = ''
           $publisher = 'CN=Stremio'
+          $signingMode = 'self-signed'
           try {
             if (-not [string]::IsNullOrWhiteSpace($env:CERT_PFX_BASE64)) {
               Write-Host 'Using repository signing certificate.'
@@ -376,6 +412,7 @@ jobs:
               $secPwd = ConvertTo-SecureString -String $pfxPassword -Force -AsPlainText
               $certObj = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfxPath, $secPwd)
               $publisher = $certObj.Subject
+              $signingMode = 'repository'
             } else {
               Write-Host 'WINDOWS_CERT_PFX_BASE64 not set; generating ephemeral self-signed certificate for test signing.'
               $pfxPassword = [System.Guid]::NewGuid().ToString('N')
@@ -386,12 +423,37 @@ jobs:
               Export-PfxCertificate -Cert $certObj -FilePath $pfxPath -Password $secPwd | Out-Null
             }
 
-            # Render AppxManifest.xml with exact publisher, version, and arch.
-            $manifest = Get-Content -LiteralPath 'packaging\msix\AppxManifest.xml.in' -Raw
-            $manifest = $manifest.Replace('@PUBLISHER@', $publisher)
-            $manifest = $manifest.Replace('@VERSION@', $env:MSIX_VERSION)
-            $manifest = $manifest.Replace('@PROCESSOR_ARCH@', 'x64')
-            [System.IO.File]::WriteAllText((Join-Path $stagingDir 'AppxManifest.xml'), $manifest, [System.Text.UTF8Encoding]::new($false))
+            # Render AppxManifest.xml via XML DOM so special characters in Publisher are escaped.
+            $manifestXml = [System.Xml.XmlDocument]::new()
+            $manifestXml.PreserveWhitespace = $true
+            $manifestXml.Load((Resolve-Path -LiteralPath 'packaging\msix\AppxManifest.xml.in').Path)
+            $ns = [System.Xml.XmlNamespaceManager]::new($manifestXml.NameTable)
+            $ns.AddNamespace('m', 'http://schemas.microsoft.com/appx/manifest/foundation/windows10')
+            $identityNode = $manifestXml.SelectSingleNode('/m:Package/m:Identity', $ns)
+            if (-not $identityNode) {
+              throw 'Could not locate Package/Identity element in AppxManifest.xml.in'
+            }
+            $identityNode.SetAttribute('Publisher', $publisher)
+            $identityNode.SetAttribute('Version', $env:MSIX_VERSION)
+            $identityNode.SetAttribute('ProcessorArchitecture', 'x64')
+            $manifestPath = Join-Path $stagingDir 'AppxManifest.xml'
+            $writerSettings = [System.Xml.XmlWriterSettings]::new()
+            $writerSettings.Encoding = [System.Text.UTF8Encoding]::new($false)
+            $writerSettings.Indent = $false
+            $writer = [System.Xml.XmlWriter]::Create($manifestPath, $writerSettings)
+            try {
+              $manifestXml.Save($writer)
+            } finally {
+              $writer.Dispose()
+            }
+            $verifyXml = [System.Xml.XmlDocument]::new()
+            $verifyXml.Load($manifestPath)
+            $verifyNs = [System.Xml.XmlNamespaceManager]::new($verifyXml.NameTable)
+            $verifyNs.AddNamespace('m', 'http://schemas.microsoft.com/appx/manifest/foundation/windows10')
+            $verifyPublisher = $verifyXml.SelectSingleNode('/m:Package/m:Identity', $verifyNs).GetAttribute('Publisher')
+            if ($verifyPublisher -ne $publisher) {
+              throw "Rendered AppxManifest.xml Publisher mismatch: expected '$publisher', got '$verifyPublisher'"
+            }
 
             # Generate resources.pri (required for Windows Shell/Start Menu integration).
             $priConfig = Join-Path $stagingDir 'priconfig.xml'
@@ -414,7 +476,8 @@ jobs:
             # Generate SHA-256 checksum file.
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $msixPath).Hash.ToLowerInvariant()
             [System.IO.File]::WriteAllText("$msixPath.sha256", "$hash  $msixName`n", [System.Text.UTF8Encoding]::new($false))
-            Write-Host "Built and signed $msixName ($hash)"
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "signing_mode=$signingMode"
+            Write-Host "Built and signed $msixName ($hash, signing_mode=$signingMode)"
           } finally {
             if (Test-Path -LiteralPath $pfxPath) {
               Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
@@ -423,7 +486,7 @@ jobs:
       - name: Upload MSIX artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: stremio-windows-msix-x64
+          name: ${{ steps.package.outputs.signing_mode == 'repository' && 'stremio-windows-msix-x64' || 'stremio-windows-msix-x64-test-signed' }}
           path: |
             stremio-qt-${{ needs.prepare.outputs.version }}-x64.msix
             stremio-qt-${{ needs.prepare.outputs.version }}-x64.msix.sha256
@@ -433,16 +496,51 @@ jobs:
     name: Publish GitHub Release
     runs-on: ubuntu-24.04
     needs: [prepare, linux-flatpak, windows-msix]
-    if: startsWith(github.ref, 'refs/tags/') || inputs.publish_release == true
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - name: Download release artifacts
+      - name: Verify signing approval and tag binding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+          WINDOWS_SIGNING_MODE: ${{ needs.windows-msix.outputs.signing_mode }}
+        run: |
+          set -euo pipefail
+          if [[ "${WINDOWS_SIGNING_MODE}" != "repository" ]]; then
+            echo "::error::Refusing to publish release: Windows MSIX signing_mode is '${WINDOWS_SIGNING_MODE}', expected 'repository' (configure WINDOWS_CERT_PFX_BASE64)."
+            exit 1
+          fi
+          if ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG_NAME}" 2>&1)"; then
+            obj_type="$(jq -r '.object.type' <<<"${ref_json}")"
+            obj_sha="$(jq -r '.object.sha' <<<"${ref_json}")"
+            while [[ "${obj_type}" == "tag" ]]; do
+              ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}")"
+              obj_type="$(jq -r '.object.type' <<<"${ref_json}")"
+              obj_sha="$(jq -r '.object.sha' <<<"${ref_json}")"
+            done
+            if [[ "${obj_sha}" != "${SOURCE_SHA}" ]]; then
+              echo "::error::Destination tag '${TAG_NAME}' points to ${obj_sha}, but artifacts were built from ${SOURCE_SHA}."
+              exit 1
+            fi
+          elif grep -q 'HTTP 404' <<<"${ref_json}"; then
+            echo "Tag '${TAG_NAME}' does not exist yet; release will create it at ${SOURCE_SHA}."
+          else
+            echo "::error::Failed to verify tag '${TAG_NAME}': ${ref_json}"
+            exit 1
+          fi
+      - name: Download Linux Flatpak artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: stremio-linux-flatpak-x86_64
           path: release-dist
-          merge-multiple: true
+      - name: Download Windows MSIX artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stremio-windows-msix-x64
+          path: release-dist
       - name: Generate combined SHA256SUMS.txt
         run: |
           set -euo pipefail
@@ -454,6 +552,7 @@ jobs:
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ needs.prepare.outputs.tag_name }}
+          target_commitish: ${{ needs.prepare.outputs.source_sha }}
           name: Release ${{ needs.prepare.outputs.tag_name }}
           generate_release_notes: true
           draft: ${{ inputs.draft || false }}
