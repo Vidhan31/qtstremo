@@ -429,6 +429,9 @@ impl HlsEngine {
                 );
                 return Ok(probe);
             }
+            if attempt_idx + 1 == attempts.len() {
+                return Ok(probe);
+            }
             tracing::debug!(
                 "probe_video: escalating probe budget after attempt {} (streams={}, container={})",
                 attempt_idx + 1,
@@ -437,7 +440,7 @@ impl HlsEngine {
             );
         }
 
-        Self::probe_video_with_limits(file_path, 5_000_000, 5_000_000).await
+        Err(anyhow::anyhow!("probe_video attempts list is empty"))
     }
 
     #[expect(
