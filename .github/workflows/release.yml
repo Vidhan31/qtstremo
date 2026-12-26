@@ -326,7 +326,7 @@ jobs:
           DEB_FILE="$(find dist/deb -maxdepth 1 -name '*.deb' | awk 'NR==1')"
           test -n "${DEB_FILE}"
           dpkg-deb --info "${DEB_FILE}"
-          dpkg-deb --contents "${DEB_FILE}" | head -n 60
+          dpkg-deb --contents "${DEB_FILE}" | awk 'NR<=60'
           echo "Running lintian (informational for bundled Qt under /opt):"
           lintian --no-tag-display-limit "${DEB_FILE}" || true
           apt-get update -qq
@@ -523,7 +523,6 @@ jobs:
             libdrm \
             libplacebo \
             libpulse \
-            libtorrent-rasterbar \
             libva \
             luajit \
             meson \
@@ -533,6 +532,7 @@ jobs:
             ninja \
             openssl \
             patchelf \
+            perl \
             pipewire \
             pkgconf \
             python-jinja \
@@ -547,19 +547,27 @@ jobs:
             sudo \
             tar \
             uchardet \
+            unzip \
             vulkan-headers \
             vulkan-icd-loader \
             wayland-protocols \
             xxhash \
-            zimg
+            xz \
+            zimg \
+            zip \
+            zstd
           git config --global --add safe.directory "${GITHUB_WORKSPACE}"
           echo "Arch Qt6 & mpv versions:"
-          pacman -Q qt6-base mpv libtorrent-rasterbar
+          pacman -Q qt6-base mpv
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.source_sha }}
           submodules: true
           persist-credentials: false
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
       - name: Build pinned libmpv if distro mpv API < 2.7
         run: |
           set -euo pipefail
@@ -587,8 +595,9 @@ jobs:
           cp packaging/arch/stremio-qt.install "${WORK_DIR}/stremio-qt.install"
           sed -i "s/^pkgver=.*/pkgver=${ARCH_VERSION}/" "${WORK_DIR}/PKGBUILD"
           chown -R builduser:builduser "${WORK_DIR}"
+          chown -R builduser:builduser "${VCPKG_INSTALLED_DIR}"
 
-          su - builduser -c "cd '${WORK_DIR}' && makepkg --noconfirm --nodeps --noextract"
+          su - builduser -c "cd '${WORK_DIR}' && VCPKG_ROOT='${VCPKG_ROOT}' VCPKG_INSTALLED_DIR='${VCPKG_INSTALLED_DIR}' VCPKGRS_TRIPLET='${VCPKGRS_TRIPLET}' makepkg --noconfirm --nodeps --noextract"
           cp "${WORK_DIR}"/stremio-qt-*.pkg.tar.zst dist/arch/
       - name: Inspect, lint, and verify clean install
         run: |

@@ -37,9 +37,11 @@ fi
 install -m 0644 %{_sourcedir}/com.stremio.Stremio.desktop %{buildroot}%{_datadir}/applications/com.stremio.Stremio.desktop
 install -m 0644 %{_sourcedir}/com.stremio.Stremio.metainfo.xml %{buildroot}%{_datadir}/metainfo/com.stremio.Stremio.metainfo.xml
 install -m 0644 %{_sourcedir}/com.stremio.Stremio.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/com.stremio.Stremio.svg
+mkdir -p %{buildroot}%{_licensedir}/%{name}
+install -m 0644 %{_sourcedir}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 
 %files
-%license %{_sourcedir}/LICENSE
+%license %{_licensedir}/%{name}/LICENSE
 %{_bindir}/stremio-qt
 %if 0%{?_has_private_mpv}
 %{_libdir}/%{name}

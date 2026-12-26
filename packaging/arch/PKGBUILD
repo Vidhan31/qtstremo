@@ -16,7 +16,6 @@ depends=(
   'hicolor-icon-theme'
   'mpv'
   'openssl'
-  'libtorrent-rasterbar'
   'gcc-libs'
   'glibc'
 )
