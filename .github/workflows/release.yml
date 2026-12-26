@@ -1,9 +1,6 @@
 name: Release
 
 on:
-  # TEMPORARY: verify Flatpak & MSIX builds on PR #79; remove before final handoff.
-  pull_request:
-    branches: [main]
   push:
     tags:
       - 'v*.*.*'
