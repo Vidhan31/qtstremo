@@ -75,7 +75,7 @@ void precomputeDerivedFields(QVector<BoardCatalogEntry>& catalogs) {
 }
 
 QString formatCatalogDisplayTitle(const BoardCatalogEntry& entry) {
-    const QString baseTitle = !entry.title.isEmpty() ? entry.title : entry.name;
+    QString baseTitle = !entry.title.isEmpty() ? entry.title : entry.name;
     if (entry.catalogType.isEmpty()) {
         return baseTitle;
     }
