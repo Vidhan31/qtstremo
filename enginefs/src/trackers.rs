@@ -85,7 +85,10 @@ impl TrackerManager {
                 warn!(error = %e, "Failed to fetch initial trackers");
             }
 
-            let mut interval = tokio::time::interval(REFRESH_CHECK_INTERVAL);
+            let mut interval = tokio::time::interval_at(
+                tokio::time::Instant::now() + REFRESH_CHECK_INTERVAL,
+                REFRESH_CHECK_INTERVAL,
+            );
             loop {
                 interval.tick().await;
                 if let Err(e) = manager
@@ -120,7 +123,10 @@ impl TrackerManager {
             }
 
             // Periodic check for refresh
-            let mut interval = tokio::time::interval(REFRESH_CHECK_INTERVAL);
+            let mut interval = tokio::time::interval_at(
+                tokio::time::Instant::now() + REFRESH_CHECK_INTERVAL,
+                REFRESH_CHECK_INTERVAL,
+            );
             loop {
                 interval.tick().await;
                 if let Err(e) = manager.refresh_if_needed().await {
