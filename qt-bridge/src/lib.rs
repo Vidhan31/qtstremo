@@ -5,8 +5,9 @@
 /// `HashMap` churn measured ~1.5x faster than glibc malloc overall
 /// (2.7x on small-string clone churn) at ~5MB extra peak RSS on a
 /// small workload. Only Rust allocations route here; C++/Qt keep
-/// glibc malloc. Feature-gated so `--no-default-features` falls back
-/// to the system allocator.
+/// glibc malloc. Feature-gated and off by default in Cargo dev
+/// builds; enable with `--features mimalloc` (or `STREMIO_MIMALLOC=ON`
+/// in `CMake`, the default for `Release`).
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
