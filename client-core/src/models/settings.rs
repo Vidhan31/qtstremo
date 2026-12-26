@@ -1047,10 +1047,6 @@ impl SettingsController {
             .and_then(|model| model.ctx.profile.uid());
         let rt = Arc::clone(&self.runtime);
         tokio::spawn(async move {
-            let _ = crate::db::set_setting("interface_language", &lang).await;
-            let _ =
-                crate::db::insert_log("INFO", &format!("Interface language changed to: {lang}"))
-                    .await;
             if !rt
                 .model()
                 .is_ok_and(|model| model.ctx.profile.uid() == target_uid)
@@ -1060,6 +1056,9 @@ impl SettingsController {
                 );
                 return;
             }
+            let _ =
+                crate::db::insert_log("INFO", &format!("Interface language changed to: {lang}"))
+                    .await;
             // Enforce the initiating UID again inside the retry loop:
             // the check above cannot stop a profile switch landing
             // between it and a later attempt's fresh clone.
@@ -1078,10 +1077,6 @@ impl SettingsController {
             .ok()
             .and_then(|model| model.ctx.profile.uid());
         tokio::spawn(async move {
-            let _ = crate::db::set_setting("subtitles_language", &lang).await;
-            let _ =
-                crate::db::insert_log("INFO", &format!("Subtitles language changed to: {lang}"))
-                    .await;
             if !rt
                 .model()
                 .is_ok_and(|model| model.ctx.profile.uid() == target_uid)
@@ -1091,6 +1086,9 @@ impl SettingsController {
                 );
                 return;
             }
+            let _ =
+                crate::db::insert_log("INFO", &format!("Subtitles language changed to: {lang}"))
+                    .await;
             update_profile_settings_for_uid(&rt, Some(&target_uid), |settings| {
                 // An empty preference means "unset" upstream (same
                 // convention as audio_language), never Some("").
