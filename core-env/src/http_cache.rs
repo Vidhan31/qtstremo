@@ -288,6 +288,26 @@ where
             return;
         }
 
+        if i64::from(response.status) == entry.status
+            && response.body == entry.body
+            && response.etag == entry.etag
+            && response.last_modified == entry.last_modified
+        {
+            let validated_at = if response.no_cache { 0 } else { now };
+            if let Err(error) = mark_validated(
+                &request.cache_key,
+                validated_at,
+                now,
+                response.etag.as_deref(),
+                response.last_modified.as_deref(),
+            )
+            .await
+            {
+                tracing::debug!(%error, "HTTP cache unchanged validation update failed");
+            }
+            return;
+        }
+
         if let Err(error) = write_response(&request, response, now).await {
             tracing::debug!(%error, "HTTP cache revalidation write failed");
         }
