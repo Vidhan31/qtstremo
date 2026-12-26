@@ -531,7 +531,7 @@ impl WindowController {
         }
         let runtime = Arc::clone(&self.runtime);
         tokio::spawn(async move {
-            let display_path = path.display().to_string();
+            let display_path = core_env::path_for_log(&path);
             let read_result = tokio::task::spawn_blocking(move || std::fs::read(path)).await;
             match read_result {
                 Ok(Ok(bytes)) => {
@@ -715,7 +715,6 @@ impl AppSession {
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
 
         let storage_task = tokio::spawn(load_startup_storage());
-        let _playback_files_task = tokio::task::spawn(async {});
         let server_handle = server_task
             .await
             .map_err(|error| anyhow::anyhow!("stream-server startup task failed: {error}"))?
