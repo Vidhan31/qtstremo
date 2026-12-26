@@ -610,6 +610,10 @@ pub fn extract_tidb_target(
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "mirrors the four independent tidb_show_* user preferences from AppConfig"
+)]
 struct TidbVisibility {
     intro: bool,
     recap: bool,
@@ -3845,11 +3849,8 @@ mod tests {
             start_secs: 300.0,
             end_secs: 360.0,
         }];
-        let (timeline, change) = recompute_skip_state(
-            &mut state,
-            20.0,
-            TidbVisibility::from_config(&config::AppConfig::default()),
-        );
+        let visibility = TidbVisibility::from_config(&config::AppConfig::default());
+        let (timeline, change) = recompute_skip_state(&mut state, 20.0, visibility);
         drop(state);
         assert_eq!(
             timeline.as_ref().map(|v| (v.len(), v[0].kind.as_str())),
