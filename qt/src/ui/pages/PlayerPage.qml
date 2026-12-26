@@ -26,6 +26,7 @@ Item {
     property real lastAnnouncedVolume: -1
     property bool hasAnnouncedMediaState: false
     property int displayedPositionSecs: 0
+    property int lastSubtitleTrackId: -1
     signal fullscreenToggleRequested
 
     onControlsVisibleChanged: {
@@ -55,6 +56,10 @@ Item {
     readonly property bool isSeeking: seekSlider.pressed
     readonly property bool anyPopupOpen: volumePopup.visible || audioPopup.visible || subtitlePopup.visible
                                          || speedPopup.visible || sleepPopup.visible || morePopup.visible
+    readonly property bool textInputFocused: mediaUrlField.textInputItem !== null
+                                             && mediaUrlField.textInputItem.activeFocus
+    readonly property bool playerShortcutsEnabled: playerPageRoot.visible && playerPageRoot.enabled &&
+                                                   !playerPageRoot.textInputFocused && !playerPageRoot.anyPopupOpen
     readonly property bool anyControlFocused: {
         const win = playerPageRoot.Window.window;
         const activeItem = win ? win.activeFocusItem : null;
@@ -89,6 +94,7 @@ Item {
                                                                                                                   * 720.0)
                                                                                                   + 18)) : 22
     readonly property list<real> speedOptions: [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+    readonly property list<string> digitSeekSequences: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
     readonly property list<string> aspectRatioOptions: ["auto", "16:9", "21:9", "4:3", "stretch"]
     readonly property list<string> aspectRatioLabels: [qsTr("Auto"), qsTr("16:9"), qsTr("21:9"), qsTr("4:3"), qsTr(
             "Stretch")]
@@ -336,6 +342,133 @@ Item {
             return;
         }
         NavigationState.back();
+    }
+
+    function stepPlaybackSpeed(delta: int): void {
+        const options = playerPageRoot.speedOptions;
+        if (options.length === 0) {
+            return;
+        }
+        let nearestIndex = 0;
+        let smallestDiff = Math.abs(MpvPlayerController.playbackSpeed - options[0]);
+        for (let i = 1; i < options.length; ++i) {
+            const diff = Math.abs(MpvPlayerController.playbackSpeed - options[i]);
+            if (diff < smallestDiff) {
+                smallestDiff = diff;
+                nearestIndex = i;
+            }
+        }
+        const nextIndex = Math.max(0, Math.min(options.length - 1, nearestIndex + delta));
+        MpvPlayerController.setPlaybackSpeed(options[nextIndex]);
+        playerPageRoot.revealControls();
+    }
+
+    function toggleSubtitles(): void {
+        const ids = MpvPlayerController.subtitleTrackIds;
+        if (MpvPlayerController.activeSubtitleTrackId > 0) {
+            playerPageRoot.lastSubtitleTrackId = MpvPlayerController.activeSubtitleTrackId;
+            MpvPlayerController.selectSubtitleTrack(0);
+            A11y.say(playerPageRoot, qsTr("Subtitles off"), false);
+            playerPageRoot.revealControls();
+            return;
+        }
+        let targetId = 0;
+        for (let i = 0; i < ids.length; ++i) {
+            if (ids[i] === playerPageRoot.lastSubtitleTrackId && ids[i] > 0) {
+                targetId = ids[i];
+                break;
+            }
+        }
+        if (targetId <= 0) {
+            for (let i = 0; i < ids.length; ++i) {
+                if (ids[i] > 0) {
+                    targetId = ids[i];
+                    break;
+                }
+            }
+        }
+        if (targetId > 0) {
+            MpvPlayerController.selectSubtitleTrack(targetId);
+            const idx = ids.indexOf(targetId);
+            const label = (idx >= 0 && idx < MpvPlayerController.subtitleTrackLabels.length)
+                  ? MpvPlayerController.subtitleTrackLabels[idx] : qsTr("On");
+            A11y.say(playerPageRoot, qsTr("Subtitles: %1").arg(label), false);
+            playerPageRoot.revealControls();
+        }
+    }
+
+    function cycleSubtitleTrack(): void {
+        const ids = MpvPlayerController.subtitleTrackIds;
+        const labels = MpvPlayerController.subtitleTrackLabels;
+        if (ids.length === 0) {
+            return;
+        }
+        let firstId = 0;
+        let firstLabel = "";
+        let nextId = 0;
+        let nextLabel = "";
+        let foundCurrent = false;
+        let validCount = 0;
+        const activeId = MpvPlayerController.activeSubtitleTrackId;
+        for (let i = 0; i < ids.length; ++i) {
+            const id = ids[i];
+            if (id <= 0) {
+                continue;
+            }
+            const label = i < labels.length ? labels[i] : qsTr("Track %1").arg(id);
+            if (validCount === 0) {
+                firstId = id;
+                firstLabel = label;
+            }
+            if (foundCurrent && nextId === 0) {
+                nextId = id;
+                nextLabel = label;
+            }
+            if (id === activeId) {
+                foundCurrent = true;
+            }
+            validCount += 1;
+        }
+        if (validCount === 0) {
+            return;
+        }
+        if (!foundCurrent) {
+            playerPageRoot.lastSubtitleTrackId = firstId;
+            MpvPlayerController.selectSubtitleTrack(firstId);
+            A11y.say(playerPageRoot, qsTr("Subtitles: %1").arg(firstLabel), false);
+        } else if (nextId > 0) {
+            playerPageRoot.lastSubtitleTrackId = nextId;
+            MpvPlayerController.selectSubtitleTrack(nextId);
+            A11y.say(playerPageRoot, qsTr("Subtitles: %1").arg(nextLabel), false);
+        } else {
+            playerPageRoot.lastSubtitleTrackId = activeId;
+            MpvPlayerController.selectSubtitleTrack(0);
+            A11y.say(playerPageRoot, qsTr("Subtitles off"), false);
+        }
+        playerPageRoot.revealControls();
+    }
+
+    function cycleAudioTrack(): void {
+        const ids = MpvPlayerController.audioTrackIds;
+        const labels = MpvPlayerController.audioTrackLabels;
+        if (ids.length < 2) {
+            return;
+        }
+        const currentIdx = ids.indexOf(MpvPlayerController.activeAudioTrackId);
+        const nextIdx = (currentIdx + 1) % ids.length;
+        const nextId = ids[nextIdx];
+        const nextLabel = nextIdx < labels.length ? labels[nextIdx] : qsTr("Track %1").arg(nextId);
+        MpvPlayerController.selectAudioTrack(nextId);
+        A11y.say(playerPageRoot, qsTr("Audio: %1").arg(nextLabel), false);
+        playerPageRoot.revealControls();
+    }
+
+    function seekToFraction(fraction: real): void {
+        if (!MpvPlayerController.hasMedia || MpvPlayerController.duration <= 0) {
+            return;
+        }
+        MpvPlayerController.seekAbsolute(MpvPlayerController.duration * fraction);
+        playerPageRoot.revealControls();
     }
 
     // Minimalist menu row shared across Audio, Subtitle, Speed, and Sleep popups.
@@ -765,37 +898,7 @@ Item {
         }
     }
     Keys.onPressed: function (event: KeyEvent) {
-        if (event.key === Qt.Key_M) {
-            MpvPlayerController.toggleMute();
-            playerPageRoot.revealControls();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_F) {
-            playerPageRoot.fullscreenToggleRequested();
-            playerPageRoot.revealControls();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_K && MpvPlayerController.hasMedia) {
-            MpvPlayerController.togglePause();
-            playerPageRoot.revealControls();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_J && MpvPlayerController.hasMedia) {
-            MpvPlayerController.seekRelative(-MpvPlayerController.seekStepSeconds);
-            playerPageRoot.revealControls();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_L && MpvPlayerController.hasMedia) {
-            MpvPlayerController.seekRelative(MpvPlayerController.seekStepSeconds);
-            playerPageRoot.revealControls();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_I) {
-            playerPageRoot.statsVisible = !playerPageRoot.statsVisible;
-            if (playerPageRoot.statsVisible) {
-                playerPageRoot.revealControls();
-            }
-            event.accepted = true;
-        } else if (event.key === Qt.Key_S && MpvPlayerController.skipSegmentVisible) {
-            MpvPlayerController.skipActiveSegment();
-            playerPageRoot.revealControls();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_PageUp && MpvPlayerController.chapterCount > 0) {
+        if (event.key === Qt.Key_PageUp && MpvPlayerController.chapterCount > 0) {
             if (MpvPlayerController.nextChapter()) {
                 playerPageRoot.revealControls();
             }
@@ -805,36 +908,178 @@ Item {
                 playerPageRoot.revealControls();
             }
             event.accepted = true;
-        } else if (event.key === Qt.Key_P && (event.modifiers & Qt.ShiftModifier) && MpvPlayerController.chapterCount
-                   > 0) {
+        }
+    }
+
+    // Scoped player shortcuts (WCAG 2.1.4: disabled whenever a text input or popup is open).
+    Shortcut {
+        sequences: ["M"]
+        enabled: playerPageRoot.playerShortcutsEnabled
+        onActivated: {
+            MpvPlayerController.toggleMute();
+            playerPageRoot.revealControls();
+        }
+    }
+
+    Shortcut {
+        sequences: ["F"]
+        enabled: playerPageRoot.playerShortcutsEnabled
+        onActivated: {
+            playerPageRoot.fullscreenToggleRequested();
+            playerPageRoot.revealControls();
+        }
+    }
+
+    Shortcut {
+        sequences: ["K"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasMedia
+        onActivated: {
+            MpvPlayerController.togglePause();
+            playerPageRoot.revealControls();
+        }
+    }
+
+    Shortcut {
+        sequences: ["J"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasMedia
+        onActivated: {
+            MpvPlayerController.seekRelative(-MpvPlayerController.seekStepSeconds);
+            playerPageRoot.revealControls();
+        }
+    }
+
+    Shortcut {
+        sequences: ["L"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasMedia
+        onActivated: {
+            MpvPlayerController.seekRelative(MpvPlayerController.seekStepSeconds);
+            playerPageRoot.revealControls();
+        }
+    }
+
+    Shortcut {
+        sequences: ["I"]
+        enabled: playerPageRoot.playerShortcutsEnabled
+        onActivated: {
+            playerPageRoot.statsVisible = !playerPageRoot.statsVisible;
+            if (playerPageRoot.statsVisible) {
+                playerPageRoot.revealControls();
+            }
+        }
+    }
+
+    Shortcut {
+        sequences: ["S"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.skipSegmentVisible
+        onActivated: {
+            MpvPlayerController.skipActiveSegment();
+            playerPageRoot.revealControls();
+        }
+    }
+
+    Shortcut {
+        sequences: ["Shift+P"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.chapterCount > 0
+        onActivated: {
             if (MpvPlayerController.previousChapter()) {
                 playerPageRoot.revealControls();
             }
-            event.accepted = true;
-        } else if (event.key === Qt.Key_N && (event.modifiers & Qt.ShiftModifier)) {
-            if (MpvPlayerController.chapterCount > 0 && MpvPlayerController.nextChapter()) {
+        }
+    }
+
+    Shortcut {
+        sequences: ["Shift+N"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.chapterCount > 0
+        onActivated: {
+            if (MpvPlayerController.nextChapter()) {
                 playerPageRoot.revealControls();
             }
-            event.accepted = true;
-        } else if (event.key === Qt.Key_N && MpvPlayerController.hasNextEpisode) {
-            MpvPlayerController.playNextEpisode();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_Z && MpvPlayerController.hasMedia) {
+        }
+    }
+
+    Shortcut {
+        sequences: ["N"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasNextEpisode
+        onActivated: MpvPlayerController.playNextEpisode()
+    }
+
+    Shortcut {
+        sequences: ["Z"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasMedia
+        onActivated: {
             MpvPlayerController.stepSubDelay(-0.1);
             playerPageRoot.revealControls();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_X && MpvPlayerController.hasMedia) {
+        }
+    }
+
+    Shortcut {
+        sequences: ["X"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasMedia
+        onActivated: {
             MpvPlayerController.stepSubDelay(0.1);
             playerPageRoot.revealControls();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_BracketLeft && MpvPlayerController.hasMedia) {
+        }
+    }
+
+    Shortcut {
+        sequences: ["["]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasMedia
+        onActivated: {
             MpvPlayerController.stepAudioDelay(-0.05);
             playerPageRoot.revealControls();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_BracketRight && MpvPlayerController.hasMedia) {
+        }
+    }
+
+    Shortcut {
+        sequences: ["]"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasMedia
+        onActivated: {
             MpvPlayerController.stepAudioDelay(0.05);
             playerPageRoot.revealControls();
-            event.accepted = true;
+        }
+    }
+
+    Shortcut {
+        sequences: ["<"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasMedia
+        onActivated: playerPageRoot.stepPlaybackSpeed(-1)
+    }
+
+    Shortcut {
+        sequences: [">"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasMedia
+        onActivated: playerPageRoot.stepPlaybackSpeed(1)
+    }
+
+    Shortcut {
+        sequences: ["C"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasMedia
+        onActivated: playerPageRoot.toggleSubtitles()
+    }
+
+    Shortcut {
+        sequences: ["V"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasMedia
+        onActivated: playerPageRoot.cycleSubtitleTrack()
+    }
+
+    Shortcut {
+        sequences: ["B"]
+        enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasMedia
+        onActivated: playerPageRoot.cycleAudioTrack()
+    }
+
+    Repeater {
+        model: playerPageRoot.digitSeekSequences
+
+        delegate: Shortcut {
+            required property int index
+            required property string modelData
+
+            sequences: [modelData]
+            enabled: playerPageRoot.playerShortcutsEnabled && MpvPlayerController.hasMedia
+                     && MpvPlayerController.duration > 0
+            onActivated: playerPageRoot.seekToFraction(index / 10.0)
         }
     }
 
@@ -1608,9 +1853,9 @@ Item {
                     iconName: MpvPlayerController.paused || MpvPlayerController.eofReached ? "play" : "pause"
                     iconSize: Theme.iconXl
                     buttonSize: 42
-                    tooltipText: MpvPlayerController.eofReached ? qsTr("Replay") : (MpvPlayerController.paused ? qsTr(
-                                                                                                                     "Play") : qsTr(
-                                                                                                                     "Pause"))
+                    tooltipText: MpvPlayerController.eofReached ? qsTr("Replay (Space)") : (MpvPlayerController.paused
+                                                                                            ? qsTr("Play (Space)") :
+                                                                                              qsTr("Pause (Space)"))
                     onClicked: {
                         MpvPlayerController.togglePause();
                         playerPageRoot.revealControls();
@@ -1621,7 +1866,7 @@ Item {
                     iconName: "seek-back"
                     iconSize: Theme.iconMd
                     buttonSize: Theme.touchTargetMin
-                    tooltipText: qsTr("Back %1s").arg(Math.round(MpvPlayerController.shortSeekStepSeconds))
+                    tooltipText: qsTr("Back %1s (←)").arg(Math.round(MpvPlayerController.shortSeekStepSeconds))
                     accessibleName: qsTr("Seek back %1 seconds").arg(Math.round(
                                                                          MpvPlayerController.shortSeekStepSeconds))
                     onClicked: {
@@ -1634,7 +1879,7 @@ Item {
                     iconName: "seek-forward"
                     iconSize: Theme.iconMd
                     buttonSize: Theme.touchTargetMin
-                    tooltipText: qsTr("Forward %1s").arg(Math.round(MpvPlayerController.shortSeekStepSeconds))
+                    tooltipText: qsTr("Forward %1s (→)").arg(Math.round(MpvPlayerController.shortSeekStepSeconds))
                     accessibleName: qsTr("Seek forward %1 seconds").arg(Math.round(
                                                                             MpvPlayerController.shortSeekStepSeconds))
                     onClicked: {
@@ -1675,7 +1920,7 @@ Item {
                     buttonSize: Theme.touchTargetMin
                     visible: MpvPlayerController.audioTrackIds.length > 0
                     iconColor: audioPopup.visible ? Theme.accentBright : Theme.textPrimary
-                    tooltipText: qsTr("Audio tracks")
+                    tooltipText: qsTr("Audio tracks (B)")
                     onClicked: {
                         if (audioPopup.visible) {
                             audioPopup.close();
@@ -1694,7 +1939,7 @@ Item {
                     buttonSize: Theme.touchTargetMin
                     iconColor: (subtitlePopup.visible || playerPageRoot.hasActiveSubtitle) ? Theme.accentBright :
                                                                                              Theme.textPrimary
-                    tooltipText: qsTr("Subtitles")
+                    tooltipText: qsTr("Subtitles (C / V)")
                     onClicked: {
                         if (subtitlePopup.visible) {
                             subtitlePopup.close();
@@ -1713,7 +1958,7 @@ Item {
                     buttonSize: Theme.touchTargetMin
                     iconColor: (speedPopup.visible || playerPageRoot.nonDefaultSpeed) ? Theme.accentBright :
                                                                                         Theme.textPrimary
-                    tooltipText: qsTr("Speed (%1×)").arg(MpvPlayerController.playbackSpeed)
+                    tooltipText: qsTr("Speed (%1×) (< / >)").arg(MpvPlayerController.playbackSpeed)
                     accessibleName: qsTr("Playback speed")
                     onClicked: {
                         if (speedPopup.visible) {
@@ -1797,7 +2042,7 @@ Item {
                     iconName: playerPageRoot.isFullscreen ? "window-restore" : "window-maximize"
                     iconSize: Theme.iconMd
                     buttonSize: Theme.touchTargetMin
-                    tooltipText: playerPageRoot.isFullscreen ? qsTr("Exit Fullscreen") : qsTr("Fullscreen")
+                    tooltipText: playerPageRoot.isFullscreen ? qsTr("Exit Fullscreen (F)") : qsTr("Fullscreen (F)")
                     onClicked: playerPageRoot.fullscreenToggleRequested()
                 }
             }
@@ -1837,7 +2082,7 @@ Item {
                 iconSize: Theme.iconMd
                 buttonSize: Theme.touchTargetMin
                 iconColor: MpvPlayerController.muted ? Theme.danger : Theme.textPrimary
-                tooltipText: MpvPlayerController.muted ? qsTr("Unmute") : qsTr("Mute")
+                tooltipText: MpvPlayerController.muted ? qsTr("Unmute (M)") : qsTr("Mute (M)")
                 onClicked: MpvPlayerController.toggleMute()
             }
 

@@ -17,6 +17,15 @@ QtObject {
     id: a11y
 
     property string lastMessage: ""
+    property int openModalCount: 0
+
+    function modalOpened(): void {
+        openModalCount += 1;
+    }
+
+    function modalClosed(): void {
+        openModalCount = Math.max(0, openModalCount - 1);
+    }
 
     property Timer duplicateWindowTimer: Timer {
         interval: 5000

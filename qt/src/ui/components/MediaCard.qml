@@ -118,6 +118,10 @@ T.Button {
         mediaCardRoot.activated();
         event.accepted = true;
     }
+    Keys.onSpacePressed: event => {
+        mediaCardRoot.activated();
+        event.accepted = true;
+    }
 
     background: Item {}
 

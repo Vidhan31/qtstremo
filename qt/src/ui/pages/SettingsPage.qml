@@ -3010,12 +3010,46 @@ Item {
                                         spacing: Theme.spaceXs
 
                                         ShortcutKeyBadge {
-                                            keyText: "Alt + Left"
+                                            keyText: ThemeHelper.systemRightToLeft ? "Alt + Right" : "Alt + Left"
                                         }
 
                                         ShortcutKeyBadge {
-                                            keyText: "Alt + Right"
+                                            keyText: ThemeHelper.systemRightToLeft ? "Alt + Left" : "Alt + Right"
                                         }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Switch Main Views")
+                                    description: qsTr("Jump to Board, Discover, Library, or Calendar.")
+
+                                    RowLayout {
+                                        spacing: Theme.spaceXs
+
+                                        ShortcutKeyBadge {
+                                            keyText: "F1"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "F2"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "F3"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "F4"
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Open Settings")
+                                    description: qsTr("Go to application settings.")
+
+                                    ShortcutKeyBadge {
+                                        keyText: "Ctrl + ,"
                                     }
                                 }
 
@@ -3035,6 +3069,170 @@ Item {
 
                                     ShortcutKeyBadge {
                                         keyText: "Esc"
+                                    }
+                                }
+                            }
+
+                            SettingsCard {
+                                Layout.fillWidth: true
+                                title: qsTr("Player")
+
+                                SettingsRow {
+                                    title: qsTr("Play / Pause")
+                                    description: qsTr("Toggle playback when the player is active.")
+
+                                    RowLayout {
+                                        spacing: Theme.spaceXs
+
+                                        ShortcutKeyBadge {
+                                            keyText: "Space"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "K"
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Seek")
+                                    description: qsTr("Short seek with arrows, long seek with Shift+Arrows or J / L.")
+
+                                    RowLayout {
+                                        spacing: Theme.spaceXs
+
+                                        ShortcutKeyBadge {
+                                            keyText: "← / →"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "J / L"
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Jump to position")
+                                    description: qsTr("Seek to 0%–90% of the video duration.")
+
+                                    ShortcutKeyBadge {
+                                        keyText: "0–9"
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Playback speed")
+                                    description: qsTr("Decrease or increase playback speed.")
+
+                                    RowLayout {
+                                        spacing: Theme.spaceXs
+
+                                        ShortcutKeyBadge {
+                                            keyText: "<"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: ">"
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Volume / Mute")
+                                    description: qsTr("Adjust volume by 5% or toggle mute.")
+
+                                    RowLayout {
+                                        spacing: Theme.spaceXs
+
+                                        ShortcutKeyBadge {
+                                            keyText: "↑ / ↓"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "M"
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Subtitles & Audio tracks")
+                                    description: qsTr("Toggle subtitles, cycle subtitle track, or cycle audio track.")
+
+                                    RowLayout {
+                                        spacing: Theme.spaceXs
+
+                                        ShortcutKeyBadge {
+                                            keyText: "C"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "V"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "B"
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Subtitle / Audio delay")
+                                    description: qsTr("Adjust subtitle delay (±100 ms) or audio delay (±50 ms).")
+
+                                    RowLayout {
+                                        spacing: Theme.spaceXs
+
+                                        ShortcutKeyBadge {
+                                            keyText: "Z / X"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "[ / ]"
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Chapters & Next episode")
+                                    description: qsTr("Switch chapters or play the next episode.")
+
+                                    RowLayout {
+                                        spacing: Theme.spaceXs
+
+                                        ShortcutKeyBadge {
+                                            keyText: "PgUp / PgDn"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "Shift + P / N"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "N"
+                                        }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Skip segment / Stats / Fullscreen")
+                                    description: qsTr(
+                                                     "Skip active intro or recap, toggle playback stats, or toggle fullscreen.")
+                                    showDivider: false
+
+                                    RowLayout {
+                                        spacing: Theme.spaceXs
+
+                                        ShortcutKeyBadge {
+                                            keyText: "S"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "I"
+                                        }
+
+                                        ShortcutKeyBadge {
+                                            keyText: "F"
+                                        }
                                     }
                                 }
                             }

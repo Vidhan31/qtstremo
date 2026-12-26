@@ -157,25 +157,55 @@ T.ApplicationWindow {
     contentItem.LayoutMirroring.enabled: ThemeHelper.systemRightToLeft
     contentItem.LayoutMirroring.childrenInherit: true
 
+    readonly property bool modalOverlayOpen: A11y.openModalCount > 0 || window.profilePickerActive
+                                             || addonDetailsDialog.opened || ContentSettingsController.dialogOpen
+
     Shortcut {
         sequences: [StandardKey.Find]
-        enabled: window.workspaceActive && !window.inDetailsRoute && !window.inPlayerRoute &&
-                 !window.profilePickerActive && !addonDetailsDialog.opened && !ContentSettingsController.dialogOpen
+        enabled: window.workspaceActive && !window.inDetailsRoute && !window.inPlayerRoute && !window.modalOverlayOpen
         onActivated: topBar.focusSearch()
     }
 
     Shortcut {
         sequences: ThemeHelper.systemRightToLeft ? ["Alt+Right"] : ["Alt+Left"]
-        enabled: window.workspaceActive && !window.profilePickerActive && !addonDetailsDialog.opened &&
-                 !ContentSettingsController.dialogOpen
+        enabled: window.workspaceActive && !window.modalOverlayOpen
         onActivated: NavigationState.back()
     }
 
     Shortcut {
         sequences: ThemeHelper.systemRightToLeft ? ["Alt+Left"] : ["Alt+Right"]
-        enabled: window.workspaceActive && !window.profilePickerActive && !addonDetailsDialog.opened &&
-                 !ContentSettingsController.dialogOpen
+        enabled: window.workspaceActive && !window.modalOverlayOpen
         onActivated: NavigationState.forward()
+    }
+
+    Shortcut {
+        sequences: ["F1"]
+        enabled: window.workspaceActive && !window.inPlayerRoute && !window.modalOverlayOpen
+        onActivated: NavigationState.selectTab(NavigationState.BoardTab)
+    }
+
+    Shortcut {
+        sequences: ["F2"]
+        enabled: window.workspaceActive && !window.inPlayerRoute && !window.modalOverlayOpen
+        onActivated: NavigationState.selectTab(NavigationState.DiscoverTab)
+    }
+
+    Shortcut {
+        sequences: ["F3"]
+        enabled: window.workspaceActive && !window.inPlayerRoute && !window.modalOverlayOpen
+        onActivated: NavigationState.selectTab(NavigationState.LibraryTab)
+    }
+
+    Shortcut {
+        sequences: ["F4"]
+        enabled: window.workspaceActive && !window.inPlayerRoute && !window.modalOverlayOpen
+        onActivated: NavigationState.selectTab(NavigationState.CalendarTab)
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Preferences]
+        enabled: window.workspaceActive && !window.inPlayerRoute && !window.modalOverlayOpen
+        onActivated: NavigationState.selectTab(NavigationState.SettingsTab)
     }
 
     Shortcut {
@@ -188,7 +218,7 @@ T.ApplicationWindow {
     Shortcut {
         sequences: ["Escape"]
         enabled: SettingsController.escExitFullscreen && window.visibility === Window.FullScreen &&
-                 !window.profilePickerActive && !addonDetailsDialog.opened && !ContentSettingsController.dialogOpen
+                 !window.modalOverlayOpen && !window.inPlayerRoute
         onActivated: window.visibility = Window.Windowed
     }
 

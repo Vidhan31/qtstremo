@@ -26,6 +26,7 @@ T.Popup {
     // previous row's checkbox or search field in the customization pane).
     property Item wiredFirstTrapItem: null
     property Item wiredLastTrapItem: null
+    property bool modalCounted: false
 
     modal: true
     focus: true
@@ -76,6 +77,10 @@ T.Popup {
 
     onAboutToShow: capturePreviousFocus()
     onOpened: {
+        if (!modalCounted) {
+            modalCounted = true;
+            A11y.modalOpened();
+        }
         if (firstFocusItem !== null) {
             firstFocusItem.forceActiveFocus();
             return;
@@ -84,7 +89,19 @@ T.Popup {
             firstTrapItem.forceActiveFocus();
         }
     }
-    onClosed: restorePreviousFocus()
+    onClosed: {
+        if (modalCounted) {
+            modalCounted = false;
+            A11y.modalClosed();
+        }
+        restorePreviousFocus();
+    }
+    Component.onDestruction: {
+        if (modalCounted) {
+            modalCounted = false;
+            A11y.modalClosed();
+        }
+    }
 
     enter: Transition {
         NumberAnimation {
