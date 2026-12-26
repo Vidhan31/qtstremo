@@ -66,6 +66,14 @@ check() {
 package() {
   local src_dir="${srcdir}/src-tree"
   install -Dm755 "${srcdir}/build/stremio-qt" "${pkgdir}/usr/bin/stremio-qt"
+  if [[ -d /opt/stremio-mpv/lib ]]; then
+    install -d "${pkgdir}/usr/lib/${pkgname}"
+    find /opt/stremio-mpv/lib -maxdepth 1 \( -name 'libmpv.so*' -o -name 'libplacebo.so*' \) \
+      -exec cp -a {} "${pkgdir}/usr/lib/${pkgname}/" \;
+    if command -v patchelf >/dev/null 2>&1; then
+      patchelf --set-rpath "\$ORIGIN/../lib/${pkgname}" "${pkgdir}/usr/bin/stremio-qt"
+    fi
+  fi
   install -Dm644 "${src_dir}/packaging/flatpak/com.stremio.Stremio.desktop" \
     "${pkgdir}/usr/share/applications/com.stremio.Stremio.desktop"
   install -Dm644 "${src_dir}/packaging/flatpak/com.stremio.Stremio.metainfo.xml" \

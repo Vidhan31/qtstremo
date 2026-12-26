@@ -443,7 +443,7 @@ jobs:
           mkdir -p "${TOPDIR}/SOURCES/lib"
           find /opt/stremio-mpv/lib -maxdepth 1 \( -name 'libmpv.so*' -o -name 'libplacebo.so*' \) \
             -exec cp -a {} "${TOPDIR}/SOURCES/lib/" \;
-          patchelf --set-rpath '$ORIGIN/../lib64/stremio-qt' "${TOPDIR}/SOURCES/stremio-qt"
+          patchelf --set-rpath "\$ORIGIN/../lib64/stremio-qt" "${TOPDIR}/SOURCES/stremio-qt"
 
           cp packaging/flatpak/com.stremio.Stremio.desktop "${TOPDIR}/SOURCES/"
           cp packaging/flatpak/com.stremio.Stremio.metainfo.xml "${TOPDIR}/SOURCES/"
@@ -511,6 +511,7 @@ jobs:
             cmake \
             curl \
             desktop-file-utils \
+            ffnvcodec-headers \
             ffmpeg \
             git \
             glslang \
@@ -531,6 +532,7 @@ jobs:
             namcap \
             ninja \
             openssl \
+            patchelf \
             pipewire \
             pkgconf \
             python-jinja \
