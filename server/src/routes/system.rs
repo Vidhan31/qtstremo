@@ -18,6 +18,9 @@ async fn combined_engine_stats(
     state: &AppState,
 ) -> HashMap<String, enginefs::backend::EngineStats> {
     let mut engines = state.engine.get_all_statistics().await;
+    if std::sync::Arc::ptr_eq(&state.engine, &state.download_engine) {
+        return engines;
+    }
     let download_engines = state.download_engine.get_all_statistics().await;
 
     // Direct playback/download requests use download_engine when disk-backed

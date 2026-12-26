@@ -13,7 +13,13 @@ pub(crate) async fn install_blockers(state: &AppState) -> Vec<String> {
         push_once(&mut blockers, "activeStreams");
     }
 
-    let download_engine = state.download_engine.diagnostics_snapshot().await;
+    let download_engine_owned;
+    let download_engine = if std::sync::Arc::ptr_eq(&state.engine, &state.download_engine) {
+        &engine
+    } else {
+        download_engine_owned = state.download_engine.diagnostics_snapshot().await;
+        &download_engine_owned
+    };
     let mut active_disk_files = HashSet::new();
     for stream in &download_engine.streams.active_file_streams {
         if stream.count > 0 {
