@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Stremio
+GenericName=Media Center
+Comment=Watch movies, TV series, and channels with addons
+Exec=stremio-qt %U
+Icon=com.stremio.Stremio
+Terminal=false
+Categories=AudioVideo;Video;Player;TV;
+MimeType=x-scheme-handler/stremio;
+StartupWMClass=com.stremio.Stremio
+Keywords=movies;series;streaming;media;video;

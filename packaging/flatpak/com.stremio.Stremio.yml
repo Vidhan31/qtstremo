@@ -1,0 +1,30 @@
+id: com.stremio.Stremio
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: stremio-qt
+rename-icon: com.stremio.Stremio
+separate-locales: false
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.ScreenSaver
+  - --own-name=org.mpris.MediaPlayer2.stremio
+  - --filesystem=xdg-run/discord-ipc-0
+
+modules:
+  - name: stremio-qt
+    buildsystem: simple
+    sources:
+      - type: dir
+        path: flatpak-stage
+    build-commands:
+      - cp -a . /app/
+      - chmod 0755 /app/bin/stremio-qt

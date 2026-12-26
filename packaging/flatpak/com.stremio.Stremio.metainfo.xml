@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.stremio.Stremio</id>
+  <name>Stremio</name>
+  <summary>Native Qt media center with embedded libmpv playback</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <developer id="com.stremio">
+    <name>Stremio</name>
+  </developer>
+  <description>
+    <p>
+      A native desktop client for Stremio built with Qt 6, Rust, and embedded libmpv playback.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.stremio.Stremio.desktop</launchable>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+    <category>Player</category>
+  </categories>
+  <content_rating type="oars-1.1" />
+  <url type="homepage">https://github.com/Vidhan31/qtstremo</url>
+  <url type="bugtracker">https://github.com/Vidhan31/qtstremo/issues</url>
+  <provides>
+    <mediatype>x-scheme-handler/stremio</mediatype>
+  </provides>
+</component>
