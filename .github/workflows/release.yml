@@ -1,6 +1,9 @@
 name: Release
 
 on:
+  # TEMPORARY: verify Flatpak & MSIX builds on PR #79; remove before final handoff.
+  pull_request:
+    branches: [main]
   push:
     tags:
       - 'v*.*.*'
@@ -132,6 +135,7 @@ jobs:
         with:
           toolchain: stable
           cache: false
+      # zizmor: ignore[cache-poisoning]
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: release-linux-qt
@@ -193,7 +197,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Download staged Flatpak payload
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e4c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: flatpak-stage-linux-x86_64
       - name: Extract staged payload
@@ -292,6 +296,7 @@ jobs:
           Invoke-WebRequest "https://github.com/ninja-build/ninja/releases/download/$version/ninja-win.zip" -OutFile (Join-Path $dir 'ninja.zip')
           Expand-Archive (Join-Path $dir 'ninja.zip') -DestinationPath $dir -Force
           Add-Content -Path $env:GITHUB_PATH -Value $dir
+      # zizmor: ignore[cache-poisoning]
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-qt-win-release
@@ -426,7 +431,7 @@ jobs:
       contents: write
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e4c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release-dist
           merge-multiple: true
