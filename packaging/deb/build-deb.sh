@@ -157,6 +157,8 @@ Depends: libc6 (>= 2.38),
  libxkbcommon0,
  zlib1g,
  libzstd1,
+ libshaderc1,
+ libmujs3,
  hicolor-icon-theme${EXTRA_DEPENDS:+,
  ${EXTRA_DEPENDS}}
 Recommends: libpipewire-0.3-0t64 | libpipewire-0.3-0,

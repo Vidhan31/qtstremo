@@ -476,7 +476,7 @@ jobs:
           test -x /opt/stremio-qt/bin/stremio-qt
           desktop-file-validate /usr/share/applications/com.stremio.Stremio.desktop
           echo "Checking shared libraries inside installed .deb:"
-          ldd_out="$(ldd /opt/stremio-qt/bin/stremio-qt)"
+          ldd_out="$(env -u LD_LIBRARY_PATH ldd /opt/stremio-qt/bin/stremio-qt)"
           printf '%s\n' "${ldd_out}"
           if printf '%s\n' "${ldd_out}" | grep -q 'not found'; then
             echo "::error::Missing shared libraries after .deb installation:"
@@ -609,7 +609,7 @@ jobs:
           test -x /usr/bin/stremio-qt
           desktop-file-validate /usr/share/applications/com.stremio.Stremio.desktop
           echo "Checking shared libraries inside installed .rpm:"
-          ldd_out="$(ldd /usr/bin/stremio-qt)"
+          ldd_out="$(env -u LD_LIBRARY_PATH ldd /usr/bin/stremio-qt)"
           printf '%s\n' "${ldd_out}"
           if printf '%s\n' "${ldd_out}" | grep -q 'not found'; then
             echo "::error::Missing shared libraries after .rpm installation:"
@@ -755,7 +755,7 @@ jobs:
           test -x /usr/bin/stremio-qt
           desktop-file-validate /usr/share/applications/com.stremio.Stremio.desktop
           echo "Checking shared libraries inside installed Arch package:"
-          ldd_out="$(ldd /usr/bin/stremio-qt)"
+          ldd_out="$(env -u LD_LIBRARY_PATH ldd /usr/bin/stremio-qt)"
           printf '%s\n' "${ldd_out}"
           if printf '%s\n' "${ldd_out}" | grep -q 'not found'; then
             echo "::error::Missing shared libraries after Arch package installation:"
