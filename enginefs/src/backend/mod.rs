@@ -482,6 +482,24 @@ impl TorrentSpeedProfile {
             normalized != requested,
         )
     }
+
+    /// Converts configured millisecond timeouts into clamped libtorrent
+    /// seconds as `(handshake_timeout_seconds, request_timeout_seconds)`.
+    /// A value of `0` preserves the backend's streaming default.
+    pub fn effective_timeout_seconds(&self) -> (i32, i32) {
+        let to_clamped_seconds = |ms: u64, min_s: u64, max_s: u64| -> i32 {
+            if ms == 0 {
+                0
+            } else {
+                let secs = ms.div_ceil(1000).clamp(min_s, max_s);
+                i32::try_from(secs).unwrap_or(i32::MAX)
+            }
+        };
+        (
+            to_clamped_seconds(self.bt_handshake_timeout, 3, 60),
+            to_clamped_seconds(self.bt_request_timeout, 2, 60),
+        )
+    }
 }
 
 impl Default for TorrentSpeedProfile {
@@ -755,4 +773,64 @@ pub struct EngineStats {
     /// Torrent metadata is available (false for a freshly added magnet that is
     /// still resolving its info dictionary).
     pub has_metadata: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_connection_limits_caps_per_torrent() {
+        let defaults = TorrentSpeedProfile::default();
+        assert_eq!(defaults.effective_connection_limits(), (800, 200, false));
+
+        let legacy_unlimited = TorrentSpeedProfile {
+            bt_max_connections: LEGACY_UNLIMITED_BT_MAX_CONNECTIONS,
+            ..Default::default()
+        };
+        assert_eq!(
+            legacy_unlimited.effective_connection_limits(),
+            (800, 200, true)
+        );
+
+        let small = TorrentSpeedProfile {
+            bt_max_connections: 100,
+            ..Default::default()
+        };
+        assert_eq!(small.effective_connection_limits(), (100, 40, false));
+    }
+
+    #[test]
+    fn effective_timeout_seconds_converts_and_clamps() {
+        let defaults = TorrentSpeedProfile::default();
+        assert_eq!(defaults.effective_timeout_seconds(), (20, 10));
+
+        let zero = TorrentSpeedProfile {
+            bt_handshake_timeout: 0,
+            bt_request_timeout: 0,
+            ..Default::default()
+        };
+        assert_eq!(zero.effective_timeout_seconds(), (0, 0));
+
+        let low = TorrentSpeedProfile {
+            bt_handshake_timeout: 500,
+            bt_request_timeout: 1,
+            ..Default::default()
+        };
+        assert_eq!(low.effective_timeout_seconds(), (3, 2));
+
+        let high = TorrentSpeedProfile {
+            bt_handshake_timeout: 120_000,
+            bt_request_timeout: 90_000,
+            ..Default::default()
+        };
+        assert_eq!(high.effective_timeout_seconds(), (60, 60));
+
+        let rounds_up = TorrentSpeedProfile {
+            bt_handshake_timeout: 3_001,
+            bt_request_timeout: 2_500,
+            ..Default::default()
+        };
+        assert_eq!(rounds_up.effective_timeout_seconds(), (4, 3));
+    }
 }

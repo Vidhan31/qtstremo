@@ -38,8 +38,14 @@ public:
   // create_session_memory_only, once libtorrent has called the disk-I/O
   // constructor and recorded the instance token in the binding slot.
   uint64_t memory_token = 0;
-  Session(lt::session_params params, bool pex_enabled)
-      : session(std::move(params)), pex_extension_enabled(pex_enabled) {}
+  // Per-torrent connection cap applied to newly added and updated torrents
+  // (0 = leave at libtorrent's default / unlimited).
+  int32_t max_connections_per_torrent = 0;
+  Session(lt::session_params params, bool pex_enabled,
+          int32_t per_torrent_limit = 0)
+      : session(std::move(params)), pex_extension_enabled(pex_enabled),
+        max_connections_per_torrent(
+            per_torrent_limit > 0 ? per_torrent_limit : 0) {}
 };
 
 class TorrentHandle {

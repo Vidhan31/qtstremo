@@ -79,6 +79,8 @@ impl LibtorrentBackend {
         };
         let (max_connections, max_connections_per_torrent, connections_normalized) =
             config.speed_profile.effective_connection_limits();
+        let (handshake_timeout_seconds, request_timeout_seconds) =
+            config.speed_profile.effective_timeout_seconds();
 
         if connections_normalized {
             tracing::info!(
@@ -106,6 +108,8 @@ impl LibtorrentBackend {
             active_downloads: 8,
             active_seeds: 16,
             active_limit: 24,
+            handshake_timeout_seconds,
+            request_timeout_seconds,
             anonymous_mode: config.privacy.bt_anonymous_mode,
             allow_multiple_connections_per_ip: config.privacy.bt_allow_multiple_connections_per_ip,
             outgoing_port: config.privacy.bt_outgoing_port as i32,
@@ -300,6 +304,8 @@ impl LibtorrentBackend {
         };
         let (max_connections, max_connections_per_torrent, connections_normalized) =
             profile.effective_connection_limits();
+        let (handshake_timeout_seconds, request_timeout_seconds) =
+            profile.effective_timeout_seconds();
         if connections_normalized {
             tracing::info!(
                 requested_max_connections = profile.bt_max_connections,
@@ -327,6 +333,8 @@ impl LibtorrentBackend {
             active_downloads: 8,
             active_seeds: 16,
             active_limit: 24,
+            handshake_timeout_seconds,
+            request_timeout_seconds,
             anonymous_mode: privacy.bt_anonymous_mode,
             allow_multiple_connections_per_ip: privacy.bt_allow_multiple_connections_per_ip,
             outgoing_port: privacy.bt_outgoing_port as i32,

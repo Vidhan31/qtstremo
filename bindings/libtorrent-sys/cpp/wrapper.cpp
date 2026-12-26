@@ -176,6 +176,36 @@ static lt::status_flags_t playback_status_flags() {
          lt::torrent_handle::query_last_seen_complete;
 }
 
+static void apply_session_limits(lt::settings_pack &pack,
+                                 SessionSettings const &settings) {
+  if (settings.max_connections > 0)
+    pack.set_int(lt::settings_pack::connections_limit,
+                 settings.max_connections);
+  if (settings.download_rate_limit > 0)
+    pack.set_int(lt::settings_pack::download_rate_limit,
+                 settings.download_rate_limit);
+  if (settings.upload_rate_limit > 0)
+    pack.set_int(lt::settings_pack::upload_rate_limit,
+                 settings.upload_rate_limit);
+  if (settings.active_downloads > 0)
+    pack.set_int(lt::settings_pack::active_downloads,
+                 settings.active_downloads);
+  if (settings.active_seeds > 0)
+    pack.set_int(lt::settings_pack::active_seeds, settings.active_seeds);
+  if (settings.active_limit > 0)
+    pack.set_int(lt::settings_pack::active_limit, settings.active_limit);
+}
+
+static void apply_timeout_settings(lt::settings_pack &pack,
+                                   SessionSettings const &settings) {
+  if (settings.handshake_timeout_seconds > 0)
+    pack.set_int(lt::settings_pack::handshake_timeout,
+                 settings.handshake_timeout_seconds);
+  if (settings.request_timeout_seconds > 0)
+    pack.set_int(lt::settings_pack::request_timeout,
+                 settings.request_timeout_seconds);
+}
+
 static void apply_streaming_performance_settings(lt::settings_pack &pack) {
   // Keep upload buffers large enough to maintain reciprocity without forcing
   // OS socket-buffer sizes and defeating TCP auto-tuning.
@@ -289,29 +319,10 @@ std::unique_ptr<Session> create_session(SessionSettings const &settings) {
   pack.set_bool(lt::settings_pack::announce_to_all_tiers,
                 settings.announce_to_all_tiers);
 
-  // Connection limits
-  if (settings.max_connections > 0)
-    pack.set_int(lt::settings_pack::connections_limit,
-                 settings.max_connections);
-
-  // Rate limits
-  if (settings.download_rate_limit > 0)
-    pack.set_int(lt::settings_pack::download_rate_limit,
-                 settings.download_rate_limit);
-  if (settings.upload_rate_limit > 0)
-    pack.set_int(lt::settings_pack::upload_rate_limit,
-                 settings.upload_rate_limit);
-
-  // Active torrent limits
-  if (settings.active_downloads > 0)
-    pack.set_int(lt::settings_pack::active_downloads,
-                 settings.active_downloads);
-  if (settings.active_seeds > 0)
-    pack.set_int(lt::settings_pack::active_seeds, settings.active_seeds);
-  if (settings.active_limit > 0)
-    pack.set_int(lt::settings_pack::active_limit, settings.active_limit);
+  apply_session_limits(pack, settings);
 
   apply_streaming_performance_settings(pack);
+  apply_timeout_settings(pack, settings);
 
   // Stay above 2.1.1's 100 MiB default so bursty disk writes do not throttle
   // fast peers. Extent affinity improves locality for torrents with small
@@ -335,7 +346,8 @@ std::unique_ptr<Session> create_session(SessionSettings const &settings) {
   apply_proxy_settings(pack, settings);
 
   lt::session_params params = make_session_params(std::move(pack), settings);
-  return std::make_unique<Session>(std::move(params), settings.enable_pex);
+  return std::make_unique<Session>(std::move(params), settings.enable_pex,
+                                   settings.max_connections_per_torrent);
 }
 
 std::unique_ptr<Session>
@@ -362,24 +374,10 @@ create_session_memory_only(SessionSettings const &settings) {
   pack.set_bool(lt::settings_pack::announce_to_all_tiers,
                 settings.announce_to_all_tiers);
 
-  if (settings.max_connections > 0)
-    pack.set_int(lt::settings_pack::connections_limit,
-                 settings.max_connections);
-  if (settings.download_rate_limit > 0)
-    pack.set_int(lt::settings_pack::download_rate_limit,
-                 settings.download_rate_limit);
-  if (settings.upload_rate_limit > 0)
-    pack.set_int(lt::settings_pack::upload_rate_limit,
-                 settings.upload_rate_limit);
-  if (settings.active_downloads > 0)
-    pack.set_int(lt::settings_pack::active_downloads,
-                 settings.active_downloads);
-  if (settings.active_seeds > 0)
-    pack.set_int(lt::settings_pack::active_seeds, settings.active_seeds);
-  if (settings.active_limit > 0)
-    pack.set_int(lt::settings_pack::active_limit, settings.active_limit);
+  apply_session_limits(pack, settings);
 
   apply_streaming_performance_settings(pack);
+  apply_timeout_settings(pack, settings);
 
   pack.set_int(lt::settings_pack::alert_mask,
                lt::alert_category::error | lt::alert_category::status |
@@ -404,7 +402,9 @@ create_session_memory_only(SessionSettings const &settings) {
                                                       binding);
       };
 
-  auto session = std::make_unique<Session>(std::move(params), settings.enable_pex);
+  auto session = std::make_unique<Session>(
+      std::move(params), settings.enable_pex,
+      settings.max_connections_per_torrent);
   {
     std::lock_guard<std::mutex> lock(binding->mutex);
     session->memory_token = binding->token;
@@ -439,13 +439,27 @@ void session_apply_settings(Session &session, SessionSettings const &settings) {
   pack.set_bool(lt::settings_pack::announce_to_all_tiers,
                 settings.announce_to_all_tiers);
   apply_proxy_settings(pack, settings);
-  if (settings.download_rate_limit >= 0)
-    pack.set_int(lt::settings_pack::download_rate_limit,
-                 settings.download_rate_limit);
-  if (settings.upload_rate_limit >= 0)
-    pack.set_int(lt::settings_pack::upload_rate_limit,
-                 settings.upload_rate_limit);
+  apply_session_limits(pack, settings);
+  apply_timeout_settings(pack, settings);
+  // Explicit 0 disables a previously configured rate limit on dynamic updates.
+  if (settings.download_rate_limit == 0)
+    pack.set_int(lt::settings_pack::download_rate_limit, 0);
+  if (settings.upload_rate_limit == 0)
+    pack.set_int(lt::settings_pack::upload_rate_limit, 0);
   session.session.apply_settings(pack);
+
+  session.max_connections_per_torrent =
+      settings.max_connections_per_torrent > 0
+          ? settings.max_connections_per_torrent
+          : 0;
+  int32_t const handle_limit = session.max_connections_per_torrent > 0
+                                   ? session.max_connections_per_torrent
+                                   : -1;
+  for (auto &h : session.session.get_torrents()) {
+    if (h.is_valid()) {
+      h.set_max_connections(handle_limit);
+    }
+  }
 
 #ifndef TORRENT_DISABLE_EXTENSIONS
   if (settings.enable_pex && !session.pex_extension_enabled) {
@@ -558,6 +572,8 @@ session_add_torrent(Session &session, AddTorrentParams const &params) {
 
   p.upload_limit = params.upload_limit;
   p.download_limit = params.download_limit;
+  if (session.max_connections_per_torrent > 0)
+    p.max_connections = session.max_connections_per_torrent;
 
   lt::error_code add_ec;
   lt::torrent_handle h = session.session.add_torrent(p, add_ec);
@@ -610,6 +626,8 @@ std::unique_ptr<TorrentHandle> session_add_magnet(Session &session,
   // Keep the magnet paused until a metadata or playback permit activates it.
   // This lets the Rust coordinator be the sole owner of resume ordering.
   p.flags |= lt::torrent_flags::paused;
+  if (session.max_connections_per_torrent > 0)
+    p.max_connections = session.max_connections_per_torrent;
 
   lt::error_code add_ec;
   lt::torrent_handle h = session.session.add_torrent(p, add_ec);

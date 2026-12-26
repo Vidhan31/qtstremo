@@ -54,6 +54,10 @@ mod ffi {
         active_seeds: i32,
         /// Active limit (downloads + seeds)
         active_limit: i32,
+        /// BitTorrent peer handshake timeout in seconds (0 = streaming default)
+        handshake_timeout_seconds: i32,
+        /// BitTorrent piece block request timeout in seconds (0 = streaming default)
+        request_timeout_seconds: i32,
         /// Encryption mode: 0=allow, 1=require, 2=disable
         encryption_mode: i32,
         /// Enable anonymous mode
