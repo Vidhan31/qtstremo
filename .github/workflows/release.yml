@@ -279,6 +279,9 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: debian:sid
+    defaults:
+      run:
+        shell: bash
     needs: [prepare]
     timeout-minutes: 60
     permissions:
@@ -299,7 +302,6 @@ jobs:
             curl \
             desktop-file-utils \
             dpkg-dev \
-            ffnvcodec-headers \
             git \
             glslang-dev \
             hicolor-icon-theme \
@@ -316,6 +318,7 @@ jobs:
             libdisplay-info-dev \
             libdrm-dev \
             libegl-dev \
+            libffmpeg-nvenc-dev \
             libfontconfig1-dev \
             libfreetype-dev \
             libgbm-dev \
