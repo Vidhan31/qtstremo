@@ -293,9 +293,23 @@ pub(crate) async fn get_subtitles_vtt(
             }
         }
 
-        if let Some(mut file) = engine.get_file(file_idx, 0, 0).await {
+        if let Some(file) = engine.get_file(file_idx, 0, 0).await {
+            const MAX_SUB_SIZE: usize = 5 * 1024 * 1024;
+            const MAX_SUB_SIZE_U64: u64 = 5 * 1024 * 1024;
             let mut bytes = Vec::new();
-            if file.read_to_end(&mut bytes).await.is_ok() {
+            if file
+                .take(MAX_SUB_SIZE_U64 + 1)
+                .read_to_end(&mut bytes)
+                .await
+                .is_ok()
+            {
+                if bytes.len() > MAX_SUB_SIZE {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        "Subtitle file exceeds maximum allowed size (5MB)",
+                    )
+                        .into_response();
+                }
                 let vtt_content = enginefs::subtitles::convert_bytes_to_vtt(&bytes);
 
                 return (
