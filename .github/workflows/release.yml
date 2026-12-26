@@ -585,7 +585,7 @@ jobs:
           find /opt/stremio-mpv/lib -maxdepth 1 \( -name 'libmpv.so*' -o -name 'libplacebo.so*' \) \
             -exec cp -a {} "${TOPDIR}/SOURCES/lib/" \;
           patchelf --set-rpath "\$ORIGIN/../lib64/stremio-qt" "${TOPDIR}/SOURCES/stremio-qt"
-          find "${TOPDIR}/SOURCES/lib" -maxdepth 1 -type f -name 'libmpv.so*' -exec patchelf --remove-rpath {} +
+          find "${TOPDIR}/SOURCES/lib" -maxdepth 1 -type f -name 'libmpv.so*' -exec patchelf --set-rpath "\$ORIGIN" {} +
 
           cp packaging/flatpak/com.stremio.Stremio.desktop "${TOPDIR}/SOURCES/"
           cp packaging/flatpak/com.stremio.Stremio.metainfo.xml "${TOPDIR}/SOURCES/"
