@@ -72,7 +72,7 @@ jobs:
             version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
             msix_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}.0"
           else
-            cmake_ver="$(sed -nE 's/^project\(StremioQt VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' qt/CMakeLists.txt | head -n 1)"
+            cmake_ver="$(sed -nE 's/^project\(StremioQt VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' qt/CMakeLists.txt | awk 'NR==1')"
             if [[ -z "${cmake_ver}" ]]; then
               echo "::error::Could not determine version from tag '${tag}' or qt/CMakeLists.txt"
               exit 1
@@ -135,8 +135,9 @@ jobs:
         with:
           toolchain: stable
           cache: false
-      # zizmor: ignore[cache-poisoning]
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Cache Rust build artifacts
+        # zizmor: ignore[cache-poisoning]
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: release-linux-qt
           workspaces: |
@@ -161,9 +162,9 @@ jobs:
         run: |
           set -euo pipefail
           echo "Host glibc:"
-          ldd --version | head -n 1
+          ldd --version | sed -n '1p'
           echo "Highest GLIBC symbol versions required by stremio-qt:"
-          objdump -T qt/build-release/stremio-qt | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -n 10 || true
+          objdump -T qt/build-release/stremio-qt | grep -oE 'GLIBC_[0-9.]+' | sort -uV | awk '{a[NR]=$0} END{s=NR-9; if(s<1)s=1; for(i=s;i<=NR;i++) print a[i]}' || true
       - name: Stage Flatpak payload
         run: |
           set -euo pipefail
@@ -209,7 +210,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "Runtime glibc:"
-          ldd --version | head -n 1 || true
+          ldd --version | sed -n '1p' || true
           echo "Checking stremio-qt against staged libs + runtime:"
           LD_LIBRARY_PATH="${PWD}/packaging/flatpak/flatpak-stage/lib" ldd packaging/flatpak/flatpak-stage/bin/stremio-qt || true
       - name: Build single-file Flatpak bundle
@@ -296,8 +297,9 @@ jobs:
           Invoke-WebRequest "https://github.com/ninja-build/ninja/releases/download/$version/ninja-win.zip" -OutFile (Join-Path $dir 'ninja.zip')
           Expand-Archive (Join-Path $dir 'ninja.zip') -DestinationPath $dir -Force
           Add-Content -Path $env:GITHUB_PATH -Value $dir
-      # zizmor: ignore[cache-poisoning]
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Cache Rust build artifacts
+        # zizmor: ignore[cache-poisoning]
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-qt-win-release
           workspaces: |
