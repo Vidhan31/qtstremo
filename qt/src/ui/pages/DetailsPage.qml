@@ -628,7 +628,7 @@ Item {
                 anchors.fill: parent
                 radius: Theme.radiusLg
                 visible: false
-                layer.enabled: true
+                layer.enabled: detailsPageRoot.visible && !Theme.highContrast
                 Accessible.ignored: true
             }
 

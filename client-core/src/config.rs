@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{
+    OnceLock, RwLock,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 static APP_CONFIG: OnceLock<RwLock<AppConfig>> = OnceLock::new();
 
@@ -462,7 +465,7 @@ pub fn validate_advanced_mpv_options_text(raw: &[String]) -> (Vec<String>, Vec<S
 }
 
 /// `Debug` is hand-written below: `tidb_api_key`, shader paths, device IDs, and advanced options must never render.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -839,27 +842,69 @@ pub fn with_config<R>(read: impl FnOnce(&AppConfig) -> R) -> R {
     read(&AppConfig::default())
 }
 
+static SAVE_CONFIG_SEQ: AtomicU64 = AtomicU64::new(0);
+static SAVE_CONFIG_WRITER_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+struct SaveWriterGuard;
+
+impl Drop for SaveWriterGuard {
+    fn drop(&mut self) {
+        SAVE_CONFIG_WRITER_ACTIVE.store(false, Ordering::Release);
+    }
+}
+
 pub fn save_config(config: &AppConfig) {
     if let Some(lock) = APP_CONFIG.get()
         && let Ok(mut guard) = lock.write()
     {
+        if *guard == *config {
+            return;
+        }
         *guard = config.clone();
     }
 
-    let config_cloned = config.clone();
+    let initial_seq = SAVE_CONFIG_SEQ.fetch_add(1, Ordering::Release) + 1;
+    if SAVE_CONFIG_WRITER_ACTIVE
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let initial_snapshot = config.clone();
+
     tokio::spawn(async move {
-        let persist = async {
-            let conn = crate::db::get_conn().await?;
-            let serialized = serde_json::to_string(&config_cloned)?;
-            conn.execute(
-                "INSERT OR REPLACE INTO settings (key, value) VALUES ('app_config', ?)",
-                [serialized],
-            )
-            .await?;
-            Ok::<(), anyhow::Error>(())
-        };
-        if let Err(error) = persist.await {
-            tracing::warn!(error = %error, "failed to persist app_config");
+        let mut guard = Some(SaveWriterGuard);
+        let mut pending = Some((initial_seq, initial_snapshot));
+        loop {
+            let (target_seq, snapshot) = pending
+                .take()
+                .unwrap_or_else(|| (SAVE_CONFIG_SEQ.load(Ordering::Acquire), load_config()));
+            let persist = async {
+                let conn = crate::db::get_conn().await?;
+                let serialized = serde_json::to_string(&snapshot)?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('app_config', ?)",
+                    [serialized],
+                )
+                .await?;
+                Ok::<(), anyhow::Error>(())
+            };
+            if let Err(error) = persist.await {
+                tracing::warn!(error = %error, "failed to persist app_config");
+            }
+            if SAVE_CONFIG_SEQ.load(Ordering::Acquire) == target_seq {
+                drop(guard.take());
+                // Re-check after releasing the active flag so a concurrent
+                // update racing with shutdown is never stranded.
+                if SAVE_CONFIG_SEQ.load(Ordering::Acquire) == target_seq
+                    || SAVE_CONFIG_WRITER_ACTIVE
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                {
+                    break;
+                }
+                guard = Some(SaveWriterGuard);
+            }
         }
     });
 }

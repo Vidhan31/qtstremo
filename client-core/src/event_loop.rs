@@ -571,24 +571,21 @@ pub fn start_event_loop(
                         details_membership.is_watched(),
                         details_membership.notifications_enabled(),
                     );
-                    let details_projection_changed =
-                        if meta_details_changed || details_context_changed {
-                            details_route
-                                .as_ref()
-                                .is_some_and(|(_media_id, presentation)| {
-                                    let fingerprint = models::details::projection_fingerprint(
-                                        &model.meta_details,
-                                        &details_membership,
-                                        *presentation,
-                                    );
-                                    let changed =
-                                        last_details_projection_fingerprint != Some(fingerprint);
-                                    last_details_projection_fingerprint = Some(fingerprint);
-                                    changed
-                                })
-                        } else {
-                            false
-                        };
+                    let details_projection_changed = (meta_details_changed
+                        || details_context_changed)
+                        && details_route
+                            .as_ref()
+                            .is_some_and(|(_media_id, presentation)| {
+                                let fingerprint = models::details::projection_fingerprint(
+                                    &model.meta_details,
+                                    &details_membership,
+                                    *presentation,
+                                );
+                                let changed =
+                                    last_details_projection_fingerprint != Some(fingerprint);
+                                last_details_projection_fingerprint = Some(fingerprint);
+                                changed
+                            });
                     // The fingerprint carries resolved library/resume fields
                     // from Ctx, so a Ctx-only change (e.g. resume progress)
                     // must reproject too; the fingerprint still dedupes

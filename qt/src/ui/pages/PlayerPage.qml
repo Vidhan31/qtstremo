@@ -25,7 +25,30 @@ Item {
     property real lastAnnouncedSpeed: 1.0
     property real lastAnnouncedVolume: -1
     property bool hasAnnouncedMediaState: false
+    property int displayedPositionSecs: 0
     signal fullscreenToggleRequested
+
+    onControlsVisibleChanged: {
+        if (controlsVisible) {
+            playerPageRoot.syncDisplayedSeekState();
+        }
+    }
+
+    function syncDisplayedSeekState(): void {
+        if (seekSlider.pressed) {
+            playerPageRoot.displayedPositionSecs = Math.max(0, Math.floor(seekSlider.value));
+            return;
+        }
+        if (MpvPlayerController.duration > 0) {
+            if (!MpvPlayerController.seeking) {
+                seekSlider.value = Math.min(MpvPlayerController.duration, Math.max(0, MpvPlayerController.position));
+            }
+            playerPageRoot.displayedPositionSecs = Math.max(0, Math.floor(MpvPlayerController.position));
+        } else {
+            seekSlider.value = 0;
+            playerPageRoot.displayedPositionSecs = 0;
+        }
+    }
 
     readonly property bool isOpeningStream: !MpvPlayerController.hasMedia && MpvPlayerController.openingTitle.length
                                             > 0 && MpvPlayerController.lastError.length === 0
@@ -862,17 +885,18 @@ Item {
         }
 
         function onPositionChanged(): void {
-            if (!seekSlider.pressed && !MpvPlayerController.seeking && MpvPlayerController.duration > 0) {
+            if (playerPageRoot.controlsVisible && !seekSlider.pressed && !MpvPlayerController.seeking
+                    && MpvPlayerController.duration > 0) {
                 seekSlider.value = MpvPlayerController.position;
+                const secs = Math.max(0, Math.floor(MpvPlayerController.position));
+                if (secs !== playerPageRoot.displayedPositionSecs) {
+                    playerPageRoot.displayedPositionSecs = secs;
+                }
             }
         }
 
         function onDurationChanged(): void {
-            if (!seekSlider.pressed) {
-                seekSlider.value = MpvPlayerController.duration > 0 ? Math.min(MpvPlayerController.duration, Math.max(0,
-                                                                                                                      MpvPlayerController.position)) :
-                                                                      0;
-            }
+            playerPageRoot.syncDisplayedSeekState();
         }
 
         function onAudioStateChanged(): void {
@@ -1405,8 +1429,9 @@ Item {
                 spacing: Theme.spaceMd
 
                 Text {
-                    text: playerPageRoot.formatTime(seekSlider.pressed ? seekSlider.value :
-                                                                         MpvPlayerController.position)
+                    text: playerPageRoot.formatTime(seekSlider.pressed ? Math.max(0, Math.floor(seekSlider.value)) :
+                                                                         playerPageRoot.displayedPositionSecs)
+
                     color: Theme.textPrimary
                     font.family: Theme.fontMono
                     font.pixelSize: Theme.fontMicro
@@ -1424,14 +1449,14 @@ Item {
                     Accessible.name: qsTr("Seek position")
                     Accessible.description: MpvPlayerController.duration > 0 ? qsTr("%1 of %2").arg(
                                                                                    playerPageRoot.formatAccessibleTime(
-                                                                                       seekSlider.pressed
-                                                                                       ? seekSlider.value :
-                                                                                         MpvPlayerController.position)).arg(
+                                                                                       seekSlider.pressed ? Math.max(0,
+                                                                                                                     Math.floor(
+                                                                                                                         seekSlider.value)) :
+                                                                                                            playerPageRoot.displayedPositionSecs)).arg(
                                                                                    playerPageRoot.formatAccessibleTime(
                                                                                        MpvPlayerController.duration)) :
                                                                                qsTr("Duration unavailable")
-                    Component.onCompleted: seekSlider.value = MpvPlayerController.duration > 0
-                                           ? MpvPlayerController.position : 0
+                    Component.onCompleted: playerPageRoot.syncDisplayedSeekState()
                     onPressedChanged: {
                         if (pressed) {
                             autoHideTimer.stop();

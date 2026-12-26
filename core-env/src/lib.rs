@@ -419,7 +419,7 @@ impl DesktopEnv {
 
         let status = response.status();
         // Extract the body
-        let body_data = axum::body::to_bytes(response.into_body(), usize::MAX)
+        let body_data = axum::body::to_bytes(response.into_body(), MAX_HTTP_BODY_BYTES)
             .await
             .map_err(|e| EnvError::Fetch(e.to_string()))?;
 
@@ -482,7 +482,7 @@ impl DesktopEnv {
         })?;
 
         let elapsed = start.elapsed().as_millis();
-        if elapsed > 300 {
+        if elapsed > 2_000 {
             tracing::warn!(
                 url = %log_url,
                 status = %resp.status(),
@@ -2249,7 +2249,8 @@ mod tests {
                      etag TEXT,
                      last_modified TEXT,
                      stored_at INTEGER NOT NULL,
-                     validated_at INTEGER NOT NULL
+                     validated_at INTEGER NOT NULL,
+                     accessed_at INTEGER NOT NULL
                  );",
             )
             .await

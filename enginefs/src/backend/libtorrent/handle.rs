@@ -106,7 +106,7 @@ impl LibtorrentTorrentHandle {
 
         // Populate files from the handle
         let files = handle.files();
-        let piece_presence = if piece_length > 0 {
+        let piece_presence = if piece_length > 0 && files.iter().any(|f| f.downloaded <= 0) {
             handle.piece_presence(0, handle.num_pieces().saturating_sub(1))
         } else {
             Vec::new()

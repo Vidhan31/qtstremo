@@ -143,8 +143,6 @@ jobs:
   lint-infra:
     name: Lint Workflows, Configs & Scripts
     runs-on: ubuntu-24.04
-    container:
-      image: quay.io/fedora/fedora:45
     defaults:
       run:
         shell: bash
@@ -154,21 +152,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Install Git for checkout
-        run: |
-          dnf install -y git tar curl
-          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
-          # Prefer Fedora's system binaries (tar/zstd) over the runner's
-          # bundled ones, which are built against older library versions
-          # than Fedora 45 ships (breaks zstd cache/CodeQL extraction).
-          echo "/usr/bin" >> "${GITHUB_PATH}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install OS validation tools
-        run: dnf install -y yamllint ShellCheck python3 python3-pip
+      - name: Install yamllint
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends yamllint
       - name: Install lint tools
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: taplo, typos
       - name: Register actionlint problem matcher
@@ -204,8 +194,6 @@ jobs:
   audit:
     name: Security & Policy Audit (cargo-deny, cargo-machete)
     runs-on: ubuntu-24.04
-    container:
-      image: quay.io/fedora/fedora:45
     defaults:
       run:
         shell: bash
@@ -215,23 +203,15 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Install Git for checkout
-        run: |
-          dnf install -y git tar curl
-          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
-          # Prefer Fedora's system binaries (tar/zstd) over the runner's
-          # bundled ones, which are built against older library versions
-          # than Fedora 45 ships (breaks zstd cache/CodeQL extraction).
-          echo "/usr/bin" >> "${GITHUB_PATH}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
           cache: false
       - name: Install cargo-deny and cargo-machete
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-deny, cargo-machete
       - name: Check dependency advisories, bans, licenses, and sources (cargo-deny)
@@ -279,13 +259,13 @@ jobs:
         uses: ./.github/actions/setup-vcpkg
         with:
           triplet: x64-linux-release
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
           components: rustfmt, clippy
           cache: false
       - name: Install Rust CI tools
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: just, taplo, cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -359,13 +339,12 @@ jobs:
         uses: ./.github/actions/setup-vcpkg
         with:
           triplet: x64-linux-release
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
-          components: rustfmt, clippy
           cache: false
       - name: Install just
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: just
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -452,7 +431,7 @@ jobs:
         uses: ./.github/actions/setup-vcpkg
         with:
           triplet: x64-linux-release
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
           cache: false
@@ -536,7 +515,7 @@ jobs:
         uses: ./.github/actions/setup-vcpkg
         with:
           triplet: x64-linux-release
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
           cache: false
@@ -565,8 +544,46 @@ jobs:
           cmake --build --preset build-ci-sanitizer
           ctest --preset test-ci-sanitizer --output-on-failure
 
+  rust-windows-clippy:
+    name: Windows Rust (clippy)
+    runs-on: windows-latest
+    needs: [detect-changes]
+    if: toJSON(inputs.run_windows) != 'false' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true')
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # VS2026's MSVC 14.52 STL headers static-assert Clang 22+ (STL1000)
+      # when parsed by bindgen's libclang (autocxx in async-rar/async-sevenz).
+      BINDGEN_EXTRA_CLANG_ARGS: '-D__clang_major__=22'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-windows-v3-static-md-release
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          toolchain: stable
+          components: clippy
+          cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v2-rust-win-clippy
+      # --keep-going checks every crate that does not depend on a failed
+      # one, so one run reports all independent lint failures at once.
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+
   rust-windows:
-    name: Windows Rust (clippy, nextest, server)
+    name: Windows Rust (nextest, server)
     runs-on: windows-latest
     needs: [detect-changes]
     if: toJSON(inputs.run_windows) != 'false' && (github.event_name != 'pull_request' || needs.detect-changes.outputs.rust == 'true')
@@ -593,24 +610,17 @@ jobs:
         uses: ./.github/actions/setup-vcpkg
         with:
           triplet: x64-windows-v3-static-md-release
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
-          components: clippy
           cache: false
       - name: Install Windows CI tools
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-rust-win
-      # Clippy before nextest so lint failures surface without first
-      # compiling and running the whole workspace test suite.
-      # --keep-going checks every crate that does not depend on a failed
-      # one, so one run reports all independent lint failures at once.
-      - name: Run Clippy
-        run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
       - name: Run Rust workspace tests (nextest)
         id: nextest
         run: cargo nextest run --locked --workspace --profile ci
@@ -685,7 +695,7 @@ jobs:
         run: |
           ./scripts/fetch-mpv-windows.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
           cache: false
@@ -716,6 +726,7 @@ jobs:
           $cmakeArgs = @('--preset', 'windows-msvc-release', '-DSTREMIO_ENABLE_LIBMPV_D3D11=ON')
           if ($env:IS_PULL_REQUEST -eq 'true') {
             $cmakeArgs += '-DSTREMIO_CARGO_PROFILE=dev'
+            $cmakeArgs += '-DENABLE_LTO=OFF'
           }
           cmake @cmakeArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

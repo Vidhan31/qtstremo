@@ -34,11 +34,11 @@ mod ffi {
         user_agent: String,
         /// Enable DHT
         enable_dht: bool,
-        /// Enable Peer Exchange (PeX)
+        /// Enable Peer Exchange (`PeX`)
         enable_pex: bool,
         /// Enable LSD (Local Service Discovery)
         enable_lsd: bool,
-        /// Enable UOnP
+        /// Enable `UPnP`
         enable_upnp: bool,
         /// Enable NAT-PMP
         enable_natpmp: bool,
@@ -70,7 +70,7 @@ mod ffi {
         proxy_host: String,
         /// Proxy port
         proxy_port: i32,
-        /// Proxy type (0=none, 1=socks4, 2=socks5, 3=socks5_pw, 4=http, 5=http_pw)
+        /// Proxy type (0=none, 1=socks4, 2=socks5, `3=socks5_pw`, 4=http, `5=http_pw`)
         proxy_type: i32,
         /// Proxy username
         proxy_username: String,
@@ -78,7 +78,7 @@ mod ffi {
         proxy_password: String,
         /// Resolve hostnames through the proxy when supported
         proxy_hostnames: bool,
-        /// Proxy BitTorrent peer payload connections
+        /// Proxy `BitTorrent` peer payload connections
         proxy_peer_connections: bool,
         /// Proxy tracker connections
         proxy_tracker_connections: bool,
@@ -143,7 +143,7 @@ mod ffi {
         name: String,
         /// Save path on disk
         save_path: String,
-        /// State (0=checking_files, 1=downloading_metadata, 2=downloading, 3=finished, 4=seeding, 5=unused, 6=checking_resume_data)
+        /// State (`0=checking_files`, `1=downloading_metadata`, 2=downloading, 3=finished, 4=seeding, 5=unused, `6=checking_resume_data`)
         state: i32,
         /// Total size in bytes
         total_size: i64,
@@ -214,7 +214,7 @@ mod ffi {
     struct FileInfo {
         /// File index
         index: i32,
-        /// File path (relative to save_path)
+        /// File path (relative to `save_path`)
         path: String,
         /// Absolute path
         absolute_path: String,
@@ -259,7 +259,7 @@ mod ffi {
         is_connecting: bool,
         /// Is handshake
         is_handshake: bool,
-        /// Connection type (0=bt, 1=web_seed, 2=http_seed)
+        /// Connection type (0=bt, `1=web_seed`, `2=http_seed`)
         connection_type: i32,
         /// Country code (2 chars)
         country: String,
@@ -303,17 +303,17 @@ mod ffi {
         alert_type: i32,
         /// Alert category
         category: i32,
-        /// What triggered it (usually info_hash)
+        /// What triggered it (usually `info_hash`)
         what: String,
         /// Human-readable message
         message: String,
         /// Timestamp
         timestamp: i64,
-        /// Associated info_hash (if any)
+        /// Associated `info_hash` (if any)
         info_hash: String,
-        /// Piece index (for piece_finished_alert and read_piece_alert, -1 otherwise)
+        /// Piece index (for `piece_finished_alert` and `read_piece_alert`, -1 otherwise)
         piece_index: i32,
-        /// Piece data (for read_piece_alert only, empty otherwise)
+        /// Piece data (for `read_piece_alert` only, empty otherwise)
         piece_data: Vec<u8>,
     }
 
@@ -384,7 +384,7 @@ mod ffi {
         fn create_session(settings: &SessionSettings) -> Result<UniquePtr<Session>>;
         /// Create session with normal filesystem-backed storage.
         fn create_session_disk_backed(settings: &SessionSettings) -> Result<UniquePtr<Session>>;
-        /// Create session with memory-only storage (no disk writes when cache_size=0)
+        /// Create session with memory-only storage (no disk writes when `cache_size=0`)
         fn create_session_memory_only(settings: &SessionSettings) -> Result<UniquePtr<Session>>;
         fn session_abort(session: Pin<&mut Session>);
         fn session_pause(session: Pin<&mut Session>);
@@ -584,11 +584,11 @@ mod ffi {
         fn handle_memory_session_token(handle: &TorrentHandle) -> u64;
 
         /// Read piece data directly from memory storage, bypassing libtorrent's
-        /// internal read_piece() which fails with custom disk interfaces.
+        /// internal `read_piece()` which fails with custom disk interfaces.
         /// Scoped to the session identified by `token` (0 returns empty).
         /// Split into size + copy: Rust preallocates the buffer once and
-        /// C++ memcpy's into it (a `rust::Vec` has no resize(), so the old
-        /// single-call shape forced a per-byte push_back loop under the
+        /// C++ memcpy's into it (a `rust::Vec` has no `resize()`, so the old
+        /// single-call shape forced a per-byte `push_back` loop under the
         /// global storage mutex).
         fn memory_piece_size_direct(token: u64, info_hash: &str, piece: i32) -> i32;
         fn memory_copy_piece_direct(token: u64, info_hash: &str, piece: i32, out: &mut [u8])

@@ -174,14 +174,15 @@ impl LibtorrentAlertHub {
             }
         }
 
-        let sender = {
-            let mut senders = self.senders.lock();
-            senders
-                .entry(info_hash)
-                .or_insert_with(|| broadcast::channel(ALERT_CHANNEL_CAPACITY).0)
-                .clone()
-        };
-        let _ = sender.send(alert.clone());
+        let sender = self
+            .senders
+            .lock()
+            .get(&info_hash)
+            .filter(|sender| sender.receiver_count() > 0)
+            .cloned();
+        if let Some(sender) = sender {
+            let _ = sender.send(alert.clone());
+        }
     }
 
     pub(crate) fn remove_torrent(&self, info_hash: &str) {

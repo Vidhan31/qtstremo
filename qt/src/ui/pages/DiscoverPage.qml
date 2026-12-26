@@ -20,6 +20,7 @@ Item {
         if (visible) {
             A11y.say(discoverPageRoot, qsTr("%1 page").arg(qsTr("Discover")), false);
             discoverGrid.forceActiveFocus();
+            discoverGrid.checkPagination();
         }
     }
 
@@ -210,6 +211,9 @@ Item {
                                                                                                   + Theme.spaceMd)))
 
                     function checkPagination(): void {
+                        if (!discoverPageRoot.visible) {
+                            return;
+                        }
                         if (DiscoverController.hasNextPage && !DiscoverController.loadingNextPage && contentHeight > 0
                                 && (contentHeight <= height || contentY + height >= contentHeight - 360)) {
                             DiscoverController.loadNextPage();

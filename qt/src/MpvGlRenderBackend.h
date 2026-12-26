@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <QQuickWindow>
 #include <QScreen>
+#include <QSize>
 
 #include <atomic>
 #include <memory>
@@ -74,12 +75,34 @@ private:
     double m_displayRefreshRate = 0.0;
     QString m_lastFallbackReason;
 
+    struct GlProcTable {
+        using GetIntegervFn = void (*)(unsigned int, int*);
+        using GetFbAttachmentParamFn = void (*)(unsigned int, unsigned int, unsigned int, int*);
+        using GetErrorFn = unsigned int (*)();
+
+        GetIntegervFn getIntegerv = nullptr;
+        GetFbAttachmentParamFn getFbParam = nullptr;
+        GetErrorFn getError = nullptr;
+    };
+
+    struct TargetDepthCache {
+        QOpenGLContext* context = nullptr;
+        int fboId = -1;
+        QSize pixelSize;
+        int fmtRedBits = -1;
+        int depth = 8;
+        bool valid = false;
+    };
+
     std::atomic<bool> m_active {false};
     std::atomic<bool> m_recreateRequested {false};
     std::atomic<bool> m_renderedNewFrame {false};
+    std::atomic<bool> m_targetDepthDirty {true};
 
     // Accessed exclusively on Qt's scene-graph render thread.
     QPointer<QOpenGLContext> m_boundGlContext;
+    GlProcTable m_glProcs;
+    TargetDepthCache m_targetDepthCache;
     mpv_render_context* m_renderCtx = nullptr;
     mpv_handle* m_renderCtxMpv = nullptr;
 };

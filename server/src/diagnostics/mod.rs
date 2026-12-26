@@ -172,7 +172,11 @@ fn current_thread_count_impl() -> u64 {
 async fn memory_snapshot_for_state(state: &AppState) -> MemorySnapshot {
     let stream_engine = state.stream_engine();
     let stream_engine_snapshot = stream_engine.diagnostics_snapshot().await;
-    let download_engine = state.download_engine.diagnostics_snapshot().await;
+    let download_engine = if std::sync::Arc::ptr_eq(&stream_engine, &state.download_engine) {
+        stream_engine_snapshot.clone()
+    } else {
+        state.download_engine.diagnostics_snapshot().await
+    };
     let download_dir = state.download_engine.download_dir.clone();
     let (download_disk_cache_bytes, download_disk_cache_files) =
         match tokio::task::spawn_blocking(move || disk_tree_stats(&download_dir)).await {

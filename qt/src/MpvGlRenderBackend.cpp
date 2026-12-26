@@ -89,20 +89,18 @@ GlCapabilityInfo queryGlCapabilities(QOpenGLContext* glCtx) {
     return info;
 }
 
-int queryBoundFboId(QOpenGLContext* glCtx) {
-    if (const auto getIntegerv = resolveGlFn<GlGetIntegervFn>(glCtx, "glGetIntegerv")) {
-        int fboId = 0;
-        getIntegerv(kGlFramebufferBinding, &fboId);
-        return fboId;
+int queryBoundFboId(GlGetIntegervFn getIntegerv) {
+    if (getIntegerv == nullptr) {
+        return 0;
     }
-    return 0;
+    int fboId = 0;
+    getIntegerv(kGlFramebufferBinding, &fboId);
+    return fboId;
 }
 
-int queryTargetBitDepth(QOpenGLContext* glCtx, int fboId) {
-    if (glCtx == nullptr) {
-        return 8;
-    }
-    if (const auto getFbParam = resolveGlFn<GlGetFbAttachmentParamFn>(glCtx, "glGetFramebufferAttachmentParameteriv")) {
+int queryTargetBitDepth(QOpenGLContext* glCtx, int fboId, GlGetFbAttachmentParamFn getFbParam, GlGetErrorFn getError,
+                        int fmtRedBits) {
+    if (glCtx != nullptr && getFbParam != nullptr) {
         int redBits = 0;
         unsigned int attachment = kGlColorAttachment0;
         if (fboId == 0) {
@@ -110,7 +108,7 @@ int queryTargetBitDepth(QOpenGLContext* glCtx, int fboId) {
         }
         getFbParam(kGlFramebuffer, attachment, kGlFramebufferAttachmentRedSize, &redBits);
         unsigned int err = 0U;
-        if (const auto getError = resolveGlFn<GlGetErrorFn>(glCtx, "glGetError")) {
+        if (getError != nullptr) {
             while (const unsigned int next = getError()) {
                 err = next;
             }
@@ -119,7 +117,6 @@ int queryTargetBitDepth(QOpenGLContext* glCtx, int fboId) {
             return redBits;
         }
     }
-    const int fmtRedBits = glCtx->format().redBufferSize();
     return fmtRedBits > 0 ? fmtRedBits : 8;
 }
 
@@ -264,6 +261,7 @@ void MpvGlRenderBackend::setRendererPreference(VideoRendererPreference preferenc
 
 void MpvGlRenderBackend::requestContextRecreate() {
     m_recreateRequested.store(true, std::memory_order_release);
+    m_targetDepthDirty.store(true, std::memory_order_release);
     QQuickWindow* target = m_window.data();
     if (target != nullptr) {
         QMetaObject::invokeMethod(target, &QQuickWindow::update, Qt::QueuedConnection);
@@ -282,13 +280,25 @@ double MpvGlRenderBackend::displayRefreshRate() const {
 
 void MpvGlRenderBackend::updateGlContextConnection(QOpenGLContext* glCtx) {
     if (m_boundGlContext == glCtx) {
+        if (glCtx == nullptr) {
+            m_glProcs = {};
+            m_targetDepthCache = {};
+            m_targetDepthDirty.store(true, std::memory_order_release);
+        }
         return;
     }
     if (m_boundGlContext != nullptr) {
         disconnect(m_boundGlContext, nullptr, this, nullptr);
     }
     m_boundGlContext = glCtx;
+    m_glProcs = {};
+    m_targetDepthCache = {};
+    m_targetDepthDirty.store(true, std::memory_order_release);
     if (m_boundGlContext != nullptr) {
+        m_glProcs.getIntegerv = resolveGlFn<GlProcTable::GetIntegervFn>(m_boundGlContext, "glGetIntegerv");
+        m_glProcs.getFbParam =
+            resolveGlFn<GlProcTable::GetFbAttachmentParamFn>(m_boundGlContext, "glGetFramebufferAttachmentParameteriv");
+        m_glProcs.getError = resolveGlFn<GlProcTable::GetErrorFn>(m_boundGlContext, "glGetError");
         connect(m_boundGlContext, &QOpenGLContext::aboutToBeDestroyed, this,
                 &MpvGlRenderBackend::onGlContextAboutToBeDestroyed, Qt::DirectConnection);
         // The underlying OpenGL context changed (e.g., driver reset or resume):
@@ -301,6 +311,7 @@ void MpvGlRenderBackend::updateGlContextConnection(QOpenGLContext* glCtx) {
 
 void MpvGlRenderBackend::onGlContextAboutToBeDestroyed() {
     if (m_renderCtx == nullptr) {
+        updateGlContextConnection(nullptr);
         return;
     }
     if (m_boundGlContext != nullptr && QOpenGLContext::currentContext() == m_boundGlContext) {
@@ -317,10 +328,12 @@ void MpvGlRenderBackend::onSceneGraphError(QQuickWindow::SceneGraphError error, 
                                         .arg(static_cast<int>(error))
                                         .arg(sanitizeMediaTargetForLog(message));
     m_recreateRequested.store(true, std::memory_order_release);
+    m_targetDepthDirty.store(true, std::memory_order_release);
     emit contextInvalidated();
 }
 
 void MpvGlRenderBackend::onScreenChanged(QScreen* screen) {
+    m_targetDepthDirty.store(true, std::memory_order_release);
     updateScreenConnection(screen);
 }
 
@@ -404,6 +417,7 @@ void MpvGlRenderBackend::destroyRenderContextOnRenderThread(bool emitInvalidated
     m_renderCtx = nullptr;
     m_renderCtxMpv = nullptr;
     m_renderedNewFrame.store(false, std::memory_order_release);
+    m_targetDepthDirty.store(true, std::memory_order_release);
 
     {
         const QMutexLocker lock(&m_stateMutex);
@@ -639,8 +653,23 @@ void MpvGlRenderBackend::onBeforeRenderPassRecording() {
 
     window->beginExternalCommands();
 
-    const int fboId = queryBoundFboId(glCtx);
-    int targetDepth = queryTargetBitDepth(glCtx, fboId);
+    const int fboId = queryBoundFboId(m_glProcs.getIntegerv);
+    const bool depthDirty = m_targetDepthDirty.exchange(false, std::memory_order_acq_rel);
+    const int fmtRedBits = glCtx->format().redBufferSize();
+    int targetDepth = m_targetDepthCache.depth;
+    if (depthDirty || !m_targetDepthCache.valid || m_targetDepthCache.context != glCtx ||
+        m_targetDepthCache.fboId != fboId || m_targetDepthCache.pixelSize != pixelSize ||
+        m_targetDepthCache.fmtRedBits != fmtRedBits) {
+        targetDepth = queryTargetBitDepth(glCtx, fboId, m_glProcs.getFbParam, m_glProcs.getError, fmtRedBits);
+        m_targetDepthCache = {
+            .context = glCtx,
+            .fboId = fboId,
+            .pixelSize = pixelSize,
+            .fmtRedBits = fmtRedBits,
+            .depth = targetDepth,
+            .valid = true,
+        };
+    }
     mpv_opengl_fbo fbo {
         .fbo = fboId,
         .w = pixelSize.width(),

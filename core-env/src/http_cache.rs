@@ -18,6 +18,7 @@ const MAX_CACHE_BYTES: i64 = 256 * 1024 * 1024;
 const MAX_ENTRY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_AGE_SECONDS: i64 = 30 * 24 * 60 * 60;
 const REVALIDATE_AFTER_SECONDS: i64 = 60;
+const ACCESS_TOUCH_INTERVAL_SECONDS: i64 = 60 * 60;
 const MAINTENANCE_WRITE_INTERVAL: usize = 64;
 const CATALOG_MAX_RETRIES: usize = 3;
 const CATALOG_RETRY_BASE_DELAY_MS: u64 = 250;
@@ -114,6 +115,7 @@ pub(crate) struct HttpCacheEntry {
     pub(crate) last_modified: Option<String>,
     pub(crate) stored_at: i64,
     pub(crate) validated_at: i64,
+    pub(crate) accessed_at: i64,
 }
 
 impl HttpCacheEntry {
@@ -135,6 +137,11 @@ impl HttpCacheEntry {
         self.validated_at == 0
             || self.validated_at > now
             || now.saturating_sub(self.validated_at) >= REVALIDATE_AFTER_SECONDS
+    }
+
+    fn should_touch_access(&self, now: i64) -> bool {
+        self.accessed_at > now
+            || now.saturating_sub(self.accessed_at) >= ACCESS_TOUCH_INTERVAL_SECONDS
     }
 }
 
@@ -165,7 +172,9 @@ where
         {
             match crate::deserialize_response_body::<OUT>(&entry.body) {
                 Ok(value) => {
-                    schedule_access_touch(request.cache_key.clone(), now);
+                    if entry.should_touch_access(now) {
+                        schedule_access_touch(request.cache_key.clone(), now);
+                    }
                     if entry.should_revalidate(now) {
                         schedule_revalidation::<OUT>(request, entry, client);
                     }
@@ -276,6 +285,26 @@ where
         if !response_is_storable(&response)
             || crate::deserialize_response_body::<OUT>(&response.body).is_err()
         {
+            return;
+        }
+
+        if i64::from(response.status) == entry.status
+            && response.body == entry.body
+            && response.etag == entry.etag
+            && response.last_modified == entry.last_modified
+        {
+            let validated_at = if response.no_cache { 0 } else { now };
+            if let Err(error) = mark_validated(
+                &request.cache_key,
+                validated_at,
+                now,
+                response.etag.as_deref(),
+                response.last_modified.as_deref(),
+            )
+            .await
+            {
+                tracing::debug!(%error, "HTTP cache unchanged validation update failed");
+            }
             return;
         }
 
@@ -395,7 +424,7 @@ async fn send_request_with_limit(
     })?;
     let elapsed = start.elapsed().as_millis();
     let status = response.status();
-    if elapsed > 300 {
+    if elapsed > 2_000 {
         tracing::warn!(url = %log_url, %status, elapsed_ms = elapsed, "Core API request took longer than threshold");
     } else {
         tracing::debug!(url = %log_url, %status, elapsed_ms = elapsed, "Core API request completed");
@@ -457,7 +486,7 @@ pub(crate) async fn read_entry(cache_key: &str) -> Result<Option<HttpCacheEntry>
     let conn = get_db_conn().await.map_err(|error| error.to_string())?;
     let mut rows = conn
         .query(
-            "SELECT resource_kind, status, body, etag, last_modified, stored_at, validated_at
+            "SELECT resource_kind, status, body, etag, last_modified, stored_at, validated_at, accessed_at
              FROM http_cache WHERE cache_key = ?",
             [cache_key],
         )
@@ -475,6 +504,7 @@ pub(crate) async fn read_entry(cache_key: &str) -> Result<Option<HttpCacheEntry>
         last_modified: row.get(4).map_err(|error| error.to_string())?,
         stored_at: row.get(5).map_err(|error| error.to_string())?,
         validated_at: row.get(6).map_err(|error| error.to_string())?,
+        accessed_at: row.get(7).map_err(|error| error.to_string())?,
     }))
 }
 
@@ -747,10 +777,10 @@ impl Drop for RevalidationGuard {
 #[cfg(test)]
 mod tests {
     use super::{
-        CATALOG_MAX_RETRIES, CacheRequest, HttpCacheEntry, MAX_AGE_SECONDS, MAX_ENTRY_BYTES,
-        NetworkResponse, REVALIDATE_AFTER_SECONDS, ResourceKind, cache_key, catalog_retry_delay,
-        directive_present, http_status_message, is_transient_http_status, response_is_storable,
-        send_request_with_retry,
+        ACCESS_TOUCH_INTERVAL_SECONDS, CATALOG_MAX_RETRIES, CacheRequest, HttpCacheEntry,
+        MAX_AGE_SECONDS, MAX_ENTRY_BYTES, NetworkResponse, REVALIDATE_AFTER_SECONDS, ResourceKind,
+        cache_key, catalog_retry_delay, directive_present, http_status_message,
+        is_transient_http_status, response_is_storable, send_request_with_retry,
     };
     use base64::Engine as _;
     use http::Request;
@@ -905,6 +935,7 @@ mod tests {
             last_modified: None,
             stored_at: 10_000,
             validated_at: 0,
+            accessed_at: 10_000,
         };
 
         assert!(entry.should_revalidate(10_001));
@@ -1030,12 +1061,16 @@ mod tests {
             last_modified: None,
             stored_at: 10_000,
             validated_at: 10_000,
+            accessed_at: 10_000,
         };
 
         assert!(!entry.is_expired(10_000 + MAX_AGE_SECONDS));
         assert!(entry.is_expired(10_000 + MAX_AGE_SECONDS + 1));
         assert!(!entry.should_revalidate(10_000 + REVALIDATE_AFTER_SECONDS - 1));
         assert!(entry.should_revalidate(10_000 + REVALIDATE_AFTER_SECONDS));
+        assert!(!entry.should_touch_access(10_000 + ACCESS_TOUCH_INTERVAL_SECONDS - 1));
+        assert!(entry.should_touch_access(10_000 + ACCESS_TOUCH_INTERVAL_SECONDS));
+        assert!(entry.should_touch_access(9_999));
     }
 
     #[test]
@@ -1119,6 +1154,7 @@ mod tests {
             last_modified: None,
             stored_at: 10_000,
             validated_at: 10_000 + 3_600,
+            accessed_at: 10_000,
         };
 
         // Clock skew: validated_at is an hour in the future relative to
