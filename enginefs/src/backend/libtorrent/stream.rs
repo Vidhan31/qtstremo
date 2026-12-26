@@ -351,7 +351,7 @@ impl LibtorrentFileStream {
         let applied = self.replace_priority_window(&decision.assignments);
 
         if applied > 0 {
-            tracing::info!(
+            tracing::debug!(
                 stream_id = self.stream_id,
                 info_hash = %self.info_hash,
                 served_piece,
