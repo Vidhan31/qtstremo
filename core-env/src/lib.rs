@@ -419,7 +419,7 @@ impl DesktopEnv {
 
         let status = response.status();
         // Extract the body
-        let body_data = axum::body::to_bytes(response.into_body(), usize::MAX)
+        let body_data = axum::body::to_bytes(response.into_body(), MAX_HTTP_BODY_BYTES)
             .await
             .map_err(|e| EnvError::Fetch(e.to_string()))?;
 
