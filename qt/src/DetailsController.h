@@ -47,6 +47,7 @@ class DetailsController : public QObject {
     Q_PROPERTY(bool isSeries READ isSeries NOTIFY detailsChanged FINAL)
     Q_PROPERTY(bool routeReset READ routeReset NOTIFY detailsChanged FINAL)
     Q_PROPERTY(QList<int> seasons READ seasons NOTIFY detailsChanged FINAL)
+    Q_PROPERTY(QStringList seasonLabels READ seasonLabels NOTIFY detailsChanged FINAL)
     Q_PROPERTY(int activeSeason READ activeSeason NOTIFY seasonChanged FINAL)
     Q_PROPERTY(int activeEpisodeIdx READ activeEpisodeIdx NOTIFY detailsChanged FINAL)
     Q_PROPERTY(QString activeEpisodeId READ activeEpisodeId NOTIFY detailsChanged FINAL)
@@ -92,6 +93,7 @@ public:
     bool isSeries() const;
     bool routeReset() const;
     QList<int> seasons() const;
+    QStringList seasonLabels() const;
     int activeSeason() const;
     int activeEpisodeIdx() const;
     QString activeEpisodeId() const;

@@ -10,7 +10,9 @@ Item {
     id: detailsPageRoot
 
     readonly property bool showLoadingSkeleton: DetailsController.loading && !DetailsController.hasContent
-    property bool showEpisodesTab: DetailsController.isSeries
+    property bool showingStreams: !DetailsController.isSeries
+    readonly property bool showEpisodesView: DetailsController.isSeries && !detailsPageRoot.showingStreams
+                                             && DetailsController.seasons.length > 0
     property int manualSeason: 1
     property int manualEpisode: 1
     readonly property list<string> rankingModes: ["Smart", "Quality", "Smallest", "Seeders", "Original"]
@@ -73,7 +75,7 @@ Item {
 
         function onDetailsChanged(): void {
             if (DetailsController.routeReset && DetailsController.mediaId.length > 0) {
-                detailsPageRoot.showEpisodesTab = DetailsController.isSeries;
+                detailsPageRoot.showingStreams = !DetailsController.isSeries;
                 episodeSearchField.clearInput();
             }
             if (DetailsController.activeSeason >= 0) {
@@ -252,7 +254,7 @@ Item {
                 anchors.fill: parent
                 visible: DetailsController.hasContent
                 contentWidth: width
-                contentHeight: leftMetaCol.implicitHeight
+                contentHeight: Math.max(height, leftMetaCol.implicitHeight)
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 activeFocusOnTab: true
@@ -310,6 +312,7 @@ Item {
                     id: leftMetaCol
 
                     width: Math.min(parent.width, 540)
+                    height: Math.max(leftFlickable.height, implicitHeight)
                     spacing: Theme.spaceXl
 
                     Item {
@@ -376,6 +379,11 @@ Item {
                     }
 
                     // Meta info line: year, runtime, IMDb
+                    Item {
+                        Layout.fillHeight: true
+                        Accessible.ignored: true
+                    }
+
                     Flow {
                         Layout.fillWidth: true
                         spacing: Theme.spaceLg
@@ -670,70 +678,9 @@ Item {
                 anchors.margins: Theme.spaceLg
                 spacing: Theme.spaceMd
 
-                // Episodes vs Streams segmented toggle for series
-                Rectangle {
-                    visible: DetailsController.isSeries
-                    Layout.fillWidth: true
-                    implicitHeight: Theme.controlHeightMin + Theme.spaceXxs * 2
-                    radius: Theme.radiusPill
-                    color: Theme.overlay
-                    border.color: Theme.highContrast ? Theme.border : "transparent"
-                    border.width: Theme.borderWidth
-                    Accessible.role: Accessible.PageTabList
-                    Accessible.name: qsTr("Title sections")
-
-                    RowLayout {
-                        id: titleSectionsRow
-
-                        anchors.fill: parent
-                        anchors.margins: Theme.spaceXxs
-                        spacing: Theme.spaceXxs
-
-                        AppButton {
-                            id: episodesTabButton
-
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            implicitHeight: Theme.controlHeightMin
-                            variant: detailsPageRoot.showEpisodesTab ? "secondary" : "ghost"
-                            iconName: "episodes"
-                            iconSize: Theme.iconMd
-                            text: qsTr("Episodes")
-                            buttonRadius: Theme.radiusPill
-                            Accessible.role: Accessible.PageTab
-                            Accessible.selectable: true
-                            Accessible.selected: detailsPageRoot.showEpisodesTab
-                            Accessible.onPressAction: episodesTabButton.click()
-                            Keys.onLeftPressed: streamsTabButton.forceActiveFocus()
-                            Keys.onRightPressed: streamsTabButton.forceActiveFocus()
-                            onClicked: detailsPageRoot.showEpisodesTab = true
-                        }
-
-                        AppButton {
-                            id: streamsTabButton
-
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            implicitHeight: Theme.controlHeightMin
-                            variant: !detailsPageRoot.showEpisodesTab ? "secondary" : "ghost"
-                            iconName: "play"
-                            iconSize: Theme.iconMd
-                            text: qsTr("Streams")
-                            buttonRadius: Theme.radiusPill
-                            Accessible.role: Accessible.PageTab
-                            Accessible.selectable: true
-                            Accessible.selected: !detailsPageRoot.showEpisodesTab
-                            Accessible.onPressAction: streamsTabButton.click()
-                            Keys.onLeftPressed: episodesTabButton.forceActiveFocus()
-                            Keys.onRightPressed: episodesTabButton.forceActiveFocus()
-                            onClicked: detailsPageRoot.showEpisodesTab = false
-                        }
-                    }
-                }
-
                 // Series episodes view
                 ColumnLayout {
-                    visible: DetailsController.isSeries && detailsPageRoot.showEpisodesTab
+                    visible: detailsPageRoot.showEpisodesView
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     spacing: Theme.spaceMd
@@ -742,30 +689,17 @@ Item {
                         Layout.fillWidth: true
                         spacing: Theme.spaceXs
 
-                        Flickable {
+                        AppComboBox {
+                            id: seasonComboBox
+
+                            visible: DetailsController.seasons.length > 0
                             Layout.fillWidth: true
-                            Layout.preferredHeight: Theme.controlHeightMin
-                            contentWidth: seasonRow.implicitWidth
-                            contentHeight: Theme.controlHeightMin
-                            clip: true
-
-                            Row {
-                                id: seasonRow
-
-                                spacing: Theme.spaceXs
-
-                                Repeater {
-                                    model: DetailsController.seasons
-
-                                    delegate: AppChip {
-                                        required property int modelData
-
-                                        text: modelData === 0 ? qsTr("Specials") : qsTr("Season %1").arg(modelData)
-                                        selected: DetailsController.activeSeason === modelData
-                                        selectionControl: true
-                                        showBorder: false
-                                        onClicked: DetailsController.selectSeason(modelData)
-                                    }
+                            model: DetailsController.seasonLabels
+                            currentIndex: Math.max(0, DetailsController.seasons.indexOf(DetailsController.activeSeason))
+                            Accessible.name: qsTr("Select season")
+                            onActivated: idx => {
+                                if (idx >= 0 && idx < DetailsController.seasons.length) {
+                                    DetailsController.selectSeason(DetailsController.seasons[idx]);
                                 }
                             }
                         }
@@ -848,7 +782,8 @@ Item {
                             required property real progress
 
                             width: episodesList.width
-                            implicitHeight: 68
+                            implicitHeight: Math.max(70, epRow.implicitHeight + topPadding + bottomPadding)
+                            padding: Theme.spaceSm
                             focusPolicy: Qt.StrongFocus
 
                             readonly property bool crossSeason: epItem.season !== DetailsController.activeSeason
@@ -878,7 +813,7 @@ Item {
                             Accessible.selected: DetailsController.activeEpisodeId === epItem.episodeId
                             onClicked: {
                                 DetailsController.selectEpisode(epItem.episodeId);
-                                detailsPageRoot.showEpisodesTab = false;
+                                detailsPageRoot.showingStreams = true;
                                 streamsHeading.forceActiveFocus();
                             }
 
@@ -894,26 +829,23 @@ Item {
                             }
 
                             contentItem: RowLayout {
+                                id: epRow
+
                                 spacing: Theme.spaceMd
 
                                 Rectangle {
-                                    Layout.preferredWidth: 84
-                                    Layout.preferredHeight: 50
-                                    radius: 6
+                                    Layout.preferredWidth: 96
+                                    Layout.preferredHeight: 54
+                                    radius: Theme.radiusSm
                                     color: Theme.controlBackground
+                                    clip: true
 
-                                    Image {
+                                    RoundedImage {
                                         anchors.fill: parent
-                                        source: epItem.thumbnailSource
-                                        fillMode: Image.PreserveAspectCrop
-                                        asynchronous: true
-                                        cache: true
-                                        mipmap: false
-                                        sourceSize.width: ThemeHelper.cappedLogicalSize(84, Screen.devicePixelRatio,
-                                                                                        512)
-                                        sourceSize.height: ThemeHelper.cappedLogicalSize(50, Screen.devicePixelRatio,
-                                                                                         512)
-                                        visible: status === Image.Ready
+                                        sourceUrl: epItem.thumbnailSource
+                                        radius: Theme.radiusSm
+                                        sourceMaxWidth: ThemeHelper.cappedLogicalSize(96, Screen.devicePixelRatio, 512)
+                                        sourceMaxHeight: ThemeHelper.cappedLogicalSize(54, Screen.devicePixelRatio, 512)
                                     }
 
                                     Rectangle {
@@ -980,7 +912,7 @@ Item {
 
                 // Streams view
                 ColumnLayout {
-                    visible: !DetailsController.isSeries || !detailsPageRoot.showEpisodesTab
+                    visible: !detailsPageRoot.showEpisodesView
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     spacing: Theme.spaceMd
@@ -988,6 +920,22 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Theme.spaceSm
+
+                        AppIconButton {
+                            id: backToEpisodesButton
+
+                            visible: DetailsController.isSeries && DetailsController.seasons.length > 0
+                            iconName: "chevron-back"
+                            iconSize: Theme.iconSm
+                            buttonSize: Theme.touchTargetMin
+                            iconColor: Theme.textSecondary
+                            tooltipText: qsTr("Back to episodes")
+                            accessibleName: qsTr("Back to episodes")
+                            onClicked: {
+                                detailsPageRoot.showingStreams = false;
+                                episodeSearchField.forceActiveFocus();
+                            }
+                        }
 
                         AppEyebrow {
                             id: streamsHeading

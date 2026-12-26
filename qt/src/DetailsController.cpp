@@ -152,6 +152,15 @@ QList<int> DetailsController::seasons() const {
     return QList<int>(m_details.seasons.cbegin(), m_details.seasons.cend());
 }
 
+QStringList DetailsController::seasonLabels() const {
+    QStringList labels;
+    labels.reserve(m_details.seasons.size());
+    for (int season : m_details.seasons) {
+        labels.append(season == 0 ? tr("Specials") : tr("Season %1").arg(season));
+    }
+    return labels;
+}
+
 int DetailsController::activeSeason() const {
     return m_details.activeSeason;
 }

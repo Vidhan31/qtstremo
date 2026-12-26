@@ -1250,7 +1250,7 @@ private slots:
         QVERIFY(!details->posterSource().isEmpty());
         QVERIFY(!details->backgroundSource().isEmpty());
 
-        page->setProperty("showEpisodesTab", false);
+        page->setProperty("showingStreams", true);
         QTest::qWait(50);
 
         QList<QQuickItem*> combos;
