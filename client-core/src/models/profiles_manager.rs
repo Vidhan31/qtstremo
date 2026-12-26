@@ -1128,6 +1128,27 @@ fn profile_lock_fields(ctx: &Ctx, profiles: &[CloudProfileView]) -> (u32, bool, 
     )
 }
 
+fn is_profile_idle_lock_eligible(profile: &Profile) -> bool {
+    let Some(auth) = &profile.auth else {
+        return false;
+    };
+    if profile_lock_timeout_ms(&profile.settings) == 0 {
+        return false;
+    }
+    let Some(user_profiles) = auth
+        .user
+        .premium_prefs
+        .as_ref()
+        .and_then(|prefs| prefs.user_profiles.as_ref())
+    else {
+        return false;
+    };
+    user_profiles.len() > 1
+        || user_profiles
+            .values()
+            .any(|data| data.has_pin.unwrap_or(false))
+}
+
 /// Records activity in UI state and throttled-persists it into
 /// `Settings::profile_lock_last_activity` via `UpdateSettings`. The
 /// upstream revert for sub-profiles covers only the timeout, so any
@@ -1165,6 +1186,7 @@ pub fn record_profile_activity(
         };
         if model.ctx.profile.auth.is_none()
             || profile_lock_timeout_ms(&model.ctx.profile.settings) == 0
+            || (!force && !is_profile_idle_lock_eligible(&model.ctx.profile))
         {
             return;
         }

@@ -137,7 +137,6 @@ fn detect_format(content: &str) -> SubFormat {
         return SubFormat::Ass;
     }
 
-    // Check for SRT pattern (number, timestamp, text)
     if SRT_PATTERN.is_match(trimmed) {
         return SubFormat::Srt;
     }
@@ -321,7 +320,6 @@ fn parse_srt_styling(text: &str) -> (String, Option<CueStyle>) {
     let mut style = CueStyle::default();
     let mut has_style = false;
 
-    // Check for basic tags
     if text.contains("<b>") || text.contains("<B>") {
         style.bold = true;
         has_style = true;
@@ -335,7 +333,6 @@ fn parse_srt_styling(text: &str) -> (String, Option<CueStyle>) {
         has_style = true;
     }
 
-    // Check for font color
     if let Some(caps) = HTML_COLOR_PATTERN.captures(text)
         && let Some(color_match) = caps.get(1)
     {
@@ -354,30 +351,25 @@ fn parse_ass_styling(text: &str) -> (String, Option<CueStyle>) {
     let mut style = CueStyle::default();
     let mut has_style = false;
 
-    // Check for bold {\b1}
     if text.contains(r"{\b1}") || text.contains(r"{\b1\") {
         style.bold = true;
         has_style = true;
     }
 
-    // Check for italic {\i1}
     if text.contains(r"{\i1}") || text.contains(r"{\i1\") {
         style.italic = true;
         has_style = true;
     }
 
-    // Check for underline {\u1}
     if text.contains(r"{\u1}") || text.contains(r"{\u1\") {
         style.underline = true;
         has_style = true;
     }
 
-    // Check for color {\c&HBBGGRR&} or {\1c&HBBGGRR&}
     if let Some(caps) = ASS_COLOR_PATTERN.captures(text)
         && let Some(color_match) = caps.get(1)
     {
         let bgr = color_match.as_str();
-        // Convert BGR to RGB
         if bgr.len() == 6 {
             let r = &bgr[4..6];
             let g = &bgr[2..4];

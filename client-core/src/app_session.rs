@@ -679,15 +679,6 @@ impl AppSession {
         let mut config = config::load_config();
         let legacy_tidb_key =
             (!config.tidb_api_key.is_empty()).then(|| config.tidb_api_key.clone());
-        secure_settings::activate_scope(&profile_scope::active_scope().await?, legacy_tidb_key)
-            .await
-            .context("could not load the profile credential settings")?;
-        if !config.tidb_api_key.is_empty() && credential_store.is_durable() {
-            config.tidb_api_key.clear();
-            config::save_config_async(&config)
-                .await
-                .context("could not remove a migrated provider key from local storage")?;
-        }
 
         if let Ok(active_tab) = Tab::try_from(config.active_tab) {
             let transition = navigation.dispatch(NavigationIntent::SelectTab(active_tab));
@@ -723,6 +714,20 @@ impl AppSession {
             .await
             .map_err(|error| anyhow::anyhow!("storage startup task failed: {error}"))?
             .context("startup storage could not be read")?;
+        // Reuse the profile already hydrated by `load_startup_storage`
+        // instead of calling `profile_scope::active_scope()` before
+        // `ensure_storage_schema_current()` (which duplicated the profile
+        // load and hit the OS credential vault twice on startup).
+        let startup_scope = profile_scope::scope_for_uid(startup_storage.profile.uid().as_ref());
+        secure_settings::activate_scope(&startup_scope, legacy_tidb_key)
+            .await
+            .context("could not load the profile credential settings")?;
+        if !config.tidb_api_key.is_empty() && credential_store.is_durable() {
+            config.tidb_api_key.clear();
+            config::save_config_async(&config)
+                .await
+                .context("could not remove a migrated provider key from local storage")?;
+        }
         let server_url = format!("http://{}", server_handle.http_addr());
         startup_storage.profile.settings.streaming_server_url = url::Url::parse(&server_url)?;
         ui.emit(UiEvent::ServerStatus {
@@ -815,9 +820,6 @@ impl AppSession {
             .model()
             .ok()
             .map(|model| profile_scope::scope_for_uid(model.ctx.profile.uid().as_ref()));
-        if let Some(scope_id) = &ranking_scope {
-            migrate_legacy_startup_preferences(scope_id).await;
-        }
         let ranking_mode_str = match &ranking_scope {
             Some(scope_id) => db::get_profile_setting(scope_id, "stream-ranking-mode")
                 .await
@@ -1630,16 +1632,6 @@ fn storage_value<T>(
         Err(error) => {
             tracing::warn!(%error, key, "startup storage bucket could not be read");
             None
-        }
-    }
-}
-
-/// Migrates the active legacy local profile's stream-ranking preference
-/// into the resolved destination scope, preserving a value already saved there.
-async fn migrate_legacy_startup_preferences(scope_id: &str) {
-    for key in ["stream-ranking-mode"] {
-        if let Err(error) = db::migrate_legacy_profile_setting(scope_id, key).await {
-            tracing::warn!(%error, key, "could not migrate legacy profile preference");
         }
     }
 }

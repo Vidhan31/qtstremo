@@ -100,7 +100,6 @@ where
     let mut pending: Vec<(usize, ImdbKey)> = Vec::new();
 
     for path in &paths {
-        // Handle .torrent files
         if path.extension().is_some_and(|ext| ext == "torrent") {
             let bytes = match tokio::fs::read(path).await {
                 Ok(bytes) => Some(bytes),
@@ -122,7 +121,6 @@ where
                 };
                 if let Some(torrent) = torrent {
                     let info_hash = torrent.info_hash;
-                    // Iterate files
                     for (idx, file) in torrent.files.iter().enumerate() {
                         let f_path = std::path::Path::new(&file.path);
                         if let Some(meta) = parse_filename(f_path) {
@@ -167,7 +165,6 @@ where
             };
             if let Some(entries) = entries {
                 for entry in entries {
-                    // Skip directories
                     if entry.is_dir {
                         continue;
                     }

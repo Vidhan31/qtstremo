@@ -4,7 +4,7 @@ use super::{
 use anyhow::Result;
 use async_rar::AsyncRarArchive;
 use std::path::PathBuf;
-use tokio::io::AsyncWriteExt; // Import AsyncWriteExt for write_all
+use tokio::io::AsyncWriteExt;
 
 pub(crate) struct RarHandler {
     path: PathBuf,
@@ -48,7 +48,6 @@ impl ArchiveReader for RarHandler {
         let archive_path = self.path.clone();
         let path_string = path.to_string();
 
-        // First, get the file size by listing entries
         let mut archive = AsyncRarArchive::open(&self.path).await?;
         let entries = archive.list_entries().await?;
         let file_size = entries
@@ -57,7 +56,6 @@ impl ArchiveReader for RarHandler {
             .map(|e| e.size)
             .ok_or_else(|| anyhow::anyhow!("File not found in archive: {path_string}"))?;
 
-        // Create cache in the configured cache directory
         let cache_dir = self.cache_config.get_dir_or_temp();
         let (cache, mut writer) = ProgressiveCache::new_in_dir(&cache_dir, Some(file_size))?;
 

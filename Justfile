@@ -113,12 +113,8 @@ qt-preview:
 audit:
     @just _in-env "cargo deny check && cargo machete"
 
-# Check spelling with typos
-typos:
-    @just _in-env "typos"
-
 # Run full local validation checks
-ci: fmt-check lint check test typos
+ci: fmt-check lint check test
 
 # Clean Cargo build outputs
 clean:

@@ -374,11 +374,6 @@ impl AppState {
             }
         };
         tracing::info!(file = %settings_name, "Loaded settings");
-        // Ensure the cache_root in the loaded settings matches what we expect from runtime?
-        // Or do we respect the file?
-        // User might have customized it in the file.
-        // If it's the default value (empty or old default), maybe update it?
-        // For now, let's respect the file, but if missing/empty, use our runtime defaults.
         if settings.cache_root.is_empty() {
             settings.cache_root.clone_from(&defaults.cache_root);
         }

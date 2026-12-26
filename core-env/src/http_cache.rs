@@ -617,8 +617,13 @@ pub(crate) async fn maintain() -> Result<(), String> {
     let mut conn = get_db_conn().await.map_err(|error| error.to_string())?;
     let cutoff = chrono::Utc::now().timestamp() - MAX_AGE_SECONDS;
     conn.execute(
-        "DELETE FROM http_cache
-         WHERE (CASE WHEN validated_at = 0 THEN stored_at ELSE validated_at END) < ?",
+        "DELETE FROM http_cache WHERE validated_at > 0 AND validated_at < ?",
+        [cutoff],
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    conn.execute(
+        "DELETE FROM http_cache WHERE validated_at = 0 AND stored_at < ?",
         [cutoff],
     )
     .await

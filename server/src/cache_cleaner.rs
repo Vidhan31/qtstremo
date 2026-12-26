@@ -12,28 +12,23 @@ pub(crate) fn start(state: Arc<AppState>) -> JoinHandle<()> {
     tokio::spawn(async move {
         debug!("Cache cleaner started");
 
-        // Channel for file system events
         let (tx, mut rx) = mpsc::channel::<()>(100);
 
-        // Setup Watcher
         // We use a sync watcher bridge to async channel
         let tx_clone = tx.clone();
         let mut watcher = match RecommendedWatcher::new(
-            move |res: Result<Event, notify::Error>| {
-                match res {
-                    Ok(event) => {
-                        // Filter interesting events
-                        if matches!(
-                            event.kind,
-                            notify::EventKind::Create(_)
-                                | notify::EventKind::Modify(_)
-                                | notify::EventKind::Remove(_)
-                        ) {
-                            let _ = tx_clone.try_send(());
-                        }
+            move |res: Result<Event, notify::Error>| match res {
+                Ok(event) => {
+                    if matches!(
+                        event.kind,
+                        notify::EventKind::Create(_)
+                            | notify::EventKind::Modify(_)
+                            | notify::EventKind::Remove(_)
+                    ) {
+                        let _ = tx_clone.try_send(());
                     }
-                    Err(e) => warn!("Watch error: {:?}", e),
                 }
+                Err(e) => warn!("Watch error: {:?}", e),
             },
             notify::Config::default(),
         ) {
@@ -44,8 +39,6 @@ pub(crate) fn start(state: Arc<AppState>) -> JoinHandle<()> {
             }
         };
 
-        // Initial watch
-        // We might need to retry if directory doesn't exist yet
         let mut download_dirs = vec![
             state.engine.download_dir.clone(),
             state.download_engine.download_dir.clone(),
@@ -55,26 +48,21 @@ pub(crate) fn start(state: Arc<AppState>) -> JoinHandle<()> {
         for download_dir in &download_dirs {
             if let Err(e) = watcher.watch(download_dir, RecursiveMode::Recursive) {
                 warn!("Failed to watch download dir {:?}: {}", download_dir, e);
-                // We will try to re-watch inside the loop if needed (omitted for brevity, relying on fallback poll)
             }
         }
 
-        // Timer for fallback polling (1 hour)
         let mut poll_interval = tokio::time::interval(Duration::from_secs(3600));
 
-        // State for debouncing
         let debounce_duration = Duration::from_secs(60); // Wait 60s after last activity to clean
         let mut active_cleaning_timer = Box::pin(tokio::time::sleep(Duration::MAX)); // Inactive initially
 
         loop {
             tokio::select! {
-                // 1. Fallback / Periodic Poll
                 _ = poll_interval.tick() => {
                     debug!("Periodic cache clean trigger");
                     if let Err(e) = clean_cache(&state).await {
                         error!("Cache cleaner error: {}", e);
                     }
-                    // Re-ensure watch if needed
                     for download_dir in [&state.engine.download_dir, &state.download_engine.download_dir] {
                         if let Err(e) = watcher.watch(download_dir, RecursiveMode::Recursive) {
                             debug!("Retry watch {:?}: {}", download_dir, e);
@@ -82,19 +70,15 @@ pub(crate) fn start(state: Arc<AppState>) -> JoinHandle<()> {
                     }
                 }
 
-                // 2. File System Event
                 Some(()) = rx.recv() => {
-                    // Reset debounce timer
                     active_cleaning_timer = Box::pin(tokio::time::sleep(debounce_duration));
                 }
 
-                // 3. Debounce Timer Fired
                 () = &mut active_cleaning_timer => {
                     debug!("Debounced cache clean trigger");
                     if let Err(e) = clean_cache(&state).await {
                         error!("Cache cleaner error: {}", e);
                     }
-                    // Reset timer to infinite
                     active_cleaning_timer = Box::pin(tokio::time::sleep(Duration::MAX));
                 }
             }
@@ -173,144 +157,174 @@ async fn clean_cache(state: &Arc<AppState>) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Cache cleanup coordinates active-torrent filtering, directory traversal, and LRU eviction"
-)]
+fn path_name_for_log(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(
+        || "<root>".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn is_protected_path(
+    path: &std::path::Path,
+    protected_paths: &HashSet<std::path::PathBuf>,
+) -> bool {
+    path.ancestors()
+        .any(|ancestor| protected_paths.contains(ancestor))
+}
+
+struct ScannedFile {
+    path: std::path::PathBuf,
+    root: std::path::PathBuf,
+    size: u64,
+    modified: std::time::SystemTime,
+    expired: bool,
+}
+
+async fn scan_download_dirs(
+    download_dirs: Vec<std::path::PathBuf>,
+    protected_paths: HashSet<std::path::PathBuf>,
+) -> (Vec<ScannedFile>, u64) {
+    let thirty_days = Duration::from_hours(720);
+    let now = std::time::SystemTime::now();
+
+    tokio::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        let mut protected_size = 0u64;
+
+        for download_dir in download_dirs {
+            if !download_dir.exists() {
+                continue;
+            }
+
+            for entry in walkdir::WalkDir::new(&download_dir) {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(e) => {
+                        debug!("Error walking directory: {}", e);
+                        continue;
+                    }
+                };
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let path = entry.path().to_path_buf();
+                if path
+                    .components()
+                    .any(|component| component.as_os_str() == ".metadata")
+                {
+                    continue;
+                }
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                let size = metadata.len();
+                if is_protected_path(&path, &protected_paths) {
+                    protected_size += size;
+                    continue;
+                }
+
+                let (modified, expired) = match metadata.modified() {
+                    Ok(modified) => {
+                        let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+                        (modified, age > thirty_days)
+                    }
+                    Err(_) => (std::time::SystemTime::UNIX_EPOCH, false),
+                };
+
+                files.push(ScannedFile {
+                    path,
+                    root: download_dir.clone(),
+                    size,
+                    modified,
+                    expired,
+                });
+            }
+        }
+
+        (files, protected_size)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        error!("Cache scan task failed: {}", e);
+        (Vec::new(), 0)
+    })
+}
+
 async fn clean_download_dirs(
     download_dirs: &[std::path::PathBuf],
     protected_paths: &HashSet<std::path::PathBuf>,
     limit: u64,
 ) {
-    // 2. Scan and Evict immediately based on age (30 days)
-    let thirty_days = Duration::from_hours(720);
-    let now = std::time::SystemTime::now();
+    let (scanned, mut total_size) =
+        scan_download_dirs(download_dirs.to_vec(), protected_paths.clone()).await;
 
     let mut files = Vec::new();
-    let mut total_size = 0u64;
-
-    for download_dir in download_dirs {
-        if !download_dir.exists() {
-            continue;
-        }
-
-        let mut entries = walkdir::WalkDir::new(download_dir).into_iter();
-
-        loop {
-            match entries.next() {
-                Some(Ok(entry)) => {
-                    if entry.file_type().is_file() {
-                        let path = entry.path().to_path_buf();
-                        if path
-                            .components()
-                            .any(|component| component.as_os_str() == ".metadata")
-                        {
-                            continue;
-                        }
-                        // Is protected?
-                        let is_protected = protected_paths.contains(&path)
-                            || protected_paths.iter().any(|p| path.starts_with(p));
-
-                        if let Ok(metadata) = entry.metadata() {
-                            let size = metadata.len();
-
-                            if is_protected {
-                                total_size += size;
-                                continue;
-                            }
-
-                            if let Ok(modified) = metadata.modified() {
-                                // Check AGE
-                                let age = now
-                                    .duration_since(modified)
-                                    .unwrap_or(Duration::from_secs(0));
-                                if age > thirty_days {
-                                    info!("File older than 30 days, deleting: {:?}", path);
-                                    if let Err(e) = tokio::fs::remove_file(&path).await {
-                                        error!(
-                                            "Failed to delete file {}: {}",
-                                            path.file_name().map_or_else(
-                                                || "<root>".to_owned(),
-                                                |name| name.to_string_lossy().into_owned()
-                                            ),
-                                            e
-                                        );
-                                        // Count it in total size since we failed to delete?
-                                        // Or ignore? Let's count it to be safe for cache limit.
-                                        total_size += size;
-                                    } else {
-                                        // Successfully deleted, do not add to total_size
-                                        // Try to clean empty parent dir
-                                        if let Some(parent) = path.parent() {
-                                            remove_empty_parents(parent, download_dir).await;
-                                        }
-                                    }
-                                } else {
-                                    // Keep for potentially size-based eviction
-                                    total_size += size;
-                                    files.push((path, size, modified));
-                                }
-                            } else {
-                                // Could not read time, keep it but count size
-                                total_size += size;
-                                files.push((path, size, std::time::SystemTime::UNIX_EPOCH));
-                            }
-                        }
-                    }
-                }
-                Some(Err(e)) => {
-                    debug!("Error walking directory: {}", e);
-                }
-                None => break,
+    for entry in scanned {
+        if entry.expired {
+            info!(
+                "File older than 30 days, deleting: {}",
+                path_name_for_log(&entry.path)
+            );
+            if let Err(e) = tokio::fs::remove_file(&entry.path).await {
+                error!(
+                    "Failed to delete file {}: {}",
+                    path_name_for_log(&entry.path),
+                    e
+                );
+                // Count it in total size since we failed to delete
+                total_size += entry.size;
+            } else if let Some(parent) = entry.path.parent() {
+                remove_empty_parents(parent, &entry.root).await;
             }
+        } else {
+            total_size += entry.size;
+            files.push(entry);
         }
     }
 
-    // 3. Size-based Eviction
     if limit > 0 && total_size > limit {
         info!(
             "Cache size {} exceeds limit {}. Cleaning up...",
             total_size, limit
         );
 
-        // Sort by modification time (oldest first)
-        files.sort_by_key(|a| a.2);
+        files.sort_by_key(|a| a.modified);
 
         let mut deleted_count = 0;
         let mut freed_space = 0;
 
-        for (path, size, _) in files {
+        for entry in files {
             if total_size <= limit {
                 break;
             }
 
-            if size > limit {
+            if entry.size > limit {
                 info!(
-                    "cache soft limit exceeded by single retained file: {:?} size={} limit={}",
-                    path, size, limit
+                    "cache soft limit exceeded by single retained file: {} size={} limit={}",
+                    path_name_for_log(&entry.path),
+                    entry.size,
+                    limit
                 );
                 continue;
             }
 
-            debug!("Deleting old file (size limit): {:?}", path);
-            if let Err(e) = tokio::fs::remove_file(&path).await {
+            debug!(
+                "Deleting old file (size limit): {}",
+                path_name_for_log(&entry.path)
+            );
+            if let Err(e) = tokio::fs::remove_file(&entry.path).await {
                 error!(
                     "Failed to delete file {}: {}",
-                    path.file_name().map_or_else(
-                        || "<root>".to_owned(),
-                        |name| name.to_string_lossy().into_owned()
-                    ),
+                    path_name_for_log(&entry.path),
                     e
                 );
             } else {
-                total_size = total_size.saturating_sub(size);
-                freed_space += size;
+                total_size = total_size.saturating_sub(entry.size);
+                freed_space += entry.size;
                 deleted_count += 1;
 
-                if let Some(parent) = path.parent()
-                    && let Some(root) = download_dirs.iter().find(|root| path.starts_with(root))
-                {
-                    remove_empty_parents(parent, root).await;
+                if let Some(parent) = entry.path.parent() {
+                    remove_empty_parents(parent, &entry.root).await;
                 }
             }
         }

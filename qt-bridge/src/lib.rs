@@ -1547,19 +1547,14 @@ mod bridge_impl {
             let url = url.to_owned();
             let image_tasks = Arc::clone(&self.image_tasks);
             let task_image_tasks = Arc::clone(&image_tasks);
-            // The task's own abort handle, published by the spawner below
-            // while the task-map lock is held. The cleanup at the end of
-            // the task runs under the same lock, so by the time it can
-            // observe the slot it is always populated; it removes the map
-            // entry only when the entry still belongs to this task, so a
-            // superseded task finishing late cannot evict the entry of a
-            // newer fetch that reused the same request id.
+            // Cleanup removes the entry only if it still belongs to this
+            // task, so a late superseded fetch cannot evict a newer one
+            // using the same request id. The lock keeps this handle visible
+            // before cleanup can inspect it.
             let own_handle: Arc<Mutex<Option<AbortHandle>>> = Arc::new(Mutex::new(None));
             let task_own_handle = Arc::clone(&own_handle);
-            // Hold the task-map lock across spawn + insert: a fast fetch
-            // can complete and reach its cleanup removal before this
-            // function registers the handle, which would otherwise leave
-            // the completed handle in the map until cancel or teardown.
+            // Hold the lock across spawn + insert so a fast completion
+            // cannot clean up before its handle is registered.
             let mut tasks = image_tasks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);

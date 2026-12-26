@@ -1169,8 +1169,15 @@ pub fn start_event_loop(
                                 });
                             }
                         }
-                    } else if current_active_tab == 5 && calendar_sync_needed {
-                        if let Some(calendar) = &calendar_cloned
+                    } else if current_active_tab == 5 {
+                        // Do not emit `CalendarSynced` for the pre-refresh snapshot
+                        // on the same tick we just dispatched a reload: it would
+                        // both overwrite the loading state and re-populate the
+                        // dedupe fingerprint before the refreshed snapshot arrives.
+                        if calendar_refresh_started {
+                            ui.emit(UiEvent::CalendarLoading(true));
+                        } else if calendar_sync_needed
+                            && let Some(calendar) = &calendar_cloned
                             && let Some(view) = models::calendar::build_sync(calendar)
                         {
                             ui.emit(UiEvent::CalendarSynced(view));
@@ -1186,10 +1193,6 @@ pub fn start_event_loop(
                             models::search::build_results_sync(search, addons, bucket)
                     {
                         ui.emit(UiEvent::SearchResultsSynced(view));
-                    }
-
-                    if calendar_refresh_started && navigation.active_tab_index() == 5 {
-                        ui.emit(UiEvent::CalendarLoading(true));
                     }
 
                     if details_sync_needed

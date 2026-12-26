@@ -823,12 +823,9 @@ pub(crate) fn dispatch_initial_state(receiver: usize, active: &ActiveControllers
     let _ = (receiver, active);
 }
 
-// The dispatch handlers below consume the `UiEvent` by value: the
-// converters then *move* each view's strings into the FFI structs
-// instead of cloning every field (the old borrowed dispatch cloned
-// ~6 strings per card per sync). `dispatch_ui_event` routes by
-// discriminant with borrowed `matches!` checks, so the event moves
-// into exactly one handler.
+// Handlers consume `UiEvent` by value and move view strings into FFI
+// structs, avoiding roughly six string clones per card per sync.
+// `dispatch_ui_event` routes by discriminant, so each event moves once.
 #[cfg(not(test))]
 fn dispatch_auth_event(
     receiver: usize,

@@ -108,8 +108,8 @@ pub async fn init_db(database_path: &Path) -> anyhow::Result<()> {
             accessed_at INTEGER NOT NULL,
             size_bytes INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS http_cache_accessed_idx
-            ON http_cache(accessed_at);
+        CREATE INDEX IF NOT EXISTS http_cache_lru_idx
+            ON http_cache(accessed_at, cache_key, size_bytes);
         CREATE INDEX IF NOT EXISTS http_cache_validated_idx
             ON http_cache(validated_at);
         ",
@@ -311,8 +311,6 @@ async fn migrate_drop_legacy_tables(
 
 async fn run_startup_maintenance() -> anyhow::Result<()> {
     let conn = get_conn().await?;
-    // The active image pipeline uses the bounded memory and filesystem caches.
-    conn.execute("DROP TABLE IF EXISTS image_cache", ()).await?;
     prune_logs(&conn).await?;
     drop(conn);
     core_env::maintain_http_cache()

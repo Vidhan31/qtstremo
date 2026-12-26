@@ -77,7 +77,6 @@ impl TrackerProber {
             }
         }
 
-        // Sort by RTT
         results.sort_by_key(|k| k.1);
         tracing::debug!(
             reachable,
@@ -86,7 +85,6 @@ impl TrackerProber {
             "tracker probe ranking complete"
         );
 
-        // Return just the URLs
         results.into_iter().map(|(url, _)| url).collect()
     }
 
@@ -176,7 +174,6 @@ impl TrackerProber {
 
         match timeout.await {
             Ok(Ok(n)) if n >= 8 => {
-                // Check action (0) and transaction_id (12345)
                 let recv_action =
                     u32::from_be_bytes([recv_buf[0], recv_buf[1], recv_buf[2], recv_buf[3]]);
                 let recv_trans_id =

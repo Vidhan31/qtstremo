@@ -554,9 +554,7 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-// ---------------------------------------------------------------------------
 // Signature math (candidate bitmaps, scoring, encoding)
-// ---------------------------------------------------------------------------
 
 #[must_use]
 fn fps_milli_from_rate(fps: f64) -> Option<u32> {
@@ -893,9 +891,7 @@ fn with_video_fps(
     Ok(result)
 }
 
-// ---------------------------------------------------------------------------
 // Matroska (EBML) branch: Info scale, Tracks, Cues only
-// ---------------------------------------------------------------------------
 
 mod matroska {
     use super::{

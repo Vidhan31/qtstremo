@@ -308,7 +308,6 @@ DialogShell {
             }
         }
 
-        // Loading indicator
         RowLayout {
             visible: AddonsController.detailsLoading
             Layout.fillWidth: true

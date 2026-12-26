@@ -226,7 +226,6 @@ Item {
                 }
             }
 
-            // Loading skeleton
             Loader {
                 anchors.fill: parent
                 active: libraryPageRoot.showLoadingSkeleton

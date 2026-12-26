@@ -48,44 +48,10 @@ impl ArchiveReader for SevenZHandler {
     async fn list_files(&self) -> Result<Vec<ArchiveEntry>> {
         let mut archive = if let Some(path) = &self.path {
             let file = tokio::fs::File::open(path).await?;
-            // async-sevenz expects Unpin + AsyncRead + AsyncSeek
-            // tokio::fs::File implements AsyncRead/Seek but not Unpin automatically?
-            // compat wrapper usually works.
-            // compat wrapper usually works.
-            // But my open() in lib.rs takes R: AsyncRead + AsyncSeek + Unpin
-            // File fits.
-            // Wait, compat gives futures::io traits. async-sevenz uses tokio::io traits.
-            // So I should pass tokio::fs::File directly if it satisfies traits.
-            // async-sevenz::SevenZ::open calls internal logic.
-            // But SevenZ::open takes generic R.
-            // Let's check imports in sevenz.rs of bindings.
-
-            // In bindings/async-sevenz/lib.rs:
-            // use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
-
-            // tokio::fs::File implements tokio::io::AsyncRead/Seek.
-            // So generic R = tokio::fs::File should work.
-
             SevenZ::open(file)
                 .await
                 .map_err(|e| anyhow!("Failed to open 7z: {e}"))?
         } else {
-            // Generic Stream
-            // We can't clone the reader easily if it's a Box<dyn>.
-            // If list_files is called, we might consume the reader if we are not careful.
-            // Re-using the logic from generic stream is hard if we only have one-shot reader.
-            // But usually list_files is called first.
-            // If we lock and take it, we can't put it back easily unless we design SevenZ to return underlying reader.
-            // For now, return error as generic stream usually uses `new_with_reader` for creating handler,
-            // then calls list_files.
-
-            // If we take the reader, we consume it for this operation.
-            // Then subsequent open_file will fail.
-            // We need a way to share the reader or clone the source.
-            // Since reader is Box<dyn AsyncSeekableReader>, maybe we can't clone.
-            // But `SevenZ` likely keeps ownership.
-
-            // For now, let's implement listing for file path only, as that is the main use case for `stream-server`.
             return Err(anyhow!(
                 "Listing files from generic stream not supported yet"
             ));
@@ -109,19 +75,14 @@ impl ArchiveReader for SevenZHandler {
     async fn open_file(&self, path: &str) -> Result<Box<dyn AsyncSeekableReader>> {
         let path_string = path.to_string();
 
-        // We need to re-open the archive for extraction because SevenZ struct consumes the reader/is bound to it.
-        // And we need a separate reader for parallel access if possible, or just new access.
-
         if let Some(p) = &self.path {
             let archive_path = p.clone();
 
-            // First, get the file size by opening archive and finding the entry
             let file = tokio::fs::File::open(&archive_path).await?;
             let mut archive = SevenZ::open(file)
                 .await
                 .map_err(|e| anyhow!("Failed to open 7z: {e}"))?;
 
-            // Find index and size
             let index = archive
                 .get_entry_index(&path_string)
                 .await
@@ -132,7 +93,6 @@ impl ArchiveReader for SevenZHandler {
                 .await
                 .map_err(|e| anyhow!("Failed to get file size: {e}"))?;
 
-            // Create cache in the configured cache directory
             let cache_dir = self.cache_config.get_dir_or_temp();
             let (cache, writer) = ProgressiveCache::new_in_dir(&cache_dir, Some(file_size))?;
 
@@ -148,10 +108,9 @@ impl ArchiveReader for SevenZHandler {
                 .try_clone_sync()
                 .map_err(|e| anyhow!("Clone failed: {e}"))?;
 
-            // Spawn extraction task
             tokio::spawn(async move {
                 let res: Result<()> = async {
-                    // Re-open archive for extraction (the previous one was just for metadata)
+                    // The metadata pass consumed its reader.
                     let file = tokio::fs::File::open(&archive_path).await?;
                     let mut archive = SevenZ::open(file)
                         .await
@@ -176,7 +135,6 @@ impl ArchiveReader for SevenZHandler {
             let reader = cache.reader().await?;
             Ok(Box::new(reader))
         } else {
-            // Stream-based access not yet supported
             Err(anyhow!("Streaming 7z from remote source not supported yet"))
         }
     }

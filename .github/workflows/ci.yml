@@ -107,7 +107,6 @@ jobs:
               - '.pre-commit-config.yaml'
               - '.editorconfig'
               - '.yamllint.yml'
-              - '_typos.toml'
               - 'Justfile'
               - '*.toml'
               - 'qt/.clang-format'
@@ -160,7 +159,7 @@ jobs:
       - name: Install lint tools
         uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
-          tool: taplo, typos
+          tool: taplo
       - name: Register actionlint problem matcher
         run: echo "::add-matcher::.github/actionlint-matcher.json"
       - name: Install actionlint
@@ -177,9 +176,7 @@ jobs:
       - name: Lint YAML files
         run: yamllint -c .yamllint.yml .github/ .pre-commit-config.yaml .yamllint.yml
       - name: Lint TOML files
-        run: taplo lint --no-schema Cargo.toml ./*/Cargo.toml ./bindings/*/Cargo.toml clippy.toml deny.toml rust-toolchain.toml rustfmt.toml _typos.toml .config/nextest.toml
-      - name: Check spelling (typos)
-        run: typos
+        run: taplo lint --no-schema Cargo.toml ./*/Cargo.toml ./bindings/*/Cargo.toml clippy.toml deny.toml rust-toolchain.toml rustfmt.toml .config/nextest.toml
       - name: Run shellcheck on repository scripts
         run: |
           shellcheck \

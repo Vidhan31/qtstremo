@@ -738,7 +738,6 @@ Item {
                 }
             }
 
-            // Loading skeleton for community addons
             Item {
                 anchors.fill: parent
                 visible: addonsGridView.count === 0 && AddonsController.activeSource === "Community"

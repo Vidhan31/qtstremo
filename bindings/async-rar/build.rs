@@ -54,7 +54,6 @@ fn find_llvm_path() -> Option<PathBuf> {
         }
     }
 
-    // Check scoop
     if let Ok(profile) = env::var("USERPROFILE") {
         let p = PathBuf::from(profile).join(r"scoop\apps\llvm\current\bin");
         if p.join("libclang.dll").exists() {
@@ -72,32 +71,28 @@ fn find_include_paths() -> Vec<PathBuf> {
     let program_files_x86 =
         env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
 
-    // 1. Find MSVC Includes
     let vs_editions = ["Enterprise", "Professional", "Community", "BuildTools"];
     let vs_years = ["2022", "2019", "2017"];
     let mut msvc_path = None;
 
     for year in vs_years {
         for edition in vs_editions {
-            // Check both Program Files directories
             for root in &[&program_files, &program_files_x86] {
                 let p = PathBuf::from(format!(
                     r"{root}\Microsoft Visual Studio\{year}\{edition}\VC\Tools\MSVC"
                 ));
-                if p.exists() {
-                    // Find latest version
-                    if let Ok(entries) = std::fs::read_dir(&p)
-                        && let Some(latest) = entries
-                            .filter_map(Result::ok)
-                            .filter(|e| e.path().is_dir())
-                            .map(|e| e.path())
-                            .max()
-                    {
-                        let include = latest.join("include");
-                        if include.exists() {
-                            msvc_path = Some(include);
-                            break;
-                        }
+                if p.exists()
+                    && let Ok(entries) = std::fs::read_dir(&p)
+                    && let Some(latest) = entries
+                        .filter_map(Result::ok)
+                        .filter(|e| e.path().is_dir())
+                        .map(|e| e.path())
+                        .max()
+                {
+                    let include = latest.join("include");
+                    if include.exists() {
+                        msvc_path = Some(include);
+                        break;
                     }
                 }
             }
@@ -368,10 +363,8 @@ fn main() {
 
     let mut cpp_files = collect_unrar_cpp_files(os);
 
-    // Add stubs for missing symbols
     cpp_files.push(PathBuf::from("src/cpp/stubs.cpp"));
 
-    // Build UnRAR as a C++ static library
     let mut cc_build = cc::Build::new();
     cc_build
         .cpp(true)
@@ -430,7 +423,6 @@ fn main() {
 
     let mut clang_args = base_clang_args(os);
 
-    // Add explicitly found includes
     for inc in extra_includes {
         clang_args.push(inc);
     }

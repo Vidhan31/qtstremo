@@ -390,15 +390,12 @@ impl AsyncRead for ProgressiveReader {
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         loop {
-            // 1. Snapshot state
             let current_state = self.state_rx.borrow().clone();
 
-            // Check errors
             if let Some(err) = current_state.error {
                 return Poll::Ready(Err(io::Error::other(err)));
             }
 
-            // Check if data available
             if self.pos < current_state.written_bytes {
                 let available = current_state.written_bytes - self.pos;
                 let needed = buf

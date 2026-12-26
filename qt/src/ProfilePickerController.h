@@ -127,7 +127,7 @@ private:
     void setLoading(bool loading);
     bool eventFilter(QObject* watched, QEvent* event) override;
     void noteUserActivity();
-    void forwardActivityIfDue(qint64 nowMs, bool force);
+    void forwardActivityIfDue(qint64 nowMs, bool force, bool bypassThrottle = false);
     void handleProfilesUpdated(const CloudProfilesState& state);
     void handleLoggedOut();
     void handlePickerState(bool open, bool locked, const QString& error);

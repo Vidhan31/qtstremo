@@ -250,7 +250,6 @@ T.Button {
                         onAnyFocusedChanged: mediaCardRoot.hoverControlsFocused = anyFocused
                         Component.onDestruction: mediaCardRoot.hoverControlsFocused = false
 
-                        // Continue Watching remove button
                         AppIconButton {
                             id: dismissButton
 

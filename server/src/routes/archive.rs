@@ -159,7 +159,38 @@ fn path_name_for_log(path: &std::path::Path) -> String {
     )
 }
 
-async fn resolve_path(client: &reqwest::Client, url: &str) -> Result<(PathBuf, bool), StatusCode> {
+enum ResolvedArchivePath {
+    Local(PathBuf),
+    Temp(tempfile::NamedTempFile),
+}
+
+impl ResolvedArchivePath {
+    fn path(&self) -> &std::path::Path {
+        match self {
+            Self::Local(path) => path.as_path(),
+            Self::Temp(temp) => temp.path(),
+        }
+    }
+
+    fn into_session_path(self) -> Result<(PathBuf, bool), StatusCode> {
+        match self {
+            Self::Local(path) => Ok((path, false)),
+            Self::Temp(temp) => {
+                let (_file, path) = temp.keep().map_err(|e| {
+                    tracing::error!("Failed to persist temp file: {}", e);
+                    StatusCode::INTERNAL_SERVER_ERROR
+                })?;
+                Ok((path, true))
+            }
+        }
+    }
+}
+
+async fn resolve_path(
+    client: &reqwest::Client,
+    url: &str,
+    cache_dir: &std::path::Path,
+) -> Result<ResolvedArchivePath, StatusCode> {
     if url.starts_with("http://") || url.starts_with("https://") {
         let log_url = archive_url_for_log(url);
         tracing::info!("Downloading archive from URL: {log_url}");
@@ -174,16 +205,18 @@ async fn resolve_path(client: &reqwest::Client, url: &str) -> Result<(PathBuf, b
         }
 
         let mut content = response.bytes_stream();
-        let temp_file = tempfile::NamedTempFile::new().map_err(|e| {
+        tokio::fs::create_dir_all(cache_dir).await.map_err(|e| {
+            tracing::error!("Failed to create archive cache dir: {}", e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+        let temp_file = tempfile::NamedTempFile::new_in(cache_dir).map_err(|e| {
             tracing::error!("Failed to create temp file: {}", e);
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
-
-        let (file, path) = temp_file.keep().map_err(|e| {
-            tracing::error!("Failed to persist temp file: {}", e);
+        let file = temp_file.as_file().try_clone().map_err(|e| {
+            tracing::error!("Failed to clone temp file handle: {}", e);
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
-
         let mut async_file = tokio::fs::File::from_std(file);
 
         while let Some(chunk) = content.next().await {
@@ -196,9 +229,17 @@ async fn resolve_path(client: &reqwest::Client, url: &str) -> Result<(PathBuf, b
                 StatusCode::INTERNAL_SERVER_ERROR
             })?;
         }
+        async_file.flush().await.map_err(|e| {
+            tracing::error!("Failed to flush temp file: {}", e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+        drop(async_file);
 
-        tracing::info!("Downloaded {log_url} to {}", path_name_for_log(&path));
-        Ok((path, true))
+        tracing::info!(
+            "Downloaded {log_url} to {}",
+            path_name_for_log(temp_file.path())
+        );
+        Ok(ResolvedArchivePath::Temp(temp_file))
     } else {
         let path = PathBuf::from(url);
         if !path.exists() {
@@ -206,7 +247,7 @@ async fn resolve_path(client: &reqwest::Client, url: &str) -> Result<(PathBuf, b
             // For torrent relative paths, this function is used by 'create' which assumes local or http.
             return Err(StatusCode::NOT_FOUND);
         }
-        Ok((path, false))
+        Ok(ResolvedArchivePath::Local(path))
     }
 }
 
@@ -402,14 +443,23 @@ async fn create_session_internal(
         return (StatusCode::BAD_REQUEST, "No archive URL provided").into_response();
     };
 
-    let (path, is_temp) = match resolve_path(&state.http_client, url).await {
+    let cache_dir = {
+        let settings = state.settings.read().await;
+        std::path::PathBuf::from(&settings.cache_root)
+    };
+    let resolved = match resolve_path(&state.http_client, url, &cache_dir).await {
         Ok(res) => res,
         Err(status) => return (status, "Failed to resolve archive URL").into_response(),
     };
 
-    let selected_file = match select_archive_file(&state, &path, &payload).await {
+    let selected_file = match select_archive_file(&state, resolved.path(), &payload).await {
         Ok(file) => file,
         Err(status) => return (status, "Failed to select archive file").into_response(),
+    };
+
+    let (path, is_temp) = match resolved.into_session_path() {
+        Ok(res) => res,
+        Err(status) => return (status, "Failed to persist archive file").into_response(),
     };
 
     let now = std::time::Instant::now();
@@ -443,16 +493,11 @@ async fn create_session_internal(
 /// repeatedly). Mirrors the local-path branch of `resolve_path` used by
 /// `/create`; the path must exist as a file.
 ///
-/// Policy (decided): direct-path serving is intentional and unrestricted
-/// beyond requiring an existing file. It mirrors `/create`'s local-path
-/// support, which has the same reach, and the local addon depends on this
-/// exact shape (it never creates a session). The embedded desktop server
-/// binds loopback only; the standalone binary binds all interfaces with
-/// no authentication anywhere, i.e. it is LAN-trusted by design for
-/// casting — restricting only this endpoint would not change that
-/// posture. Pinned by `streams_archive_entry_by_direct_path` in
-/// `server/tests/archive_stream.rs`; revisit only together with the
-/// `/create` local-path policy, not ad hoc here.
+/// Direct-path serving intentionally mirrors `/create` and is required by
+/// the local addon, which streams without creating a session. The standalone
+/// server is unauthenticated and LAN-trusted for casting, so restricting this
+/// route alone would not change that policy. The behavior is pinned by
+/// `streams_archive_entry_by_direct_path`; revisit it with `/create`'s policy.
 fn get_or_create_archive_session(state: &AppState, path: PathBuf) -> Result<String, StatusCode> {
     if !path.is_file() {
         return Err(StatusCode::NOT_FOUND);
@@ -653,7 +698,6 @@ async fn open_archive_reader(
         })
 }
 
-// New implementation of stream_file
 async fn stream_file(
     state: &AppState,
     key: &str,
@@ -662,7 +706,6 @@ async fn stream_file(
 ) -> Result<Response, StatusCode> {
     let archive_reader = open_archive_reader(state, key).await?;
 
-    // 2. Open Entry
     let entry_name = path_name_for_log(std::path::Path::new(file_path_in_archive));
     let mut reader = archive_reader
         .open_file(file_path_in_archive)
@@ -672,7 +715,6 @@ async fn stream_file(
             StatusCode::NOT_FOUND
         })?;
 
-    // 3. Determine Content Length
     let file_size = reader
         .seek(tokio::io::SeekFrom::End(0))
         .await
@@ -681,7 +723,6 @@ async fn stream_file(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
 
-    // 4. Handle Range Requests
     let mut start = 0;
     let mut end = file_size.saturating_sub(1);
     let mut is_partial = false;
@@ -699,7 +740,6 @@ async fn stream_file(
         tracing::debug!(entry = %entry_name, range = %range_header, "ignoring invalid Range header; serving the full entry");
     }
 
-    // Seek to start
     reader
         .seek(tokio::io::SeekFrom::Start(start))
         .await
@@ -728,14 +768,11 @@ async fn stream_file(
             })?;
     }
 
-    // Limit reader
     let limited_reader = reader.take(len);
 
-    // Convert to Body stream
     let stream = ReaderStream::new(limited_reader);
     let body = Body::from_stream(stream);
 
-    // 5. Build Response
     let mime = mime_guess::from_path(file_path_in_archive).first_or_octet_stream();
     let mut builder = Response::builder()
         .header(header::CONTENT_TYPE, mime.as_ref())

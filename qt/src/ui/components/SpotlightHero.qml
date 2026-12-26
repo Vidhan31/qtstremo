@@ -94,7 +94,6 @@ Item {
         }
     }
 
-    // Loading state while spotlight pages are first fetching
     Item {
         anchors.fill: parent
         visible: spotlightHeroRoot.isLoading
@@ -367,7 +366,6 @@ Item {
                     anchors.fill: parent
                     spacing: Theme.spaceMd
 
-                    // Logo or title fallback
                     Item {
                         Layout.fillWidth: true
                         Layout.preferredHeight: slideLogo.visible ? Math.min(96, slideLogo.implicitHeight > 0

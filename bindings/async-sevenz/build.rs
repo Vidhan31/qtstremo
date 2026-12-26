@@ -47,7 +47,6 @@ fn find_llvm_path() -> Option<PathBuf> {
         }
     }
 
-    // Check scoop
     if let Ok(profile) = env::var("USERPROFILE") {
         let p = PathBuf::from(profile).join(r"scoop\apps\llvm\current\bin");
         if p.join("libclang.dll").exists() {
@@ -65,14 +64,12 @@ fn find_include_paths() -> Vec<PathBuf> {
     let program_files_x86 =
         env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
 
-    // 1. Find MSVC Includes
     let vs_editions = ["Enterprise", "Professional", "Community", "BuildTools"];
     let vs_years = ["2022", "2019", "2017"];
     let mut msvc_path = None;
 
     for year in vs_years {
         for edition in vs_editions {
-            // Check both Program Files directories
             for root in &[&program_files, &program_files_x86] {
                 let p = PathBuf::from(format!(
                     r"{root}\Microsoft Visual Studio\{year}\{edition}\VC\Tools\MSVC"

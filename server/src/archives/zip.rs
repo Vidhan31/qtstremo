@@ -11,7 +11,6 @@ use tokio::sync::Mutex;
 
 pub(crate) struct ZipHandler {
     path: Option<PathBuf>,
-    // Wrap in Arc<Mutex<Option>> to allow taking it out in `open_file` (one-shot)
     reader: Arc<Mutex<Option<Box<dyn AsyncSeekableReader>>>>,
 }
 
@@ -34,16 +33,9 @@ impl ZipHandler {
 #[async_trait::async_trait]
 impl ArchiveReader for ZipHandler {
     async fn list_files(&self) -> Result<Vec<ArchiveEntry>> {
-        // Limitation: list_files destroys the reader if we use `with_ident`?
-        // `with_ident` takes ownership of reader.
-        // We can't list files then open file with the same reader if it's a stream that can't be cloned.
-        // BUT `stream_file` in `routes/archive.rs` calls `get_archive_reader` then `open_file`. It does NOT call `list_files`.
-        // `list_files` is used by `list_archive_content` route which opens a NEW reader.
-
         let mut reader_guard = self.reader.lock().await;
 
         if let Some(path) = &self.path {
-            // Local file: Open fresh
             let file = File::open(path).await?;
             let archive = ZipFileReader::new(BufReader::new(file).compat()).await?;
             let entries = archive
@@ -58,12 +50,6 @@ impl ArchiveReader for ZipHandler {
                 .collect();
             Ok(entries)
         } else if let Some(reader) = reader_guard.take() {
-            // We TAKE the reader. It is consumed.
-            // This works for "One Shot" listing.
-            // But if we want to list then open?
-            // We can't put it back easily because `ZipFileReader` consumes it.
-            // unless we use `into_inner()`?
-
             let archive = ZipFileReader::new(BufReader::new(reader).compat()).await?;
             let entries = archive
                 .file()
@@ -76,8 +62,6 @@ impl ArchiveReader for ZipHandler {
                 })
                 .collect();
 
-            // Put reader back?
-            // `archive.into_inner()`             // Recover reader
             let returned_reader = archive.into_inner().into_inner().into_inner();
             *reader_guard = Some(returned_reader);
 
@@ -114,7 +98,6 @@ impl ArchiveReader for ZipHandler {
             .ok_or_else(|| anyhow!("Archive entry index out of bounds"))?;
         let size = entry.uncompressed_size();
 
-        // Use ProgressiveCache for robust seeking
         let (cache, mut writer) = ProgressiveCache::new(Some(size))?;
 
         tokio::spawn(async move {

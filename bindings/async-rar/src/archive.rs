@@ -199,11 +199,9 @@ impl RarArchive {
         let c_path = CString::new(path_buf.as_os_str().as_encoded_bytes())
             .map_err(|_| RarError::InvalidPath)?;
 
-        // Create open archive data structure
         // SAFETY: RAROpenArchiveDataEx_Wrapper is a plain C struct that is valid when zero-initialized.
         let mut open_data = unsafe { std::mem::zeroed::<ffi::RAROpenArchiveDataEx_Wrapper>() };
 
-        // Set archive name
         open_data.ArcName = c_path.as_ptr().cast_mut();
         open_data.OpenMode = mode.to_raw();
 
@@ -297,7 +295,6 @@ impl RarArchive {
 
             entries.push(entry);
 
-            // Skip to next entry
             // SAFETY: self.handle is a valid UnRAR handle.
             let skip_result = unsafe {
                 ffi::RARProcessFile(
@@ -483,11 +480,9 @@ impl RarArchive {
                     return Err(RarError::AbortedByConsumer);
                 }
 
-                // We are done with this specific entry
                 return Ok(());
             }
 
-            // Skip other entries
             // SAFETY: self.handle is valid.
             let skip_result = unsafe {
                 ffi::RARProcessFile(

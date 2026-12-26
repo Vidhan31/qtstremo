@@ -45,7 +45,6 @@ impl CacheConfig {
 pub(crate) fn is_archive(path: &Path) -> bool {
     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
         let ext = ext.to_lowercase();
-        // Check compound extension for .tar.gz
         if ext == "gz"
             && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
             && stem.to_lowercase().ends_with(".tar")

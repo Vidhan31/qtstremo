@@ -95,9 +95,7 @@ std::size_t expected_piece_size(memory_torrent_storage const& st, int32_t piece)
 
 } // namespace
 
-// ============================================================================
 // Constructor / destructor
-// ============================================================================
 
 memory_disk_io::memory_disk_io(lt::io_context &ioc, lt::counters &cnt)
     : m_ioc(ioc), m_counters(cnt),
@@ -111,9 +109,7 @@ memory_disk_io::~memory_disk_io() {
   g_memory_disk_ios.erase(this);
 }
 
-// ============================================================================
 // buffer_allocator_interface
-// ============================================================================
 
 void memory_disk_io::free_disk_buffer(char *buf) {
   // We use simple new/delete for buffers
@@ -132,9 +128,7 @@ char *memory_disk_io::allocate_buffer() {
   return new char[16 * 1024];
 }
 
-// ============================================================================
 // Torrent lifecycle
-// ============================================================================
 
 lt::storage_holder
 memory_disk_io::new_torrent(lt::storage_params const &p,
@@ -229,9 +223,7 @@ void memory_disk_io::clear_torrent(std::string const& info_hash) {
   }
 }
 
-// ============================================================================
 // async_write - Store piece data in memory
-// ============================================================================
 
 bool memory_disk_io::async_write(
     lt::storage_index_t storage, lt::peer_request const &r, char const *buf,
@@ -272,9 +264,7 @@ bool memory_disk_io::async_write(
   return false; // Not blocking - write queue not full
 }
 
-// ============================================================================
 // async_read - Read piece data from memory
-// ============================================================================
 
 void memory_disk_io::async_read(
     lt::storage_index_t storage, lt::peer_request const &r,
@@ -341,9 +331,7 @@ void memory_disk_io::async_read(
   });
 }
 
-// ============================================================================
 // async_hash - Compute SHA-1 hash of piece from memory
-// ============================================================================
 
 void memory_disk_io::async_hash(
     lt::storage_index_t storage, lt::piece_index_t piece,
@@ -483,9 +471,7 @@ void memory_disk_io::async_hash2(
   });
 }
 
-// ============================================================================
 // File operations - mostly no-ops for memory storage
-// ============================================================================
 
 void memory_disk_io::async_move_storage(
     lt::storage_index_t /* storage */, std::string p,
@@ -581,9 +567,7 @@ void memory_disk_io::async_clear_piece(
   boost::asio::post(m_ioc, [handler, index]() { handler(index); });
 }
 
-// ============================================================================
 // Stats and control
-// ============================================================================
 
 void memory_disk_io::update_stats_counters(lt::counters & /* c */) const {
   // Could add memory usage stats here if needed
@@ -607,9 +591,7 @@ void memory_disk_io::settings_updated() {
   // No settings to update
 }
 
-// ============================================================================
 // Factory function
-// ============================================================================
 
 std::unique_ptr<lt::disk_interface>
 memory_disk_io_constructor(lt::io_context &ioc,

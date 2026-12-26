@@ -33,9 +33,7 @@
 
 namespace libtorrent_wrapper {
 
-// ============================================================================
 // HELPER FUNCTIONS
-// ============================================================================
 
 static rust::String sha1_to_hex(const lt::sha1_hash &hash) {
   std::stringstream ss;
@@ -271,9 +269,7 @@ static TorrentStatus make_torrent_status(const lt::torrent_status &ts) {
   return status;
 }
 
-// ============================================================================
 // SESSION LIFECYCLE
-// ============================================================================
 
 std::unique_ptr<Session> create_session(SessionSettings const &settings) {
   lt::settings_pack pack;
@@ -430,9 +426,7 @@ uint16_t session_listen_port(Session const &session) {
   return session.session.listen_port();
 }
 
-// ============================================================================
 // SESSION SETTINGS
-// ============================================================================
 
 void session_apply_settings(Session &session, SessionSettings const &settings) {
   lt::settings_pack pack;
@@ -485,9 +479,7 @@ void session_set_upload_rate_limit(Session &session, int32_t limit) {
   session.session.apply_settings(pack);
 }
 
-// ============================================================================
 // ADD/REMOVE TORRENTS
-// ============================================================================
 
 std::unique_ptr<TorrentHandle>
 session_add_torrent(Session &session, AddTorrentParams const &params) {
@@ -650,9 +642,7 @@ void session_remove_torrent(Session &session, TorrentHandle const &handle,
       std::string(info_hash.data(), info_hash.size()));
 }
 
-// ============================================================================
 // TORRENT QUERIES
-// ============================================================================
 
 rust::Vec<TorrentStatus> session_get_torrents(Session const &session) {
   rust::Vec<TorrentStatus> result;
@@ -682,9 +672,7 @@ TorrentStatus session_get_torrent_status(Session const &session,
   return make_torrent_status(h.status(playback_status_flags()));
 }
 
-// ============================================================================
 // SESSION STATS
-// ============================================================================
 
 SessionStats session_get_stats(Session const &session) {
   SessionStats stats;
@@ -724,9 +712,7 @@ DhtStats session_get_dht_stats(Session const &session) {
   return stats;
 }
 
-// ============================================================================
 // DHT
-// ============================================================================
 
 bool session_is_dht_running(Session const &session) {
   return session.session.is_dht_running();
@@ -741,9 +727,7 @@ void session_dht_get_peers(Session &session, rust::Str info_hash) {
   session.session.dht_get_peers(hash);
 }
 
-// ============================================================================
 // ALERTS
-// ============================================================================
 
 rust::Vec<AlertInfo> session_pop_alerts(Session &session) {
   rust::Vec<AlertInfo> result;
@@ -808,9 +792,7 @@ void session_set_alert_mask(Session &session, uint32_t mask) {
   session.session.apply_settings(pack);
 }
 
-// ============================================================================
 // STATE PERSISTENCE
-// ============================================================================
 
 rust::Vec<uint8_t> session_save_state(Session const &session) {
   // In ABI v3, use write_session_params instead of save_state
@@ -857,9 +839,7 @@ void session_load_dht_state(Session &session,
       "DHT state restore is not supported on a running session");
 }
 
-// ============================================================================
 // TORRENT HANDLE - BASIC INFO
-// ============================================================================
 
 bool handle_is_valid(TorrentHandle const &handle) {
   return handle.handle.is_valid();
@@ -891,9 +871,7 @@ TorrentStatus handle_get_status(TorrentHandle const &handle) {
   return make_torrent_status(handle.handle.status(playback_status_flags()));
 }
 
-// ============================================================================
 // TORRENT HANDLE - CONTROL
-// ============================================================================
 
 void handle_pause(TorrentHandle &handle) {
   // The session auto-manager resumes paused torrents that still carry the
@@ -961,9 +939,7 @@ void handle_flush_cache(TorrentHandle &handle) {
   handle.handle.flush_cache();
 }
 
-// ============================================================================
 // TORRENT HANDLE - SEQUENTIAL/STREAMING
-// ============================================================================
 
 void handle_set_sequential_download(TorrentHandle &handle, bool enable) {
   if (enable)
@@ -1000,9 +976,7 @@ void handle_clear_piece_deadlines(TorrentHandle &handle) {
   handle.handle.clear_piece_deadlines();
 }
 
-// ============================================================================
 // TORRENT HANDLE - FILES
-// ============================================================================
 
 rust::Vec<FileInfo> handle_get_files(TorrentHandle const &handle) {
   rust::Vec<FileInfo> result;
@@ -1081,9 +1055,7 @@ void handle_move_storage(TorrentHandle &handle, rust::Str new_path) {
   handle.handle.move_storage(rust_str_to_std(new_path));
 }
 
-// ============================================================================
 // TORRENT HANDLE - PIECES
-// ============================================================================
 
 int32_t handle_num_pieces(TorrentHandle const &handle) {
   auto ti = handle.handle.torrent_file();
@@ -1159,9 +1131,7 @@ void handle_read_piece(TorrentHandle &handle, int32_t piece) {
   handle.handle.read_piece(lt::piece_index_t(piece));
 }
 
-// ============================================================================
 // TORRENT HANDLE - PEERS
-// ============================================================================
 
 rust::Vec<PeerInfo> handle_get_peers(TorrentHandle const &handle) {
   rust::Vec<PeerInfo> result;
@@ -1198,9 +1168,7 @@ void handle_connect_peer(TorrentHandle &handle, rust::Str ip, uint16_t port) {
   handle.handle.connect_peer({addr, port});
 }
 
-// ============================================================================
 // TORRENT HANDLE - TRACKERS
-// ============================================================================
 
 rust::Vec<TrackerInfo> handle_get_trackers(TorrentHandle const &handle) {
   rust::Vec<TrackerInfo> result;
@@ -1271,9 +1239,7 @@ void handle_replace_trackers_with_tiers(
   handle.handle.replace_trackers(entries);
 }
 
-// ============================================================================
 // TORRENT HANDLE - SAVE/RESUME
-// ============================================================================
 
 void handle_save_resume_data(TorrentHandle &handle) {
   handle.handle.save_resume_data();
@@ -1283,9 +1249,7 @@ bool handle_need_save_resume_data(TorrentHandle const &handle) {
   return handle.handle.need_save_resume_data();
 }
 
-// ============================================================================
 // UTILITIES
-// ============================================================================
 
 AddTorrentParams parse_magnet_uri(rust::Str uri) {
   lt::add_torrent_params p;

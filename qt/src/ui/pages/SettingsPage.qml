@@ -149,7 +149,6 @@ Item {
         anchors.fill: parent
         spacing: 0
 
-        // Wide-screen left navigation sidebar
         Item {
             visible: !settingsPageRoot.compactLayout
             Layout.preferredWidth: Math.round(320 * Theme.uiScale)
@@ -329,7 +328,6 @@ Item {
             Layout.fillHeight: true
             spacing: 0
 
-            // Compact-screen top section strip
             Rectangle {
                 visible: settingsPageRoot.compactLayout
                 Layout.fillWidth: true
@@ -570,7 +568,6 @@ Item {
 
                         spacing: Theme.space2xl
 
-                        // Section header
                         SectionHeader {
                             id: settingsSectionHeader
 
@@ -612,9 +609,7 @@ Item {
                             }
                         }
 
-                        // ==========================================
                         // Section 0: General
-                        // ==========================================
                         ColumnLayout {
                             visible: settingsPageRoot.activeSection === 0
                             Layout.fillWidth: true
@@ -867,11 +862,9 @@ Item {
                             }
                         }
 
-                        // ==========================================
                         // Playback and account pages share this settings layout. The category
                         // chips keep the audio/video controls focused while account controls
                         // remain grouped under their own top-level destination.
-                        // ==========================================
                         ColumnLayout {
                             visible: settingsPageRoot.activeSection === 1 || settingsPageRoot.activeSection === 3
                             Layout.fillWidth: true
@@ -2178,9 +2171,7 @@ Item {
                             }
                         }
 
-                        // ==========================================
                         // Section 4: Streaming
-                        // ==========================================
                         ColumnLayout {
                             visible: settingsPageRoot.activeSection === 4
                             Layout.fillWidth: true
@@ -2971,9 +2962,7 @@ Item {
                             }
                         }
 
-                        // ==========================================
                         // Section 5: Shortcuts
-                        // ==========================================
                         ColumnLayout {
                             visible: settingsPageRoot.activeSection === 5
                             Layout.fillWidth: true
@@ -3051,9 +3040,7 @@ Item {
                             }
                         }
 
-                        // ==========================================
                         // Section 6: About
-                        // ==========================================
                         ColumnLayout {
                             visible: settingsPageRoot.activeSection === 6
                             Layout.fillWidth: true

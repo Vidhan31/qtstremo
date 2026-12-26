@@ -287,16 +287,13 @@ impl LibtorrentTorrentHandle {
         // File size is needed for both prioritization and seek type detection
         let file_size = file_info.size as u64;
 
-        // =========================================================================
         // SEEK TYPE DETECTION with Priority Bands
-        // =========================================================================
         // | Band     | Deadline   | Use Case                                     |
         // |----------|------------|----------------------------------------------|
         // | URGENT   | 0-200ms    | Initial playback (first request, offset=0)  |
         // | CRITICAL | 300-500ms  | User-initiated seeks (scrubbing)            |
         // | NORMAL   | 1000-1200ms| Prefetch/buffer expansion                   |
         // | DEFERRED | 2000-3000ms| Container metadata (moov/Cues at end)       |
-        // =========================================================================
 
         #[derive(Debug, Clone, Copy)]
         enum SeekType {

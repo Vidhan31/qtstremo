@@ -19,9 +19,7 @@
 
 #[cxx::bridge(namespace = "libtorrent_wrapper")]
 mod ffi {
-    // ============================================================================
     // STRUCTS - Data types shared between Rust and C++
-    // ============================================================================
 
     /// Session configuration settings
     #[derive(Debug, Clone, Default)]
@@ -367,9 +365,7 @@ mod ffi {
         torrents: Vec<MemoryStorageTorrentStats>,
     }
 
-    // ============================================================================
     // EXTERN C++ - Functions implemented in C++
-    // ============================================================================
 
     unsafe extern "C++" {
         include!("libtorrent-sys/cpp/wrapper.h");
@@ -378,9 +374,7 @@ mod ffi {
         type Session;
         type TorrentHandle;
 
-        // ------------------------------------------------------------------------
         // Session lifecycle
-        // ------------------------------------------------------------------------
         fn create_session(settings: &SessionSettings) -> Result<UniquePtr<Session>>;
         /// Create session with normal filesystem-backed storage.
         fn create_session_disk_backed(settings: &SessionSettings) -> Result<UniquePtr<Session>>;
@@ -392,9 +386,7 @@ mod ffi {
         fn session_is_paused(session: &Session) -> bool;
         fn session_listen_port(session: &Session) -> u16;
 
-        // ------------------------------------------------------------------------
         // Session settings
-        // ------------------------------------------------------------------------
         fn session_apply_settings(
             session: Pin<&mut Session>,
             settings: &SessionSettings,
@@ -404,9 +396,7 @@ mod ffi {
         fn session_set_download_rate_limit(session: Pin<&mut Session>, limit: i32);
         fn session_set_upload_rate_limit(session: Pin<&mut Session>, limit: i32);
 
-        // ------------------------------------------------------------------------
         // Add/Remove torrents
-        // ------------------------------------------------------------------------
         fn session_add_torrent(
             session: Pin<&mut Session>,
             params: &AddTorrentParams,
@@ -422,9 +412,7 @@ mod ffi {
             delete_files: bool,
         ) -> Result<()>;
 
-        // ------------------------------------------------------------------------
         // Torrent queries
-        // ------------------------------------------------------------------------
         fn session_get_torrents(session: &Session) -> Vec<TorrentStatus>;
         fn session_find_torrent(
             session: &Session,
@@ -432,37 +420,27 @@ mod ffi {
         ) -> Result<UniquePtr<TorrentHandle>>;
         fn session_get_torrent_status(session: &Session, info_hash: &str) -> Result<TorrentStatus>;
 
-        // ------------------------------------------------------------------------
         // Session stats
-        // ------------------------------------------------------------------------
         fn session_get_stats(session: &Session) -> SessionStats;
         fn session_get_dht_stats(session: &Session) -> DhtStats;
 
-        // ------------------------------------------------------------------------
         // DHT
-        // ------------------------------------------------------------------------
         fn session_is_dht_running(session: &Session) -> bool;
         fn session_add_dht_node(session: Pin<&mut Session>, host: &str, port: i32) -> Result<()>;
         fn session_dht_get_peers(session: Pin<&mut Session>, info_hash: &str) -> Result<()>;
 
-        // ------------------------------------------------------------------------
         // Alerts
-        // ------------------------------------------------------------------------
         fn session_pop_alerts(session: Pin<&mut Session>) -> Vec<AlertInfo>;
         fn session_wait_for_alert(session: &Session, timeout_ms: i32) -> bool;
         fn session_set_alert_mask(session: Pin<&mut Session>, mask: u32);
 
-        // ------------------------------------------------------------------------
         // State persistence
-        // ------------------------------------------------------------------------
         fn session_save_state(session: &Session) -> Vec<u8>;
         fn session_load_state(session: Pin<&mut Session>, state: &[u8]) -> Result<()>;
         fn session_save_dht_state(session: &Session) -> Vec<u8>;
         fn session_load_dht_state(session: Pin<&mut Session>, state: &[u8]) -> Result<()>;
 
-        // ------------------------------------------------------------------------
         // TorrentHandle - Basic info
-        // ------------------------------------------------------------------------
         fn handle_is_valid(handle: &TorrentHandle) -> bool;
         fn handle_clone(handle: &TorrentHandle) -> UniquePtr<TorrentHandle>;
         fn handle_get_info_hash(handle: &TorrentHandle) -> String;
@@ -471,9 +449,7 @@ mod ffi {
         fn handle_get_name(handle: &TorrentHandle) -> String;
         fn handle_get_status(handle: &TorrentHandle) -> TorrentStatus;
 
-        // ------------------------------------------------------------------------
         // TorrentHandle - Control
-        // ------------------------------------------------------------------------
         fn handle_pause(handle: Pin<&mut TorrentHandle>);
         fn handle_resume(handle: Pin<&mut TorrentHandle>);
         fn handle_set_upload_limit(handle: Pin<&mut TorrentHandle>, limit: i32);
@@ -490,9 +466,7 @@ mod ffi {
         fn handle_force_dht_announce(handle: Pin<&mut TorrentHandle>);
         fn handle_flush_cache(handle: Pin<&mut TorrentHandle>);
 
-        // ------------------------------------------------------------------------
         // TorrentHandle - Sequential/Streaming
-        // ------------------------------------------------------------------------
         fn handle_set_sequential_download(handle: Pin<&mut TorrentHandle>, enable: bool);
         fn handle_is_sequential_download(handle: &TorrentHandle) -> bool;
         fn handle_set_piece_deadline(handle: Pin<&mut TorrentHandle>, piece: i32, deadline_ms: i32);
@@ -505,9 +479,7 @@ mod ffi {
         fn handle_reset_piece_deadline(handle: Pin<&mut TorrentHandle>, piece: i32);
         fn handle_clear_piece_deadlines(handle: Pin<&mut TorrentHandle>);
 
-        // ------------------------------------------------------------------------
         // TorrentHandle - Files
-        // ------------------------------------------------------------------------
         fn handle_get_files(handle: &TorrentHandle) -> Vec<FileInfo>;
         fn handle_get_file_priorities(handle: &TorrentHandle) -> Vec<i32>;
         fn handle_set_file_priority(handle: Pin<&mut TorrentHandle>, index: i32, priority: i32);
@@ -519,9 +491,7 @@ mod ffi {
         ) -> Result<()>;
         fn handle_move_storage(handle: Pin<&mut TorrentHandle>, new_path: &str) -> Result<()>;
 
-        // ------------------------------------------------------------------------
         // TorrentHandle - Pieces
-        // ------------------------------------------------------------------------
         fn handle_num_pieces(handle: &TorrentHandle) -> i32;
         fn handle_piece_length(handle: &TorrentHandle) -> i32;
         fn handle_have_piece(handle: &TorrentHandle, piece: i32) -> bool;
@@ -535,15 +505,11 @@ mod ffi {
         fn handle_get_piece_priorities(handle: &TorrentHandle) -> Vec<i32>;
         fn handle_read_piece(handle: Pin<&mut TorrentHandle>, piece: i32) -> Result<()>; // Async via alert
 
-        // ------------------------------------------------------------------------
         // TorrentHandle - Peers
-        // ------------------------------------------------------------------------
         fn handle_get_peers(handle: &TorrentHandle) -> Vec<PeerInfo>;
         fn handle_connect_peer(handle: Pin<&mut TorrentHandle>, ip: &str, port: u16) -> Result<()>;
 
-        // ------------------------------------------------------------------------
         // TorrentHandle - Trackers
-        // ------------------------------------------------------------------------
         fn handle_get_trackers(handle: &TorrentHandle) -> Vec<TrackerInfo>;
         fn handle_add_tracker(handle: Pin<&mut TorrentHandle>, url: &str, tier: i32);
         fn handle_remove_tracker(handle: Pin<&mut TorrentHandle>, url: &str);
@@ -553,15 +519,11 @@ mod ffi {
             trackers: &[TrackerEntry],
         );
 
-        // ------------------------------------------------------------------------
         // TorrentHandle - Save/Resume
-        // ------------------------------------------------------------------------
         fn handle_save_resume_data(handle: Pin<&mut TorrentHandle>) -> Result<()>; // Async via alert
         fn handle_need_save_resume_data(handle: &TorrentHandle) -> bool;
 
-        // ------------------------------------------------------------------------
         // Utilities
-        // ------------------------------------------------------------------------
         fn parse_magnet_uri(uri: &str) -> Result<AddTorrentParams>;
         fn handle_get_metadata(handle: &TorrentHandle) -> Vec<u8>;
         fn handle_get_resume_data(handle: &TorrentHandle) -> Vec<u8>;
@@ -670,9 +632,7 @@ impl std::fmt::Debug for AlertInfo {
     }
 }
 
-// ============================================================================
 // HIGH-LEVEL RUST WRAPPERS
-// ============================================================================
 
 /// High-level wrapper around the FFI session
 pub struct LibtorrentSession {

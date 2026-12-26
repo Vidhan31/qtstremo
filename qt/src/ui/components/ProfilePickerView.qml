@@ -784,7 +784,6 @@ Rectangle {
                     }
                 }
 
-                // Create profile mode
                 ColumnLayout {
                     visible: profilePickerViewRoot.mode === "create"
                     Accessible.ignored: !visible

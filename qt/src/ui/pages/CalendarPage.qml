@@ -154,7 +154,6 @@ Item {
                     anchors.fill: parent
                     spacing: 0
 
-                    // Loading skeleton
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true

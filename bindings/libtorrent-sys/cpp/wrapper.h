@@ -13,9 +13,7 @@
 
 namespace libtorrent_wrapper {
 
-// ============================================================================
 // STRUCT FORWARD DECLARATIONS (defined by cxx in lib.rs.h)
-// ============================================================================
 struct SessionSettings;
 struct AddTorrentParams;
 struct PiecePriority;
@@ -29,9 +27,7 @@ struct DhtStats;
 struct SessionStats;
 struct MemoryStorageStats;
 
-// ============================================================================
 // OPAQUE WRAPPER CLASSES
-// ============================================================================
 
 class Session {
 public:
@@ -56,9 +52,7 @@ public:
       : handle(std::move(h)), memory_token(token) {}
 };
 
-// ============================================================================
 // SESSION FUNCTIONS
-// ============================================================================
 
 // Lifecycle
 std::unique_ptr<Session> create_session(SessionSettings const &settings);
@@ -114,9 +108,7 @@ void session_load_state(Session &session, rust::Slice<const uint8_t> state);
 rust::Vec<uint8_t> session_save_dht_state(Session const &session);
 void session_load_dht_state(Session &session, rust::Slice<const uint8_t> state);
 
-// ============================================================================
 // TORRENT HANDLE FUNCTIONS
-// ============================================================================
 
 // Basic info
 bool handle_is_valid(TorrentHandle const &handle);
@@ -195,9 +187,7 @@ void handle_replace_trackers_with_tiers(
 void handle_save_resume_data(TorrentHandle &handle);
 bool handle_need_save_resume_data(TorrentHandle const &handle);
 
-// ============================================================================
 // UTILITIES
-// ============================================================================
 
 AddTorrentParams parse_magnet_uri(rust::Str uri);
 rust::Vec<uint8_t> handle_get_metadata(TorrentHandle const &handle);

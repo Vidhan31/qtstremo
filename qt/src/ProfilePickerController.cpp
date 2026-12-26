@@ -46,7 +46,7 @@ ProfilePickerController::ProfilePickerController(BridgeClient* bridge, QObject* 
     m_expiryTimer.start();
     m_activityForwardTimer.setSingleShot(true);
     connect(&m_activityForwardTimer, &QTimer::timeout, this,
-            [this]() { forwardActivityIfDue(m_lastActivityEpochMs, true); });
+            [this]() { forwardActivityIfDue(m_lastActivityEpochMs, false, true); });
     if (QCoreApplication* app = QCoreApplication::instance()) {
         app->installEventFilter(this);
     }
@@ -457,11 +457,12 @@ void ProfilePickerController::noteUserActivity() {
     forwardActivityIfDue(m_lastActivityEpochMs, false);
 }
 
-void ProfilePickerController::forwardActivityIfDue(qint64 nowMs, bool force) {
+void ProfilePickerController::forwardActivityIfDue(qint64 nowMs, bool force, bool bypassThrottle) {
     if (m_bridge.isNull() || m_locked) {
         return;
     }
-    if (!force && m_lastForwardedActivityMs > 0 && nowMs - m_lastForwardedActivityMs < kActivityForwardIntervalMs) {
+    if (!force && !bypassThrottle && m_lastForwardedActivityMs > 0 &&
+        nowMs - m_lastForwardedActivityMs < kActivityForwardIntervalMs) {
         // Throttled: arm one trailing timer for the rest of the interval
         // so the latest activity still reaches Rust instead of leaving
         // snapshots with a timestamp up to one interval stale. Further

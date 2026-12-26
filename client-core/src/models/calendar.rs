@@ -98,6 +98,11 @@ fn dispatch_calendar(
             action: Action::Unload,
         });
     }
+    // Every caller returning `true` here emits `CalendarLoading(true)`.
+    // Clear the projection dedupe key so the subsequent `build_sync` still
+    // emits `CalendarSynced` (clearing loading) even when the refreshed
+    // calendar matches the previously synced fingerprint.
+    crate::models::clear_sync_fingerprint(&LAST_SYNC_STATE);
     runtime.dispatch(RuntimeAction {
         field: Some(AppModelField::Calendar),
         action: Action::Load(ActionLoad::Calendar(selected)),
@@ -515,5 +520,82 @@ mod tests {
         calendar.month_info.days = 0;
         let view = build_sync(&calendar).expect("empty month-info still projects");
         assert!(view.rows.is_empty());
+    }
+
+    #[test]
+    fn dispatching_reload_invalidates_sync_dedupe_for_identical_calendar_state() {
+        use stremio_core::{
+            models::{
+                catalog_with_filters::CatalogWithFilters, catalogs_with_extra::CatalogsWithExtra,
+                continue_watching_preview::ContinueWatchingPreview, ctx::Ctx,
+                data_export::DataExport, library_with_filters::LibraryWithFilters, link::Link,
+                local_search::LocalSearch, meta_details::MetaDetails, player::Player,
+                profiles_manager::ProfilesManager, streaming_server::StreamingServer,
+            },
+            types::{
+                content_settings::ContentSettingsBucket, events::DismissedEventsBucket,
+                notifications::NotificationsBucket, profile::Profile,
+                search_history::SearchHistoryBucket, server_urls::ServerUrlsBucket,
+                stream_presets::StreamPresetsBucket, streams::StreamsBucket,
+            },
+        };
+
+        let _sync_guard = CALENDAR_SYNC_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_sync_state();
+
+        let mut profile = Profile::default();
+        profile.addons.clear();
+        let uid = profile.uid();
+        let (streaming_server, _) = StreamingServer::new::<DesktopEnv>(&profile);
+        let model = AppModel {
+            ctx: Ctx::new(
+                profile,
+                LibraryBucket::new(uid.clone(), vec![]),
+                StreamsBucket::new(uid.clone()),
+                ContentSettingsBucket::new(uid.clone()),
+                StreamPresetsBucket::new(uid.clone()),
+                ServerUrlsBucket::new::<DesktopEnv>(uid.clone()),
+                NotificationsBucket::new::<DesktopEnv>(uid.clone(), vec![]),
+                SearchHistoryBucket::new(uid.clone()),
+                DismissedEventsBucket::new(uid),
+            ),
+            auth_link: Link::default(),
+            data_export: DataExport::default(),
+            continue_watching_preview: ContinueWatchingPreview::default(),
+            board: CatalogsWithExtra::default(),
+            board_catalogs: stremio_core::models::board_catalogs::BoardCatalogs::default(),
+            discover: CatalogWithFilters::default(),
+            library: LibraryWithFilters::default(),
+            continue_watching: LibraryWithFilters::default(),
+            search: CatalogsWithExtra::default(),
+            local_search: LocalSearch::default(),
+            calendar: Calendar::default(),
+            meta_details: MetaDetails::default(),
+            player: Player::default(),
+            remote_addons: CatalogWithFilters::default(),
+            addon_details: stremio_core::models::addon_details::AddonDetails::default(),
+            streaming_server,
+            profiles_manager: ProfilesManager::default(),
+        };
+        let (runtime, _rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 8);
+        let runtime = Arc::new(runtime);
+
+        let snapshot = runtime.model().expect("model lock").calendar.clone();
+        assert!(build_sync(&snapshot).is_some(), "initial sync emits");
+        assert!(
+            build_sync(&snapshot).is_none(),
+            "unchanged snapshot is deduped before reload"
+        );
+
+        assert!(
+            ensure_loaded(&runtime),
+            "first source check dispatches calendar load"
+        );
+        assert!(
+            build_sync(&snapshot).is_some(),
+            "re-sync emits after reload dispatch even when calendar state matches"
+        );
     }
 }

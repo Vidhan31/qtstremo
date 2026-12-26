@@ -54,7 +54,6 @@ fn main() {
         build.flag_if_supported("/EHsc"); // Enable C++ exceptions
     }
 
-    // Compile
     build.compile("libtorrent_wrapper");
 
     // The vcpkg triplet builds libtorrent-rasterbar statically, and its
@@ -86,7 +85,6 @@ struct LibtorrentConfig {
 fn find_libtorrent() -> LibtorrentConfig {
     let mut errors = String::new();
 
-    // Try pkg-config first
     let mut pkg_config = pkg_config::Config::new();
     pkg_config.atleast_version("2.1.1");
     if std::env::var_os("LIBTORRENT_STATIC").is_some() {
@@ -95,7 +93,6 @@ fn find_libtorrent() -> LibtorrentConfig {
 
     match pkg_config.probe("libtorrent-rasterbar") {
         Ok(lib) => {
-            // Check if this is a vcpkg-installed library by looking at the path
             let is_vcpkg = lib
                 .include_paths
                 .iter()

@@ -170,7 +170,6 @@ impl LibtorrentBackend {
         std::fs::create_dir_all(&metadata_path)
             .with_context(|| "failed to create torrent metadata cache directory")?;
 
-        // Create piece cache using existing cache settings
         let piece_cache_config = crate::piece_cache::PieceCacheConfig::from_engine_config(
             &config.cache,
             save_path.join(".piece_cache"),
@@ -250,7 +249,6 @@ impl LibtorrentBackend {
         std::fs::create_dir_all(&metadata_path)
             .with_context(|| "failed to create torrent metadata cache directory")?;
 
-        // Create piece cache using existing cache settings
         let piece_cache_config = crate::piece_cache::PieceCacheConfig::from_engine_config(
             &config.cache,
             save_path.join(".piece_cache"),
@@ -295,7 +293,6 @@ impl LibtorrentBackend {
     ) {
         let mut session = self.session.write().await;
 
-        // Update download rate limit (0 = unlimited)
         let download_limit = if profile.bt_download_speed_hard_limit > 0.0 {
             profile.bt_download_speed_hard_limit as i32
         } else {

@@ -405,7 +405,6 @@ impl DesktopEnv {
 
         let router = in_process_router()?;
 
-        // Construct the Tower request
         let (parts, body) = request.into_parts();
         let body_bytes = if matches!(parts.method, http::Method::GET | http::Method::HEAD) {
             Vec::new()
@@ -414,11 +413,9 @@ impl DesktopEnv {
         };
         let axum_req = Request::from_parts(parts, axum::body::Body::from(body_bytes));
 
-        // Call the router in-memory
         let Ok(response) = router.oneshot(axum_req).await;
 
         let status = response.status();
-        // Extract the body
         let body_data = axum::body::to_bytes(response.into_body(), MAX_HTTP_BODY_BYTES)
             .await
             .map_err(|e| EnvError::Fetch(e.to_string()))?;
@@ -915,19 +912,26 @@ async fn set_profile_storage_json_with(
         let _credential_guard = profile_credential_lock().lock().await;
         drop(get_db_conn().await?);
         if let Some(mut value) = value_json {
-            // Secrets land in their live vault slots first, then the
-            // profile row that references them commits. SQLite and the OS
-            // keyring cannot commit atomically together, so snapshot both
-            // slots up front and restore them if any later step fails: on
-            // error the vault must still hold the previous generation as a
-            // pair, never auth from the new write with the master key from
-            // the old (or vice versa). A hard crash mid-write can still
-            // split the pair; the credential lock above serializes writers
-            // and no DB lock is held across vault awaits.
+            // SQLite and the OS keyring cannot commit atomically. Snapshot
+            // both slots before writing and restore them on failure so auth
+            // and master key stay on one generation. A hard crash can still
+            // split them; the credential lock serializes writers, and no DB
+            // lock is held across vault awaits.
             let previous_auth = snapshot_secret_slot(store, auth_vault_reference()).await?;
             let previous_master = snapshot_secret_slot(store, master_key_vault_reference()).await?;
             let previous_generation =
                 snapshot_secret_slot(store, generation_vault_reference()).await?;
+            if try_write_profile_without_vault_mutation(
+                &mut value,
+                key,
+                previous_auth.as_ref(),
+                previous_master.as_ref(),
+                previous_generation.as_ref(),
+            )
+            .await?
+            {
+                return Ok(());
+            }
             if let Err(error) = write_profile_secrets(store, &mut value).await {
                 restore_secret_slots(store, previous_auth, previous_master, previous_generation)
                     .await;
@@ -1016,26 +1020,84 @@ async fn write_profile_storage_row_with_generation(
 ) -> Result<(), EnvError> {
     let val =
         serde_json::to_string(&value_json).map_err(|error| EnvError::Serde(error.to_string()))?;
-    conn.execute_batch("BEGIN IMMEDIATE")
-        .await
-        .map_err(|error| EnvError::StorageWriteError(error.to_string()))?;
-    if let Err(error) = execute_storage_write(conn, key, Some(val)).await {
-        let _ = conn.execute_batch("ROLLBACK").await;
-        return Err(error);
-    }
-    if let Err(error) = execute_storage_write(
-        conn,
-        PROFILE_VAULT_GENERATION_KEY,
-        Some(generation.to_owned()),
+    conn.execute(
+        "INSERT INTO core_storage (key, value) VALUES (?, ?), (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, val, PROFILE_VAULT_GENERATION_KEY, generation),
     )
     .await
-    {
-        let _ = conn.execute_batch("ROLLBACK").await;
-        return Err(error);
+    .map_err(|error| EnvError::StorageWriteError(error.to_string()))?;
+    Ok(())
+}
+
+async fn try_write_profile_without_vault_mutation(
+    value: &mut serde_json::Value,
+    key: &str,
+    previous_auth: Option<&credential_store::SecretValue>,
+    previous_master: Option<&credential_store::SecretValue>,
+    previous_generation: Option<&credential_store::SecretValue>,
+) -> Result<bool, EnvError> {
+    let Some(prev_gen) = previous_generation else {
+        return Ok(false);
+    };
+    let auth_matches = secret_slot_matches(
+        value.get("auth").and_then(|auth| auth.get("key")),
+        AUTH_VAULT_SENTINEL,
+        previous_auth,
+    )?;
+    let master_matches = secret_slot_matches(
+        value.get("masterKey").filter(|v| !v.is_null()),
+        MASTER_KEY_VAULT_SENTINEL,
+        previous_master,
+    )?;
+    if !auth_matches || !master_matches {
+        return Ok(false);
     }
-    conn.execute_batch("COMMIT")
+    let conn = get_db_conn().await?;
+    let mut rows = conn
+        .query(
+            "SELECT value FROM core_storage WHERE key = ?",
+            [PROFILE_VAULT_GENERATION_KEY],
+        )
         .await
-        .map_err(|error| EnvError::StorageWriteError(error.to_string()))
+        .map_err(|error| EnvError::StorageReadError(error.to_string()))?;
+    let db_gen = rows
+        .next()
+        .await
+        .map_err(|error| EnvError::StorageReadError(error.to_string()))?
+        .map(|row| row.get::<String>(0))
+        .transpose()
+        .map_err(|error| EnvError::StorageReadError(error.to_string()))?;
+    drop(rows);
+    if db_gen.as_deref().map(str::as_bytes) != Some(prev_gen.expose()) {
+        return Ok(false);
+    }
+    if let Some(auth_key) = profile_auth_key(value) {
+        *auth_key = serde_json::Value::String(AUTH_VAULT_SENTINEL.to_owned());
+    }
+    if let Some(master_key) = profile_master_key(value) {
+        *master_key = serde_json::Value::String(MASTER_KEY_VAULT_SENTINEL.to_owned());
+    }
+    let val = serde_json::to_string(value).map_err(|error| EnvError::Serde(error.to_string()))?;
+    execute_storage_write(&conn, key, Some(val)).await?;
+    Ok(true)
+}
+
+fn secret_slot_matches(
+    slot: Option<&serde_json::Value>,
+    sentinel: &str,
+    previous: Option<&credential_store::SecretValue>,
+) -> Result<bool, EnvError> {
+    match (slot, previous) {
+        (Some(value), Some(_)) if value.as_str() == Some(sentinel) => Ok(true),
+        (Some(value), Some(prev)) => {
+            let encoded =
+                serde_json::to_vec(value).map_err(|error| EnvError::Serde(error.to_string()))?;
+            Ok(encoded.as_slice() == prev.expose())
+        }
+        (None, None) => Ok(true),
+        _ => Ok(false),
+    }
 }
 
 fn credential_store() -> &'static Arc<dyn credential_store::CredentialStore> {

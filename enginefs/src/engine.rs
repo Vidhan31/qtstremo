@@ -299,7 +299,6 @@ impl<H: TorrentHandle> Engine<H> {
 
         let guessed_file_idx = self.guess_file_index(None).await.unwrap_or(0);
 
-        // Get stream info for the guessed file
         if guessed_file_idx < stats.files.len() {
             let file = &stats.files[guessed_file_idx];
             stats.stream_name = file.name.clone();
@@ -614,10 +613,8 @@ impl<H: TorrentHandle> Engine<H> {
                 file_idx
             );
 
-            // Get local file path and probe for embedded subtitles
             if let Some(file_path) = self.handle.get_file_path(file_idx).await {
-                // CRITICAL FIX: Prepare the file for streaming BEFORE probing
-                // This ensures the main video file is prioritized and header pieces are downloaded
+                // Prepare the file first so its header pieces are available to the probe.
                 if let Err(e) = self.handle.prepare_file_for_streaming(file_idx).await {
                     tracing::warn!(file_idx, error = %e, "[SUBTITLES] prepare_file_for_streaming failed");
                     // Continue anyway, probe might fail but worth a try

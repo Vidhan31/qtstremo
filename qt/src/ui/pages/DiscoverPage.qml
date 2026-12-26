@@ -301,7 +301,6 @@ Item {
                     }
                 }
 
-                // Loading state
                 Loader {
                     anchors.fill: parent
                     active: discoverPageRoot.showLoadingSkeleton

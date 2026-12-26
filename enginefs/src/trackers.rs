@@ -111,18 +111,14 @@ impl TrackerManager {
             refresh_lock: Arc::new(Mutex::new(())),
         };
 
-        // Initial load from cache + periodic refresh
         let manager = instance.clone();
         tokio::spawn(async move {
-            // Try to load from cache first
             manager.load_from_cache().await;
 
-            // Check if refresh is needed
             if let Err(e) = manager.refresh_if_needed().await {
                 warn!(error = %e, "Failed initial tracker refresh");
             }
 
-            // Periodic check for refresh
             let mut interval = tokio::time::interval_at(
                 tokio::time::Instant::now() + REFRESH_CHECK_INTERVAL,
                 REFRESH_CHECK_INTERVAL,
@@ -170,9 +166,7 @@ impl TrackerManager {
 
         let age_secs = now - last_updated;
 
-        // Check if trackers are fresh (less than 24 hours old)
         if age_secs < REFRESH_INTERVAL.as_secs().cast_signed() {
-            // Ensure we have trackers loaded
             let guard = self.trackers.read().await;
             if !guard.is_empty() {
                 debug!(
@@ -220,11 +214,9 @@ impl TrackerManager {
             "Fetched raw trackers, ranking by RTT"
         );
 
-        // Rank trackers by RTT
         let ranked = TrackerProber::rank_trackers(raw_trackers).await;
 
-        // Filter out unreachable trackers (those with max duration from failed probes)
-        // Keep top 20 fastest trackers
+        // Keep the 20 fastest reachable trackers.
         let top_trackers: Vec<String> = ranked.into_iter().take(20).collect();
 
         info!(count = top_trackers.len(), "Ranked and cached top trackers");
@@ -233,7 +225,6 @@ impl TrackerManager {
         // the new list is durably stored and won't revert after a restart.
         storage.save_trackers(top_trackers.clone(), now).await?;
 
-        // Update in-memory cache
         let mut guard = self.trackers.write().await;
         *guard = top_trackers;
 
