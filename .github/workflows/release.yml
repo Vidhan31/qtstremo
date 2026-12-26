@@ -294,6 +294,7 @@ jobs:
             dpkg-dev \
             git \
             lintian \
+            patchelf \
             tar \
             zstd
           git config --global --add safe.directory "${GITHUB_WORKSPACE}"

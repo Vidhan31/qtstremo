@@ -67,6 +67,9 @@ mkdir -p \
 
 cp -a "${STAGE_DIR}/bin" "${PKG_ROOT}/opt/stremio-qt/"
 cp -a "${STAGE_DIR}/lib" "${PKG_ROOT}/opt/stremio-qt/"
+if command -v patchelf >/dev/null 2>&1; then
+  patchelf --set-rpath "\$ORIGIN/../lib" "${PKG_ROOT}/opt/stremio-qt/bin/stremio-qt"
+fi
 
 # Move desktop integration files to standard FHS locations.
 install -m 0644 "${STAGE_DIR}/share/applications/com.stremio.Stremio.desktop" \
