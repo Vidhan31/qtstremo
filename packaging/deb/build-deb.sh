@@ -15,6 +15,7 @@ STAGE_DIR=""
 APP_VERSION=""
 OUTPUT_DIR=""
 DEB_ARCH="amd64"
+EXTRA_DEPENDS=""
 
 while (($# > 0)); do
   case "$1" in
@@ -32,6 +33,10 @@ while (($# > 0)); do
       ;;
     --arch)
       DEB_ARCH="$2"
+      shift 2
+      ;;
+    --extra-depends)
+      EXTRA_DEPENDS="$2"
       shift 2
       ;;
     *)
@@ -69,6 +74,7 @@ cp -a "${STAGE_DIR}/bin" "${PKG_ROOT}/opt/stremio-qt/"
 cp -a "${STAGE_DIR}/lib" "${PKG_ROOT}/opt/stremio-qt/"
 if command -v patchelf >/dev/null 2>&1; then
   patchelf --set-rpath "\$ORIGIN/../lib" "${PKG_ROOT}/opt/stremio-qt/bin/stremio-qt"
+  find "${PKG_ROOT}/opt/stremio-qt/lib" -maxdepth 1 -type f -name 'libmpv.so*' -exec patchelf --remove-rpath {} +
 fi
 
 # Move desktop integration files to standard FHS locations.
@@ -151,7 +157,8 @@ Depends: libc6 (>= 2.38),
  libxkbcommon0,
  zlib1g,
  libzstd1,
- hicolor-icon-theme
+ hicolor-icon-theme${EXTRA_DEPENDS:+,
+ ${EXTRA_DEPENDS}}
 Recommends: libpipewire-0.3-0t64 | libpipewire-0.3-0,
  libva2,
  libva-drm2,

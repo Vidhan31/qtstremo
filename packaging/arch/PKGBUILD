@@ -71,6 +71,7 @@ package() {
       -exec cp -a {} "${pkgdir}/usr/lib/${pkgname}/" \;
     if command -v patchelf >/dev/null 2>&1; then
       patchelf --set-rpath "\$ORIGIN/../lib/${pkgname}" "${pkgdir}/usr/bin/stremio-qt"
+      find "${pkgdir}/usr/lib/${pkgname}" -type f -name '*.so*' -exec patchelf --remove-rpath {} +
     fi
   fi
   install -Dm644 "${src_dir}/packaging/flatpak/com.stremio.Stremio.desktop" \
