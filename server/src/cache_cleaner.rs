@@ -106,7 +106,11 @@ fn collect_protected_paths(
     protected_paths: &mut HashSet<std::path::PathBuf>,
 ) {
     for (_, stats) in engines {
-        if stats.files.is_empty() {
+        if !stats.has_metadata {
+            // The torrent can acquire metadata while eviction is running.
+            // Its paths are unknown until then, so protect the root.
+            protected_paths.insert(root.to_path_buf());
+        } else if stats.files.is_empty() {
             protected_paths.insert(root.join(&stats.name));
         } else {
             for file in stats.files {
@@ -139,7 +143,17 @@ async fn clean_cache(state: &Arc<AppState>) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // 1. Identify protected files matching current active engines
+    let scanned = scan_download_dirs(download_dirs).await;
+
+    // Freeze admission after the filesystem scan so a torrent cannot start
+    // using a candidate between the ownership snapshot and its removal.
+    let _engine_eviction = state.engine.lock_cache_eviction().await;
+    let distinct_download_engine = !Arc::ptr_eq(&state.engine, &state.download_engine);
+    let _download_eviction = if distinct_download_engine {
+        Some(state.download_engine.lock_cache_eviction().await)
+    } else {
+        None
+    };
     let mut protected_paths = HashSet::new();
 
     collect_protected_paths(
@@ -147,7 +161,7 @@ async fn clean_cache(state: &Arc<AppState>) -> anyhow::Result<()> {
         state.engine.get_all_statistics().await,
         &mut protected_paths,
     );
-    if !Arc::ptr_eq(&state.engine, &state.download_engine) {
+    if distinct_download_engine {
         collect_protected_paths(
             &state.download_engine.download_dir,
             state.download_engine.get_all_statistics().await,
@@ -155,7 +169,7 @@ async fn clean_cache(state: &Arc<AppState>) -> anyhow::Result<()> {
         );
     }
 
-    clean_download_dirs(&download_dirs, &protected_paths, limit).await;
+    evict_scanned_files(scanned, &protected_paths, limit).await;
     Ok(())
 }
 
@@ -194,16 +208,12 @@ fn allocated_file_bytes(metadata: &std::fs::Metadata) -> u64 {
     }
 }
 
-async fn scan_download_dirs(
-    download_dirs: Vec<std::path::PathBuf>,
-    protected_paths: HashSet<std::path::PathBuf>,
-) -> (Vec<ScannedFile>, u64) {
+async fn scan_download_dirs(download_dirs: Vec<std::path::PathBuf>) -> Vec<ScannedFile> {
     let thirty_days = Duration::from_hours(720);
     let now = std::time::SystemTime::now();
 
     tokio::task::spawn_blocking(move || {
         let mut files = Vec::new();
-        let mut protected_size = 0u64;
 
         for download_dir in download_dirs {
             if !download_dir.exists() {
@@ -235,10 +245,6 @@ async fn scan_download_dirs(
                     continue;
                 }
                 let size = allocated_file_bytes(&metadata);
-                if is_protected_path(&path, &protected_paths) {
-                    protected_size += size;
-                    continue;
-                }
 
                 let (modified, expired) = match metadata.modified() {
                     Ok(modified) => {
@@ -258,25 +264,38 @@ async fn scan_download_dirs(
             }
         }
 
-        (files, protected_size)
+        files
     })
     .await
     .unwrap_or_else(|e| {
         error!("Cache scan task failed: {}", e);
-        (Vec::new(), 0)
+        Vec::new()
     })
 }
 
+#[cfg(test)]
 async fn clean_download_dirs(
     download_dirs: &[std::path::PathBuf],
     protected_paths: &HashSet<std::path::PathBuf>,
     limit: u64,
 ) {
-    let (scanned, mut total_size) =
-        scan_download_dirs(download_dirs.to_vec(), protected_paths.clone()).await;
+    let scanned = scan_download_dirs(download_dirs.to_vec()).await;
+    evict_scanned_files(scanned, protected_paths, limit).await;
+}
 
+async fn evict_scanned_files(
+    scanned: Vec<ScannedFile>,
+    protected_paths: &HashSet<std::path::PathBuf>,
+    limit: u64,
+) {
+    let mut total_size = 0;
     let mut files = Vec::new();
     for entry in scanned {
+        if is_protected_path(&entry.path, protected_paths) {
+            total_size += entry.size;
+            continue;
+        }
+
         if entry.expired {
             info!(
                 "File older than 30 days, deleting: {}",
@@ -556,6 +575,21 @@ mod tests {
             newest_young.exists(),
             "newest file must survive once total_size <= limit"
         );
+    }
+
+    #[tokio::test]
+    async fn eviction_respects_ownership_acquired_after_the_scan() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let video = root.join("active.mkv");
+        write_file_with_age(&video, 64 * 1024, Duration::from_secs(60));
+        let scanned = scan_download_dirs(vec![root.to_path_buf()]).await;
+        assert_eq!(scanned.len(), 1);
+        assert!(scanned[0].size > 1);
+
+        evict_scanned_files(scanned, &HashSet::from([video.clone()]), 1).await;
+
+        assert!(video.is_file());
     }
 
     #[tokio::test]
