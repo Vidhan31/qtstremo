@@ -200,32 +200,34 @@ done
 # Patch RPATH/RUNPATH on the main binary and every staged shared object
 # (including Qt plugins and QML modules under lib/qt6/**) so they resolve back
 # to lib/ without relying on LD_LIBRARY_PATH or stale ../../lib paths.
-if command -v patchelf >/dev/null 2>&1; then
-  patchelf --set-rpath "\$ORIGIN/../lib" "${OUTPUT_DIR}/bin/stremio-qt"
-  lib_root="${OUTPUT_DIR}/lib"
-  while IFS= read -r -d '' so; do
-    if patchelf --print-rpath "${so}" >/dev/null 2>&1; then
-      rel="$(realpath --relative-to="$(dirname "${so}")" "${lib_root}")"
-      if [[ "${rel}" == "." ]]; then
-        target="\$ORIGIN"
-      else
-        target="\$ORIGIN/${rel}"
-      fi
-      cur="$(patchelf --print-rpath "${so}")"
-      new_rpath="${target}"
-      if [[ -n "${cur}" ]]; then
-        IFS=':' read -ra parts <<<"${cur}"
-        for p in "${parts[@]}"; do
-          case "${p}" in
-            "" | "${target}" | "\$ORIGIN/../../lib" | "\$ORIGIN/../lib" | /opt/qt/*) ;;
-            *) new_rpath="${new_rpath}:${p}" ;;
-          esac
-        done
-      fi
-      patchelf --set-rpath "${new_rpath}" "${so}"
-    fi
-  done < <(find "${lib_root}" -type f -name '*.so*' -print0)
+if ! command -v patchelf >/dev/null 2>&1; then
+  printf 'Error: patchelf is required to stage a relocatable Flatpak payload\n' >&2
+  exit 1
 fi
+patchelf --set-rpath "\$ORIGIN/../lib" "${OUTPUT_DIR}/bin/stremio-qt"
+lib_root="${OUTPUT_DIR}/lib"
+while IFS= read -r -d '' so; do
+  if patchelf --print-rpath "${so}" >/dev/null 2>&1; then
+    rel="$(realpath --relative-to="$(dirname "${so}")" "${lib_root}")"
+    if [[ "${rel}" == "." ]]; then
+      target="\$ORIGIN"
+    else
+      target="\$ORIGIN/${rel}"
+    fi
+    cur="$(patchelf --print-rpath "${so}")"
+    new_rpath="${target}"
+    if [[ -n "${cur}" ]]; then
+      IFS=':' read -ra parts <<<"${cur}"
+      for p in "${parts[@]}"; do
+        case "${p}" in
+          "" | "${target}" | "\$ORIGIN/../../lib" | "\$ORIGIN/../lib" | /opt/qt/*) ;;
+          *) new_rpath="${new_rpath}:${p}" ;;
+        esac
+      done
+    fi
+    patchelf --set-rpath "${new_rpath}" "${so}"
+  fi
+done < <(find "${lib_root}" -type f -name '*.so*' -print0)
 
 # Desktop integration files.
 install -m 0644 "${SCRIPT_DIR}/com.stremio.StremioNative.desktop" \

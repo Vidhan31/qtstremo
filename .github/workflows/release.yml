@@ -156,6 +156,7 @@ jobs:
         uses: ./.github/actions/setup-linux-deps
         with:
           with-qt-mpv: 'true'
+          extra-packages: patchelf
       - name: Install Qt ${{ env.QT_VERSION }}
         uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         env:
@@ -233,6 +234,9 @@ jobs:
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
       options: --privileged
+    defaults:
+      run:
+        shell: bash
     needs: [prepare, linux-build]
     timeout-minutes: 30
     permissions:
