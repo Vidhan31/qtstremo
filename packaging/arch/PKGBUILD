@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154
 # Maintainer: Vidhan31 <rautvidhan31@gmail.com>
 pkgname=stremio-qt
 pkgver=1.0.6

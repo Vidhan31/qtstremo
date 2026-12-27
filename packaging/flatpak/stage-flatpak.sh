@@ -155,7 +155,7 @@ is_runtime_lib() {
       libopenjp2.so.* | librsvg-2.so.* | \
       libdouble-conversion.so.* | \
       libXcomposite.so.* | libXdamage.so.* | libXtst.so.* | \
-      libxshmfence.so.* | libxcb-randr.so.*)
+      libxshmfence.so.*)
       return 0
       ;;
     *)
