@@ -122,8 +122,8 @@ pub(crate) fn router() -> Router<AppState> {
     // matched `/proxy` but not `/proxy/`, and the empty route is rejected.
     // Explicit absolute patterns cover both root spellings.
     Router::new()
-        .route("/proxy", any(proxy_root_handler))
-        .route("/proxy/", any(proxy_root_handler))
+        .route("/proxy", any(proxy_handler))
+        .route("/proxy/", any(proxy_handler))
         .route("/proxy/{*rest}", any(proxy_handler))
 }
 
@@ -161,16 +161,27 @@ pub(crate) async fn proxy_handler(
     proxy_inner(state, rest, raw_query, params, headers, method).await
 }
 
-async fn proxy_root_handler(
-    State(state): State<AppState>,
-    uri: axum::http::Uri,
-    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    method: Method,
-) -> Response {
-    let rest = rest_from_path(uri.path());
-    proxy_inner(state, rest, raw_query, params, headers, method).await
+fn blocked_local_proxy_reason(
+    method: &Method,
+    url: &Url,
+    server_port: u16,
+) -> Option<&'static str> {
+    let is_local_server = url.port_or_known_default() == Some(server_port)
+        && matches!(
+            url.host_str(),
+            Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+        );
+    if !is_local_server {
+        return None;
+    }
+    let path = url.path();
+    if path == "/update" || path.starts_with("/update/") {
+        return Some("update endpoints cannot be proxied");
+    }
+    if *method == Method::POST && path.trim_end_matches('/') == "/trackers/refresh" {
+        return Some("tracker refresh cannot be proxied");
+    }
+    None
 }
 
 async fn proxy_inner(
@@ -197,23 +208,19 @@ async fn proxy_inner(
         Err(err) => return (StatusCode::BAD_REQUEST, err).into_response(),
     };
 
-    let is_tracker_refresh = |url: &url::Url| {
-        url.path().trim_end_matches('/') == "/trackers/refresh"
-            && url.port_or_known_default() == Some(state.http_addr.port())
-    };
-
     // Do not let the opt-in fetch-anything proxy turn a remote request into
-    // an internal POST to the local-only tracker refresh route (including via
-    // 307/308 redirects).
+    // an internal call to local-only tracker refresh or updater routes
+    // (including via redirects).
     let mut current_method = method.clone();
     let mut current_url = target.url.clone();
     let upstream_response = {
         const MAX_REDIRECTS: usize = 10;
         let mut hops = 0usize;
         loop {
-            if current_method == Method::POST && is_tracker_refresh(&current_url) {
-                return (StatusCode::FORBIDDEN, "tracker refresh cannot be proxied")
-                    .into_response();
+            if let Some(reason) =
+                blocked_local_proxy_reason(&current_method, &current_url, state.http_addr.port())
+            {
+                return (StatusCode::FORBIDDEN, reason).into_response();
             }
 
             let mut req_builder = state
@@ -285,13 +292,14 @@ async fn proxy_inner(
         }
     };
 
-    proxy_response(upstream_response, method, &target).await
+    proxy_response(upstream_response, method, &target, &current_url).await
 }
 
 async fn proxy_response(
     upstream_response: reqwest::Response,
     method: Method,
     target: &ProxyTarget,
+    final_url: &Url,
 ) -> Response {
     let status = upstream_response.status();
     let mut reply_builder = Response::builder().status(status);
@@ -301,7 +309,7 @@ async fn proxy_response(
         .get(header::CONTENT_TYPE)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let url_ext = std::path::Path::new(target.url.path())
+    let url_ext = std::path::Path::new(final_url.path())
         .extension()
         .and_then(|e| e.to_str());
     let is_playlist = url_ext
@@ -358,7 +366,7 @@ async fn proxy_response(
             Err(e) => {
                 let error = e.without_url();
                 tracing::warn!(
-                    target_host = %target.url.origin().ascii_serialization(),
+                    target_host = %final_url.origin().ascii_serialization(),
                     error = %error,
                     "failed to read upstream playlist through proxy"
                 );
@@ -369,7 +377,7 @@ async fn proxy_response(
                     .into_response();
             }
         };
-        let rewritten = rewrite_playlist(&body, &target.url);
+        let rewritten = rewrite_playlist(&body, final_url);
         reply_builder = reply_builder.header(header::CONTENT_LENGTH, rewritten.len());
         return reply_builder.body(Body::from(rewritten)).map_or_else(
             |e| {
@@ -575,7 +583,8 @@ mod tests {
         )
         .await;
 
-        let response = proxy_response(upstream, Method::HEAD, &test_target("playlist.m3u8")).await;
+        let target = test_target("playlist.m3u8");
+        let response = proxy_response(upstream, Method::HEAD, &target, &target.url).await;
 
         assert_eq!(response.status(), StatusCode::OK);
         assert!(!response.headers().contains_key(header::CONTENT_LENGTH));
@@ -595,7 +604,8 @@ mod tests {
         )
         .await;
 
-        let response = proxy_response(upstream, Method::HEAD, &test_target("video.mp4")).await;
+        let target = test_target("video.mp4");
+        let response = proxy_response(upstream, Method::HEAD, &target, &target.url).await;
 
         assert_eq!(
             response.headers().get(header::CONTENT_LENGTH),
@@ -611,7 +621,8 @@ mod tests {
         )
         .await;
 
-        let response = proxy_response(upstream, Method::GET, &test_target("playlist.m3u8")).await;
+        let target = test_target("playlist.m3u8");
+        let response = proxy_response(upstream, Method::GET, &target, &target.url).await;
 
         assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(
@@ -638,7 +649,8 @@ mod tests {
         )
         .await;
 
-        let response = proxy_response(upstream, Method::GET, &test_target("playlist.m3u8")).await;
+        let target = test_target("playlist.m3u8");
+        let response = proxy_response(upstream, Method::GET, &target, &target.url).await;
 
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     }
@@ -661,7 +673,8 @@ mod tests {
             )
             .await;
 
-            let response = proxy_response(upstream, Method::GET, &test_target(path)).await;
+            let target = test_target(path);
+            let response = proxy_response(upstream, Method::GET, &target, &target.url).await;
             assert_eq!(response.status(), StatusCode::OK);
             let rewritten = to_bytes(response.into_body(), usize::MAX)
                 .await

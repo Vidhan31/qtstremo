@@ -23,14 +23,7 @@ use std::net::SocketAddr;
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CheckRequest {
-    #[serde(default)]
-    pub force: bool,
-}
-
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct InstallRequest {
+pub(crate) struct ForceRequest {
     #[serde(default)]
     pub force: bool,
 }
@@ -95,7 +88,7 @@ async fn changelog(
 async fn check(
     State(state): State<AppState>,
     PeerAddr(addr): PeerAddr,
-    payload: Option<Json<CheckRequest>>,
+    payload: Option<Json<ForceRequest>>,
 ) -> Response {
     if let Err(response) = ensure_local(addr) {
         return response.into_response();
@@ -127,7 +120,7 @@ async fn download(State(state): State<AppState>, PeerAddr(addr): PeerAddr) -> Re
 async fn install(
     State(state): State<AppState>,
     PeerAddr(addr): PeerAddr,
-    payload: Option<Json<InstallRequest>>,
+    payload: Option<Json<ForceRequest>>,
 ) -> Response {
     if let Err(response) = ensure_local(addr) {
         return response.into_response();

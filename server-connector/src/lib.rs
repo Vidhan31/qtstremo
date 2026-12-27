@@ -222,28 +222,38 @@ pub trait ServerConnector: Send + Sync + 'static {
 }
 
 #[cfg(feature = "in-process")]
-static IN_PROCESS_ROUTER: std::sync::OnceLock<axum::Router> = std::sync::OnceLock::new();
+static IN_PROCESS_ROUTER: std::sync::RwLock<Option<(u64, axum::Router)>> =
+    std::sync::RwLock::new(None);
 
 #[cfg(feature = "in-process")]
 fn in_process_router() -> Result<axum::Router> {
-    if let Some(router) = IN_PROCESS_ROUTER.get() {
+    let generation = stream_server::global_state_generation();
+    if let Ok(guard) = IN_PROCESS_ROUTER.read()
+        && let Some((cached_gen, router)) = guard.as_ref()
+        && *cached_gen == generation
+    {
         return Ok(router.clone());
     }
 
-    let app_state = {
+    let (generation, app_state) = {
         let guard = stream_server::GLOBAL_STATE
             .read()
             .map_err(|e| anyhow::anyhow!("Failed to read GLOBAL_STATE lock: {e}"))?;
-        guard
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("stream-server AppState is not initialized"))?
+        let generation = stream_server::global_state_generation();
+        let Some(app_state) = guard.clone() else {
+            drop(guard);
+            if let Ok(mut cache) = IN_PROCESS_ROUTER.write() {
+                *cache = None;
+            }
+            return Err(anyhow::anyhow!("stream-server AppState is not initialized"));
+        };
+        (generation, app_state)
     };
     let router = stream_server::build_router(app_state);
-    let _ = IN_PROCESS_ROUTER.set(router);
-    Ok(IN_PROCESS_ROUTER
-        .get()
-        .expect("in-process router was just initialized")
-        .clone())
+    if let Ok(mut cache) = IN_PROCESS_ROUTER.write() {
+        *cache = Some((generation, router.clone()));
+    }
+    Ok(router)
 }
 
 /// Default [`ServerConnector`] implementation supporting both in-process Axum dispatch and HTTP.

@@ -766,6 +766,16 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
                 && !self.first_read_logged
                 && self.scratch[..read].iter().all(|&byte| byte == 0))
         {
+            const MAX_DISK_READ_RETRIES: u32 = 200;
+            self.consecutive_waits = self.consecutive_waits.saturating_add(1);
+            if self.consecutive_waits > MAX_DISK_READ_RETRIES {
+                return Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "timed out waiting for verified piece {piece} bytes to become readable on disk"
+                    ),
+                )));
+            }
             self.request_piece_from_libtorrent(piece);
             self.schedule_retry(cx, Duration::from_millis(25));
             return Poll::Pending;

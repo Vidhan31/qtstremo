@@ -284,6 +284,7 @@ void AuthController::handleDataExportSynced(bool loading, int state, const QStri
             message = tr("Account data export opened in your browser.");
             break;
         case 4:
+        case 5:
             message = detail.isEmpty() ? tr("Account data export failed.") : detail;
             break;
         default:

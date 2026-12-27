@@ -844,6 +844,7 @@ pub fn with_config<R>(read: impl FnOnce(&AppConfig) -> R) -> R {
 
 static SAVE_CONFIG_SEQ: AtomicU64 = AtomicU64::new(0);
 static SAVE_CONFIG_WRITER_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SAVE_CONFIG_DIRTY: AtomicBool = AtomicBool::new(false);
 
 struct SaveWriterGuard;
 
@@ -857,7 +858,7 @@ pub fn save_config(config: &AppConfig) {
     if let Some(lock) = APP_CONFIG.get()
         && let Ok(mut guard) = lock.write()
     {
-        if *guard == *config {
+        if *guard == *config && !SAVE_CONFIG_DIRTY.load(Ordering::Acquire) {
             return;
         }
         *guard = config.clone();
@@ -889,8 +890,16 @@ pub fn save_config(config: &AppConfig) {
                 .await?;
                 Ok::<(), anyhow::Error>(())
             };
-            if let Err(error) = persist.await {
-                tracing::warn!(error = %error, "failed to persist app_config");
+            match persist.await {
+                Ok(()) => {
+                    if SAVE_CONFIG_SEQ.load(Ordering::Acquire) == target_seq {
+                        SAVE_CONFIG_DIRTY.store(false, Ordering::Release);
+                    }
+                }
+                Err(error) => {
+                    SAVE_CONFIG_DIRTY.store(true, Ordering::Release);
+                    tracing::warn!(error = %error, "failed to persist app_config");
+                }
             }
             if SAVE_CONFIG_SEQ.load(Ordering::Acquire) == target_seq {
                 drop(guard.take());

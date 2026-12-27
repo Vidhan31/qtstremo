@@ -106,8 +106,7 @@ pub(crate) async fn process_memory_snapshot() -> ProcessMemorySnapshot {
 
 pub(crate) fn process_memory_snapshot_blocking() -> ProcessMemorySnapshot {
     let pid_u32 = std::process::id();
-    let process_memory = System::new_all().ok().and_then(|mut system| {
-        system.refresh_all();
+    let process_memory = System::new_all().ok().and_then(|system| {
         system
             .process(Pid::from_u32(pid_u32))
             .map(|process| (process.memory(), process.virtual_memory()))

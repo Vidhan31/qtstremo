@@ -443,7 +443,6 @@ impl StreamActionController {
         let transition = self
             .navigation
             .dispatch(NavigationIntent::SelectTab(selected_tab));
-        let expected_revision = transition.after.revision;
         self.ui.emit(UiEvent::NavigationChanged(transition.after));
         self.ui.emit(UiEvent::Loading(false));
         sync_tab_from_model(
@@ -461,10 +460,11 @@ impl StreamActionController {
                 self.discover.type_changed("movie");
                 let discover = self.discover.clone();
                 let navigation = self.navigation.clone();
+                let post_type_revision = navigation.snapshot().revision;
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                     let snapshot = navigation.snapshot();
-                    if snapshot.revision == expected_revision && snapshot.root_tab() == Tab::Kids {
+                    if snapshot.revision == post_type_revision && snapshot.root_tab() == Tab::Kids {
                         discover.genre_changed("Family");
                     }
                 });

@@ -332,6 +332,11 @@ pub(crate) async fn transcode(
         .await?
         .to_string();
     let offset = params.time.unwrap_or(0.0);
+    if !offset.is_finite() || offset < 0.0 {
+        return Err(AppError::bad_request(
+            "Casting seek offset must be a finite non-negative number",
+        ));
+    }
     let is_fmp4 = params.fmp4.is_some();
     let offset_str = offset.to_string();
 

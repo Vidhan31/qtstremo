@@ -113,10 +113,6 @@ impl SevenZ {
     /// # Errors
     ///
     /// Returns an error if the native archive fails to open or the blocking task fails.
-    #[expect(
-        clippy::as_conversions,
-        reason = "Transfers pointer addresses as usize across spawn_blocking boundary"
-    )]
     pub async fn open<R>(mut reader: R) -> Result<Self>
     where
         R: AsyncRead + AsyncSeek + Unpin + Send + 'static,
@@ -193,9 +189,9 @@ impl SevenZ {
         let context = Arc::new(RustReaderContext { tx });
         let task_context = Arc::clone(&context);
 
-        // Call OpenArchive in blocking task
-        // We cast the result to usize to make it Send-safe to pass back from spawn_blocking
-        let (archive_addr, hr) = task::spawn_blocking(move || {
+        // Call OpenArchive in blocking task and wrap the pointer in
+        // NativeArchive immediately so cancelling this future cannot leak it.
+        let (native, hr) = task::spawn_blocking(move || {
             let ctx_ptr = Arc::as_ptr(&task_context)
                 .cast_mut()
                 .cast::<autocxx::c_void>();
@@ -203,26 +199,23 @@ impl SevenZ {
             // across this call, and OpenArchive only stores the pointer
             // into the archive the context is moved into afterwards.
             unsafe {
-                let ptr = ffi::OpenArchive(ctx_ptr);
+                let archive = ffi::OpenArchive(ctx_ptr);
                 // The error is thread-local: read it on this blocking
                 // thread immediately after the open, not later on the
                 // async executor thread that happens to await the task.
                 let hr = ffi::GetLastOpenArchiveError().0;
-                (ptr as usize, hr)
+                let native = (!archive.is_null()).then(|| NativeArchive {
+                    archive,
+                    _context: task_context,
+                });
+                (native, hr)
             }
         })
         .await?;
 
-        let archive = archive_addr as *mut ffi::SevenZArchive;
-
-        if archive.is_null() {
+        let Some(native) = native else {
             tracing::warn!(hresult = format!("0x{hr:08x}"), "7z archive open failed");
             return Err(SevenZError::OpenFailed(hr));
-        }
-
-        let native = NativeArchive {
-            archive,
-            _context: context,
         };
 
         Ok(Self {
@@ -526,21 +519,25 @@ mod tests {
 
     #[tokio::test]
     async fn encrypted_archive_fails_cleanly_without_password_support() {
-        // Header-encrypted archives refuse to open without password support.
-        let Ok(mut archive) = SevenZ::open(std::io::Cursor::new(fixture("encrypted.7z"))).await
-        else {
-            return;
-        };
-        match archive.get_entry_index("hello.txt").await {
-            Err(_) | Ok(None) => return, // names hidden by header encryption
-            Ok(Some(index)) => {
-                let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-                let result = archive.extract(index, SharedVec(out)).await;
-                assert!(
-                    result.is_err(),
-                    "encrypted entry must not extract without password support"
-                );
-            }
+        // Header-encrypted archives either fail to open with OpenFailed or
+        // hide entry names / fail extraction; verify we get the expected
+        // SevenZError variant rather than an unrelated failure or plaintext.
+        match SevenZ::open(std::io::Cursor::new(fixture("encrypted.7z"))).await {
+            Err(SevenZError::OpenFailed(_)) => {}
+            Err(other) => panic!("unexpected error opening encrypted archive: {other:?}"),
+            Ok(mut archive) => match archive.get_entry_index("hello.txt").await {
+                // names hidden by header encryption or refused without password
+                Ok(None) | Err(SevenZError::OpenFailed(_)) => {}
+                Err(other) => panic!("unexpected error inspecting encrypted archive: {other:?}"),
+                Ok(Some(index)) => {
+                    let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                    let result = archive.extract(index, SharedVec(out)).await;
+                    assert!(
+                        result.is_err(),
+                        "encrypted entry must not extract without password support"
+                    );
+                }
+            },
         }
     }
 

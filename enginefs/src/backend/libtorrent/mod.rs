@@ -15,7 +15,6 @@ use crate::tracker_prober::TrackerProber;
 use libtorrent_sys::{LibtorrentSession, SessionSettings};
 
 mod alerts;
-mod constants;
 mod disk_stream;
 mod handle;
 mod helpers;
@@ -25,7 +24,7 @@ mod stream;
 pub use handle::LibtorrentTorrentHandle;
 pub use playback::{LibtorrentNetworkPhase, LibtorrentPlaybackPermit, LibtorrentPlaybackStart};
 
-use constants::DEFAULT_TRACKERS;
+use crate::DEFAULT_TRACKERS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LibtorrentStorageMode {
@@ -1023,6 +1022,7 @@ impl LibtorrentBackend {
 
         self.piece_cache.clear_torrent(info_hash);
         self.piece_waiter.clear_torrent(info_hash);
+        self.metadata_pins.clear_torrent(info_hash);
         // Native memory storage is cleared inside session_remove_torrent,
         // scoped to this session's token, so another session holding the
         // same torrent is not disturbed.

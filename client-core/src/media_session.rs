@@ -320,9 +320,15 @@ impl Worker {
         self.current_cover_request_id = request_id;
 
         let url = cover_url?;
-        if let Some(local) = url.strip_prefix("file://") {
-            let clean = local.strip_prefix('/').unwrap_or(local);
-            return Some(path_to_file_url(std::path::Path::new(clean)));
+        if url.starts_with("file://") {
+            let path = url::Url::parse(url)
+                .ok()
+                .and_then(|parsed| parsed.to_file_path().ok())
+                .unwrap_or_else(|| {
+                    let local = url.strip_prefix("file://").unwrap_or(url);
+                    std::path::PathBuf::from(local)
+                });
+            return Some(path_to_file_url(&path));
         }
 
         let candidates: Vec<String> = std::iter::once(url.to_owned())
@@ -350,7 +356,10 @@ impl Worker {
                     return;
                 }
             }
-            tracing::warn!(%primary, "media cover art could not be prepared from any source");
+            tracing::warn!(
+                primary = %core_env::sanitized_url_for_log(&primary),
+                "media cover art could not be prepared from any source"
+            );
         });
         None
     }
