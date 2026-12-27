@@ -395,6 +395,8 @@ jobs:
           aqtversion: '==3.3.0'
       - name: Setup pinned libmpv
         uses: ./.github/actions/setup-mpv-linux
+        with:
+          cache-scope: debian-sid
       - name: Setup vcpkg dependencies
         uses: ./.github/actions/setup-vcpkg
         with:

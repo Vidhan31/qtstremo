@@ -1,5 +1,10 @@
 name: "Setup Pinned libmpv (Linux)"
 description: "Build and cache pinned libplacebo + libmpv into /opt/stremio-mpv"
+inputs:
+  cache-scope:
+    description: "Distro cache scope (e.g., fedora, debian-sid) to prevent ABI cache collisions"
+    required: false
+    default: "fedora"
 runs:
   using: "composite"
   steps:
@@ -7,7 +12,7 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /opt/stremio-mpv
-        key: stremio-mpv-${{ runner.os }}-${{ hashFiles('scripts/build-mpv-linux.sh') }}
+        key: stremio-mpv-${{ runner.os }}-${{ inputs.cache-scope }}-${{ hashFiles('scripts/build-mpv-linux.sh') }}
 
     - name: Build pinned libplacebo + libmpv if cache missed
       shell: bash
