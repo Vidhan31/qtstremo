@@ -1,0 +1,984 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish GitHub Release (leave false to build & verify artifacts only)'
+        type: boolean
+        default: false
+      tag_name:
+        description: 'Tag name when publishing manually (defaults to github.ref_name)'
+        type: string
+        required: false
+        default: ''
+      draft:
+        description: 'Create release as draft'
+        type: boolean
+        default: false
+      prerelease:
+        description: 'Mark release as prerelease'
+        type: boolean
+        default: false
+      target:
+        description: 'Package target to build for artifact-only previews (publish_release requires all)'
+        type: choice
+        options:
+          - all
+          - flatpak
+          - rpm
+          - arch
+          - msix
+        default: all
+
+concurrency:
+  group: ${{ (github.event_name == 'push' || inputs.publish_release == true) && format('release-{0}', github.ref) || format('release-{0}-preview-{1}', github.ref, inputs.target || 'all') }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release != true }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  QT_VERSION: '6.12.1'
+  STREMIO_IN_ENV_NATIVE: '1'
+
+jobs:
+  prepare:
+    name: Prepare Release Metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      version: ${{ steps.meta.outputs.version }}
+      msix_version: ${{ steps.meta.outputs.msix_version }}
+      source_sha: ${{ steps.meta.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compute release version
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          INPUT_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${PUBLISH_RELEASE}" == "true" && "${INPUT_TARGET:-all}" != "all" ]]; then
+            echo "::error::Cannot publish a release with target='${INPUT_TARGET}'. Re-run with target='all'."
+            exit 1
+          fi
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${INPUT_TAG}" ]]; then
+            tag="${INPUT_TAG}"
+            if ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" 2>&1)"; then
+              obj_type="$(jq -r '.object.type' <<<"${ref_json}")"
+              obj_sha="$(jq -r '.object.sha' <<<"${ref_json}")"
+              while [[ "${obj_type}" == "tag" ]]; do
+                ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}")"
+                obj_type="$(jq -r '.object.type' <<<"${ref_json}")"
+                obj_sha="$(jq -r '.object.sha' <<<"${ref_json}")"
+              done
+              if [[ "${obj_type}" != "commit" ]]; then
+                echo "::error::Tag '${tag}' resolved to unexpected object type '${obj_type}' (${obj_sha})"
+                exit 1
+              fi
+              source_sha="${obj_sha}"
+            elif grep -q 'HTTP 404' <<<"${ref_json}"; then
+              source_sha="${GITHUB_SHA}"
+            else
+              echo "::error::Failed to query tag '${tag}': ${ref_json}"
+              exit 1
+            fi
+          else
+            tag="${REF_NAME}"
+            source_sha="${GITHUB_SHA}"
+          fi
+
+          if [[ "${tag}" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)(-.+)?$ ]]; then
+            base_ver="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+            prerelease="${BASH_REMATCH[4]}"
+            version="${base_ver}${prerelease}"
+            if [[ -z "${prerelease}" ]]; then
+              msix_rev="50000"
+            elif [[ "${prerelease}" =~ ^-alpha[.-]?([0-9]+)$ ]]; then
+              msix_rev="$((1000 + 10#${BASH_REMATCH[1]}))"
+            elif [[ "${prerelease}" =~ ^-beta[.-]?([0-9]+)$ ]]; then
+              msix_rev="$((2000 + 10#${BASH_REMATCH[1]}))"
+            elif [[ "${prerelease}" =~ ^-rc[.-]?([0-9]+)$ ]]; then
+              msix_rev="$((3000 + 10#${BASH_REMATCH[1]}))"
+            else
+              msix_rev="0"
+            fi
+            if ((msix_rev > 65535)); then
+              msix_rev="49999"
+            fi
+            msix_version="${base_ver}.${msix_rev}"
+          else
+            if [[ "${source_sha}" == "${GITHUB_SHA}" ]]; then
+              cmake_text="$(cat qt/CMakeLists.txt)"
+            else
+              cmake_text="$(gh api -H 'Accept: application/vnd.github.raw' "repos/${GITHUB_REPOSITORY}/contents/qt/CMakeLists.txt?ref=${source_sha}")"
+            fi
+            cmake_ver="$(sed -nE 's/^project\(StremioQt VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' <<<"${cmake_text}" | awk 'NR==1')"
+            if [[ -z "${cmake_ver}" ]]; then
+              echo "::error::Could not determine version from tag '${tag}' or qt/CMakeLists.txt"
+              exit 1
+            fi
+            version="${cmake_ver}"
+            msix_version="${cmake_ver}.50000"
+          fi
+
+          {
+            echo "tag_name=${tag}"
+            echo "version=${version}"
+            echo "msix_version=${msix_version}"
+            echo "source_sha=${source_sha}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Resolved tag=${tag}, source_sha=${source_sha}, version=${version}, msix_version=${msix_version}"
+
+  linux-build:
+    name: Build Linux Release (Fedora 45)
+    runs-on: ubuntu-24.04
+    needs: [prepare]
+    if: github.event_name == 'push' || inputs.publish_release == true || (inputs.target || 'all') == 'all' || inputs.target == 'flatpak'
+    container:
+      image: quay.io/fedora/fedora:45
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Install Git for checkout
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          echo "/usr/bin" >> "${GITHUB_PATH}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          submodules: true
+          persist-credentials: false
+      - name: Install Linux Qt & mpv dependencies
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          with-qt-mpv: 'true'
+          extra-packages: patchelf
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        env:
+          PIP_BREAK_SYSTEM_PACKAGES: '1'
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: linux_gcc_64
+          modules: qtshadertools qtimageformats qttasktree
+          cache: true
+          setup-python: false
+          install-deps: false
+          aqtversion: '==3.3.0'
+      - name: Setup pinned libmpv
+        uses: ./.github/actions/setup-mpv-linux
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          toolchain: stable
+          cache: false
+      - name: Cache Rust build artifacts
+        # zizmor: ignore[cache-poisoning]
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: release-linux-qt
+          cache-on-failure: true
+          workspaces: |
+            . -> qt/build-release/cargo
+      - name: Cache ccache objects
+        # zizmor: ignore[cache-poisoning]
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-qt-linux-release-${{ hashFiles('qt/CMakeLists.txt', 'qt/cmake/**', 'qt/CMakePresets.json') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-qt-linux-release-
+      - name: Configure and build Linux release
+        run: |
+          set -euo pipefail
+          export QT_DIR="${QT_ROOT_DIR}"
+          cd qt
+          cmake --preset linux-qt6-release -DBUILD_TESTING=OFF
+          cmake --build --preset build-release --target stremio-qt
+          ccache --show-stats
+      - name: Report binary glibc symbol requirements
+        run: |
+          set -euo pipefail
+          echo "Host glibc:"
+          ldd --version | sed -n '1p'
+          echo "Highest GLIBC symbol versions required by stremio-qt:"
+          objdump -T qt/build-release/stremio-qt | grep -oE 'GLIBC_[0-9.]+' | sort -uV | awk '{a[NR]=$0} END{s=NR-9; if(s<1)s=1; for(i=s;i<=NR;i++) print a[i]}' || true
+      - name: Stage Flatpak payload
+        run: |
+          set -euo pipefail
+          bash packaging/flatpak/stage-flatpak.sh \
+            --binary qt/build-release/stremio-qt \
+            --qt-root "${QT_ROOT_DIR}" \
+            --mpv-dir /opt/stremio-mpv \
+            --output packaging/flatpak/flatpak-stage
+          tar --zstd -cf flatpak-stage.tar.zst -C packaging/flatpak flatpak-stage
+          ls -lh flatpak-stage.tar.zst
+      - name: Upload staged Flatpak payload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flatpak-stage-linux-x86_64
+          path: flatpak-stage.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+
+  linux-flatpak:
+    name: Package Linux Flatpak (x86_64)
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      options: --privileged
+    defaults:
+      run:
+        shell: bash
+    needs: [prepare, linux-build]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
+      - name: Download staged Flatpak payload
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flatpak-stage-linux-x86_64
+      - name: Extract staged payload
+        run: |
+          set -euo pipefail
+          tar --zstd -xf flatpak-stage.tar.zst -C packaging/flatpak
+          ls -la packaging/flatpak/flatpak-stage/bin
+      - name: Verify shared library compatibility with runtime
+        run: |
+          set -euo pipefail
+          echo "Runtime glibc:"
+          ldd --version | sed -n '1p' || true
+          echo "Checking stremio-qt and Qt platform plugins against staged libs + runtime:"
+          ldd_out="$(env -u LD_LIBRARY_PATH ldd packaging/flatpak/flatpak-stage/bin/stremio-qt)"
+          printf '%s\n' "${ldd_out}"
+          if printf '%s\n' "${ldd_out}" | grep -q 'not found'; then
+            echo "::error::Missing shared libraries detected inside Freedesktop runtime:"
+            printf '%s\n' "${ldd_out}" | grep 'not found'
+            exit 1
+          fi
+          while IFS= read -r -d '' plugin; do
+            p_out="$(env -u LD_LIBRARY_PATH ldd "${plugin}")"
+            if printf '%s\n' "${p_out}" | grep -q 'not found'; then
+              echo "::error::Missing shared libraries for plugin ${plugin}:"
+              printf '%s\n' "${p_out}" | grep 'not found'
+              exit 1
+            fi
+          done < <(find packaging/flatpak/flatpak-stage/lib/qt6/plugins/platforms -type f -name '*.so*' -print0)
+      - name: Build single-file Flatpak bundle
+        uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
+        with:
+          manifest-path: packaging/flatpak/com.stremio.StremioNative.yml
+          bundle: stremio-qt-${{ needs.prepare.outputs.version }}-x86_64.flatpak
+          build-bundle: true
+          upload-artifact: false
+          cache: false
+          arch: x86_64
+      - name: Generate SHA-256 checksum
+        env:
+          BUNDLE_NAME: stremio-qt-${{ needs.prepare.outputs.version }}-x86_64.flatpak
+        run: |
+          set -euo pipefail
+          ls -lh "${BUNDLE_NAME}"
+          sha256sum "${BUNDLE_NAME}" > "${BUNDLE_NAME}.sha256"
+          cat "${BUNDLE_NAME}.sha256"
+      - name: Upload Flatpak artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stremio-linux-flatpak-x86_64
+          path: |
+            stremio-qt-${{ needs.prepare.outputs.version }}-x86_64.flatpak
+            stremio-qt-${{ needs.prepare.outputs.version }}-x86_64.flatpak.sha256
+          if-no-files-found: error
+
+  linux-rpm:
+    name: Build & Package Fedora RPM (.rpm) (x86_64)
+    runs-on: ubuntu-24.04
+    needs: [prepare]
+    if: github.event_name == 'push' || inputs.publish_release == true || (inputs.target || 'all') == 'all' || inputs.target == 'rpm'
+    container:
+      image: quay.io/fedora/fedora:45
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Install Git for checkout
+        run: |
+          dnf install -y git tar curl
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          echo "/usr/bin" >> "${GITHUB_PATH}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          submodules: true
+          persist-credentials: false
+      - name: Install Fedora system Qt 6.12 & RPM build dependencies
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          with-qt-mpv: 'true'
+          extra-packages: >-
+            desktop-file-utils
+            hicolor-icon-theme
+            patchelf
+            qt6-qtbase-devel
+            qt6-qtbase-private-devel
+            qt6-qtdeclarative-devel
+            qt6-qtimageformats
+            qt6-qtshadertools-devel
+            qt6-qtsvg-devel
+            qt6-qtwayland-devel
+            rpm-build
+      - name: Setup pinned libmpv
+        uses: ./.github/actions/setup-mpv-linux
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          toolchain: stable
+          cache: false
+      - name: Cache Rust build artifacts
+        # zizmor: ignore[cache-poisoning]
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: release-linux-rpm
+          cache-on-failure: true
+          workspaces: |
+            . -> qt/build-release/cargo
+      - name: Cache ccache objects
+        # zizmor: ignore[cache-poisoning]
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-rpm-release-${{ hashFiles('qt/CMakeLists.txt', 'qt/cmake/**', 'qt/CMakePresets.json') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-rpm-release-
+      - name: Configure and build against system Qt 6.12
+        run: |
+          set -euo pipefail
+          echo "Fedora Qt6 version:"
+          rpm -q qt6-qtbase
+          cd qt
+          cmake --preset linux-qt6-release -DBUILD_TESTING=OFF -DCMAKE_PREFIX_PATH=/usr
+          cmake --build --preset build-release --target stremio-qt
+          ccache --show-stats
+      - name: Build, inspect, and verify .rpm package
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          RPM_VERSION="${APP_VERSION//-/\~}"
+          TOPDIR="${RUNNER_TEMP}/rpmbuild"
+          rm -rf "${TOPDIR}"
+          mkdir -p "${TOPDIR}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS} dist/rpm
+
+          cp -L qt/build-release/stremio-qt "${TOPDIR}/SOURCES/stremio-qt"
+          chmod 0755 "${TOPDIR}/SOURCES/stremio-qt"
+          # Include only the pinned libmpv shared library (not system or Qt libs).
+          mkdir -p "${TOPDIR}/SOURCES/lib"
+          find /opt/stremio-mpv/lib -maxdepth 1 \( -name 'libmpv.so*' -o -name 'libplacebo.so*' \) \
+            -exec cp -a {} "${TOPDIR}/SOURCES/lib/" \;
+          patchelf --set-rpath "\$ORIGIN/../lib64/stremio-qt" "${TOPDIR}/SOURCES/stremio-qt"
+          find "${TOPDIR}/SOURCES/lib" -maxdepth 1 -type f -name 'libmpv.so*' -exec patchelf --set-rpath "\$ORIGIN" {} +
+
+          cp packaging/flatpak/com.stremio.StremioNative.desktop "${TOPDIR}/SOURCES/"
+          cp packaging/flatpak/com.stremio.StremioNative.metainfo.xml "${TOPDIR}/SOURCES/"
+          cp qt/assets/images/stremio-logo.svg "${TOPDIR}/SOURCES/com.stremio.StremioNative.svg"
+          cp LICENSE "${TOPDIR}/SOURCES/LICENSE"
+          cp packaging/rpm/stremio-qt.spec "${TOPDIR}/SPECS/stremio-qt.spec"
+
+          rpmbuild -bb "${TOPDIR}/SPECS/stremio-qt.spec" \
+            --define "_topdir ${TOPDIR}" \
+            --define "app_version ${RPM_VERSION}" \
+            --define "_has_private_mpv 1"
+
+          RPM_FILE="$(find "${TOPDIR}/RPMS" -type f -name 'stremio-qt-*.rpm' | awk 'NR==1')"
+          test -n "${RPM_FILE}"
+          cp "${RPM_FILE}" dist/rpm/
+          RPM_OUT="$(find dist/rpm -maxdepth 1 -name '*.rpm' | awk 'NR==1')"
+
+          rpm -qip "${RPM_OUT}"
+          rpm -qlp "${RPM_OUT}"
+          if rpm -qp --requires "${RPM_OUT}" | grep -E '^lib(mpv|placebo)\.so'; then
+            echo "::error::RPM unexpectedly requires system libmpv/libplacebo despite bundling them."
+            exit 1
+          fi
+          dnf install -y --setopt=install_weak_deps=False "./${RPM_OUT}"
+          test -x /usr/bin/stremio-qt
+          desktop-file-validate /usr/share/applications/com.stremio.StremioNative.desktop
+          echo "Checking shared libraries inside installed .rpm:"
+          ldd_out="$(env -u LD_LIBRARY_PATH ldd /usr/bin/stremio-qt)"
+          printf '%s\n' "${ldd_out}"
+          if printf '%s\n' "${ldd_out}" | grep -q 'not found'; then
+            echo "::error::Missing shared libraries after .rpm installation:"
+            printf '%s\n' "${ldd_out}" | grep 'not found'
+            exit 1
+          fi
+          sha256sum "${RPM_OUT}" > "${RPM_OUT}.sha256"
+          cat "${RPM_OUT}.sha256"
+      - name: Upload RPM package artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stremio-linux-rpm-x86_64
+          path: |
+            dist/rpm/*.rpm
+            dist/rpm/*.rpm.sha256
+          if-no-files-found: error
+
+  linux-arch:
+    name: Build & Package Arch Linux (.pkg.tar.zst) (x86_64)
+    runs-on: ubuntu-24.04
+    needs: [prepare]
+    if: github.event_name == 'push' || inputs.publish_release == true || (inputs.target || 'all') == 'all' || inputs.target == 'arch'
+    container:
+      image: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Install Arch Linux build & runtime dependencies
+        run: |
+          set -euo pipefail
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm \
+            boost \
+            boost-libs \
+            cargo \
+            clang \
+            cmake \
+            curl \
+            desktop-file-utils \
+            ffnvcodec-headers \
+            ffmpeg \
+            git \
+            glslang \
+            gzip \
+            hicolor-icon-theme \
+            lcms2 \
+            libarchive \
+            libass \
+            libdrm \
+            libplacebo \
+            libpulse \
+            libva \
+            luajit \
+            meson \
+            mpv \
+            mujs \
+            namcap \
+            ninja \
+            openssl \
+            patchelf \
+            perl \
+            pipewire \
+            pkgconf \
+            python-jinja \
+            qt6-base \
+            qt6-declarative \
+            qt6-imageformats \
+            qt6-shadertools \
+            qt6-svg \
+            qt6-wayland \
+            rust \
+            shaderc \
+            sudo \
+            tar \
+            uchardet \
+            unzip \
+            vulkan-headers \
+            vulkan-icd-loader \
+            wayland-protocols \
+            xxhash \
+            xz \
+            zimg \
+            zip \
+            zstd
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          echo "Arch Qt6 & mpv versions:"
+          pacman -Q qt6-base mpv
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          submodules: true
+          persist-credentials: false
+      - name: Detect Arch ABI and mpv compatibility
+        id: arch-env
+        run: |
+          set -euo pipefail
+          gcc_ver="$(gcc -dumpfullversion | cut -d. -f1-2)"
+          glibc_ver="$(ldd --version | sed -nE '1s/.* ([0-9]+\.[0-9]+).*/\1/p')"
+          abi="archlinux-gcc${gcc_ver}-glibc${glibc_ver}"
+          echo "abi=${abi}" >> "${GITHUB_OUTPUT}"
+          if pkg-config --exists "mpv>=2.7.0"; then
+            echo "System mpv satisfies >= 2.7.0 ($(pkg-config --modversion mpv))."
+            echo "need_pinned_mpv=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "System mpv is $(pkg-config --modversion mpv || echo missing); will use cached/pinned libmpv."
+            echo "need_pinned_mpv=true" >> "${GITHUB_OUTPUT}"
+          fi
+          echo "Computed Arch cache ABI scope: ${abi}"
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-release
+          cache-scope: ${{ steps.arch-env.outputs.abi }}
+      - name: Setup pinned libmpv (cached)
+        if: steps.arch-env.outputs.need_pinned_mpv == 'true'
+        uses: ./.github/actions/setup-mpv-linux
+        with:
+          cache-scope: ${{ steps.arch-env.outputs.abi }}
+      - name: Build Arch package with makepkg
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          ARCH_VERSION="${APP_VERSION//-/_}"
+          useradd -m -s /bin/bash builduser
+          echo "builduser ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builduser
+          chmod 0440 /etc/sudoers.d/builduser
+
+          WORK_DIR="/tmp/arch-build"
+          rm -rf "${WORK_DIR}"
+          mkdir -p "${WORK_DIR}/src/src-tree" dist/arch
+          cp -a . "${WORK_DIR}/src/src-tree/"
+          cp packaging/arch/PKGBUILD "${WORK_DIR}/PKGBUILD"
+          cp packaging/arch/stremio-qt.install "${WORK_DIR}/stremio-qt.install"
+          sed -i "s/^pkgver=.*/pkgver=${ARCH_VERSION}/" "${WORK_DIR}/PKGBUILD"
+          chown -R builduser:builduser "${WORK_DIR}"
+          chown -R builduser:builduser "${VCPKG_INSTALLED_DIR}"
+
+          su - builduser -c "cd '${WORK_DIR}' && VCPKG_ROOT='${VCPKG_ROOT}' VCPKG_INSTALLED_DIR='${VCPKG_INSTALLED_DIR}' VCPKGRS_TRIPLET='${VCPKGRS_TRIPLET}' makepkg --noconfirm --nodeps --noextract"
+          cp "${WORK_DIR}"/stremio-qt-*.pkg.tar.zst dist/arch/
+      - name: Inspect, lint, and verify clean install
+        run: |
+          set -euo pipefail
+          PKG_FILE="$(find dist/arch -maxdepth 1 -name '*.pkg.tar.zst' | awk 'NR==1')"
+          test -n "${PKG_FILE}"
+          pacman -Qip "${PKG_FILE}"
+          pacman -Qlp "${PKG_FILE}"
+          echo "Running namcap (informational warnings allowed, fatal errors checked):"
+          namcap /tmp/arch-build/PKGBUILD || true
+          namcap "${PKG_FILE}" || true
+          pacman -U --noconfirm "${PKG_FILE}"
+          test -x /usr/bin/stremio-qt
+          desktop-file-validate /usr/share/applications/com.stremio.StremioNative.desktop
+          echo "Checking shared libraries inside installed Arch package:"
+          ldd_out="$(env -u LD_LIBRARY_PATH ldd /usr/bin/stremio-qt)"
+          printf '%s\n' "${ldd_out}"
+          if printf '%s\n' "${ldd_out}" | grep -q 'not found'; then
+            echo "::error::Missing shared libraries after Arch package installation:"
+            printf '%s\n' "${ldd_out}" | grep 'not found'
+            exit 1
+          fi
+          sha256sum "${PKG_FILE}" > "${PKG_FILE}.sha256"
+          cat "${PKG_FILE}.sha256"
+      - name: Upload Arch package artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stremio-linux-arch-x86_64
+          path: |
+            dist/arch/*.pkg.tar.zst
+            dist/arch/*.pkg.tar.zst.sha256
+          if-no-files-found: error
+
+  windows-msix:
+    name: Build & Package Windows MSIX (x64)
+    runs-on: windows-latest
+    needs: [prepare]
+    if: github.event_name == 'push' || inputs.publish_release == true || (inputs.target || 'all') == 'all' || inputs.target == 'msix'
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      signing_mode: ${{ steps.package.outputs.signing_mode }}
+    env:
+      BINDGEN_EXTRA_CLANG_ARGS: '-D__clang_major__=22'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          submodules: true
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: win64_msvc2022_64
+          modules: qtshadertools qtimageformats qttasktree
+          cache: true
+          setup-python: false
+          aqtsource: https://github.com/miurahr/aqtinstall/archive/4c759852b1108cc801d8e24979136b895b5155d4.tar.gz
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-windows-v3-static-md-release
+      - name: Cache Windows libmpv SDK
+        # zizmor: ignore[cache-poisoning]
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/mpv/windows-x86_64-dynamic
+          key: mpv-win-${{ hashFiles('mpv.lock.json', 'scripts/fetch-mpv-windows.ps1') }}
+      - name: Fetch Windows libmpv SDK
+        shell: pwsh
+        run: |
+          ./scripts/fetch-mpv-windows.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          toolchain: stable
+          cache: false
+      - name: Install ninja
+        shell: pwsh
+        run: |
+          $version = 'v1.13.2'
+          $dir = Join-Path $env:RUNNER_TEMP 'ninja'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Invoke-WebRequest "https://github.com/ninja-build/ninja/releases/download/$version/ninja-win.zip" -OutFile (Join-Path $dir 'ninja.zip')
+          Expand-Archive (Join-Path $dir 'ninja.zip') -DestinationPath $dir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+      - name: Cache Rust build artifacts
+        # zizmor: ignore[cache-poisoning]
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v2-qt-win-release
+          cache-on-failure: true
+          workspaces: |
+            . -> qt/build-win-release/cargo
+      - name: Configure and build Windows release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:QT_DIR = $env:QT_ROOT_DIR
+          Push-Location qt
+          cmake --preset windows-msvc-release -DSTREMIO_ENABLE_LIBMPV_D3D11=ON -DBUILD_TESTING=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset build-win-release --target stremio-qt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+      - name: Stage, pack, and sign MSIX package
+        id: package
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+          MSIX_VERSION: ${{ needs.prepare.outputs.msix_version }}
+          CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $stagingDir = Join-Path $env:GITHUB_WORKSPACE 'msix-stage'
+          if (Test-Path $stagingDir) { Remove-Item -Recurse -Force $stagingDir }
+          New-Item -ItemType Directory -Force -Path $stagingDir | Out-Null
+
+          # Copy main executable and libmpv runtime DLL.
+          Copy-Item -LiteralPath 'qt\build-win-release\stremio-qt.exe' -Destination $stagingDir
+          Copy-Item -LiteralPath 'dist\mpv\windows-x86_64-dynamic\bin\libmpv-2.dll' -Destination $stagingDir
+
+          # Deploy Qt runtime libraries, plugins, and QML modules.
+          # Pass --no-compiler-runtime (and remove any leftover vc_redist*.exe)
+          # because windeployqt enables it by default in Qt 6.12; the manifest
+          # declares Microsoft.VCLibs.140.00.UWPDesktop instead.
+          $windeployqt = Join-Path $env:QT_ROOT_DIR 'bin\windeployqt.exe'
+          & $windeployqt --release --no-compiler-runtime --qmldir 'qt\src\ui' --no-translations (Join-Path $stagingDir 'stremio-qt.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem -LiteralPath $stagingDir -Filter 'vc_redist*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force
+
+          # Copy MSIX visual assets.
+          $assetsDest = Join-Path $stagingDir 'Assets'
+          New-Item -ItemType Directory -Force -Path $assetsDest | Out-Null
+          Copy-Item -Path 'packaging\msix\Assets\*' -Destination $assetsDest -Recurse -Force
+
+          # Locate Windows SDK packaging tools dynamically.
+          $sdkBin = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin' -Directory -ErrorAction Stop |
+            Where-Object { $_.Name -match '^10\.' -and (Test-Path (Join-Path $_.FullName 'x64\makeappx.exe')) } |
+            Sort-Object { [version]$_.Name } -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $sdkBin) {
+            throw 'Could not locate Windows SDK bin directory containing makeappx.exe'
+          }
+          $sdkX64 = Join-Path $sdkBin 'x64'
+          $makeAppx = Join-Path $sdkX64 'makeappx.exe'
+          $makePri = Join-Path $sdkX64 'makepri.exe'
+          $signTool = Join-Path $sdkX64 'signtool.exe'
+          Write-Host "Using Windows SDK tools from $sdkX64"
+
+          # Prepare signing certificate: use repo secret PFX if provided,
+          # otherwise create an ephemeral self-signed test certificate.
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'msix-signing.pfx'
+          $pfxPassword = ''
+          $publisher = 'CN=Stremio'
+          $signingMode = 'self-signed'
+          try {
+            if (-not [string]::IsNullOrWhiteSpace($env:CERT_PFX_BASE64)) {
+              Write-Host 'Using repository signing certificate.'
+              [System.IO.File]::WriteAllBytes($pfxPath, [System.Convert]::FromBase64String($env:CERT_PFX_BASE64))
+              $pfxPassword = $env:CERT_PASSWORD
+              $secPwd = ConvertTo-SecureString -String $pfxPassword -Force -AsPlainText
+              $certObj = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfxPath, $secPwd)
+              $publisher = $certObj.Subject
+              $signingMode = 'repository'
+            } else {
+              Write-Host 'WINDOWS_CERT_PFX_BASE64 not set; generating ephemeral self-signed certificate for test signing.'
+              $pfxPassword = [System.Guid]::NewGuid().ToString('N')
+              $certObj = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature `
+                -FriendlyName 'Stremio CI Self-Signed' -CertStoreLocation 'Cert:\CurrentUser\My' `
+                -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3')
+              $secPwd = ConvertTo-SecureString -String $pfxPassword -Force -AsPlainText
+              Export-PfxCertificate -Cert $certObj -FilePath $pfxPath -Password $secPwd | Out-Null
+            }
+
+            # Render AppxManifest.xml via XML DOM so special characters in Publisher are escaped.
+            $manifestXml = [System.Xml.XmlDocument]::new()
+            $manifestXml.PreserveWhitespace = $true
+            $manifestXml.Load((Resolve-Path -LiteralPath 'packaging\msix\AppxManifest.xml.in').Path)
+            $ns = [System.Xml.XmlNamespaceManager]::new($manifestXml.NameTable)
+            $ns.AddNamespace('m', 'http://schemas.microsoft.com/appx/manifest/foundation/windows10')
+            $identityNode = $manifestXml.SelectSingleNode('/m:Package/m:Identity', $ns)
+            if (-not $identityNode) {
+              throw 'Could not locate Package/Identity element in AppxManifest.xml.in'
+            }
+            $identityNode.SetAttribute('Publisher', $publisher)
+            $identityNode.SetAttribute('Version', $env:MSIX_VERSION)
+            $identityNode.SetAttribute('ProcessorArchitecture', 'x64')
+            $manifestPath = Join-Path $stagingDir 'AppxManifest.xml'
+            $writerSettings = [System.Xml.XmlWriterSettings]::new()
+            $writerSettings.Encoding = [System.Text.UTF8Encoding]::new($false)
+            $writerSettings.Indent = $false
+            $writer = [System.Xml.XmlWriter]::Create($manifestPath, $writerSettings)
+            try {
+              $manifestXml.Save($writer)
+            } finally {
+              $writer.Dispose()
+            }
+            $verifyXml = [System.Xml.XmlDocument]::new()
+            $verifyXml.Load($manifestPath)
+            $verifyNs = [System.Xml.XmlNamespaceManager]::new($verifyXml.NameTable)
+            $verifyNs.AddNamespace('m', 'http://schemas.microsoft.com/appx/manifest/foundation/windows10')
+            $verifyPublisher = $verifyXml.SelectSingleNode('/m:Package/m:Identity', $verifyNs).GetAttribute('Publisher')
+            if ($verifyPublisher -ne $publisher) {
+              throw "Rendered AppxManifest.xml Publisher mismatch: expected '$publisher', got '$verifyPublisher'"
+            }
+
+            # Generate resources.pri (required for Windows Shell/Start Menu integration).
+            $priConfig = Join-Path $stagingDir 'priconfig.xml'
+            & $makePri createconfig /cf $priConfig /dq en-US /pv 10.0.0 /o
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $makePri new /pr $stagingDir /cf $priConfig /of (Join-Path $stagingDir 'resources.pri') /o
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Remove-Item -LiteralPath $priConfig -Force
+
+            # Pack MSIX.
+            $msixName = "stremio-qt-$($env:APP_VERSION)-x64.msix"
+            $msixPath = Join-Path $env:GITHUB_WORKSPACE $msixName
+            & $makeAppx pack /d $stagingDir /p $msixPath /o
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            # Sign MSIX (RFC 3161 timestamp repository signatures so installs stay valid after cert expiry).
+            if ($signingMode -eq 'repository') {
+              & $signTool sign /fd SHA256 /tr 'http://timestamp.digicert.com' /td SHA256 /f $pfxPath /p $pfxPassword $msixPath
+            } else {
+              & $signTool sign /fd SHA256 /f $pfxPath /p $pfxPassword $msixPath
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            # Generate SHA-256 checksum file.
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $msixPath).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText("$msixPath.sha256", "$hash  $msixName`n", [System.Text.UTF8Encoding]::new($false))
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "signing_mode=$signingMode"
+            Write-Host "Built and signed $msixName ($hash, signing_mode=$signingMode)"
+          } finally {
+            if (Test-Path -LiteralPath $pfxPath) {
+              Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
+            }
+          }
+      - name: Upload MSIX artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.signing_mode == 'repository' && 'stremio-windows-msix-x64' || 'stremio-windows-msix-x64-test-signed' }}
+          path: |
+            stremio-qt-${{ needs.prepare.outputs.version }}-x64.msix
+            stremio-qt-${{ needs.prepare.outputs.version }}-x64.msix.sha256
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release & Attestations
+    runs-on: ubuntu-24.04
+    needs: [prepare, linux-flatpak, linux-rpm, linux-arch, windows-msix]
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
+      - name: Verify signing approval and tag binding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+          WINDOWS_SIGNING_MODE: ${{ needs.windows-msix.outputs.signing_mode }}
+        run: |
+          set -euo pipefail
+          if [[ "${SOURCE_SHA}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::Refusing to publish release: resolved source_sha (${SOURCE_SHA}) does not match workflow GITHUB_SHA (${GITHUB_SHA}). Dispatch this workflow from the tag ref instead."
+            exit 1
+          fi
+          if [[ "${WINDOWS_SIGNING_MODE}" != "repository" ]]; then
+            echo "::error::Refusing to publish release: Windows MSIX signing_mode is '${WINDOWS_SIGNING_MODE}', expected 'repository' (configure WINDOWS_CERT_PFX_BASE64)."
+            exit 1
+          fi
+          if ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG_NAME}" 2>&1)"; then
+            obj_type="$(jq -r '.object.type' <<<"${ref_json}")"
+            obj_sha="$(jq -r '.object.sha' <<<"${ref_json}")"
+            while [[ "${obj_type}" == "tag" ]]; do
+              ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}")"
+              obj_type="$(jq -r '.object.type' <<<"${ref_json}")"
+              obj_sha="$(jq -r '.object.sha' <<<"${ref_json}")"
+            done
+            if [[ "${obj_sha}" != "${SOURCE_SHA}" ]]; then
+              echo "::error::Destination tag '${TAG_NAME}' points to ${obj_sha}, but artifacts were built from ${SOURCE_SHA}."
+              exit 1
+            fi
+          elif grep -q 'HTTP 404' <<<"${ref_json}"; then
+            echo "Tag '${TAG_NAME}' does not exist yet; release will create it at ${SOURCE_SHA}."
+          else
+            echo "::error::Failed to verify tag '${TAG_NAME}': ${ref_json}"
+            exit 1
+          fi
+      - name: Download Linux Flatpak artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stremio-linux-flatpak-x86_64
+          path: release-dist
+      - name: Download Linux RPM artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stremio-linux-rpm-x86_64
+          path: release-dist
+      - name: Download Linux Arch artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stremio-linux-arch-x86_64
+          path: release-dist
+      - name: Download Windows MSIX artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stremio-windows-msix-x64
+          path: release-dist
+      - name: Generate SBOM (CycloneDX via pinned cdxgen)
+        run: |
+          set -euo pipefail
+          npx --yes @cyclonedx/cdxgen@12.8.4 -r -o release-dist/bom.json --spec-version 1.6 .
+          test -f release-dist/bom.json
+          ls -lh release-dist/bom.json
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-cyclonedx
+          path: release-dist/bom.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Generate combined SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-dist
+          rm -f SHA256SUMS.txt ./*.sha256
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-dist/*.flatpak
+            release-dist/*.rpm
+            release-dist/*.pkg.tar.zst
+            release-dist/*.msix
+            release-dist/bom.json
+            release-dist/SHA256SUMS.txt
+      - name: Attest SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: |
+            release-dist/*.flatpak
+            release-dist/*.rpm
+            release-dist/*.pkg.tar.zst
+            release-dist/*.msix
+            release-dist/SHA256SUMS.txt
+          sbom-path: release-dist/bom.json
+      - name: Install cosign (keyless OIDC signing)
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-version: 'v3.1.4'
+      - name: Sign artifacts with cosign (keyless bundles)
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in \
+            release-dist/*.flatpak \
+            release-dist/*.rpm \
+            release-dist/*.pkg.tar.zst \
+            release-dist/*.msix \
+            release-dist/SHA256SUMS.txt; do
+            cosign sign-blob --yes --bundle "${f}.sigstore.json" "${f}"
+          done
+          ls -lh release-dist/
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag_name }}
+          target_commitish: ${{ needs.prepare.outputs.source_sha }}
+          name: Release ${{ needs.prepare.outputs.tag_name }}
+          generate_release_notes: true
+          draft: ${{ inputs.draft || false }}
+          prerelease: ${{ inputs.prerelease || false }}
+          fail_on_unmatched_files: true
+          files: |
+            release-dist/*

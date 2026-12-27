@@ -10,7 +10,7 @@ license = "GPL-3.0-only"
 crate-type = ["staticlib", "lib"]
 
 [features]
-default = ["mimalloc"]
+default = []
 mimalloc = ["dep:mimalloc"]
 
 [dependencies]

@@ -4,6 +4,10 @@ inputs:
   triplet:
     description: "vcpkg triplet (e.g., x64-linux-release or x64-windows-v3-static-md-release)"
     required: true
+  cache-scope:
+    description: "Optional OS/compiler ABI scope for binary and tool caches (defaults to VCToolsVersion on Windows or 'linux' on Linux)"
+    required: false
+    default: ""
 runs:
   using: "composite"
   steps:
@@ -12,16 +16,16 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/vcpkg-cache
-        key: v2-vcpkg-bin-${{ runner.os }}-${{ env.VCToolsVersion || 'linux' }}-${{ inputs.triplet }}-84bab45d-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}
+        key: v2-vcpkg-bin-${{ runner.os }}-${{ inputs.cache-scope || env.VCToolsVersion || 'linux' }}-${{ inputs.triplet }}-84bab45d-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}
         restore-keys: |
-          v2-vcpkg-bin-${{ runner.os }}-${{ env.VCToolsVersion || 'linux' }}-${{ inputs.triplet }}-84bab45d-
+          v2-vcpkg-bin-${{ runner.os }}-${{ inputs.cache-scope || env.VCToolsVersion || 'linux' }}-${{ inputs.triplet }}-84bab45d-
 
     - name: Cache pinned vcpkg tool checkout
       id: vcpkg-tool-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/vcpkg-root
-        key: vcpkg-tool-${{ runner.os }}-84bab45d415d22042bd0b9081aea57f362da3f35
+        key: vcpkg-tool-${{ inputs.cache-scope || runner.os }}-84bab45d415d22042bd0b9081aea57f362da3f35
 
     - name: Bootstrap pinned vcpkg
       if: steps.vcpkg-tool-cache.outputs.cache-hit != 'true'
@@ -47,7 +51,7 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/vcpkg-root
-        key: vcpkg-tool-${{ runner.os }}-84bab45d415d22042bd0b9081aea57f362da3f35
+        key: vcpkg-tool-${{ inputs.cache-scope || runner.os }}-84bab45d415d22042bd0b9081aea57f362da3f35
 
     - name: Install vcpkg dependencies
       shell: bash
@@ -81,4 +85,4 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/vcpkg-cache
-        key: v2-vcpkg-bin-${{ runner.os }}-${{ env.VCToolsVersion || 'linux' }}-${{ inputs.triplet }}-84bab45d-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}
+        key: v2-vcpkg-bin-${{ runner.os }}-${{ inputs.cache-scope || env.VCToolsVersion || 'linux' }}-${{ inputs.triplet }}-84bab45d-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}

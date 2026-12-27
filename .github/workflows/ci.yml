@@ -102,6 +102,7 @@ jobs:
               - '.github/actions/**'
             workflows_scripts:
               - '.github/**'
+              - 'packaging/**'
               - 'scripts/**'
               - 'qt/scripts/**'
               - '.pre-commit-config.yaml'
@@ -186,7 +187,9 @@ jobs:
             scripts/init-devbox.sh \
             qt/scripts/check-aot-stats.sh \
             qt/scripts/check-no-qt-copy-reloc.sh \
-            qt/scripts/check-style.sh
+            qt/scripts/check-style.sh \
+            packaging/flatpak/stage-flatpak.sh \
+            packaging/arch/PKGBUILD
 
   audit:
     name: Security & Policy Audit (cargo-deny, cargo-machete)
@@ -571,9 +574,11 @@ jobs:
           toolchain: stable
           components: clippy
           cache: false
+      # zizmor: ignore[cache-poisoning]
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-rust-win-clippy
+          cache-on-failure: true
       # --keep-going checks every crate that does not depend on a failed
       # one, so one run reports all independent lint failures at once.
       - name: Run Clippy
@@ -615,9 +620,11 @@ jobs:
         uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-nextest
+      # zizmor: ignore[cache-poisoning]
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-rust-win
+          cache-on-failure: true
       - name: Run Rust workspace tests (nextest)
         id: nextest
         run: cargo nextest run --locked --workspace --profile ci
@@ -708,9 +715,11 @@ jobs:
           Invoke-WebRequest "https://github.com/ninja-build/ninja/releases/download/$version/ninja-win.zip" -OutFile (Join-Path $dir 'ninja.zip')
           Expand-Archive (Join-Path $dir 'ninja.zip') -DestinationPath $dir -Force
           Add-Content -Path $env:GITHUB_PATH -Value $dir
+      # zizmor: ignore[cache-poisoning]
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-qt-win-${{ github.event_name == 'pull_request' && 'dev' || 'release' }}
+          cache-on-failure: true
           workspaces: |
             . -> qt/build-win-release/cargo
       - name: Configure Qt frontend
@@ -741,3 +750,44 @@ jobs:
           cd qt
           ctest --preset test-win-release --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  # PR Windows Qt jobs compile qt-bridge in dev profile (for faster iteration),
+  # while main's qt-windows job tests the release profile. Warm the dev cache
+  # on trusted pushes to main so new PRs can restore it instead of compiling
+  # qt-bridge cold (~12 min).
+  warm-qt-windows-dev-cache:
+    name: Windows Qt (warm dev bridge cache)
+    runs-on: windows-latest
+    needs: [detect-changes]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && toJSON(inputs.run_windows) != 'false' && toJSON(inputs.only_windows) != 'true' && needs.detect-changes.outputs.qt == 'true'
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      BINDGEN_EXTRA_CLANG_ARGS: '-D__clang_major__=22'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Setup vcpkg dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-windows-v3-static-md-release
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          toolchain: stable
+          cache: false
+      # zizmor: ignore[cache-poisoning]
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v2-qt-win-dev
+          cache-on-failure: true
+          workspaces: |
+            . -> qt/build-win-release/cargo
+      - name: Build qt-bridge (dev profile) to warm PR cache
+        run: cargo build --locked --package qt-bridge --target-dir qt/build-win-release/cargo

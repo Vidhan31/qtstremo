@@ -1,0 +1,86 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154
+# Maintainer: Vidhan31 <rautvidhan31@gmail.com>
+pkgname=stremio-qt
+pkgver=1.0.6
+pkgrel=1
+pkgdesc="Native Qt desktop client for Stremio with embedded libmpv playback"
+arch=('x86_64')
+url="https://github.com/Vidhan31/qtstremo"
+license=('GPL-3.0-only')
+depends=(
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-svg'
+  'qt6-wayland'
+  'qt6-imageformats'
+  'hicolor-icon-theme'
+  'mpv'
+  'openssl'
+  'gcc-libs'
+  'glibc'
+)
+makedepends=(
+  'cmake'
+  'ninja'
+  'clang'
+  'rust'
+  'cargo'
+  'pkgconf'
+  'qt6-shadertools'
+  'git'
+  'wayland-protocols'
+)
+checkdepends=(
+  'desktop-file-utils'
+)
+options=('!debug' 'strip' '!lto')
+install="${pkgname}.install"
+source=()
+sha256sums=()
+
+build() {
+  local src_dir="${srcdir}/src-tree"
+  local cmake_options=(
+    -B "${srcdir}/build"
+    -S "${src_dir}/qt"
+    -G Ninja
+    -D CMAKE_BUILD_TYPE=Release
+    -D CMAKE_INSTALL_PREFIX=/usr
+    -D BUILD_TESTING=OFF
+    -D ENABLE_LTO=OFF
+    -D STREMIO_QT_WERROR=OFF
+  )
+  if [[ -d /opt/stremio-mpv/lib/pkgconfig ]]; then
+    export STREMIO_MPV_DIR=/opt/stremio-mpv
+    export PKG_CONFIG_PATH="/opt/stremio-mpv/lib/pkgconfig${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
+  fi
+  cmake "${cmake_options[@]}"
+  cmake --build "${srcdir}/build" --target stremio-qt
+}
+
+check() {
+  desktop-file-validate "${srcdir}/src-tree/packaging/flatpak/com.stremio.StremioNative.desktop"
+}
+
+package() {
+  local src_dir="${srcdir}/src-tree"
+  install -Dm755 "${srcdir}/build/stremio-qt" "${pkgdir}/usr/bin/stremio-qt"
+  if [[ -d /opt/stremio-mpv/lib ]]; then
+    install -d "${pkgdir}/usr/lib/${pkgname}"
+    find /opt/stremio-mpv/lib -maxdepth 1 \( -name 'libmpv.so*' -o -name 'libplacebo.so*' \) \
+      -exec cp -a {} "${pkgdir}/usr/lib/${pkgname}/" \;
+    if command -v patchelf >/dev/null 2>&1; then
+      patchelf --set-rpath "\$ORIGIN/../lib/${pkgname}" "${pkgdir}/usr/bin/stremio-qt"
+      find "${pkgdir}/usr/lib/${pkgname}" -type f -name '*.so*' -exec patchelf --set-rpath "\$ORIGIN" {} +
+    fi
+  fi
+  install -Dm644 "${src_dir}/packaging/flatpak/com.stremio.StremioNative.desktop" \
+    "${pkgdir}/usr/share/applications/com.stremio.StremioNative.desktop"
+  install -Dm644 "${src_dir}/packaging/flatpak/com.stremio.StremioNative.metainfo.xml" \
+    "${pkgdir}/usr/share/metainfo/com.stremio.StremioNative.metainfo.xml"
+  install -Dm644 "${src_dir}/qt/assets/images/stremio-logo.svg" \
+    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/com.stremio.StremioNative.svg"
+  install -Dm644 "${src_dir}/LICENSE" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

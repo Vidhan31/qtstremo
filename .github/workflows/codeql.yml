@@ -27,9 +27,32 @@ env:
 # no Fedora hosted runners). The first step in each job installs git before
 # checkout; Harden Runner is not used because it does not support containers.
 jobs:
+  detect-changes:
+    name: Detect CodeQL Language Inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      cpp: ${{ steps.filter.outputs.cpp }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed files conservatively
+        id: filter
+        env:
+          DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          DIFF_HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: python3 .github/scripts/codeql-changes.py
+
   analyze-rust:
     name: CodeQL Analysis (Rust)
     runs-on: ubuntu-24.04
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.rust == 'true'
     container:
       image: quay.io/fedora/fedora:45
     defaults:
@@ -81,6 +104,8 @@ jobs:
   analyze-cpp:
     name: CodeQL Analysis (C++)
     runs-on: ubuntu-24.04
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.cpp == 'true'
     container:
       image: quay.io/fedora/fedora:45
     defaults:

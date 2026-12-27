@@ -9,6 +9,11 @@ ignore = [
   # drop-in replacement in the current dependency graph (stremio-core APIs take
   # chrono types). Tracked as a follow-up migration to `jiff`/`time`.
   { id = "RUSTSEC-2026-0543", reason = "unmaintained-only advisory; stremio-core's public API uses chrono types" },
+  # zbus 5.x has no patched release for RUSTSEC-2026-0724 (fixed in zbus 6.x).
+  # Four transitive crates (keepawake, secret-service, souvlaki,
+  # zbus-secret-service-keyring-store) all constrain zbus to ^5. Remove once
+  # those crates upgrade to zbus 6.
+  { id = "RUSTSEC-2026-0724", reason = "blocked on keepawake/secret-service/souvlaki/zbus-secret-service-keyring-store upgrading from zbus ^5 to ^6" },
 ]
 
 [licenses]

@@ -40,7 +40,11 @@ option(STREMIO_ENABLE_QMLTC "Compile QML files with qmltc (experimental)" OFF)
 option(STREMIO_ENABLE_QML_DEBUG "Enable QML debugging and hot reload via qmlpreview (dev only; opens a debug port)" OFF)
 option(ENABLE_CLANG_TIDY "Enable clang-tidy static analysis on first-party targets" OFF)
 option(ENABLE_LTO "Enable parallel/thin Link-Time Optimization for release targets" ON)
-option(STREMIO_MIMALLOC "Use mimalloc for Rust allocations in qt-bridge (via its default Cargo features); OFF falls back to the system allocator" ON)
+set(_stremio_default_mimalloc OFF)
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(_stremio_default_mimalloc ON)
+endif()
+option(STREMIO_MIMALLOC "Use mimalloc for Rust allocations in qt-bridge; OFF uses the system allocator" ${_stremio_default_mimalloc})
 set(_stremio_default_libmpv_gl OFF)
 if(UNIX AND NOT APPLE)
     set(_stremio_default_libmpv_gl ON)
@@ -128,10 +132,11 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(Corrosion)
 
 # CMake drives Cargo for the Rust bridge crate while sharing the workspace Cargo.lock and target/.
-# CMake is the build authority for Cargo features too: STREMIO_MIMALLOC=OFF
-# drops qt-bridge's default features (mimalloc) in favor of the system allocator.
-if(NOT STREMIO_MIMALLOC)
-    set(_stremio_qt_bridge_no_default_features NO_DEFAULT_FEATURES)
+# CMake is the build authority for Cargo features too: STREMIO_MIMALLOC=ON
+# enables qt-bridge's optional `mimalloc` feature; OFF leaves the system allocator.
+set(_stremio_qt_bridge_features "")
+if(STREMIO_MIMALLOC)
+    set(_stremio_qt_bridge_features FEATURES mimalloc)
 endif()
 
 set(STREMIO_CARGO_PROFILE "" CACHE STRING "Optional Cargo profile override for Corrosion (e.g. dev, release)")
@@ -144,7 +149,7 @@ corrosion_import_crate(
     MANIFEST_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml"
     CRATES qt-bridge
     LOCKED
-    ${_stremio_qt_bridge_no_default_features}
+    ${_stremio_qt_bridge_features}
     ${_stremio_qt_bridge_profile}
 )
 
