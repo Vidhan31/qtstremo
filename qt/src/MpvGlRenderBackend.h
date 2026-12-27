@@ -97,6 +97,7 @@ private:
     std::atomic<bool> m_active {false};
     std::atomic<bool> m_recreateRequested {false};
     std::atomic<bool> m_renderedNewFrame {false};
+    int m_lastRenderError = 0;
     std::atomic<bool> m_targetDepthDirty {true};
 
     // Accessed exclusively on Qt's scene-graph render thread.

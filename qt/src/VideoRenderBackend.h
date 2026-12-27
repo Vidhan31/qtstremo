@@ -5,6 +5,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 
 class QQuickWindow;
@@ -35,6 +37,8 @@ struct VideoBackendDiagnostics {
     bool isOpenGles = false;
     int glMajor = 0;
     int glMinor = 0;
+    bool contextCreationFailed = false;
+    std::uint64_t contextId = 0;
     QSize targetPixelSize;
     int targetBitDepth = 0;
     QString hwdecChain;
@@ -54,10 +58,10 @@ struct GlCapabilityInfo {
 // MpvPlayerController, and headless unit tests. Keeping these free of GPU or
 // libmpv handles lets tests exercise vendor detection, fallback chains,
 // capability gating, and redaction without a live GPU context.
-inline bool isSoftwareOrTranslationRenderer(const QString& vendor, const QString& renderer) {
+inline bool isSoftwareRenderer(const QString& vendor, const QString& renderer) {
     const QString combined = (vendor + QLatin1Char(' ') + renderer).toLower();
     return combined.contains(QLatin1String("llvmpipe")) || combined.contains(QLatin1String("softpipe")) ||
-           combined.contains(QLatin1String("zink")) || combined.contains(QLatin1String("swrast")) ||
+           combined.contains(QLatin1String("swrast")) || combined.contains(QLatin1String("lavapipe")) ||
            combined.contains(QLatin1String("microsoft basic render driver")) ||
            combined.contains(QLatin1String("microsoft basic display adapter")) ||
            combined.contains(QLatin1String("d3d11 warp"));
@@ -71,7 +75,7 @@ inline bool supportsGpuNextOpenGl(const GlCapabilityInfo& info) {
 }
 
 inline QString recommendedLinuxHwdecChain(const QString& vendor, const QString& renderer) {
-    if (isSoftwareOrTranslationRenderer(vendor, renderer)) {
+    if (isSoftwareRenderer(vendor, renderer)) {
         return QStringLiteral("no");
     }
     const QString combined = (vendor + QLatin1Char(' ') + renderer).toLower();
@@ -89,7 +93,7 @@ inline QString recommendedLinuxHwdecChain(const QString& vendor, const QString& 
 
 inline QString recommendedWindowsHwdecChain(const QString& vendor, const QString& renderer,
                                             bool softwareAdapter = false) {
-    if (softwareAdapter || isSoftwareOrTranslationRenderer(vendor, renderer)) {
+    if (softwareAdapter || isSoftwareRenderer(vendor, renderer)) {
         return QStringLiteral("no");
     }
     return QStringLiteral("d3d11va,d3d11va-copy");
@@ -500,11 +504,39 @@ public:
     virtual VideoBackendDiagnostics diagnostics() const = 0;
     virtual double displayRefreshRate() const = 0;
 
+    QString renderCounters() const {
+        return QStringLiteral("video_draws_with_pending_frame: %1\nvideo_draws_without_pending_frame: %2\n"
+                              "video_render_errors: %3\nvideo_hidden_frames_skipped: %4\nvideo_swap_reports: %5")
+            .arg(m_drawsWithPendingFrame.load(std::memory_order_relaxed))
+            .arg(m_drawsWithoutPendingFrame.load(std::memory_order_relaxed))
+            .arg(m_renderErrors.load(std::memory_order_relaxed))
+            .arg(m_hiddenFramesSkipped.load(std::memory_order_relaxed))
+            .arg(m_swapReports.load(std::memory_order_relaxed));
+    }
+
+protected:
+    std::uint64_t m_lastContextId = 0;
+
+    void countRender(bool hadPendingFrame, bool success) {
+        auto& draws = hadPendingFrame ? m_drawsWithPendingFrame : m_drawsWithoutPendingFrame;
+        draws.fetch_add(1, std::memory_order_relaxed);
+        if (!success) {
+            m_renderErrors.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    std::atomic<std::uint64_t> m_hiddenFramesSkipped {0};
+    std::atomic<std::uint64_t> m_swapReports {0};
+
+private:
+    std::atomic<std::uint64_t> m_drawsWithPendingFrame {0};
+    std::atomic<std::uint64_t> m_drawsWithoutPendingFrame {0};
+    std::atomic<std::uint64_t> m_renderErrors {0};
+
 signals:
     void diagnosticsChanged();
     void displayRefreshRateChanged(double refreshRateHz);
     void rendererFallbackOccurred(const QString& reason);
-    void hwdecPolicyDetected(const QString& hwdecChain, bool softwareRenderer);
     void contextInvalidated();
 };
 

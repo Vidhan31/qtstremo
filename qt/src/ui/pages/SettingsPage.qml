@@ -1150,10 +1150,10 @@ Item {
                                 SettingsRow {
                                     title: qsTr("Display-resampled sync")
                                     infoTooltip: qsTr(
-                                                     "Matches video frame timing tightly to your monitor's refresh rate to eliminate judder on 60Hz screens. Leave off for VRR/120Hz+ monitors, laptops on battery, or HDMI passthrough.")
+                                                     "Makes small playback speed adjustments when the display refresh rate is close to a multiple of the video frame rate. A 24 fps movie still has uneven frame timing on a fixed 60 Hz display.")
                                     description: MpvPlayerController.passthroughOverridingSync ? qsTr(
                                                                                                      "Overridden to audio sync while HDMI passthrough is active. Your saved preference will resume when passthrough turns off.") :
-                                                                                                 qsTr("Off (audio sync) is recommended for 120Hz+, VRR, battery, and HDMI passthrough.")
+                                                                                                 qsTr("Audio sync is the default. Display resampling works best at a compatible fixed refresh rate.")
 
                                     AppSwitch {
                                         objectName: "settingsSwitchDisplayResampleSync"
@@ -1283,13 +1283,16 @@ Item {
                                 SettingsRow {
                                     title: qsTr("HDR-to-SDR target peak")
                                     infoTooltip: qsTr(
-                                                     "Tells the renderer how bright your room and display feel. Standard (~203 nits) fits typical lighting, Bright suits sunlit rooms, and Dark lowers highlights for nighttime viewing.")
-                                    description: qsTr("Brightness preset for HDR-to-SDR conversion.")
+                                                     "Auto chooses a reference brightness for HDR-to-SDR conversion. Use a manual value only to match a measured, calibrated display.")
+                                    description: qsTr("Display calibration override for HDR-to-SDR conversion.")
 
                                     AppComboBox {
                                         objectName: "settingsTargetPeakCombo"
                                         Layout.preferredWidth: Math.round(180 * Theme.uiScale)
-                                        model: SettingsController.targetPeakOptions
+                                        readonly property list<string> presetLabels: [qsTr("Auto"), qsTr(
+                                                "Bright (400 nits)"), qsTr("Standard (203 nits)"), qsTr(
+                                                "Dark (100 nits)")]
+                                        model: presetLabels
                                         currentIndex: Math.max(0, SettingsController.targetPeakOptions.indexOf(
                                                                    SettingsController.targetPeak))
                                         onActivated: idx => {
@@ -1348,7 +1351,7 @@ Item {
                                 SettingsRow {
                                     title: qsTr("Scaling quality")
                                     infoTooltip: qsTr(
-                                                     "Battery saves GPU power with fast bilinear scaling. Balanced is crisp for everyday playback. High-quality uses sharper EWA Lanczos scaling for powerful GPUs. Dithering and HDR tone-mapping stay on in all modes.")
+                                                     "Battery saves GPU power with fast bilinear scaling. Balanced is crisp for everyday playback. High Quality uses sharper EWA Lanczos scaling and reduces halos on sharp edges. Dithering and HDR tone-mapping stay on in all modes.")
                                     description: qsTr("Balance sharpness against GPU power draw.")
 
                                     AppComboBox {
@@ -1587,8 +1590,8 @@ Item {
                                 SettingsRow {
                                     title: qsTr("Image subtitle HDR peak")
                                     infoTooltip: qsTr(
-                                                     "Caps brightness on Blu-ray (PGS) and DVD (VobSub) image subtitles so bright white text doesn't sear your eyes during dark HDR scenes.")
-                                    description: qsTr("Brightness cap (nits) for PGS/VobSub subtitles in HDR.")
+                                                     "Sets the reference brightness for embedded image subtitles in HDR video, such as Blu-ray PGS and DVD VobSub. Auto uses the player default.")
+                                    description: qsTr("Reference brightness in nits for image subtitles.")
 
                                     AppComboBox {
                                         objectName: "settingsSubHdrPeakCombo"
@@ -1821,7 +1824,7 @@ Item {
                                     visible: advancedVideoCard.expanded
                                     title: qsTr("Raw libmpv options")
                                     infoTooltip: qsTr(
-                                                     "One key=value option per line. Renderer, window, timing, ICC, motion-debug, filter-knee, libcurl, and scripting options are strictly blocked to protect stability and security.")
+                                                     "Enter one key=value option per line. With gpu-next, allow-delayed-peak-detect=no uses the current frame to measure HDR brightness. It can reduce flicker at cuts and increase GPU load.")
                                     description: SettingsController.advancedMpvOptionsError.length > 0 ? qsTr(
                                                                                                              "Rejected: %1").arg(
                                                                                                              SettingsController.advancedMpvOptionsError) :

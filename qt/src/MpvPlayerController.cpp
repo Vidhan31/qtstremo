@@ -18,6 +18,7 @@
 #include <QQmlEngine>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -358,6 +359,10 @@ MpvPlayerController::MpvPlayerController(QObject* parent)
     , m_renderBackend(createVideoRenderBackend(this))
     , m_wakeupState(std::make_shared<WakeupState>()) {
     m_wakeupState->controller = this;
+    m_rendererStartupTimer.setSingleShot(true);
+    m_rendererStartupTimer.setInterval(15000);
+    connect(&m_rendererStartupTimer, &QTimer::timeout, this,
+            [this]() { failPendingMediaLoad(tr("Timed out waiting for video output.")); });
 
     if (m_renderBackend != nullptr) {
         connect(m_renderBackend.get(), &VideoRenderBackend::diagnosticsChanged, this,
@@ -371,8 +376,6 @@ MpvPlayerController::MpvPlayerController(QObject* parent)
         });
         connect(m_renderBackend.get(), &VideoRenderBackend::rendererFallbackOccurred, this,
                 &MpvPlayerController::setFallbackWarning);
-        connect(m_renderBackend.get(), &VideoRenderBackend::hwdecPolicyDetected, this,
-                &MpvPlayerController::applyHwdecPolicy);
         connect(m_renderBackend.get(), &VideoRenderBackend::contextInvalidated, this,
                 &MpvPlayerController::handleBackendContextInvalidated);
     }
@@ -769,7 +772,17 @@ QString MpvPlayerController::diagnosticsExportStatus() const {
 }
 
 void MpvPlayerController::attachWindow(QQuickWindow* window) {
+    if (m_window != nullptr) {
+        disconnect(m_window, &QWindow::visibilityChanged, this, &MpvPlayerController::syncMinimizedPause);
+    }
+    if (m_window != window) {
+        m_hwdecContextId = 0;
+    }
     m_window = window;
+    if (window != nullptr) {
+        connect(window, &QWindow::visibilityChanged, this, &MpvPlayerController::syncMinimizedPause);
+    }
+    syncMinimizedPause();
     if (m_renderBackend != nullptr) {
         m_renderBackend->attachWindow(window, m_mpv);
         m_displayRefreshRate = m_renderBackend->displayRefreshRate();
@@ -873,6 +886,14 @@ bool MpvPlayerController::ensureMpvInitialized() {
     setOptionOrWarn(handle, "hwdec", "auto-safe");
     setOptionOrWarn(handle, "target-colorspace-hint", "no");
     setOptionOrWarn(handle, "dither", "fruit");
+    const QString cacheRoot = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (!cacheRoot.isEmpty()) {
+        // libmpv disables the default cache path along with its configuration.
+        const QString shaderCacheDir = QDir(cacheRoot).filePath(QStringLiteral("mpv-shaders"));
+        if (QDir().mkpath(shaderCacheDir)) {
+            setOptionOrWarn(handle, "gpu-shader-cache-dir", shaderCacheDir.toUtf8().constData());
+        }
+    }
     setOptionOrWarn(handle, "dither-depth", "auto");
     setOptionOrWarn(handle, "hdr-compute-peak", "yes");
     setOptionOrWarn(handle, "allow-delayed-peak-detect", "yes");
@@ -963,6 +984,8 @@ bool MpvPlayerController::ensureMpvInitialized() {
 
 void MpvPlayerController::shutdown() {
     m_shuttingDown = true;
+    cancelPendingMediaLoad();
+    m_pausedForMinimize = false;
     m_resumeRecoveryPending = false;
     disconnectSleepMonitor();
 #if STREMIO_HAS_LIBMPV
@@ -998,9 +1021,10 @@ void MpvPlayerController::shutdown() {
     m_fileLoaded = false;
     m_coreIdle = true;
     m_paused = false;
+    m_requestedPause = false;
     m_buffering = false;
     m_eofReached = false;
-    m_hwdecPolicyApplied = false;
+    m_hwdecContextId = 0;
     m_dv7FilterApplied = false;
     m_loudnessFilterApplied = false;
     m_appliedLoudnessPreset = QStringLiteral("off");
@@ -1028,6 +1052,9 @@ void MpvPlayerController::shutdown() {
 }
 
 void MpvPlayerController::setActive(bool active) {
+    if (!active) {
+        cancelPendingMediaLoad();
+    }
     if (m_active == active) {
         return;
     }
@@ -1065,8 +1092,28 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
     if (m_renderBackend != nullptr) {
         m_renderBackend->setActive(true);
     }
-    if (m_hwdecPolicyApplied) {
-        applyEffectiveHwdec();
+    if (m_window != nullptr) {
+        const auto output = m_renderBackend->diagnostics();
+        if (output.contextId == 0) {
+            // Qt may need another render pass before the context is available.
+            m_pendingMediaLoad.emplace();
+            m_pendingMediaLoad->generation = generation;
+            m_pendingMediaLoad->url = trimmed;
+            m_pendingMediaLoad->httpHeaders = headers;
+            m_pendingMediaLoad->startOffsetSecs = startOffsetSecs;
+            m_pendingMediaLoad->subtitles = subtitles;
+            m_rendererStartupTimer.start();
+            m_window->update();
+            return;
+        }
+        m_detectedHwdecChain = output.hwdecChain;
+        m_softwareRenderer = output.softwareRenderer;
+    }
+    // A newer load can reach the controller before Qt delivers readiness.
+    cancelPendingMediaLoad();
+    if (!applyEffectiveHwdec()) {
+        failMediaLoad(generation, tr("Could not apply the hardware decoding setting."));
+        return;
     }
 
     m_resumeRecoveryPending = false;
@@ -1136,13 +1183,8 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
     const QString serverUrl = m_bridge.isNull() ? QString() : m_bridge->serverUrl();
     const QString loadTarget =
         shouldUseFfmpegStream(trimmed, serverUrl) ? QStringLiteral("ffmpeg://") + trimmed : trimmed;
-    // Reset libmpv's pause property for a normal new load (context recovery
-    // keeps its own saved pause snapshot separate from loadResolvedMedia).
-    int unpauseFlag = 0;
-    const int pauseErr = mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &unpauseFlag);
-    if (pauseErr < 0) {
-        qCWarning(lcMpv) << "failed to reset pause before loadfile:" << mpv_error_string(pauseErr);
-    }
+    const bool pauseForMinimize = shouldPauseForMinimizedWindow();
+    m_pausedForMinimize = requestPause(pauseForMinimize) && pauseForMinimize;
 
     const QByteArray targetUtf8 = loadTarget.toUtf8();
     const char* cmd[] = {"loadfile", targetUtf8.constData(), "replace", nullptr};
@@ -1164,7 +1206,11 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
 
     m_hasMedia = true;
     m_eofReached = false;
-    m_paused = false;
+    m_paused = m_pausedForMinimize;
+    if (m_pausedForMinimize) {
+        // A replacement may inherit pause=yes without a property change event.
+        reportPauseToBridge(true);
+    }
     m_buffering = false;
     m_position = std::max(0.0, startOffsetSecs);
     m_duration = 0.0;
@@ -1275,7 +1321,6 @@ void MpvPlayerController::applySubtitleStyle(const PlayerSubtitleStyleEntry& sty
     setPropertyStringChecked(
         m_mpv, "secondary-sub-pos",
         QByteArray::number(std::clamp(static_cast<int>(m_videoSettings.secondarySubPos), 0, 100)).constData());
-    setPropertyStringChecked(m_mpv, "sub-hdr-peak", m_videoSettings.subHdrPeak.toUtf8().constData());
     setPropertyStringChecked(m_mpv, "sub-fix-timing", m_videoSettings.subFixTiming ? "yes" : "no");
 
     if (const QString color = toMpvColorHex(style.textColorHex); !color.isEmpty()) {
@@ -1698,7 +1743,10 @@ void MpvPlayerController::syncCurrentChapterFromPosition() {
 }
 
 void MpvPlayerController::stop() {
-    const bool hadBridgeStream = m_streamGeneration > 0;
+    const bool hadBridgeStream =
+        m_streamGeneration > 0 || (m_pendingMediaLoad.has_value() && m_pendingMediaLoad->generation > 0);
+    cancelPendingMediaLoad();
+    m_pausedForMinimize = false;
     m_streamGeneration = 0;
     m_activePlaylistEntryId = 0;
     m_startedPlaylistEntryId = 0;
@@ -1721,6 +1769,7 @@ void MpvPlayerController::stop() {
     m_fileLoaded = false;
     m_eofReached = false;
     m_paused = false;
+    m_requestedPause = false;
     m_buffering = false;
     m_seeking = false;
     m_coreIdle = true;
@@ -1787,18 +1836,45 @@ void MpvPlayerController::togglePause() {
 }
 
 void MpvPlayerController::setPaused(bool paused) {
+    if (m_hasMedia && requestPause(paused)) {
+        m_pausedForMinimize = false;
+    }
+}
+
+bool MpvPlayerController::requestPause(bool paused) {
 #if STREMIO_HAS_LIBMPV
-    if (m_mpv == nullptr || !m_hasMedia) {
-        return;
+    if (m_mpv == nullptr) {
+        return false;
     }
     int flag = paused ? 1 : 0;
     const int err = mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
     if (err < 0) {
         qCWarning(lcMpv) << "failed to set pause state:" << mpv_error_string(err);
+        return false;
     }
+    m_requestedPause = paused;
+    return true;
 #else
     Q_UNUSED(paused);
+    return false;
 #endif
+}
+
+bool MpvPlayerController::shouldPauseForMinimizedWindow() const {
+    return m_pauseOnMinimize && m_window != nullptr && m_window->visibility() == QWindow::Minimized;
+}
+
+void MpvPlayerController::syncMinimizedPause() {
+    if (m_shuttingDown || !m_hasMedia || m_eofReached) {
+        return;
+    }
+    if (shouldPauseForMinimizedWindow()) {
+        if (!m_paused && !m_requestedPause && !m_pausedForMinimize) {
+            m_pausedForMinimize = requestPause(true);
+        }
+    } else if (m_pausedForMinimize && requestPause(false)) {
+        m_pausedForMinimize = false;
+    }
 }
 
 void MpvPlayerController::seekAbsolute(double seconds) {
@@ -2272,6 +2348,9 @@ void MpvPlayerController::applyRendererPreferenceFromSettings(const QString& ren
         return;
     }
     const QString normalized = normalizeVideoRendererName(renderer);
+    if (rendererName(m_renderBackend->diagnostics().requestedRenderer) != normalized) {
+        m_hwdecContextId = 0;
+    }
     if (normalized == QLatin1String("gpu-next")) {
         setFallbackWarning(QString());
         m_renderBackend->setRendererPreference(VideoRendererPreference::GpuNext);
@@ -2335,7 +2414,32 @@ QString MpvPlayerController::diagnosticSummary() const {
         .audioPitchCorrection = m_videoSettings.audioPitchCorrection,
         .subFixTiming = m_videoSettings.subFixTiming,
     };
-    return buildRedactedPlayerDiagnostics(backend, info);
+    QString summary = buildRedactedPlayerDiagnostics(backend, info);
+    summary += QStringLiteral("\ncache_pause_events: %1\nfiltered_hwdec_texture_warnings: %2")
+                   .arg(m_cachePauseEvents)
+                   .arg(m_filteredHwdecTextureWarnings);
+    if (m_renderBackend != nullptr) {
+        summary += QLatin1Char('\n') + m_renderBackend->renderCounters();
+    }
+#if STREMIO_HAS_LIBMPV
+    if (m_mpv != nullptr) {
+        // Only query fixed, non-sensitive properties when exporting a snapshot.
+        const auto appendProperty = [this, &summary](const char* name) {
+            char* value = mpv_get_property_string(m_mpv, name);
+            summary +=
+                QStringLiteral("\n%1: %2")
+                    .arg(QString::fromLatin1(name), value != nullptr ? sanitizeMpvLogText(QString::fromUtf8(value))
+                                                                     : QStringLiteral("unavailable"));
+            mpv_free(value);
+        };
+        for (const char* name : {"mpv-version", "display-sync-active", "estimated-display-fps", "avsync",
+                                 "frame-drop-count", "decoder-frame-drop-count", "vo-delayed-frame-count",
+                                 "mistimed-frame-count", "vsync-jitter", "paused-for-cache"}) {
+            appendProperty(name);
+        }
+    }
+#endif
+    return summary;
 }
 
 void MpvPlayerController::copyDiagnostics() {
@@ -2384,24 +2488,19 @@ void MpvPlayerController::clearDiagnosticsExportStatus() {
     setDiagnosticsExportStatus(QString());
 }
 
-void MpvPlayerController::applyHwdecPolicy(const QString& hwdecChain, bool softwareRenderer) {
-    m_softwareRenderer = softwareRenderer;
-    m_detectedHwdecChain = hwdecChain;
-    m_hwdecPolicyApplied = true;
-    applyEffectiveHwdec();
-    emit diagnosticsChanged();
-}
-
-void MpvPlayerController::applyEffectiveHwdec() {
+bool MpvPlayerController::applyEffectiveHwdec() {
     const QString effective = effectiveHwdecChain(m_videoSettings.hwdecOverride, m_detectedHwdecChain,
                                                   m_softwareRenderer, m_hardwareDecodingEnabled);
     const bool changed = m_configuredHwdecChain != effective;
     m_configuredHwdecChain = effective;
 #if STREMIO_HAS_LIBMPV
     if (m_mpv != nullptr && m_appliedHwdecChain != effective) {
-        m_appliedHwdecChain = effective;
         const QByteArray utf8 = effective.toUtf8();
-        setPropertyStringOrWarn(m_mpv, "hwdec", utf8.constData());
+        if (!setPropertyStringChecked(m_mpv, "hwdec", utf8.constData())) {
+            qCWarning(lcMpv) << "failed to apply hardware decoder policy";
+            return false;
+        }
+        m_appliedHwdecChain = effective;
         qCInfo(lcMpv).noquote() << QStringLiteral("applied hwdec policy: %1 (override=%2, sw_gl=%3, hw_setting=%4)")
                                        .arg(effective, m_videoSettings.hwdecOverride,
                                             m_softwareRenderer ? QStringLiteral("true") : QStringLiteral("false"),
@@ -2412,6 +2511,7 @@ void MpvPlayerController::applyEffectiveHwdec() {
     if (changed) {
         emit diagnosticsChanged();
     }
+    return true;
 }
 
 QString MpvPlayerController::resolveEffectiveSubAssOverride() const {
@@ -2597,6 +2697,10 @@ void MpvPlayerController::applyHdrAndDeband() {
         targetPeakValue = "100";
     }
     setPropertyStringOrWarn(m_mpv, "target-peak", targetPeakValue);
+    // Auto restores the upstream reference white for image subtitles.
+    const QByteArray imageSubtitlePeak =
+        m_videoSettings.subHdrPeak == QLatin1String("auto") ? QByteArray("1000") : m_videoSettings.subHdrPeak.toUtf8();
+    setPropertyStringOrWarn(m_mpv, "image-subs-hdr-peak", imageSubtitlePeak.constData());
 
     QString effectiveDeband = resolveEffectiveDebandPreset();
     if (m_hasSessionDebandOverride) {
@@ -2646,6 +2750,8 @@ void MpvPlayerController::applyScalingProfile() {
     if (m_mpv == nullptr) {
         return;
     }
+    setPropertyStringOrWarn(m_mpv, "scale-antiring",
+                            m_videoSettings.scalingProfile == QLatin1String("high-quality") ? "0.6" : "0");
     if (m_videoSettings.scalingProfile == QLatin1String("battery")) {
         // Lighter scaling while preserving dithering and HDR/DV tone-mapping.
         setPropertyStringOrWarn(m_mpv, "scale", "bilinear");
@@ -2685,11 +2791,13 @@ void MpvPlayerController::applyCacheAndSeekSettings() {
     const char* backBytes = "67108864";
     const char* hystBytes = "16777216";
     const char* readahead = "30";
+    const char* refillSeconds = "5";
     if (m_videoSettings.cachePreset == QLatin1String("low")) {
         maxBytes = "33554432";
         backBytes = "16777216";
         hystBytes = "0";
         readahead = "5";
+        refillSeconds = "0";
     } else if (m_videoSettings.cachePreset == QLatin1String("large")) {
         maxBytes = "536870912";
         backBytes = "157286400";
@@ -2699,6 +2807,7 @@ void MpvPlayerController::applyCacheAndSeekSettings() {
     setPropertyStringOrWarn(m_mpv, "demuxer-max-bytes", maxBytes);
     setPropertyStringOrWarn(m_mpv, "demuxer-max-back-bytes", backBytes);
     setPropertyStringChecked(m_mpv, "demuxer-hysteresis-bytes", hystBytes);
+    setPropertyStringOrWarn(m_mpv, "demuxer-hysteresis-secs", refillSeconds);
     setPropertyStringChecked(m_mpv, "demuxer-readahead-secs", readahead);
     setPropertyStringOrWarn(m_mpv, "hr-seek",
                             m_videoSettings.seekPrecision == QLatin1String("keyframe") ? "no" : "yes");
@@ -2909,6 +3018,8 @@ void MpvPlayerController::applyDv7Filter() {
 }
 
 void MpvPlayerController::handleSettingsSynced(const SettingsSyncState& state) {
+    m_pauseOnMinimize = state.pauseOnMinimize;
+    syncMinimizedPause();
     if (m_hardwareDecodingEnabled != state.hardwareAcceleration) {
         m_hardwareDecodingEnabled = state.hardwareAcceleration;
         applyEffectiveHwdec();
@@ -2916,6 +3027,7 @@ void MpvPlayerController::handleSettingsSynced(const SettingsSyncState& state) {
 }
 
 void MpvPlayerController::handleBackendContextInvalidated() {
+    m_hwdecContextId = 0;
     if (m_shuttingDown || !m_active || !m_hasMedia) {
         return;
     }
@@ -2928,7 +3040,7 @@ void MpvPlayerController::saveResumeRecoverySnapshot() {
     }
     m_resumeRecoveryPending = true;
     m_resumeRecoveryPosition = m_position;
-    m_resumeRecoveryWasPaused = m_paused;
+    m_resumeRecoveryWasPaused = (m_paused || m_requestedPause) && !m_pausedForMinimize;
     qCInfo(lcMpv).noquote() << QStringLiteral("saved playback state for context recovery (pos=%1s, paused=%2)")
                                    .arg(m_resumeRecoveryPosition, 0, 'f', 1)
                                    .arg(m_resumeRecoveryWasPaused ? QStringLiteral("true") : QStringLiteral("false"));
@@ -2945,7 +3057,7 @@ void MpvPlayerController::tryRestoreAfterContextRecovery(VideoRendererActive act
     if (m_resumeRecoveryPosition > 0.5) {
         seekAbsolute(m_resumeRecoveryPosition);
     }
-    setPaused(m_resumeRecoveryWasPaused);
+    requestPause(m_resumeRecoveryWasPaused || m_pausedForMinimize);
     setStatusMessage(QStringLiteral("Recovered video output after display reset."));
 }
 
@@ -2962,7 +3074,7 @@ void MpvPlayerController::handleSystemSuspending() {
     }
     saveResumeRecoverySnapshot();
     if (!m_paused) {
-        setPaused(true);
+        requestPause(true);
     }
 }
 
@@ -2971,6 +3083,7 @@ void MpvPlayerController::handleSystemResuming() {
         return;
     }
     qCInfo(lcMpv) << "system resumed from sleep; recreating libmpv render context";
+    m_hwdecContextId = 0;
     m_renderBackend->requestContextRecreate();
 }
 
@@ -3030,7 +3143,7 @@ void MpvPlayerController::onPrepareForSleep(bool goingToSleep) {
 #endif
 
 void MpvPlayerController::handleBackendDiagnosticsChanged() {
-    if (m_renderBackend == nullptr) {
+    if (m_shuttingDown || m_renderBackend == nullptr) {
         return;
     }
     const VideoBackendDiagnostics diag = m_renderBackend->diagnostics();
@@ -3040,11 +3153,48 @@ void MpvPlayerController::handleBackendDiagnosticsChanged() {
     m_targetWidth = diag.targetPixelSize.width();
     m_targetHeight = diag.targetPixelSize.height();
     m_targetBitDepth = diag.targetBitDepth;
+    if (diag.contextCreationFailed) {
+        failPendingMediaLoad(diag.fallbackReason);
+    } else if (diag.contextId != 0 && diag.contextId != m_hwdecContextId) {
+        // The queued signal carries no decoder policy. Read the policy and ID
+        // together from the currently published context.
+        m_hwdecContextId = diag.contextId;
+        m_detectedHwdecChain = diag.hwdecChain;
+        if (m_pendingMediaLoad.has_value()) {
+            const auto load = std::move(*m_pendingMediaLoad);
+            cancelPendingMediaLoad();
+            loadResolvedMedia(load.url, load.httpHeaders, load.startOffsetSecs, load.subtitles, load.generation);
+        } else if (applyEffectiveHwdec()) {
+            tryRestoreAfterContextRecovery(diag.activeRenderer);
+        }
+    }
     emit diagnosticsChanged();
-    tryRestoreAfterContextRecovery(diag.activeRenderer);
+}
+
+void MpvPlayerController::failMediaLoad(std::uint64_t generation, const QString& message) {
+    setLastError(message);
+    if (generation > 0 && !m_bridge.isNull()) {
+        dispatchString(m_bridge, message, [generation](const auto& session, rust::Str text) {
+            session.player_report_error(generation, text);
+        });
+    }
+}
+
+void MpvPlayerController::cancelPendingMediaLoad() {
+    m_pendingMediaLoad.reset();
+    m_rendererStartupTimer.stop();
+}
+
+void MpvPlayerController::failPendingMediaLoad(const QString& message) {
+    if (m_pendingMediaLoad.has_value()) {
+        const auto generation = m_pendingMediaLoad->generation;
+        cancelPendingMediaLoad();
+        failMediaLoad(generation, message);
+    }
 }
 
 void MpvPlayerController::handlePlayerOpening(const PlayerOpeningEntry& data) {
+    cancelPendingMediaLoad();
     clearError();
     clearStatusMessage();
     m_openingTitle = flattenLinesForTitle(data.title);
@@ -3061,6 +3211,7 @@ void MpvPlayerController::handlePlayerOpening(const PlayerOpeningEntry& data) {
 void MpvPlayerController::handlePlayerLoadMedia(const PlayerLoadMediaEntry& data) {
     const QString serverUrl = m_bridge.isNull() ? QString() : m_bridge->serverUrl();
     if (!isAllowedPlaybackUrl(data.url, serverUrl)) {
+        cancelPendingMediaLoad();
         qCWarning(lcMpv).noquote()
             << QStringLiteral("refusing addon media with disallowed URL: %1").arg(sanitizeMediaTargetForLog(data.url));
         setLastError(QStringLiteral("This stream URL scheme is not allowed in the built-in player."));
@@ -3077,6 +3228,10 @@ void MpvPlayerController::handlePlayerLoadMedia(const PlayerLoadMediaEntry& data
 }
 
 void MpvPlayerController::handlePlayerSubtitlesUpdated(const QVector<PlayerSubtitleEntry>& subtitles) {
+    if (m_pendingMediaLoad.has_value()) {
+        m_pendingMediaLoad->subtitles = subtitles;
+        return;
+    }
     m_addonSubtitles = subtitles;
     rebuildSubtitleTrackList();
     maybeAutoLoadPreferredAddonSubtitle();
@@ -3165,6 +3320,7 @@ void MpvPlayerController::handlePlayerMediaCommand(const QString& command, doubl
 }
 
 void MpvPlayerController::handlePlayerError(const QString& message) {
+    cancelPendingMediaLoad();
     setLastError(message);
 }
 
@@ -3243,6 +3399,14 @@ void MpvPlayerController::reconcilePlaylistEntryLoaded() {
     if (!m_fileLoaded) {
         m_fileLoaded = true;
         maybeAutoLoadPreferredAddonSubtitle();
+    }
+}
+
+void MpvPlayerController::reportPauseToBridge(bool paused) {
+    if (m_streamGeneration > 0 && !m_bridge.isNull()) {
+        const auto generation = m_streamGeneration;
+        m_bridge->withActiveSession(
+            [generation, paused](const auto& session) { session.player_report_paused(generation, paused); });
     }
 }
 
@@ -3368,13 +3532,8 @@ void MpvPlayerController::drainEvents() {
                                 m_paused = nextPaused;
                                 emit playbackStateChanged();
                                 updatePlayingState();
-                                if (m_streamGeneration > 0 && !m_bridge.isNull()) {
-                                    const std::uint64_t gen = m_streamGeneration;
-                                    m_bridge->withActiveSession([gen, nextPaused](const auto& session) {
-                                        session.player_report_paused(gen, nextPaused);
-                                    });
-                                }
                             }
+                            reportPauseToBridge(nextPaused);
                         }
                         break;
                     case kPropTimePos:
@@ -3435,6 +3594,9 @@ void MpvPlayerController::drainEvents() {
                             const bool nextBuffering = *static_cast<int*>(prop->data) != 0;
                             if (m_buffering != nextBuffering) {
                                 m_buffering = nextBuffering;
+                                if (nextBuffering && m_hasMedia) {
+                                    ++m_cachePauseEvents;
+                                }
                                 emit playbackStateChanged();
                             }
                         }
@@ -3621,7 +3783,11 @@ void MpvPlayerController::drainEvents() {
                 }
                 const QString prefix = QString::fromUtf8(msg->prefix);
                 const QString text = sanitizeMpvLogText(QString::fromUtf8(msg->text));
-                if (text.isEmpty() || isBenignNvidiaTextureLog(prefix, text)) {
+                if (isBenignNvidiaTextureLog(prefix, text)) {
+                    ++m_filteredHwdecTextureWarnings;
+                    break;
+                }
+                if (text.isEmpty()) {
                     break;
                 }
                 if (msg->log_level <= MPV_LOG_LEVEL_ERROR) {

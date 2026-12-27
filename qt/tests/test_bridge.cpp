@@ -3577,17 +3577,17 @@ private slots:
     void mpvBackendPoliciesAndControllerDefaults() {
         using namespace stremio::qt;
 
-        // Software/translation renderers disable hwdec automatically.
-        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Mesa"), QStringLiteral("llvmpipe (LLVM 20)")));
-        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("VMware"), QStringLiteral("softpipe")));
-        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Mesa"), QStringLiteral("zink Vulkan")));
-        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Mesa"), QStringLiteral("swrast")));
-        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Microsoft"),
-                                                QStringLiteral("Microsoft Basic Render Driver")));
-        QVERIFY(isSoftwareOrTranslationRenderer(QStringLiteral("Microsoft"),
-                                                QStringLiteral("Microsoft Basic Display Adapter")));
-        QVERIFY(!isSoftwareOrTranslationRenderer(QStringLiteral("NVIDIA Corporation"),
-                                                 QStringLiteral("NVIDIA GeForce RTX 4090")));
+        // Software renderers disable hwdec automatically.
+        QVERIFY(isSoftwareRenderer(QStringLiteral("Mesa"), QStringLiteral("llvmpipe (LLVM 20)")));
+        QVERIFY(isSoftwareRenderer(QStringLiteral("VMware"), QStringLiteral("softpipe")));
+        QVERIFY(!isSoftwareRenderer(QStringLiteral("Mesa"), QStringLiteral("zink Vulkan")));
+        QVERIFY(isSoftwareRenderer(QStringLiteral("Mesa"), QStringLiteral("zink Vulkan (llvmpipe)")));
+        QCOMPARE(recommendedLinuxHwdecChain(QStringLiteral("Mesa"), QStringLiteral("zink Vulkan")),
+                 QStringLiteral("vaapi,vaapi-copy"));
+        QVERIFY(isSoftwareRenderer(QStringLiteral("Mesa"), QStringLiteral("swrast")));
+        QVERIFY(isSoftwareRenderer(QStringLiteral("Microsoft"), QStringLiteral("Microsoft Basic Render Driver")));
+        QVERIFY(isSoftwareRenderer(QStringLiteral("Microsoft"), QStringLiteral("Microsoft Basic Display Adapter")));
+        QVERIFY(!isSoftwareRenderer(QStringLiteral("NVIDIA Corporation"), QStringLiteral("NVIDIA GeForce RTX 4090")));
 
         // Vendor-appropriate hwdec fallback chains.
         QCOMPARE(recommendedLinuxHwdecChain(QStringLiteral("Mesa"), QStringLiteral("llvmpipe")), QStringLiteral("no"));
