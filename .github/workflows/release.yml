@@ -916,11 +916,13 @@ jobs:
           Copy-Item -LiteralPath 'dist\mpv\windows-x86_64-dynamic\bin\libmpv-2.dll' -Destination $stagingDir
 
           # Deploy Qt runtime libraries, plugins, and QML modules.
-          # Omit --compiler-runtime so vc_redist.x64.exe is not left unexecuted
-          # inside the MSIX; the manifest declares Microsoft.VCLibs.140.00.UWPDesktop.
+          # Pass --no-compiler-runtime (and remove any leftover vc_redist*.exe)
+          # because windeployqt enables it by default in Qt 6.12; the manifest
+          # declares Microsoft.VCLibs.140.00.UWPDesktop instead.
           $windeployqt = Join-Path $env:QT_ROOT_DIR 'bin\windeployqt.exe'
-          & $windeployqt --release --qmldir 'qt\src\ui' --no-translations (Join-Path $stagingDir 'stremio-qt.exe')
+          & $windeployqt --release --no-compiler-runtime --qmldir 'qt\src\ui' --no-translations (Join-Path $stagingDir 'stremio-qt.exe')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem -LiteralPath $stagingDir -Filter 'vc_redist*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force
 
           # Copy MSIX visual assets.
           $assetsDest = Join-Path $stagingDir 'Assets'
