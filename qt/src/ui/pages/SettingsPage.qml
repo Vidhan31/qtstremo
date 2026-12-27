@@ -1150,7 +1150,7 @@ Item {
                                 SettingsRow {
                                     title: qsTr("Display-resampled sync")
                                     infoTooltip: qsTr(
-                                                     "Makes small playback speed adjustments when the video frame rate is close to a multiple of the display refresh rate. A 24 fps movie still has uneven frame timing on a fixed 60 Hz display.")
+                                                     "Makes small playback speed adjustments when the display refresh rate is close to a multiple of the video frame rate. A 24 fps movie still has uneven frame timing on a fixed 60 Hz display.")
                                     description: MpvPlayerController.passthroughOverridingSync ? qsTr(
                                                                                                      "Overridden to audio sync while HDMI passthrough is active. Your saved preference will resume when passthrough turns off.") :
                                                                                                  qsTr("Audio sync is the default. Display resampling works best at a compatible fixed refresh rate.")
@@ -1289,7 +1289,10 @@ Item {
                                     AppComboBox {
                                         objectName: "settingsTargetPeakCombo"
                                         Layout.preferredWidth: Math.round(180 * Theme.uiScale)
-                                        model: SettingsController.targetPeakOptions
+                                        readonly property list<string> presetLabels: [qsTr("Auto"), qsTr(
+                                                "Bright (400 nits)"), qsTr("Standard (203 nits)"), qsTr(
+                                                "Dark (100 nits)")]
+                                        model: presetLabels
                                         currentIndex: Math.max(0, SettingsController.targetPeakOptions.indexOf(
                                                                    SettingsController.targetPeak))
                                         onActivated: idx => {
@@ -1821,7 +1824,7 @@ Item {
                                     visible: advancedVideoCard.expanded
                                     title: qsTr("Raw libmpv options")
                                     infoTooltip: qsTr(
-                                                     "Enter one key=value option per line. For example, allow-delayed-peak-detect=no uses the current frame to measure HDR brightness. It can reduce flicker at cuts and increase GPU load.")
+                                                     "Enter one key=value option per line. With gpu-next, allow-delayed-peak-detect=no uses the current frame to measure HDR brightness. It can reduce flicker at cuts and increase GPU load.")
                                     description: SettingsController.advancedMpvOptionsError.length > 0 ? qsTr(
                                                                                                              "Rejected: %1").arg(
                                                                                                              SettingsController.advancedMpvOptionsError) :

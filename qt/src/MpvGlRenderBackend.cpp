@@ -270,7 +270,11 @@ void MpvGlRenderBackend::requestContextRecreate() {
 
 VideoBackendDiagnostics MpvGlRenderBackend::diagnostics() const {
     const QMutexLocker lock(&m_stateMutex);
-    return m_diagnostics;
+    auto snapshot = m_diagnostics;
+    if (m_recreateRequested.load(std::memory_order_acquire) || snapshot.activeRenderer == VideoRendererActive::None) {
+        snapshot.contextId = 0;
+    }
+    return snapshot;
 }
 
 double MpvGlRenderBackend::displayRefreshRate() const {
@@ -561,6 +565,7 @@ bool MpvGlRenderBackend::ensureRenderContextOnRenderThread(mpv_handle* mpv) {
         return false;
     }
 
+    next.contextId = ++m_lastContextId;
     next.activeRenderer =
         attempt == VideoRendererPreference::Gpu ? VideoRendererActive::Gpu : VideoRendererActive::GpuNext;
     next.fallbackReason = fallbackReason;
@@ -574,14 +579,6 @@ bool MpvGlRenderBackend::ensureRenderContextOnRenderThread(mpv_handle* mpv) {
                                           hwdecChain);
 
     updateDiagnostics(next);
-    QMetaObject::invokeMethod(
-        this,
-        [this, hwdecChain, swRenderer]() {
-            if (!m_recreateRequested.load(std::memory_order_acquire)) {
-                emit hwdecPolicyDetected(hwdecChain, swRenderer);
-            }
-        },
-        Qt::QueuedConnection);
     if (!fallbackReason.isEmpty()) {
         emitFallbackIfNeeded(fallbackReason);
     }

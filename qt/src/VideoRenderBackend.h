@@ -38,6 +38,7 @@ struct VideoBackendDiagnostics {
     int glMajor = 0;
     int glMinor = 0;
     bool contextCreationFailed = false;
+    std::uint64_t contextId = 0;
     QSize targetPixelSize;
     int targetBitDepth = 0;
     QString hwdecChain;
@@ -514,6 +515,8 @@ public:
     }
 
 protected:
+    std::uint64_t m_lastContextId = 0;
+
     void countRender(bool hadPendingFrame, bool success) {
         auto& draws = hadPendingFrame ? m_drawsWithPendingFrame : m_drawsWithoutPendingFrame;
         draws.fetch_add(1, std::memory_order_relaxed);
@@ -534,7 +537,6 @@ signals:
     void diagnosticsChanged();
     void displayRefreshRateChanged(double refreshRateHz);
     void rendererFallbackOccurred(const QString& reason);
-    void hwdecPolicyDetected(const QString& hwdecChain, bool softwareRenderer);
     void contextInvalidated();
 };
 

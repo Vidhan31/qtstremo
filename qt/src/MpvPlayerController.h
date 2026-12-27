@@ -11,6 +11,7 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QVector>
 #include <QtQml/qqmlregistration.h>
 
@@ -351,8 +352,11 @@ private:
     void clearSkipSegmentList();
     int chapterIndexAt(double seconds) const;
     void syncCurrentChapterFromPosition();
-    void applyHwdecPolicy(const QString& hwdecChain, bool softwareRenderer);
-    void applyEffectiveHwdec();
+    bool applyEffectiveHwdec();
+    void failMediaLoad(std::uint64_t generation, const QString& message);
+    void cancelPendingMediaLoad();
+    void failPendingMediaLoad(const QString& message);
+    void reportPauseToBridge(bool paused);
     void applyVideoEngineSettings(const VideoEngineSettingsState& state);
     void applyAudioSettings();
     void applySyncAndInterpolation();
@@ -412,6 +416,7 @@ private:
 
     mpv_handle* m_mpv = nullptr;
     std::optional<PlayerLoadMediaEntry> m_pendingMediaLoad;
+    QTimer m_rendererStartupTimer;
     std::uint64_t m_streamGeneration = 0;
     std::int64_t m_activePlaylistEntryId = 0;
     std::int64_t m_startedPlaylistEntryId = 0;
@@ -433,7 +438,7 @@ private:
     bool m_playing = false;
     bool m_muted = false;
     bool m_softwareRenderer = false;
-    bool m_hwdecPolicyApplied = false;
+    std::uint64_t m_hwdecContextId = 0;
     bool m_hardwareDecodingEnabled = true;
     bool m_dv7FilterApplied = false;
     bool m_shuttingDown = false;
