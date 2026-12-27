@@ -15,7 +15,6 @@ use crate::tracker_prober::TrackerProber;
 use libtorrent_sys::{LibtorrentSession, SessionSettings};
 
 mod alerts;
-mod constants;
 mod disk_stream;
 mod handle;
 mod helpers;
@@ -25,7 +24,7 @@ mod stream;
 pub use handle::LibtorrentTorrentHandle;
 pub use playback::{LibtorrentNetworkPhase, LibtorrentPlaybackPermit, LibtorrentPlaybackStart};
 
-use constants::DEFAULT_TRACKERS;
+use crate::DEFAULT_TRACKERS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LibtorrentStorageMode {
@@ -1018,6 +1017,9 @@ impl LibtorrentBackend {
             session
                 .remove_torrent(&handle, false)
                 .map_err(|e| anyhow!("Failed to remove torrent: {}", e))?;
+            // Clear metadata pins while holding the session write lock so a
+            // concurrent re-add with the same hash cannot lose the replacement's pins.
+            self.metadata_pins.clear_torrent(info_hash);
         }
         self.playback.remove_torrent(info_hash).await;
 

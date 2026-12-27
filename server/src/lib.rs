@@ -30,6 +30,13 @@ pub const DEFAULT_HTTPS_PORT: u16 = 12470;
 pub static GLOBAL_STATE: std::sync::LazyLock<std::sync::RwLock<Option<AppState>>> =
     std::sync::LazyLock::new(|| std::sync::RwLock::new(None));
 
+static GLOBAL_STATE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic generation incremented whenever [`GLOBAL_STATE`] is published or cleared.
+pub fn global_state_generation() -> u64 {
+    GLOBAL_STATE_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
 #[cfg(target_os = "android")]
 pub mod jni;
 
@@ -617,6 +624,7 @@ async fn run_inner(
 
     if let Ok(mut guard) = GLOBAL_STATE.write() {
         *guard = Some(state.clone());
+        GLOBAL_STATE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     {
@@ -766,6 +774,7 @@ async fn run_inner(
 
     if let Ok(mut guard) = GLOBAL_STATE.write() {
         *guard = None;
+        GLOBAL_STATE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     tracing::info!(?shutdown_source, "server shutdown complete");

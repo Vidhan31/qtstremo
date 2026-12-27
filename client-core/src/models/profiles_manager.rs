@@ -32,13 +32,6 @@ use crate::{
     ui_state::{AppUiState, ProfileManagerOperationKind},
 };
 
-/// How long a dispatched profile switch is treated as in flight for the
-/// cross-controller guards in `auth` / `app_session`. A successful switch
-/// clears the marker early via [`record_profile_activity`] (the event loop
-/// records forced activity on `ProfileSwitched`); the timeout is only a
-/// backstop for a switch whose completion was suppressed by an account
-/// change, and it exceeds the worst-case upstream switch latency (two
-/// sequential 15s HTTP requests in `switch_to_master_account`).
 /// Serializes read-clone-dispatch sequences for whole-`Settings` writes
 /// (`UpdateSettings` replaces the whole settings object upstream, so two
 /// writers cloning from the same base would lose each other's fields).

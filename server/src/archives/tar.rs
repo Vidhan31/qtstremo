@@ -103,20 +103,17 @@ impl AsyncRead for AsyncRawFileSlice {
             return Poll::Ready(Ok(()));
         }
 
-        // We need to limit the read.
-        // ReadBuf doesn't support `take` easily in poll without wrapper.
-        // We can assume file won't read past EOF if we sought correctly?
-        // But the underlying file is larger than our slice.
-        // So we MUST limit.
-
         let mut sub_buf = buf.take(want);
-        let start_filled = sub_buf.filled().len();
-
-        let poll = Pin::new(&mut self.file).poll_read(cx, &mut sub_buf);
-
-        match poll {
+        match Pin::new(&mut self.file).poll_read(cx, &mut sub_buf) {
             Poll::Ready(Ok(())) => {
-                let n = sub_buf.filled().len() - start_filled;
+                let n = sub_buf.filled().len();
+                let initialized = sub_buf.initialized().len();
+                // SAFETY: `sub_buf` wraps `buf`'s unfilled region, so bytes up
+                // to `initialized` were initialized by `self.file.poll_read`.
+                unsafe {
+                    buf.assume_init(initialized);
+                }
+                buf.advance(n);
                 self.pos += u64::try_from(n).unwrap_or(u64::MAX);
                 Poll::Ready(Ok(()))
             }
@@ -161,5 +158,30 @@ impl AsyncSeek for AsyncRawFileSlice {
             }
             other => other,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AsyncRawFileSlice;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn raw_file_slice_commits_filled_bytes_to_caller_buffer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("slice.bin");
+        let mut file = tokio::fs::File::create(&path).await.expect("create file");
+        file.write_all(b"0123456789abcdef")
+            .await
+            .expect("write data");
+        file.flush().await.expect("flush data");
+        drop(file);
+
+        let mut slice = AsyncRawFileSlice::new(path, 4, 6)
+            .await
+            .expect("open slice");
+        let mut out = Vec::new();
+        slice.read_to_end(&mut out).await.expect("read slice");
+        assert_eq!(out, b"456789");
     }
 }

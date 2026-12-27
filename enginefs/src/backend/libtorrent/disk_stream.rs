@@ -67,6 +67,7 @@ pub(crate) struct LibtorrentDiskFileStream {
     last_wait_log: Instant,
     last_prioritized_piece: i32,
     consecutive_waits: u32,
+    disk_read_retries: u32,
     last_blocked_replan: Instant,
     file: Option<tokio::fs::File>,
     file_cursor: u64,
@@ -131,6 +132,7 @@ impl LibtorrentDiskFileStream {
                 .unwrap_or_else(Instant::now),
             last_prioritized_piece: -1,
             consecutive_waits: 0,
+            disk_read_retries: 0,
             last_blocked_replan: Instant::now(),
             file,
             file_cursor: 0,
@@ -577,6 +579,7 @@ impl LibtorrentDiskFileStream {
         buf.put_slice(&data[start..end]);
         self.current_pos = self.current_pos.saturating_add((end - start) as u64);
         self.consecutive_waits = 0;
+        self.disk_read_retries = 0;
         self.record_first_read(piece, "read-piece-alert");
         self.prioritize_from(piece.saturating_add(1));
         true
@@ -766,6 +769,16 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
                 && !self.first_read_logged
                 && self.scratch[..read].iter().all(|&byte| byte == 0))
         {
+            const MAX_DISK_READ_RETRIES: u32 = 200;
+            self.disk_read_retries = self.disk_read_retries.saturating_add(1);
+            if self.disk_read_retries > MAX_DISK_READ_RETRIES {
+                return Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "timed out waiting for verified piece {piece} bytes to become readable on disk"
+                    ),
+                )));
+            }
             self.request_piece_from_libtorrent(piece);
             self.schedule_retry(cx, Duration::from_millis(25));
             return Poll::Pending;
@@ -774,6 +787,7 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
         buf.put_slice(&self.scratch[..read]);
         self.current_pos = self.current_pos.saturating_add(read as u64);
         self.consecutive_waits = 0;
+        self.disk_read_retries = 0;
         self.record_first_read(piece, "async-file");
         self.prioritize_from(piece.saturating_add(1));
 
@@ -799,6 +813,7 @@ impl tokio::io::AsyncSeek for LibtorrentDiskFileStream {
         self.current_pos = new_pos.min(self.file_size);
         self.last_prioritized_piece = -1;
         self.verified_piece = None;
+        self.disk_read_retries = 0;
         self.broker_piece = None;
         if let Some((_, task)) = self.piece_read.take() {
             task.abort();

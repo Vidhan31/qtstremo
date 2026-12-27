@@ -33,12 +33,20 @@ impl AppPaths {
     }
 
     fn resolve() -> Result<Self> {
-        if let Some(override_root) =
-            std::env::var_os("STREMIO_DATA_DIR").filter(|value| !value.is_empty())
-        {
-            return Ok(Self::from_root(PathBuf::from(override_root)));
+        let override_root = std::env::var_os("STREMIO_DATA_DIR")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        Self::resolve_with(override_root, dirs::data_local_dir())
+    }
+
+    fn resolve_with(
+        override_root: Option<PathBuf>,
+        platform_root: Option<PathBuf>,
+    ) -> Result<Self> {
+        if let Some(root) = override_root {
+            return Ok(Self::from_root(root));
         }
-        let platform_root = dirs::data_local_dir().ok_or_else(|| {
+        let platform_root = platform_root.ok_or_else(|| {
             anyhow!("the operating system did not provide a local application-data directory")
         })?;
         Ok(Self::from_root(platform_root.join("stremio-native")))
@@ -131,12 +139,25 @@ mod tests {
 
     #[test]
     fn resolver_uses_stremio_native_suffix() {
-        let paths = AppPaths::resolve().expect("platform data directory should resolve");
+        let paths = AppPaths::resolve_with(None, Some(PathBuf::from("/tmp/platform-data")))
+            .expect("platform data directory should resolve");
 
         assert_eq!(
             paths.root().file_name().and_then(|name| name.to_str()),
             Some("stremio-native")
         );
+    }
+
+    #[test]
+    fn resolver_prefers_explicit_override_root() {
+        let override_root = PathBuf::from("/tmp/custom-stremio-root");
+        let paths = AppPaths::resolve_with(
+            Some(override_root.clone()),
+            Some(PathBuf::from("/tmp/platform-data")),
+        )
+        .expect("override root should resolve");
+
+        assert_eq!(paths.root(), override_root.as_path());
     }
 
     #[test]

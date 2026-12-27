@@ -95,17 +95,10 @@ fn statistics_request_for_selected(selected: &Selected) -> Option<StatisticsRequ
             info_hash,
             file_idx,
             ..
-        } => {
-            use std::fmt::Write as _;
-            let mut hex_hash = String::with_capacity(info_hash.len() * 2);
-            for byte in info_hash {
-                let _ = write!(hex_hash, "{byte:02x}");
-            }
-            Some(StatisticsRequest {
-                info_hash: hex_hash,
-                file_idx: *file_idx,
-            })
-        }
+        } => Some(StatisticsRequest {
+            info_hash: hex::encode(info_hash),
+            file_idx: *file_idx,
+        }),
         _ => None,
     }
 }
@@ -169,8 +162,6 @@ fn is_non_public_host(url: &Url) -> bool {
     }
 }
 
-/// Resolves a core [`Selected`] stream into a direct URL and HTTP request headers.
-///
 fn is_allowed_addon_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
         && url.host_str().is_some_and(|h| !h.is_empty())
@@ -2161,14 +2152,7 @@ fn opensub_hash_target(
         return None;
     };
     let mut url = streaming_server_url?.clone();
-    let hex_hash = {
-        use std::fmt::Write as _;
-        let mut out = String::with_capacity(info_hash.len() * 2);
-        for byte in info_hash {
-            let _ = write!(out, "{byte:02x}");
-        }
-        out
-    };
+    let hex_hash = hex::encode(info_hash);
     if let Ok(mut segments) = url.path_segments_mut() {
         segments.pop_if_empty();
         segments.push("opensubHash");

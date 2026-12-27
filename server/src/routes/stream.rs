@@ -330,6 +330,8 @@ fn ensure_download_disk_ready(
     })
 }
 
+static WRITE_PROBE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn ensure_download_disk_ready_with(
     root: &FsPath,
     file_name: &str,
@@ -346,15 +348,17 @@ fn ensure_download_disk_ready_with(
         )
     })?;
 
-    let probe_path = root.join(".write-test");
-    std::fs::write(&probe_path, b"ok").map_err(|e| {
+    let probe_seq = WRITE_PROBE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe_path = root.join(format!(".write-test-{}-{probe_seq}", std::process::id()));
+    let write_result = std::fs::write(&probe_path, b"ok");
+    let _ = std::fs::remove_file(&probe_path);
+    write_result.map_err(|e| {
         format!(
             "download cache path is not writable: {} ({})",
             root.display(),
             e
         )
     })?;
-    let _ = std::fs::remove_file(&probe_path);
 
     let existing_len = root
         .join(file_name)
@@ -466,7 +470,12 @@ async fn prepare_stream_target(
     let (start, end, is_partial) = if let Some(range) = range_header {
         let Some((start, end)) = parse_range(range, size) else {
             return Err(Box::new(
-                (StatusCode::RANGE_NOT_SATISFIABLE, "Range Not Satisfiable").into_response(),
+                (
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    [(header::CONTENT_RANGE, format!("bytes */{size}"))],
+                    "Range Not Satisfiable",
+                )
+                    .into_response(),
             ));
         };
         (start, end, true)

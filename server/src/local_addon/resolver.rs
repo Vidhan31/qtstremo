@@ -9,9 +9,7 @@ struct ImdbResult {
 #[derive(Debug, Deserialize)]
 struct ImdbNode {
     id: String,
-    _l: String,         // Label (Title)
-    y: Option<i32>,     // Year
-    _q: Option<String>, // Type (feature, TV series, etc)
+    y: Option<i32>, // Year
 }
 
 pub(crate) async fn resolve_imdb(
@@ -45,7 +43,10 @@ pub(crate) async fn resolve_imdb(
         tracing::debug!(title = %title, year, "IMDb suggestion response had no JSONP payload");
         return None;
     };
-    let end = text.rfind("})").unwrap_or(text.len());
+    let Some(end) = text.rfind("})") else {
+        tracing::debug!(title = %title, year, "IMDb suggestion response had truncated JSONP payload");
+        return None;
+    };
     if start + 1 > end {
         return None;
     }

@@ -72,7 +72,7 @@ pub struct PieceCacheManager {
     /// torrent (which bumps the generation) can never delete pieces written
     /// after the clear, and in-flight pre-clear writes land in the old,
     /// soon-to-be-removed generation directory.
-    disk_generation: RwLock<HashMap<String, u64>>,
+    disk_generation: Arc<RwLock<HashMap<String, u64>>>,
     /// Per-piece write serialization so out-of-order background tasks cannot
     /// overwrite a newer piece payload with an older one.
     write_slots: RwLock<HashMap<(String, i32), Arc<PieceWriteSlot>>>,
@@ -122,7 +122,7 @@ impl PieceCacheManager {
             config,
             disk_written: Arc::new(RwLock::new(HashSet::new())),
             pending_requests: RwLock::new(HashSet::new()),
-            disk_generation: RwLock::new(HashMap::new()),
+            disk_generation: Arc::new(RwLock::new(HashMap::new())),
             write_slots: RwLock::new(HashMap::new()),
             write_sequence: AtomicU64::new(0),
         }
@@ -255,20 +255,29 @@ impl PieceCacheManager {
         (recovered, obsolete)
     }
 
-    /// Path of a piece on disk in the torrent's current generation, if disk
-    /// caching has a root and the hash is a safe path component. Ignores
-    /// `disk_cache_enabled` so tests can seed/inspect files directly.
-    fn disk_piece_path(&self, hash_lower: &str, piece_idx: i32) -> Option<PathBuf> {
+    /// Path of a piece on disk in the torrent's current generation, paired
+    /// with the exact generation captured when constructing the path.
+    fn disk_piece_path_and_generation(
+        &self,
+        hash_lower: &str,
+        piece_idx: i32,
+    ) -> Option<(PathBuf, u64)> {
         if !Self::valid_disk_component(hash_lower) {
             return None;
         }
         let root = self.config.disk_cache_path.as_ref()?;
         let generation = self.current_generation(hash_lower);
-        Some(
-            root.join(hash_lower)
-                .join(format!("gen-{generation}"))
-                .join(format!("piece_{piece_idx:06}.bin")),
-        )
+        let path = root
+            .join(hash_lower)
+            .join(format!("gen-{generation}"))
+            .join(format!("piece_{piece_idx:06}.bin"));
+        Some((path, generation))
+    }
+
+    #[cfg(test)]
+    fn disk_piece_path(&self, hash_lower: &str, piece_idx: i32) -> Option<PathBuf> {
+        self.disk_piece_path_and_generation(hash_lower, piece_idx)
+            .map(|(path, _)| path)
     }
 
     /// Store a piece in memory cache and optionally persist to disk in background.
@@ -292,8 +301,8 @@ impl PieceCacheManager {
         // 2. max_memory_bytes > 0 (bounded cache, so we need disk backup)
         // 3. disk_cache_path is set
         if self.config.disk_cache_enabled && self.config.max_memory_bytes > 0 {
-            match self.disk_piece_path(&key.0, piece_idx) {
-                Some(piece_path) => {
+            match self.disk_piece_path_and_generation(&key.0, piece_idx) {
+                Some((piece_path, generation)) => {
                     let sequence = self.write_sequence.fetch_add(1, Ordering::Relaxed) + 1;
                     let slot = self.write_slot(&key);
                     slot.latest_sequence.fetch_max(sequence, Ordering::AcqRel);
@@ -305,9 +314,9 @@ impl PieceCacheManager {
                         .with_file_name(format!(".tmp-{}-{sequence}.bin", std::process::id()));
 
                     let disk_written = Arc::clone(&self.disk_written);
+                    let disk_generation = Arc::clone(&self.disk_generation);
                     let data_clone = data;
                     let key_clone = key;
-                    let generation = self.current_generation(&key_clone.0);
 
                     tokio::spawn(async move {
                         if slot.latest_sequence.load(Ordering::Acquire) != sequence {
@@ -315,6 +324,15 @@ impl PieceCacheManager {
                         }
                         let _io_guard = slot.io_lock.lock().await;
                         if slot.latest_sequence.load(Ordering::Acquire) != sequence {
+                            return;
+                        }
+                        if disk_generation
+                            .read()
+                            .get(&key_clone.0)
+                            .copied()
+                            .unwrap_or(0)
+                            != generation
+                        {
                             return;
                         }
 
@@ -333,6 +351,16 @@ impl PieceCacheManager {
 
                         match write_result {
                             Ok(()) => {
+                                if disk_generation
+                                    .read()
+                                    .get(&key_clone.0)
+                                    .copied()
+                                    .unwrap_or(0)
+                                    != generation
+                                {
+                                    let _ = tokio::fs::remove_file(&piece_path).await;
+                                    return;
+                                }
                                 let mut written = disk_written.write();
                                 written.insert((key_clone.0.clone(), key_clone.1, generation));
                                 debug!(
@@ -375,7 +403,7 @@ impl PieceCacheManager {
 
         // Fall back to disk cache (current generation only)
         if self.config.disk_cache_enabled
-            && let Some(piece_path) = self.disk_piece_path(&key.0, piece_idx)
+            && let Some((piece_path, _)) = self.disk_piece_path_and_generation(&key.0, piece_idx)
         {
             match tokio::fs::read(&piece_path).await {
                 Ok(data) => {

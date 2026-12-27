@@ -470,9 +470,12 @@ impl LibtorrentTorrentHandle {
                 if full_path.is_file() {
                     return Some(full_path.to_string_lossy().to_string());
                 }
+                let file_name = full_path.file_name().map_or_else(
+                    || "<root>".to_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
                 tracing::debug!(
-                    "get_file_path: No on-disk file available for {} (memory-only mode)",
-                    full_path.display()
+                    "get_file_path: No on-disk file available for {file_name} (memory-only mode)"
                 );
             }
         }

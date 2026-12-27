@@ -75,8 +75,7 @@ pub(crate) async fn get_stats(
 }
 
 fn collect_sys_stats() -> Option<Value> {
-    let mut system = sysinfo::System::new_all().ok()?;
-    system.refresh_all();
+    let system = sysinfo::System::new_all().ok()?;
     let loadavg = sysinfo::System::load_average().unwrap_or_default();
     let sys = SysStats {
         loadavg: [loadavg.one, loadavg.five, loadavg.fifteen],
@@ -1275,11 +1274,17 @@ pub(crate) async fn get_https(
 
         if let Err(e) = tokio::fs::write(&cert_path, cert).await {
             tracing::error!("Failed to write https-cert.pem: {e}");
+            return Err(AppError::internal(anyhow::anyhow!(
+                "Failed to write https-cert.pem: {e}"
+            )));
         }
         if let Err(e) = tokio::fs::write(&key_path, key).await {
             tracing::error!("Failed to write https-key.pem: {e}");
+            return Err(AppError::internal(anyhow::anyhow!(
+                "Failed to write https-key.pem: {e}"
+            )));
         }
-        tracing::info!("Saved HTTPS certificates to {:?}", state.config_dir);
+        tracing::info!("Saved HTTPS certificates");
     }
 
     let domain = format!(

@@ -1865,7 +1865,10 @@ impl SettingsController {
                     Some(Some(Loadable::Ready(root))) if root == trimmed => {
                         let _ = crate::db::insert_log(
                             "INFO",
-                            &format!("Streaming cache directory changed to: {trimmed}"),
+                            &format!(
+                                "Streaming cache directory changed to: {}",
+                                core_env::path_for_log(std::path::Path::new(&trimmed))
+                            ),
                         )
                         .await;
                         spawn_streaming_server_config_sync_guarded(&connector, ui);
@@ -1950,6 +1953,7 @@ impl SettingsController {
         let Ok(model) = self.runtime.model() else {
             return;
         };
+        let base_uid = model.ctx.profile.uid();
         let plan_requests = board_plan(&model.ctx.profile, &model.ctx.content_settings)
             .into_iter()
             .map(|(_, _, request)| request)
@@ -1966,8 +1970,10 @@ impl SettingsController {
             return;
         };
 
-        let mut settings = model.ctx.profile.settings.clone();
-        let in_plan_picks_count = settings
+        let in_plan_picks_count = model
+            .ctx
+            .profile
+            .settings
             .board_spotlight
             .catalogs
             .iter()
@@ -1978,7 +1984,7 @@ impl SettingsController {
             let plan = board_plan(&model.ctx.profile, &model.ctx.content_settings);
             default_spotlight_requests(&plan)
         } else {
-            settings.board_spotlight.catalogs.clone()
+            model.ctx.profile.settings.board_spotlight.catalogs.clone()
         };
         drop(model);
 
@@ -2002,10 +2008,8 @@ impl SettingsController {
             next_catalogs.push(target_request);
         }
 
-        settings.board_spotlight.catalogs = next_catalogs;
-        self.runtime.dispatch(RuntimeAction {
-            field: Some(AppModelField::Ctx),
-            action: Action::Ctx(ActionCtx::UpdateSettings(settings)),
+        update_profile_settings_for_uid(&self.runtime, Some(&base_uid), |settings| {
+            settings.board_spotlight.catalogs.clone_from(&next_catalogs);
         });
     }
 
@@ -2653,7 +2657,6 @@ fn proxy_type_canonical(label: &str) -> &'static str {
     }
 }
 
-/// Projects profile + streaming server settings into a UI-agnostic [`SettingsSyncView`].
 fn build_disabled_prefixed_options(available: &[String], current: Option<&str>) -> Vec<String> {
     let mut options = vec!["Disabled".to_owned()];
     for item in available {

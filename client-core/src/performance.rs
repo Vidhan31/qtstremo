@@ -61,10 +61,17 @@ pub struct ProfileConfig {
 }
 
 impl ProfileConfig {
-    pub fn from_args(args: impl IntoIterator<Item = String>) -> Self {
+    pub fn from_args(args: impl IntoIterator<Item = impl Into<std::ffi::OsString>>) -> Self {
         let mut config = Self::default();
-        let mut arguments = args.into_iter().skip(1).peekable();
+        let mut arguments = args.into_iter().map(Into::into).skip(1).peekable();
         while let Some(argument) = arguments.next() {
+            if let Some(output) = strip_profile_output_prefix(&argument) {
+                config.output = Some(output);
+                continue;
+            }
+            let Some(argument) = argument.to_str() else {
+                continue;
+            };
             if argument == "--profile" {
                 config.mode = ProfileMode::Full;
             } else if let Some(value) = argument.strip_prefix("--profile=") {
@@ -74,7 +81,7 @@ impl ProfileConfig {
                     tracing::warn!(%value, "ignoring unknown profiling mode");
                 }
             } else if argument == "--log-level" {
-                if let Some(value) = arguments.next()
+                if let Some(value) = arguments.next().and_then(|v| v.into_string().ok())
                     && !value.trim().is_empty()
                 {
                     config.log_level = Some(value);
@@ -83,13 +90,40 @@ impl ProfileConfig {
                 && !value.trim().is_empty()
             {
                 config.log_level = Some(value.to_owned());
-            } else if let Some(value) = argument.strip_prefix("--profile-output=")
-                && !value.is_empty()
-            {
-                config.output = Some(PathBuf::from(value));
             }
         }
         config
+    }
+}
+
+fn strip_profile_output_prefix(arg: &std::ffi::OsStr) -> Option<PathBuf> {
+    const PREFIX: &str = "--profile-output=";
+    if let Some(text) = arg.to_str() {
+        return text
+            .strip_prefix(PREFIX)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        arg.as_bytes()
+            .strip_prefix(PREFIX.as_bytes())
+            .filter(|v| !v.is_empty())
+            .map(|rest| PathBuf::from(std::ffi::OsStr::from_bytes(rest)))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let wide: Vec<u16> = arg.encode_wide().collect();
+        let prefix: Vec<u16> = PREFIX.encode_utf16().collect();
+        wide.strip_prefix(prefix.as_slice())
+            .filter(|v| !v.is_empty())
+            .map(|rest| PathBuf::from(std::ffi::OsString::from_wide(rest)))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
     }
 }
 
@@ -258,5 +292,23 @@ mod tests {
             "--profile-output=trace.json".to_owned(),
         ]);
         assert_eq!(config.mode, ProfileMode::Off);
+        assert_eq!(
+            config.output.as_deref(),
+            Some(std::path::Path::new("trace.json"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_output_preserves_non_utf8_paths() {
+        use std::ffi::{OsStr, OsString};
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw_arg = OsStr::from_bytes(b"--profile-output=/tmp/trace-\xff.json");
+        let config = ProfileConfig::from_args([OsString::from("stremio-native"), raw_arg.into()]);
+        assert_eq!(
+            config.output.as_deref().map(|p| p.as_os_str().as_bytes()),
+            Some(&b"/tmp/trace-\xff.json"[..])
+        );
     }
 }

@@ -30,7 +30,8 @@ static HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 pub(crate) const MAX_HTTP_BODY_BYTES: usize = 64 * 1024 * 1024;
 static TOKIO_HANDLE: RwLock<Option<Handle>> = RwLock::new(None);
 #[cfg(feature = "in-process")]
-static IN_PROCESS_ROUTER: OnceLock<axum::Router> = OnceLock::new();
+static IN_PROCESS_ROUTER: std::sync::RwLock<Option<(u64, axum::Router)>> =
+    std::sync::RwLock::new(None);
 type SequentialFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 const SEQUENTIAL_QUEUE_CAPACITY: usize = 64;
 const SEQUENTIAL_WORKER_STACK_BYTES: usize = 512 * 1024;
@@ -1572,24 +1573,35 @@ fn is_embedded_server_uri(uri: &http::Uri) -> bool {
 
 #[cfg(feature = "in-process")]
 fn in_process_router() -> Result<axum::Router, EnvError> {
-    if let Some(router) = IN_PROCESS_ROUTER.get() {
+    let generation = stream_server::global_state_generation();
+    if let Ok(guard) = IN_PROCESS_ROUTER.read()
+        && let Some((cached_gen, router)) = guard.as_ref()
+        && *cached_gen == generation
+    {
         return Ok(router.clone());
     }
 
-    let app_state = {
+    let (generation, app_state) = {
         let guard = stream_server::GLOBAL_STATE
             .read()
             .map_err(|e| EnvError::Other(format!("Failed to read GLOBAL_STATE lock: {e}")))?;
-        guard.clone().ok_or_else(|| {
-            EnvError::Other("stream-server AppState is not initialized".to_owned())
-        })?
+        let generation = stream_server::global_state_generation();
+        let Some(app_state) = guard.clone() else {
+            drop(guard);
+            if let Ok(mut cache) = IN_PROCESS_ROUTER.write() {
+                *cache = None;
+            }
+            return Err(EnvError::Other(
+                "stream-server AppState is not initialized".to_owned(),
+            ));
+        };
+        (generation, app_state)
     };
     let router = stream_server::build_router(app_state);
-    let _ = IN_PROCESS_ROUTER.set(router);
-    Ok(IN_PROCESS_ROUTER
-        .get()
-        .expect("in-process router was just initialized")
-        .clone())
+    if let Ok(mut cache) = IN_PROCESS_ROUTER.write() {
+        *cache = Some((generation, router.clone()));
+    }
+    Ok(router)
 }
 
 /// Returned when a database is installed after core storage has already
