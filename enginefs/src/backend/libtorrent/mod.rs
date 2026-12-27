@@ -1017,12 +1017,14 @@ impl LibtorrentBackend {
             session
                 .remove_torrent(&handle, false)
                 .map_err(|e| anyhow!("Failed to remove torrent: {}", e))?;
+            // Clear metadata pins while holding the session write lock so a
+            // concurrent re-add with the same hash cannot lose the replacement's pins.
+            self.metadata_pins.clear_torrent(info_hash);
         }
         self.playback.remove_torrent(info_hash).await;
 
         self.piece_cache.clear_torrent(info_hash);
         self.piece_waiter.clear_torrent(info_hash);
-        self.metadata_pins.clear_torrent(info_hash);
         // Native memory storage is cleared inside session_remove_torrent,
         // scoped to this session's token, so another session holding the
         // same torrent is not disturbed.

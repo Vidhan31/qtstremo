@@ -166,12 +166,7 @@ fn blocked_local_proxy_reason(
     url: &Url,
     server_port: u16,
 ) -> Option<&'static str> {
-    let is_local_server = url.port_or_known_default() == Some(server_port)
-        && matches!(
-            url.host_str(),
-            Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
-        );
-    if !is_local_server {
+    if url.port_or_known_default() != Some(server_port) {
         return None;
     }
     let path = url.path();
@@ -182,6 +177,13 @@ fn blocked_local_proxy_reason(
         return Some("tracker refresh cannot be proxied");
     }
     None
+}
+
+fn has_playlist_extension(url: &Url) -> bool {
+    std::path::Path::new(url.path())
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("m3u8") || e.eq_ignore_ascii_case("m3u"))
 }
 
 async fn proxy_inner(
@@ -309,11 +311,8 @@ async fn proxy_response(
         .get(header::CONTENT_TYPE)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let url_ext = std::path::Path::new(final_url.path())
-        .extension()
-        .and_then(|e| e.to_str());
-    let is_playlist = url_ext
-        .is_some_and(|e| e.eq_ignore_ascii_case("m3u8") || e.eq_ignore_ascii_case("m3u"))
+    let is_playlist = has_playlist_extension(&target.url)
+        || has_playlist_extension(final_url)
         || content_type.contains("mpegurl");
     let should_rewrite_playlist = is_playlist && status != StatusCode::PARTIAL_CONTENT;
 
@@ -865,6 +864,39 @@ mod tests {
         assert_eq!(
             target.custom_headers.get("Referer"),
             Some(&"https://cdn.example/ref".to_string())
+        );
+    }
+
+    #[test]
+    fn blocked_local_proxy_reason_blocks_loopback_aliases() {
+        let refresh = Url::parse("http://127.0.0.2:11470/trackers/refresh").expect("valid url");
+        let update = Url::parse("http://127.0.0.2:11470/update/check").expect("valid url");
+        let other_port = Url::parse("http://127.0.0.2:9999/trackers/refresh").expect("valid url");
+
+        assert!(blocked_local_proxy_reason(&Method::POST, &refresh, 11470).is_some());
+        assert!(blocked_local_proxy_reason(&Method::GET, &update, 11470).is_some());
+        assert!(blocked_local_proxy_reason(&Method::POST, &other_port, 11470).is_none());
+    }
+
+    #[tokio::test]
+    async fn redirected_playlist_keeps_original_extension_and_rewrites_against_final_url() {
+        let upstream = upstream_response(
+            Method::GET,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 19\r\nConnection: close\r\n\r\n#EXTM3U\nsegment.ts\n",
+        )
+        .await;
+        let target = test_target("media/playlist.m3u8");
+        let final_url = Url::parse("https://cdn.example.com/stream/token").expect("valid url");
+
+        let response = proxy_response(upstream, Method::GET, &target, &final_url).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let rewritten = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let rewritten = String::from_utf8(rewritten.to_vec()).expect("utf8");
+        assert!(
+            rewritten.contains("/proxy/?d=https%3A%2F%2Fcdn.example.com%2Fstream%2Fsegment.ts"),
+            "unexpected rewritten playlist: {rewritten}"
         );
     }
 }

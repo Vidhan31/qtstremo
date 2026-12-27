@@ -350,14 +350,15 @@ fn ensure_download_disk_ready_with(
 
     let probe_seq = WRITE_PROBE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let probe_path = root.join(format!(".write-test-{}-{probe_seq}", std::process::id()));
-    std::fs::write(&probe_path, b"ok").map_err(|e| {
+    let write_result = std::fs::write(&probe_path, b"ok");
+    let _ = std::fs::remove_file(&probe_path);
+    write_result.map_err(|e| {
         format!(
             "download cache path is not writable: {} ({})",
             root.display(),
             e
         )
     })?;
-    let _ = std::fs::remove_file(&probe_path);
 
     let existing_len = root
         .join(file_name)

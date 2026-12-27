@@ -2843,9 +2843,7 @@ mod bridge_impl {
             return Ok(());
         }
 
-        let profile = client_core::performance::ProfileConfig::from_args(
-            std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()),
-        );
+        let profile = client_core::performance::ProfileConfig::from_args(std::env::args_os());
         match client_core::logger::init_logger(&profile, paths) {
             Ok(logger_guards) => {
                 *guards = LoggerState::Active {
