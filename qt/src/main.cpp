@@ -370,7 +370,7 @@ int main(int argc, char* argv[]) {
     QGuiApplication::setApplicationVersion(u"" STREMIO_QT_VERSION ""_s);
     QGuiApplication::setOrganizationName(u"Stremio"_s);
     QGuiApplication::setOrganizationDomain(u"stremio.com"_s);
-    QGuiApplication::setDesktopFileName(u"com.stremio.Stremio"_s);
+    QGuiApplication::setDesktopFileName(u"com.stremio.StremioNative"_s);
     QGuiApplication::setQuitOnLastWindowClosed(true);
     QGuiApplication::setWindowIcon(QIcon(u":/qt/qml/Stremio/assets/images/app_icon.png"_s));
 

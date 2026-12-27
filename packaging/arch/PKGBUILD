@@ -59,7 +59,7 @@ build() {
 }
 
 check() {
-  desktop-file-validate "${srcdir}/src-tree/packaging/flatpak/com.stremio.Stremio.desktop"
+  desktop-file-validate "${srcdir}/src-tree/packaging/flatpak/com.stremio.StremioNative.desktop"
 }
 
 package() {
@@ -74,12 +74,12 @@ package() {
       find "${pkgdir}/usr/lib/${pkgname}" -type f -name '*.so*' -exec patchelf --set-rpath "\$ORIGIN" {} +
     fi
   fi
-  install -Dm644 "${src_dir}/packaging/flatpak/com.stremio.Stremio.desktop" \
-    "${pkgdir}/usr/share/applications/com.stremio.Stremio.desktop"
-  install -Dm644 "${src_dir}/packaging/flatpak/com.stremio.Stremio.metainfo.xml" \
-    "${pkgdir}/usr/share/metainfo/com.stremio.Stremio.metainfo.xml"
+  install -Dm644 "${src_dir}/packaging/flatpak/com.stremio.StremioNative.desktop" \
+    "${pkgdir}/usr/share/applications/com.stremio.StremioNative.desktop"
+  install -Dm644 "${src_dir}/packaging/flatpak/com.stremio.StremioNative.metainfo.xml" \
+    "${pkgdir}/usr/share/metainfo/com.stremio.StremioNative.metainfo.xml"
   install -Dm644 "${src_dir}/qt/assets/images/stremio-logo.svg" \
-    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/com.stremio.Stremio.svg"
+    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/com.stremio.StremioNative.svg"
   install -Dm644 "${src_dir}/LICENSE" \
     "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

@@ -74,27 +74,38 @@ cp -a "${STAGE_DIR}/bin" "${PKG_ROOT}/opt/stremio-qt/"
 cp -a "${STAGE_DIR}/lib" "${PKG_ROOT}/opt/stremio-qt/"
 if command -v patchelf >/dev/null 2>&1; then
   patchelf --set-rpath "\$ORIGIN/../lib" "${PKG_ROOT}/opt/stremio-qt/bin/stremio-qt"
-  find "${PKG_ROOT}/opt/stremio-qt/lib" -maxdepth 1 -type f -name '*.so*' -exec sh -c '
-    for f in "$@"; do
-      if patchelf --print-rpath "$f" >/dev/null 2>&1; then
-        cur="$(patchelf --print-rpath "$f")"
-        case ":${cur}:" in
-          *:\$ORIGIN:*) ;;
-          "::") patchelf --set-rpath "\$ORIGIN" "$f" ;;
-          *) patchelf --set-rpath "\$ORIGIN:${cur}" "$f" ;;
-        esac
+  lib_root="${PKG_ROOT}/opt/stremio-qt/lib"
+  while IFS= read -r -d '' so; do
+    if patchelf --print-rpath "${so}" >/dev/null 2>&1; then
+      rel="$(realpath --relative-to="$(dirname "${so}")" "${lib_root}")"
+      if [[ "${rel}" == "." ]]; then
+        target="\$ORIGIN"
+      else
+        target="\$ORIGIN/${rel}"
       fi
-    done
-  ' _ {} +
+      cur="$(patchelf --print-rpath "${so}")"
+      new_rpath="${target}"
+      if [[ -n "${cur}" ]]; then
+        IFS=':' read -ra parts <<<"${cur}"
+        for p in "${parts[@]}"; do
+          case "${p}" in
+            "" | "${target}" | "\$ORIGIN/../../lib" | "\$ORIGIN/../lib" | /opt/qt/*) ;;
+            *) new_rpath="${new_rpath}:${p}" ;;
+          esac
+        done
+      fi
+      patchelf --set-rpath "${new_rpath}" "${so}"
+    fi
+  done < <(find "${lib_root}" -type f -name '*.so*' -print0)
 fi
 
 # Move desktop integration files to standard FHS locations.
-install -m 0644 "${STAGE_DIR}/share/applications/com.stremio.Stremio.desktop" \
-  "${PKG_ROOT}/usr/share/applications/com.stremio.Stremio.desktop"
-install -m 0644 "${STAGE_DIR}/share/metainfo/com.stremio.Stremio.metainfo.xml" \
-  "${PKG_ROOT}/usr/share/metainfo/com.stremio.Stremio.metainfo.xml"
-install -m 0644 "${STAGE_DIR}/share/icons/hicolor/scalable/apps/com.stremio.Stremio.svg" \
-  "${PKG_ROOT}/usr/share/icons/hicolor/scalable/apps/com.stremio.Stremio.svg"
+install -m 0644 "${STAGE_DIR}/share/applications/com.stremio.StremioNative.desktop" \
+  "${PKG_ROOT}/usr/share/applications/com.stremio.StremioNative.desktop"
+install -m 0644 "${STAGE_DIR}/share/metainfo/com.stremio.StremioNative.metainfo.xml" \
+  "${PKG_ROOT}/usr/share/metainfo/com.stremio.StremioNative.metainfo.xml"
+install -m 0644 "${STAGE_DIR}/share/icons/hicolor/scalable/apps/com.stremio.StremioNative.svg" \
+  "${PKG_ROOT}/usr/share/icons/hicolor/scalable/apps/com.stremio.StremioNative.svg"
 
 ln -s /opt/stremio-qt/bin/stremio-qt "${PKG_ROOT}/usr/bin/stremio-qt"
 
@@ -119,8 +130,20 @@ if [[ -f "${REPO_ROOT}/LICENSE" ]]; then
   install -m 0644 "${REPO_ROOT}/LICENSE" "${PKG_ROOT}/usr/share/doc/${PKG_NAME}/LICENSE"
 fi
 
-# Strip any accidental RPATH pointing to build directories is unnecessary
-# because qt/CMakeLists.txt sets $ORIGIN:$ORIGIN/../lib:$ORIGIN/lib.
+# Compute the exact minimum glibc version required by the packaged binaries
+# instead of hardcoding a stale lower bound.
+MIN_GLIBC=""
+if command -v objdump >/dev/null 2>&1; then
+  MIN_GLIBC="$(
+    find "${PKG_ROOT}/opt/stremio-qt/bin" "${PKG_ROOT}/opt/stremio-qt/lib" -type f \( -name 'stremio-qt' -o -name '*.so*' \) -print0 \
+      | xargs -0 -r objdump -T 2>/dev/null \
+      | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' \
+      | sed 's/^GLIBC_//' \
+      | sort -uV \
+      | tail -n 1 || true
+  )"
+fi
+MIN_GLIBC="${MIN_GLIBC:-2.38}"
 
 INSTALLED_SIZE="$(du -sk "${PKG_ROOT}" --exclude="${PKG_ROOT}/DEBIAN" | awk '{print $1}')"
 
@@ -133,7 +156,7 @@ Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: Vidhan31 <rautvidhan31@gmail.com>
 Homepage: https://github.com/Vidhan31/qtstremo
-Depends: libc6 (>= 2.38),
+Depends: libc6 (>= ${MIN_GLIBC}),
  libgcc-s1,
  libstdc++6,
  libdbus-1-3,

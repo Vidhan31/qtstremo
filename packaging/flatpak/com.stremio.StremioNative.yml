@@ -1,9 +1,9 @@
-id: com.stremio.Stremio
+id: com.stremio.StremioNative
 runtime: org.freedesktop.Platform
-runtime-version: '25.08'
+runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: stremio-qt
-rename-icon: com.stremio.Stremio
+rename-icon: com.stremio.StremioNative
 separate-locales: false
 
 finish-args:
@@ -16,7 +16,7 @@ finish-args:
   - --talk-name=org.freedesktop.Notifications
   - --talk-name=org.freedesktop.secrets
   - --talk-name=org.freedesktop.ScreenSaver
-  - --own-name=org.mpris.MediaPlayer2.stremio
+  - --own-name=org.mpris.MediaPlayer2.stremio_native
   - --filesystem=xdg-run/discord-ipc-0
 
 modules:

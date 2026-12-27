@@ -10,7 +10,10 @@ URL:            https://github.com/Vidhan31/qtstremo
 # low-level system libraries).
 %global debug_package %{nil}
 %global __brp_check_rpaths %{nil}
+%if 0%{?_has_private_mpv}
 %global __provides_exclude_from ^%{_libdir}/%{name}/.*$
+%global __requires_exclude ^lib(mpv|placebo)\\.so.*$
+%endif
 
 Requires:       hicolor-icon-theme
 Requires:       qt6-qtbase >= 6.12
@@ -35,9 +38,9 @@ if [ -d "%{_sourcedir}/lib" ] && [ -n "$(ls -A "%{_sourcedir}/lib")" ]; then
     mkdir -p %{buildroot}%{_libdir}/%{name}
     cp -a %{_sourcedir}/lib/* %{buildroot}%{_libdir}/%{name}/
 fi
-install -m 0644 %{_sourcedir}/com.stremio.Stremio.desktop %{buildroot}%{_datadir}/applications/com.stremio.Stremio.desktop
-install -m 0644 %{_sourcedir}/com.stremio.Stremio.metainfo.xml %{buildroot}%{_datadir}/metainfo/com.stremio.Stremio.metainfo.xml
-install -m 0644 %{_sourcedir}/com.stremio.Stremio.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/com.stremio.Stremio.svg
+install -m 0644 %{_sourcedir}/com.stremio.StremioNative.desktop %{buildroot}%{_datadir}/applications/com.stremio.StremioNative.desktop
+install -m 0644 %{_sourcedir}/com.stremio.StremioNative.metainfo.xml %{buildroot}%{_datadir}/metainfo/com.stremio.StremioNative.metainfo.xml
+install -m 0644 %{_sourcedir}/com.stremio.StremioNative.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/com.stremio.StremioNative.svg
 mkdir -p %{buildroot}%{_licensedir}/%{name}
 install -m 0644 %{_sourcedir}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 
@@ -47,6 +50,6 @@ install -m 0644 %{_sourcedir}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 %if 0%{?_has_private_mpv}
 %{_libdir}/%{name}
 %endif
-%{_datadir}/applications/com.stremio.Stremio.desktop
-%{_datadir}/metainfo/com.stremio.Stremio.metainfo.xml
-%{_datadir}/icons/hicolor/scalable/apps/com.stremio.Stremio.svg
+%{_datadir}/applications/com.stremio.StremioNative.desktop
+%{_datadir}/metainfo/com.stremio.StremioNative.metainfo.xml
+%{_datadir}/icons/hicolor/scalable/apps/com.stremio.StremioNative.svg

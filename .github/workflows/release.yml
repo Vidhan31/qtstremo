@@ -88,8 +88,24 @@ jobs:
           fi
 
           if [[ "${tag}" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)(-.+)?$ ]]; then
-            version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
-            msix_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}.0"
+            base_ver="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+            prerelease="${BASH_REMATCH[4]}"
+            version="${base_ver}${prerelease}"
+            if [[ -z "${prerelease}" ]]; then
+              msix_rev="50000"
+            elif [[ "${prerelease}" =~ ^-alpha[.-]?([0-9]+)$ ]]; then
+              msix_rev="$((1000 + 10#${BASH_REMATCH[1]}))"
+            elif [[ "${prerelease}" =~ ^-beta[.-]?([0-9]+)$ ]]; then
+              msix_rev="$((2000 + 10#${BASH_REMATCH[1]}))"
+            elif [[ "${prerelease}" =~ ^-rc[.-]?([0-9]+)$ ]]; then
+              msix_rev="$((3000 + 10#${BASH_REMATCH[1]}))"
+            else
+              msix_rev="0"
+            fi
+            if ((msix_rev > 65535)); then
+              msix_rev="49999"
+            fi
+            msix_version="${base_ver}.${msix_rev}"
           else
             if [[ "${source_sha}" == "${GITHUB_SHA}" ]]; then
               cmake_text="$(cat qt/CMakeLists.txt)"
@@ -102,7 +118,7 @@ jobs:
               exit 1
             fi
             version="${cmake_ver}"
-            msix_version="${cmake_ver}.0"
+            msix_version="${cmake_ver}.50000"
           fi
 
           {
@@ -215,7 +231,7 @@ jobs:
     name: Package Linux Flatpak (x86_64)
     runs-on: ubuntu-24.04
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
       options: --privileged
     needs: [prepare, linux-build]
     timeout-minutes: 30
@@ -240,18 +256,26 @@ jobs:
           set -euo pipefail
           echo "Runtime glibc:"
           ldd --version | sed -n '1p' || true
-          echo "Checking stremio-qt against staged libs + runtime:"
-          ldd_out="$(LD_LIBRARY_PATH="${PWD}/packaging/flatpak/flatpak-stage/lib" ldd packaging/flatpak/flatpak-stage/bin/stremio-qt)"
+          echo "Checking stremio-qt and Qt platform plugins against staged libs + runtime:"
+          ldd_out="$(env -u LD_LIBRARY_PATH ldd packaging/flatpak/flatpak-stage/bin/stremio-qt)"
           printf '%s\n' "${ldd_out}"
           if printf '%s\n' "${ldd_out}" | grep -q 'not found'; then
             echo "::error::Missing shared libraries detected inside Freedesktop runtime:"
             printf '%s\n' "${ldd_out}" | grep 'not found'
             exit 1
           fi
+          while IFS= read -r -d '' plugin; do
+            p_out="$(env -u LD_LIBRARY_PATH ldd "${plugin}")"
+            if printf '%s\n' "${p_out}" | grep -q 'not found'; then
+              echo "::error::Missing shared libraries for plugin ${plugin}:"
+              printf '%s\n' "${p_out}" | grep 'not found'
+              exit 1
+            fi
+          done < <(find packaging/flatpak/flatpak-stage/lib/qt6/plugins/platforms -type f -name '*.so*' -print0)
       - name: Build single-file Flatpak bundle
         uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
         with:
-          manifest-path: packaging/flatpak/com.stremio.Stremio.yml
+          manifest-path: packaging/flatpak/com.stremio.StremioNative.yml
           bundle: stremio-qt-${{ needs.prepare.outputs.version }}-x86_64.flatpak
           build-bundle: true
           upload-artifact: false
@@ -278,7 +302,7 @@ jobs:
     name: Build & Package Linux Debian (.deb) (amd64)
     runs-on: ubuntu-24.04
     container:
-      image: debian:sid
+      image: debian:trixie
     defaults:
       run:
         shell: bash
@@ -396,7 +420,7 @@ jobs:
       - name: Setup pinned libmpv
         uses: ./.github/actions/setup-mpv-linux
         with:
-          cache-scope: debian-sid
+          cache-scope: debian-trixie
       - name: Setup vcpkg dependencies
         uses: ./.github/actions/setup-vcpkg
         with:
@@ -476,7 +500,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y "./${DEB_FILE}"
           test -x /usr/bin/stremio-qt
           test -x /opt/stremio-qt/bin/stremio-qt
-          desktop-file-validate /usr/share/applications/com.stremio.Stremio.desktop
+          desktop-file-validate /usr/share/applications/com.stremio.StremioNative.desktop
           echo "Checking shared libraries inside installed .deb:"
           ldd_out="$(env -u LD_LIBRARY_PATH ldd /opt/stremio-qt/bin/stremio-qt)"
           printf '%s\n' "${ldd_out}"
@@ -485,6 +509,14 @@ jobs:
             printf '%s\n' "${ldd_out}" | grep 'not found'
             exit 1
           fi
+          while IFS= read -r -d '' plugin; do
+            p_out="$(env -u LD_LIBRARY_PATH ldd "${plugin}")"
+            if printf '%s\n' "${p_out}" | grep -q 'not found'; then
+              echo "::error::Missing shared libraries for installed plugin ${plugin}:"
+              printf '%s\n' "${p_out}" | grep 'not found'
+              exit 1
+            fi
+          done < <(find /opt/stremio-qt/lib/qt6/plugins/platforms -type f -name '*.so*' -print0)
           sha256sum "${DEB_FILE}" > "${DEB_FILE}.sha256"
           cat "${DEB_FILE}.sha256"
       - name: Upload Debian package artifact
@@ -575,7 +607,7 @@ jobs:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          RPM_VERSION="${APP_VERSION//-/_}"
+          RPM_VERSION="${APP_VERSION//-/\~}"
           TOPDIR="${RUNNER_TEMP}/rpmbuild"
           rm -rf "${TOPDIR}"
           mkdir -p "${TOPDIR}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS} dist/rpm
@@ -589,9 +621,9 @@ jobs:
           patchelf --set-rpath "\$ORIGIN/../lib64/stremio-qt" "${TOPDIR}/SOURCES/stremio-qt"
           find "${TOPDIR}/SOURCES/lib" -maxdepth 1 -type f -name 'libmpv.so*' -exec patchelf --set-rpath "\$ORIGIN" {} +
 
-          cp packaging/flatpak/com.stremio.Stremio.desktop "${TOPDIR}/SOURCES/"
-          cp packaging/flatpak/com.stremio.Stremio.metainfo.xml "${TOPDIR}/SOURCES/"
-          cp qt/assets/images/stremio-logo.svg "${TOPDIR}/SOURCES/com.stremio.Stremio.svg"
+          cp packaging/flatpak/com.stremio.StremioNative.desktop "${TOPDIR}/SOURCES/"
+          cp packaging/flatpak/com.stremio.StremioNative.metainfo.xml "${TOPDIR}/SOURCES/"
+          cp qt/assets/images/stremio-logo.svg "${TOPDIR}/SOURCES/com.stremio.StremioNative.svg"
           cp LICENSE "${TOPDIR}/SOURCES/LICENSE"
           cp packaging/rpm/stremio-qt.spec "${TOPDIR}/SPECS/stremio-qt.spec"
 
@@ -607,9 +639,13 @@ jobs:
 
           rpm -qip "${RPM_OUT}"
           rpm -qlp "${RPM_OUT}"
+          if rpm -qp --requires "${RPM_OUT}" | grep -E '^lib(mpv|placebo)\.so'; then
+            echo "::error::RPM unexpectedly requires system libmpv/libplacebo despite bundling them."
+            exit 1
+          fi
           dnf install -y --setopt=install_weak_deps=False "./${RPM_OUT}"
           test -x /usr/bin/stremio-qt
-          desktop-file-validate /usr/share/applications/com.stremio.Stremio.desktop
+          desktop-file-validate /usr/share/applications/com.stremio.StremioNative.desktop
           echo "Checking shared libraries inside installed .rpm:"
           ldd_out="$(env -u LD_LIBRARY_PATH ldd /usr/bin/stremio-qt)"
           printf '%s\n' "${ldd_out}"
@@ -755,7 +791,7 @@ jobs:
           namcap "${PKG_FILE}" || true
           pacman -U --noconfirm "${PKG_FILE}"
           test -x /usr/bin/stremio-qt
-          desktop-file-validate /usr/share/applications/com.stremio.Stremio.desktop
+          desktop-file-validate /usr/share/applications/com.stremio.StremioNative.desktop
           echo "Checking shared libraries inside installed Arch package:"
           ldd_out="$(env -u LD_LIBRARY_PATH ldd /usr/bin/stremio-qt)"
           printf '%s\n' "${ldd_out}"
@@ -875,9 +911,11 @@ jobs:
           Copy-Item -LiteralPath 'qt\build-win-release\stremio-qt.exe' -Destination $stagingDir
           Copy-Item -LiteralPath 'dist\mpv\windows-x86_64-dynamic\bin\libmpv-2.dll' -Destination $stagingDir
 
-          # Deploy Qt runtime libraries, plugins, QML modules, and MSVC CRT.
+          # Deploy Qt runtime libraries, plugins, and QML modules.
+          # Omit --compiler-runtime so vc_redist.x64.exe is not left unexecuted
+          # inside the MSIX; the manifest declares Microsoft.VCLibs.140.00.UWPDesktop.
           $windeployqt = Join-Path $env:QT_ROOT_DIR 'bin\windeployqt.exe'
-          & $windeployqt --release --compiler-runtime --qmldir 'qt\src\ui' --no-translations (Join-Path $stagingDir 'stremio-qt.exe')
+          & $windeployqt --release --qmldir 'qt\src\ui' --no-translations (Join-Path $stagingDir 'stremio-qt.exe')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Copy MSIX visual assets.
@@ -970,8 +1008,12 @@ jobs:
             & $makeAppx pack /d $stagingDir /p $msixPath /o
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-            # Sign MSIX.
-            & $signTool sign /fd SHA256 /f $pfxPath /p $pfxPassword $msixPath
+            # Sign MSIX (RFC 3161 timestamp repository signatures so installs stay valid after cert expiry).
+            if ($signingMode -eq 'repository') {
+              & $signTool sign /fd SHA256 /tr 'http://timestamp.digicert.com' /td SHA256 /f $pfxPath /p $pfxPassword $msixPath
+            } else {
+              & $signTool sign /fd SHA256 /f $pfxPath /p $pfxPassword $msixPath
+            }
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             # Generate SHA-256 checksum file.

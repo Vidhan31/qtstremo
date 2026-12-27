@@ -103,7 +103,7 @@ done
 
 # Copy Qt shared libraries that stremio-qt and the staged plugins/QML depend on.
 # We run a fixed-point ldd closure and skip libraries provided by
-# org.freedesktop.Platform//25.08 (glibc, GPU drivers, Wayland, X11, audio, etc.).
+# org.freedesktop.Platform//26.08 (glibc, GPU drivers, Wayland, X11, audio, etc.).
 is_runtime_lib() {
   local base="$1"
   case "${base}" in
@@ -181,7 +181,7 @@ for _pass in 1 2 3 4 5; do
         fi
         SEEN_LIBS["${lib_base}"]=1
         # Always bundle Qt6 libraries (including any Qt6 private libs) and
-        # anything not in the Freedesktop 25.08 base runtime allowlist.
+        # anything not in the Freedesktop 26.08 base runtime allowlist.
         if [[ "${lib_base}" == libQt6* ]] || ! is_runtime_lib "${lib_base}"; then
           if [[ -e "${lib_path}" && ! -e "${OUTPUT_DIR}/lib/${lib_base}" ]]; then
             cp -L "${lib_path}" "${OUTPUT_DIR}/lib/${lib_base}"
@@ -197,13 +197,43 @@ for _pass in 1 2 3 4 5; do
   fi
 done
 
+# Patch RPATH/RUNPATH on the main binary and every staged shared object
+# (including Qt plugins and QML modules under lib/qt6/**) so they resolve back
+# to lib/ without relying on LD_LIBRARY_PATH or stale ../../lib paths.
+if command -v patchelf >/dev/null 2>&1; then
+  patchelf --set-rpath "\$ORIGIN/../lib" "${OUTPUT_DIR}/bin/stremio-qt"
+  lib_root="${OUTPUT_DIR}/lib"
+  while IFS= read -r -d '' so; do
+    if patchelf --print-rpath "${so}" >/dev/null 2>&1; then
+      rel="$(realpath --relative-to="$(dirname "${so}")" "${lib_root}")"
+      if [[ "${rel}" == "." ]]; then
+        target="\$ORIGIN"
+      else
+        target="\$ORIGIN/${rel}"
+      fi
+      cur="$(patchelf --print-rpath "${so}")"
+      new_rpath="${target}"
+      if [[ -n "${cur}" ]]; then
+        IFS=':' read -ra parts <<<"${cur}"
+        for p in "${parts[@]}"; do
+          case "${p}" in
+            "" | "${target}" | "\$ORIGIN/../../lib" | "\$ORIGIN/../lib" | /opt/qt/*) ;;
+            *) new_rpath="${new_rpath}:${p}" ;;
+          esac
+        done
+      fi
+      patchelf --set-rpath "${new_rpath}" "${so}"
+    fi
+  done < <(find "${lib_root}" -type f -name '*.so*' -print0)
+fi
+
 # Desktop integration files.
-install -m 0644 "${SCRIPT_DIR}/com.stremio.Stremio.desktop" \
-  "${OUTPUT_DIR}/share/applications/com.stremio.Stremio.desktop"
-install -m 0644 "${SCRIPT_DIR}/com.stremio.Stremio.metainfo.xml" \
-  "${OUTPUT_DIR}/share/metainfo/com.stremio.Stremio.metainfo.xml"
+install -m 0644 "${SCRIPT_DIR}/com.stremio.StremioNative.desktop" \
+  "${OUTPUT_DIR}/share/applications/com.stremio.StremioNative.desktop"
+install -m 0644 "${SCRIPT_DIR}/com.stremio.StremioNative.metainfo.xml" \
+  "${OUTPUT_DIR}/share/metainfo/com.stremio.StremioNative.metainfo.xml"
 install -m 0644 "${REPO_ROOT}/qt/assets/images/stremio-logo.svg" \
-  "${OUTPUT_DIR}/share/icons/hicolor/scalable/apps/com.stremio.Stremio.svg"
+  "${OUTPUT_DIR}/share/icons/hicolor/scalable/apps/com.stremio.StremioNative.svg"
 
 echo "Staged Flatpak payload at ${OUTPUT_DIR}"
 echo "Top-level size:"
