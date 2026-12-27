@@ -306,7 +306,7 @@ jobs:
     name: Build & Package Linux Debian (.deb) (amd64)
     runs-on: ubuntu-24.04
     container:
-      image: debian:trixie
+      image: ubuntu:24.04
     defaults:
       run:
         shell: bash
@@ -424,7 +424,7 @@ jobs:
       - name: Setup pinned libmpv
         uses: ./.github/actions/setup-mpv-linux
         with:
-          cache-scope: debian-trixie
+          cache-scope: ubuntu-24.04
       - name: Setup vcpkg dependencies
         uses: ./.github/actions/setup-vcpkg
         with:
@@ -437,7 +437,7 @@ jobs:
         # zizmor: ignore[cache-poisoning]
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          prefix-key: release-linux-deb
+          prefix-key: release-linux-deb-ubuntu2404
           cache-on-failure: true
           workspaces: |
             . -> qt/build-release/cargo
@@ -446,9 +446,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ runner.os }}-deb-release-${{ hashFiles('qt/CMakeLists.txt', 'qt/cmake/**', 'qt/CMakePresets.json') }}
+          key: ccache-${{ runner.os }}-ubuntu2404-deb-release-${{ hashFiles('qt/CMakeLists.txt', 'qt/cmake/**', 'qt/CMakePresets.json') }}
           restore-keys: |
-            ccache-${{ runner.os }}-deb-release-
+            ccache-${{ runner.os }}-ubuntu2404-deb-release-
       - name: Configure and build Debian release
         run: |
           set -euo pipefail
