@@ -17,8 +17,27 @@
     reason = "Generated cxx FFI bridge and C++ wrapper re-exports"
 )]
 
+#[doc(hidden)]
+pub struct AlertNotifier(Box<dyn Fn() + Send + Sync>);
+
+impl AlertNotifier {
+    fn notify(&self) {
+        (self.0)();
+    }
+}
+
+fn copy_native_bytes(bytes: &[u8]) -> Vec<u8> {
+    bytes.to_vec()
+}
+
 #[cxx::bridge(namespace = "libtorrent_wrapper")]
 mod ffi {
+    extern "Rust" {
+        type AlertNotifier;
+        fn notify(self: &AlertNotifier);
+        fn copy_native_bytes(bytes: &[u8]) -> Vec<u8>;
+    }
+
     // STRUCTS - Data types shared between Rust and C++
 
     /// Session configuration settings
@@ -434,6 +453,7 @@ mod ffi {
         fn session_dht_get_peers(session: Pin<&mut Session>, info_hash: &str) -> Result<()>;
 
         // Alerts
+        fn session_set_alert_notifier(session: Pin<&mut Session>, notifier: Box<AlertNotifier>);
         fn session_pop_alerts(session: Pin<&mut Session>) -> Vec<AlertInfo>;
         fn session_wait_for_alert(session: &Session, timeout_ms: i32) -> bool;
         fn session_set_alert_mask(session: Pin<&mut Session>, mask: u32);
@@ -736,6 +756,15 @@ impl LibtorrentSession {
     /// Get DHT stats
     pub fn dht_stats(&self) -> DhtStats {
         ffi::session_get_dht_stats(&self.inner)
+    }
+
+    /// Register a wake-up callback for the native alert queue. It can run on
+    /// libtorrent's thread and must return promptly without calling into the session.
+    pub fn set_alert_notifier(&mut self, notify: impl Fn() + Send + Sync + 'static) {
+        ffi::session_set_alert_notifier(
+            self.inner.pin_mut(),
+            Box::new(AlertNotifier(Box::new(notify))),
+        );
     }
 
     /// Pop alerts
@@ -1214,6 +1243,36 @@ mod tests {
     fn parse_magnet_rejects_garbage() {
         assert!(parse_magnet("magnet:?dn=no-hash").is_err());
         assert!(parse_magnet("https://example.com/not-a-magnet").is_err());
+    }
+
+    #[test]
+    fn alert_notifier_wakes_for_a_new_torrent() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (torrent, _) = torrent_for("notify.bin", b"alert notification test");
+        let (mut session, _) =
+            start_loopback_session(LibtorrentSession::new_disk_backed, "alert notifier");
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        session.set_alert_notifier(move || {
+            let _ = tx.try_send(());
+        });
+        let _ = session.pop_alerts();
+
+        let handle = session
+            .add_torrent(&add_params(torrent, dir.path(), "notify.bin"))
+            .expect("add torrent");
+        let hash = handle.info_hash();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("native alert notification");
+            if session
+                .pop_alerts()
+                .iter()
+                .any(|alert| alert.info_hash == hash)
+            {
+                break;
+            }
+        }
     }
 
     #[test]

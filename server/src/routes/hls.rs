@@ -209,6 +209,9 @@ pub(crate) async fn probe_by_url(
         .stream_engine()
         .refresh_hls_playback(&info_hash, file_idx, "hls-probe-url")
         .await;
+    if let Some(refusal) = super::stream::hls_disk_refusal(&state, &engine, file_idx).await {
+        return refusal;
+    }
     let probe = match engine.get_probe_result(file_idx, &media_url).await {
         Ok(p) => p,
         Err(e) => {
@@ -281,6 +284,9 @@ pub(crate) async fn master_playlist_by_url(
         state.stream_engine().focus_torrent(&info_hash).await;
     }
 
+    if let Some(refusal) = super::stream::hls_disk_refusal(&state, &engine, file_idx).await {
+        return refusal;
+    }
     let probe = match engine.get_probe_result(file_idx, &media_url).await {
         Ok(p) => p,
         Err(e) => {
@@ -346,6 +352,9 @@ pub(crate) async fn get_master_playlist(
 
     let stream_url = hls_stream_url(&state.base_url, &info_hash, file_idx);
 
+    if let Some(refusal) = super::stream::hls_disk_refusal(&state, &engine, file_idx).await {
+        return refusal;
+    }
     let probe = match engine.get_probe_result(file_idx, &stream_url).await {
         Ok(p) => p,
         Err(e) => {
@@ -480,6 +489,9 @@ async fn get_stream_playlist(
         .await;
 
     let stream_url = hls_stream_url(&state.base_url, &info_hash, file_idx);
+    if let Some(refusal) = super::stream::hls_disk_refusal(&state, &engine, file_idx).await {
+        return refusal;
+    }
     let probe = match engine.get_probe_result(file_idx, &stream_url).await {
         Ok(p) => p,
         Err(e) => {
@@ -587,6 +599,9 @@ async fn get_segment(
         stream_url.clone()
     };
 
+    if let Some(refusal) = super::stream::hls_disk_refusal(&state, &engine, file_idx).await {
+        return refusal;
+    }
     let probe = match engine.get_probe_result(file_idx, &stream_url).await {
         Ok(p) => p,
         Err(e) => {
@@ -626,6 +641,10 @@ async fn get_segment(
     {
         Ok(pair) => pair,
         Err(msg) => {
+            if let Some(refusal) = super::stream::hls_disk_refusal(&state, &engine, file_idx).await
+            {
+                return refusal;
+            }
             tracing::error!(info_hash = %info_hash, file_idx, seg_index, error = %msg, "segment transcode spawn failed");
             return (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response();
         }
@@ -884,6 +903,9 @@ pub(crate) async fn get_probe(
         .refresh_hls_playback(&info_hash, file_idx, "hls-probe")
         .await;
     let stream_url = hls_stream_url(&state.base_url, &info_hash, file_idx);
+    if let Some(refusal) = super::stream::hls_disk_refusal(&state, &engine, file_idx).await {
+        return refusal;
+    }
     let probe = match engine.get_probe_result(file_idx, &stream_url).await {
         Ok(p) => p,
         Err(e) => {
@@ -941,6 +963,9 @@ pub(crate) async fn get_tracks_by_url(
             .refresh_hls_playback(&info_hash, file_idx, "hls-tracks")
             .await;
         let stream_url = hls_stream_url(&state.base_url, &info_hash, file_idx);
+        if let Some(refusal) = super::stream::hls_disk_refusal(&state, &engine, file_idx).await {
+            return refusal;
+        }
         let probe = match engine.get_probe_result(file_idx, &stream_url).await {
             Ok(probe) => probe,
             Err(e) => {
@@ -976,6 +1001,9 @@ pub(crate) async fn get_tracks_by_url(
         .stream_engine()
         .refresh_hls_playback(&info_hash, file_idx, "hls-tracks-url")
         .await;
+    if let Some(refusal) = super::stream::hls_disk_refusal(&state, &engine, file_idx).await {
+        return refusal;
+    }
     let probe = match engine.get_probe_result(file_idx, &media_url).await {
         Ok(probe) => probe,
         Err(err) => {

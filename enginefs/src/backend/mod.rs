@@ -456,7 +456,7 @@ pub struct TorrentSpeedProfile {
 }
 
 /// Default maximum total connections across the session.
-pub const DEFAULT_BT_MAX_CONNECTIONS: u64 = 800;
+pub const DEFAULT_BT_MAX_CONNECTIONS: u64 = 400;
 /// Legacy sentinel value representing unlimited connections.
 pub const LEGACY_UNLIMITED_BT_MAX_CONNECTIONS: u64 = 65535;
 /// Upper bound applied to normalized total connections.
@@ -507,10 +507,10 @@ impl Default for TorrentSpeedProfile {
         Self {
             bt_download_speed_hard_limit: 0.0, // 0 = unlimited
             bt_download_speed_soft_limit: 0.0, // 0 = unlimited
-            bt_handshake_timeout: 20000,       // 20s - faster failure for dead peers
+            bt_handshake_timeout: 15_000,
             bt_max_connections: DEFAULT_BT_MAX_CONNECTIONS,
             bt_min_peers_for_stable: 5, // Lower barrier to entry
-            bt_request_timeout: 10000,  // 10s
+            bt_request_timeout: 8_000,
         }
     }
 }
@@ -782,7 +782,7 @@ mod tests {
     #[test]
     fn effective_connection_limits_caps_per_torrent() {
         let defaults = TorrentSpeedProfile::default();
-        assert_eq!(defaults.effective_connection_limits(), (800, 200, false));
+        assert_eq!(defaults.effective_connection_limits(), (400, 100, false));
 
         let legacy_unlimited = TorrentSpeedProfile {
             bt_max_connections: LEGACY_UNLIMITED_BT_MAX_CONNECTIONS,
@@ -790,7 +790,7 @@ mod tests {
         };
         assert_eq!(
             legacy_unlimited.effective_connection_limits(),
-            (800, 200, true)
+            (400, 100, true)
         );
 
         let small = TorrentSpeedProfile {
@@ -803,7 +803,7 @@ mod tests {
     #[test]
     fn effective_timeout_seconds_converts_and_clamps() {
         let defaults = TorrentSpeedProfile::default();
-        assert_eq!(defaults.effective_timeout_seconds(), (20, 10));
+        assert_eq!(defaults.effective_timeout_seconds(), (15, 8));
 
         let zero = TorrentSpeedProfile {
             bt_handshake_timeout: 0,

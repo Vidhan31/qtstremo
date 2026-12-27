@@ -23,6 +23,7 @@ struct PeerInfo;
 struct TrackerInfo;
 struct TrackerEntry;
 struct AlertInfo;
+struct AlertNotifier;
 struct DhtStats;
 struct SessionStats;
 struct MemoryStorageStats;
@@ -104,6 +105,8 @@ void session_add_dht_node(Session &session, rust::Str host, int32_t port);
 void session_dht_get_peers(Session &session, rust::Str info_hash);
 
 // Alerts
+void session_set_alert_notifier(Session &session,
+                                rust::Box<AlertNotifier> notifier);
 rust::Vec<AlertInfo> session_pop_alerts(Session &session);
 bool session_wait_for_alert(Session const &session, int32_t timeout_ms);
 void session_set_alert_mask(Session &session, uint32_t mask);

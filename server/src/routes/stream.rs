@@ -286,16 +286,34 @@ fn available_space_for_path(path: &FsPath) -> Option<u64> {
 
 fn available_space_for_path_uncached(path: &FsPath) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
+    available_space_on_mounts(
+        path,
+        disks
+            .iter()
+            .map(|disk| (disk.mount_point(), disk.available_space())),
+    )
+}
+
+fn available_space_on_mounts<'a>(
+    path: &FsPath,
+    mounts: impl IntoIterator<Item = (&'a FsPath, u64)>,
+) -> Option<u64> {
+    let path = std::fs::canonicalize(path).ok()?;
     let mut best_match_len = 0usize;
     let mut best_available = None;
 
-    for disk in &disks {
-        let mount = disk.mount_point();
+    for (mount, available) in mounts {
+        // Windows canonical paths use a verbatim prefix. Normalize the
+        // mount too so drive roots and volume mount points use that syntax.
+        #[cfg(windows)]
+        let canonical_mount = std::fs::canonicalize(mount).ok();
+        #[cfg(windows)]
+        let mount = canonical_mount.as_deref().unwrap_or(mount);
         if path.starts_with(mount) {
             let len = mount.as_os_str().len();
             if len >= best_match_len {
                 best_match_len = len;
-                best_available = Some(disk.available_space());
+                best_available = Some(available);
             }
         }
     }
@@ -340,25 +358,14 @@ fn ensure_download_disk_ready_with(
     scope: DiskCheckScope,
     available_space: impl FnOnce() -> Option<u64>,
 ) -> Result<(), String> {
-    std::fs::create_dir_all(root).map_err(|e| {
-        format!(
-            "download cache path is not writable: {} ({})",
-            root.display(),
-            e
-        )
-    })?;
+    std::fs::create_dir_all(root)
+        .map_err(|e| format!("download cache path is not writable ({})", e.kind()))?;
 
     let probe_seq = WRITE_PROBE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let probe_path = root.join(format!(".write-test-{}-{probe_seq}", std::process::id()));
     let write_result = std::fs::write(&probe_path, b"ok");
     let _ = std::fs::remove_file(&probe_path);
-    write_result.map_err(|e| {
-        format!(
-            "download cache path is not writable: {} ({})",
-            root.display(),
-            e
-        )
-    })?;
+    write_result.map_err(|e| format!("download cache path is not writable ({})", e.kind()))?;
 
     let existing_len = root
         .join(file_name)
@@ -366,23 +373,57 @@ fn ensure_download_disk_ready_with(
         .map_or(0, |metadata| metadata.len().min(file_size));
     let required = required_download_space(file_size, existing_len, requested_len, scope);
 
-    let available = available_space().ok_or_else(|| {
-        format!(
-            "could not determine available disk space for download cache: {}",
-            root.display()
-        )
-    })?;
+    let available = available_space().ok_or("could not determine available cache space")?;
 
     if available < required {
         return Err(format!(
-            "insufficient download cache space: available={} required={} root={}",
-            available,
-            required,
-            root.display()
+            "insufficient download cache space (available={available}, required={required})"
         ));
     }
 
     Ok(())
+}
+
+async fn disk_stream_refusal(
+    download_dir: std::path::PathBuf,
+    file_name: String,
+    size: u64,
+    requested_len: u64,
+    scope: DiskCheckScope,
+) -> Option<Response> {
+    let check = tokio::task::spawn_blocking(move || {
+        ensure_download_disk_ready(&download_dir, &file_name, size, requested_len, scope)
+    })
+    .await
+    .unwrap_or_else(|err| Err(err.to_string()));
+    check.err().map(|error| {
+        tracing::warn!(%error, "disk-backed stream cannot allocate cache space");
+        (
+            StatusCode::INSUFFICIENT_STORAGE,
+            "Torrent cache has insufficient space or is not writable",
+        )
+            .into_response()
+    })
+}
+
+pub(super) async fn hls_disk_refusal<H: TorrentHandle>(
+    state: &AppState,
+    engine: &enginefs::engine::Engine<H>,
+    file_idx: usize,
+) -> Option<Response> {
+    if !state.download_engine_disk_backed || engine.handle.is_file_complete(file_idx).await {
+        return None;
+    }
+    let files = engine.handle.get_files().await;
+    let file = files.into_iter().nth(file_idx)?;
+    disk_stream_refusal(
+        state.download_engine.download_dir.clone(),
+        file.name,
+        file.length,
+        file.length,
+        DiskCheckScope::Partial,
+    )
+    .await
 }
 
 fn disk_space_check_scope(flags: StreamRequestFlags) -> DiskCheckScope {
@@ -608,12 +649,12 @@ pub(crate) async fn stream_video(
     let stream_id = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed);
     let query = PlaybackQuery::parse(query_str.as_deref());
     let prefer_disk_stream = state.download_engine_disk_backed;
-    let mut engine_fs = if prefer_disk_stream {
+    let engine_fs = if prefer_disk_stream {
         Arc::clone(&state.download_engine)
     } else {
         Arc::clone(&state.engine)
     };
-    let mut download_storage_mode = if prefer_disk_stream {
+    let download_storage_mode = if prefer_disk_stream {
         "diskBacked"
     } else {
         "memoryOnly"
@@ -629,7 +670,7 @@ pub(crate) async fn stream_video(
     let range_header = headers
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok());
-    let mut target = match prepare_stream_target(
+    let target = match prepare_stream_target(
         &engine_fs,
         &info_hash,
         &requested_idx,
@@ -643,7 +684,8 @@ pub(crate) async fn stream_video(
         Err(resp) => return *resp,
     };
 
-    if prefer_disk_stream {
+    // Complete files can be replayed from disk without allocating more space.
+    if prefer_disk_stream && !target.engine.handle.is_file_complete(target.idx).await {
         let download_dir = engine_fs.download_dir.clone();
         let check_name = target.name.clone();
         let scope = disk_space_check_scope(StreamRequestFlags {
@@ -651,41 +693,16 @@ pub(crate) async fn stream_video(
             is_download: query.download,
             is_partial: target.is_partial,
         });
-        let check_res = tokio::task::spawn_blocking(move || {
-            ensure_download_disk_ready(
-                &download_dir,
-                &check_name,
-                target.size,
-                target.requested_content_length,
-                scope,
-            )
-        })
+        if let Some(refusal) = disk_stream_refusal(
+            download_dir,
+            check_name,
+            target.size,
+            target.requested_content_length,
+            scope,
+        )
         .await
-        .unwrap_or_else(|e| Err(e.to_string()));
-
-        if let Err(err) = check_res {
-            tracing::warn!(
-                stream_id,
-                info_hash = %info_hash,
-                file_idx = target.idx,
-                error = %err,
-                "disk-backed stream unavailable; switching this request to memory-only mode"
-            );
-            engine_fs = Arc::clone(&state.engine);
-            download_storage_mode = "memoryOnlyLowDiskFallback";
-            target = match prepare_stream_target(
-                &engine_fs,
-                &info_hash,
-                &requested_idx,
-                query_str.as_deref(),
-                &query.filters,
-                range_header,
-            )
-            .await
-            {
-                Ok(target) => target,
-                Err(resp) => return *resp,
-            };
+        {
+            return refusal;
         }
     }
 
@@ -1019,6 +1036,15 @@ mod tests {
     }
 
     #[test]
+    fn relative_cache_root_matches_an_absolute_mount() {
+        let mount = std::env::current_dir().expect("working directory");
+        assert_eq!(
+            available_space_on_mounts(FsPath::new("."), [(mount.as_path(), 42)]),
+            Some(42),
+        );
+    }
+
+    #[test]
     fn accepts_small_partial_download_when_cache_root_is_writable() {
         let temp = tempfile::tempdir().expect("temp dir");
         ensure_download_disk_ready_with(
@@ -1301,7 +1327,7 @@ mod tests {
         )
         .expect_err("full download must reserve the safety margin");
         assert!(
-            err.contains("insufficient download cache space: available=1000 required=536871912"),
+            err.contains("insufficient download cache space (available=1000, required=536871912)"),
             "{err}"
         );
     }
@@ -1519,6 +1545,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hls_probe_returns_insufficient_storage_when_cache_is_unwritable() {
+        let config_dir = tempfile::tempdir().expect("config dir");
+        let engine_root = tempfile::tempdir().expect("engine root");
+        let mut state = AppState::test_app_state(
+            engine_root.path().to_path_buf(),
+            crate::routes::system::ServerSettings::default(),
+            config_dir.path().to_path_buf(),
+        )
+        .await;
+        state.download_engine_disk_backed = true;
+        let (torrent, hash) = zero_length_torrent();
+        state
+            .download_engine
+            .add_torrent(enginefs::backend::TorrentSource::Bytes(torrent), None)
+            .await
+            .expect("add torrent");
+        let cache = &state.download_engine.download_dir;
+        std::fs::rename(cache, engine_root.path().join("saved-cache")).expect("move test cache");
+        std::fs::write(cache, b"blocks directory creation").expect("replace test cache with file");
+
+        let response = crate::routes::hls::get_probe(State(state), Path((hash, 1))).await;
+
+        assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
+    }
+
+    #[tokio::test]
     async fn hls_refresh_before_open_keeps_download_intent_reader_alive() {
         let config_dir = tempfile::tempdir().expect("config dir");
         let engine_root = tempfile::tempdir().expect("engine root");
@@ -1604,7 +1656,7 @@ mod tests {
         .expect_err("one byte below the margin must fail");
         assert!(
             err.contains(
-                "insufficient download cache space: available=536870911 required=536870912"
+                "insufficient download cache space (available=536870911, required=536870912)"
             ),
             "{err}"
         );

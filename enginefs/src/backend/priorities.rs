@@ -188,6 +188,34 @@ pub fn disk_backed_forward_window_pieces_for(intent: PlaybackIntent, piece_lengt
     cap_pieces_by_bytes(pieces, piece_length, byte_cap)
 }
 
+/// Sizes the steady playback window by media time, subject to byte and piece limits.
+pub fn disk_playback_window(
+    intent: PlaybackIntent,
+    piece_length: u64,
+    bitrate_bytes_per_sec: Option<u64>,
+    download_rate: u64,
+) -> i32 {
+    const MIB: u64 = 1024 * 1024;
+    if !matches!(
+        intent,
+        PlaybackIntent::DirectSequential | PlaybackIntent::HlsSequential
+    ) {
+        return disk_backed_forward_window_pieces_for(intent, piece_length);
+    }
+    let rate = bitrate_bytes_per_sec
+        .filter(|rate| *rate > 0)
+        .unwrap_or_else(|| download_rate.clamp(MIB, 4 * MIB));
+    let seconds = if download_rate > 0 && download_rate < rate {
+        8
+    } else {
+        20
+    };
+    let target = rate
+        .saturating_mul(seconds)
+        .clamp(4 * MIB, MAX_SEEK_HOT_WINDOW_BYTES);
+    pieces_for_bytes(target, piece_length).clamp(1, 256)
+}
+
 /// Computes the per-piece deadline step in milliseconds for `libtorrent`.
 pub fn playback_deadline_step_ms(
     piece_length: u64,
@@ -679,6 +707,24 @@ mod tests {
             consecutive_waits: 0,
             first_byte_sent: true,
         }
+    }
+
+    #[test]
+    fn disk_playback_window_tracks_media_time_and_limits_speculation() {
+        let mib = 1024 * 1024;
+        let intent = PlaybackIntent::DirectSequential;
+        assert_eq!(disk_playback_window(intent, mib, Some(mib), 3 * mib), 20);
+        assert_eq!(disk_playback_window(intent, 4 * mib, Some(mib), 3 * mib), 5);
+        assert_eq!(disk_playback_window(intent, mib, Some(mib), mib / 2), 8);
+        assert_eq!(
+            disk_playback_window(intent, mib, Some(20 * mib), 40 * mib),
+            128
+        );
+        assert_eq!(disk_playback_window(intent, mib, None, 0), 20);
+        assert_eq!(
+            disk_playback_window(PlaybackIntent::DirectInitial, mib, Some(20 * mib), 0),
+            4
+        );
     }
 
     #[test]

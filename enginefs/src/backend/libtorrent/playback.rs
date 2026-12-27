@@ -215,7 +215,28 @@ impl Drop for LibtorrentMetadataPermit {
 pub(crate) struct TorrentLayout {
     pub(crate) files: Arc<[libtorrent_sys::FileInfo]>,
     pub(crate) piece_length: u64,
-    completion: SyncRwLock<Vec<Option<bool>>>,
+    completion: SyncRwLock<HashMap<usize, FileCompletion>>,
+}
+
+struct FileCompletion {
+    present: Vec<u8>,
+    missing: usize,
+}
+
+impl FileCompletion {
+    fn new(present: Vec<u8>) -> Self {
+        let missing = present.iter().filter(|&&value| value == 0).count();
+        Self { present, missing }
+    }
+
+    fn mark_verified(&mut self, index: usize) {
+        if let Some(value) = self.present.get_mut(index)
+            && *value == 0
+        {
+            *value = 1;
+            self.missing -= 1;
+        }
+    }
 }
 
 struct TorrentPlaybackEntry {
@@ -457,6 +478,9 @@ enum PlaybackCommand {
         info_hash: String,
         piece: i32,
     },
+    ResyncCompletion {
+        info_hash: Option<String>,
+    },
 }
 
 pub(crate) struct LibtorrentPlaybackCoordinator {
@@ -550,6 +574,12 @@ impl LibtorrentPlaybackCoordinator {
         });
     }
 
+    pub(crate) fn resync_completion(&self, info_hash: Option<String>) {
+        let _ = self
+            .command_tx
+            .send(PlaybackCommand::ResyncCompletion { info_hash });
+    }
+
     pub(crate) async fn remove_torrent(&self, info_hash: &str) {
         let info_hash = info_hash.to_lowercase();
         let entry = { self.entries.write().remove(&info_hash) };
@@ -628,14 +658,10 @@ impl LibtorrentPlaybackCoordinator {
         }
         let piece_length = handle.piece_length().max(0) as u64;
         let files = Arc::<[libtorrent_sys::FileInfo]>::from(handle.files());
-        let completion = files
-            .iter()
-            .map(|file| (file.size <= 0 || file.downloaded >= file.size).then_some(true))
-            .collect();
         Ok(Some(Arc::new(TorrentLayout {
             files,
             piece_length,
-            completion: SyncRwLock::new(completion),
+            completion: SyncRwLock::default(),
         })))
     }
 
@@ -892,8 +918,8 @@ impl LibtorrentPlaybackCoordinator {
         layout: &TorrentLayout,
         file_idx: usize,
     ) -> Result<bool> {
-        if let Some(complete) = layout.completion.read().get(file_idx).copied().flatten() {
-            return Ok(complete);
+        if let Some(completion) = layout.completion.read().get(&file_idx) {
+            return Ok(completion.missing == 0);
         }
         let file = layout
             .files
@@ -903,12 +929,23 @@ impl LibtorrentPlaybackCoordinator {
         let handle = session
             .find_torrent(info_hash)
             .map_err(|error| anyhow!("Torrent not found: {error}"))?;
+        if file.size <= 0 {
+            return Ok(true);
+        }
+        // Serialize the snapshot with the alert updates. An alert queued
+        // before the snapshot may arrive again, so updates are idempotent.
+        let mut cached = layout.completion.write();
+        if let Some(completion) = cached.get(&file_idx) {
+            return Ok(completion.missing == 0);
+        }
         let presence = handle.piece_presence(file.first_piece, file.last_piece);
         let expected = usize::try_from(file.last_piece - file.first_piece + 1).unwrap_or(0);
-        let complete = presence.len() == expected && presence.iter().all(|present| *present != 0);
-        if let Some(cached) = layout.completion.write().get_mut(file_idx) {
-            *cached = Some(complete);
+        if presence.len() != expected {
+            return Ok(false);
         }
+        let completion = FileCompletion::new(presence);
+        let complete = completion.missing == 0;
+        cached.insert(file_idx, completion);
         Ok(complete)
     }
 
@@ -1562,12 +1599,10 @@ impl LibtorrentPlaybackCoordinator {
                 };
                 if let Some(layout) = entry.layout.get() {
                     let mut completion = layout.completion.write();
-                    for (file_idx, file) in layout.files.iter().enumerate() {
-                        if piece >= file.first_piece
-                            && piece <= file.last_piece
-                            && completion[file_idx] != Some(true)
-                        {
-                            completion[file_idx] = None;
+                    for (&file_idx, completion) in completion.iter_mut() {
+                        let file = &layout.files[file_idx];
+                        if let Ok(index) = usize::try_from(piece - file.first_piece) {
+                            completion.mark_verified(index);
                         }
                     }
                 }
@@ -1625,6 +1660,15 @@ impl LibtorrentPlaybackCoordinator {
                     }
                 }
             }
+            PlaybackCommand::ResyncCompletion { info_hash } => {
+                for (hash, entry) in self.entries.read().iter() {
+                    if info_hash.as_ref().is_none_or(|target| hash == target)
+                        && let Some(layout) = entry.layout.get()
+                    {
+                        layout.completion.write().clear();
+                    }
+                }
+            }
             PlaybackCommand::PieceInvalidated { info_hash, piece } => {
                 let entry = self.entries.read().get(&info_hash).cloned();
                 let Some(entry) = entry else {
@@ -1632,11 +1676,10 @@ impl LibtorrentPlaybackCoordinator {
                 };
                 if let Some(layout) = entry.layout.get() {
                     let mut completion = layout.completion.write();
-                    for (file_idx, file) in layout.files.iter().enumerate() {
-                        if piece >= file.first_piece && piece <= file.last_piece {
-                            completion[file_idx] = None;
-                        }
-                    }
+                    completion.retain(|&file_idx, _| {
+                        let file = &layout.files[file_idx];
+                        piece < file.first_piece || piece > file.last_piece
+                    });
                 }
             }
         }
@@ -1941,6 +1984,17 @@ mod tests {
             priority,
             deadline_ms,
         }
+    }
+
+    #[test]
+    fn file_completion_counts_each_missing_piece_once() {
+        let mut completion = FileCompletion::new(vec![1, 0, 1, 0]);
+        for piece in [0, 4, 1, 1] {
+            completion.mark_verified(piece);
+        }
+        assert_eq!(completion.missing, 1);
+        completion.mark_verified(3);
+        assert_eq!(completion.missing, 0);
     }
 
     #[test]

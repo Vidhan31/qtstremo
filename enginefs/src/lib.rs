@@ -107,6 +107,7 @@ pub struct BackendEngineFS<B: TorrentBackend> {
     /// Underlying torrent backend.
     pub backend: Arc<B>,
     engines: EngineRegistry<B::Handle>,
+    cache_eviction: RwLock<()>,
     tracker_manager: Arc<crate::trackers::TrackerManager>,
     /// Directory used for piece disk caching.
     pub cache_dir: std::path::PathBuf,
@@ -306,6 +307,7 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
         let efs = Self {
             backend: Arc::new(backend),
             engines: Arc::clone(&engines),
+            cache_eviction: RwLock::new(()),
             tracker_manager,
             cache_dir,
             download_dir,
@@ -641,25 +643,17 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
         source: TorrentSource,
         extra_trackers: Option<Vec<String>>,
     ) -> Result<Arc<Engine<B::Handle>>> {
-        // Start with default trackers
-        let mut trackers: Vec<String> = DEFAULT_TRACKERS
-            .iter()
-            .map(std::string::ToString::to_string)
-            .collect();
-
-        // Add cached trackers from tracker manager (already ranked by RTT)
-        let cached_trackers = self.tracker_manager.get_trackers().await;
-        trackers.extend(cached_trackers);
-
-        // Add any extra trackers provided
-        if let Some(extra) = extra_trackers {
-            trackers.extend(extra);
-        }
-        trackers.sort();
-        trackers.dedup();
+        // Keep the addon's trackers first, followed by the cached RTT ranking
+        // and the built-in fallback list. Deduplicate without changing order.
+        let mut trackers = extra_trackers.unwrap_or_default();
+        trackers.extend(self.tracker_manager.get_trackers().await);
+        trackers.extend(DEFAULT_TRACKERS.iter().map(ToString::to_string));
+        let mut seen = std::collections::HashSet::new();
+        trackers.retain(|tracker| seen.insert(tracker.clone()));
 
         debug!(count = trackers.len(), "Adding torrent with trackers");
 
+        let _admission = self.cache_eviction.read().await;
         let handle = self.backend.add_torrent(source, trackers).await?;
         let info_hash = handle.info_hash();
 
@@ -703,6 +697,12 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
     pub async fn remove_engine(&self, info_hash: &str) {
         let mut engines = self.engines.write().await;
         engines.remove(lowercased_info_hash(info_hash).as_ref());
+    }
+
+    /// Blocks torrent admission while the cache cleaner snapshots ownership
+    /// and unlinks inactive files. Existing torrents remain available.
+    pub async fn lock_cache_eviction(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.cache_eviction.write().await
     }
 
     /// Returns statistics snapshots for all active torrent engines.

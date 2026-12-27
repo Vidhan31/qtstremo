@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstddef>
 #include <iterator>
+#include <memory>
 #include <sstream>
 #include <utility>
 
@@ -747,11 +748,18 @@ void session_dht_get_peers(Session &session, rust::Str info_hash) {
 
 // ALERTS
 
+void session_set_alert_notifier(Session &session,
+                                rust::Box<AlertNotifier> notifier) {
+  auto shared = std::make_shared<rust::Box<AlertNotifier>>(std::move(notifier));
+  session.session.set_alert_notify([shared] { (*shared)->notify(); });
+}
+
 rust::Vec<AlertInfo> session_pop_alerts(Session &session) {
   rust::Vec<AlertInfo> result;
   std::vector<lt::alert *> alerts;
   session.session.pop_alerts(&alerts);
 
+  result.reserve(alerts.size());
   for (const lt::alert *a : alerts) {
     AlertInfo info;
     info.alert_type = a->type();
@@ -784,11 +792,9 @@ rust::Vec<AlertInfo> session_pop_alerts(Session &session) {
     if (const auto *rpa = dynamic_cast<const lt::read_piece_alert *>(a)) {
       info.piece_index = static_cast<int32_t>(rpa->piece);
       if (rpa->buffer && rpa->size > 0) {
-        info.piece_data.reserve(rpa->size);
-        const char *buf = rpa->buffer.get();
-        for (int i = 0; i < rpa->size; ++i) {
-          info.piece_data.push_back(static_cast<uint8_t>(buf[i]));
-        }
+        auto const *buf = reinterpret_cast<const uint8_t *>(rpa->buffer.get());
+        info.piece_data = copy_native_bytes(rust::Slice<const uint8_t>(
+            buf, static_cast<std::size_t>(rpa->size)));
       }
     }
 

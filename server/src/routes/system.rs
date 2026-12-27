@@ -268,7 +268,7 @@ pub(crate) fn default_trackers_url() -> String {
 }
 
 pub(crate) fn default_seeding_enabled() -> bool {
-    true
+    false
 }
 
 pub(crate) fn default_auto_update_enabled() -> bool {
@@ -406,6 +406,7 @@ impl Default for ServerSettings {
                     .to_string()
             });
 
+        let torrent = enginefs::backend::TorrentSpeedProfile::default();
         Self {
             app_path: std::env::current_exe().map_or_else(
                 |_| "/usr/bin/stremio-server".to_string(),
@@ -415,12 +416,12 @@ impl Default for ServerSettings {
             cache_root,
             cache_size: Some(10.0 * 1024.0 * 1024.0 * 1024.0), // 10GB
             proxy_streams_enabled: false,
-            bt_max_connections: enginefs::backend::DEFAULT_BT_MAX_CONNECTIONS,
-            bt_handshake_timeout: 20000,
-            bt_request_timeout: 10000,
-            bt_download_speed_soft_limit: 0.0,
-            bt_download_speed_hard_limit: 0.0,
-            bt_min_peers_for_stable: 5,
+            bt_max_connections: torrent.bt_max_connections,
+            bt_handshake_timeout: torrent.bt_handshake_timeout,
+            bt_request_timeout: torrent.bt_request_timeout,
+            bt_download_speed_soft_limit: torrent.bt_download_speed_soft_limit,
+            bt_download_speed_hard_limit: torrent.bt_download_speed_hard_limit,
+            bt_min_peers_for_stable: torrent.bt_min_peers_for_stable,
             bt_enable_dht: default_bt_enable_dht(),
             bt_enable_pex: default_bt_enable_pex(),
             bt_enable_lsd: default_bt_enable_lsd(),

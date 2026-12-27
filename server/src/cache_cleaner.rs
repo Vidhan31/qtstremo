@@ -106,7 +106,11 @@ fn collect_protected_paths(
     protected_paths: &mut HashSet<std::path::PathBuf>,
 ) {
     for (_, stats) in engines {
-        if stats.files.is_empty() {
+        if !stats.has_metadata {
+            // The torrent can acquire metadata while eviction is running.
+            // Its paths are unknown until then, so protect the root.
+            protected_paths.insert(root.to_path_buf());
+        } else if stats.files.is_empty() {
             protected_paths.insert(root.join(&stats.name));
         } else {
             for file in stats.files {
@@ -139,7 +143,17 @@ async fn clean_cache(state: &Arc<AppState>) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // 1. Identify protected files matching current active engines
+    let scanned = scan_download_dirs(download_dirs).await;
+
+    // Freeze admission after the filesystem scan so a torrent cannot start
+    // using a candidate between the ownership snapshot and its removal.
+    let _engine_eviction = state.engine.lock_cache_eviction().await;
+    let distinct_download_engine = !Arc::ptr_eq(&state.engine, &state.download_engine);
+    let _download_eviction = if distinct_download_engine {
+        Some(state.download_engine.lock_cache_eviction().await)
+    } else {
+        None
+    };
     let mut protected_paths = HashSet::new();
 
     collect_protected_paths(
@@ -147,13 +161,15 @@ async fn clean_cache(state: &Arc<AppState>) -> anyhow::Result<()> {
         state.engine.get_all_statistics().await,
         &mut protected_paths,
     );
-    collect_protected_paths(
-        &state.download_engine.download_dir,
-        state.download_engine.get_all_statistics().await,
-        &mut protected_paths,
-    );
+    if distinct_download_engine {
+        collect_protected_paths(
+            &state.download_engine.download_dir,
+            state.download_engine.get_all_statistics().await,
+            &mut protected_paths,
+        );
+    }
 
-    clean_download_dirs(&download_dirs, &protected_paths, limit).await;
+    evict_scanned_files(scanned, &protected_paths, limit).await;
     Ok(())
 }
 
@@ -180,16 +196,24 @@ struct ScannedFile {
     expired: bool,
 }
 
-async fn scan_download_dirs(
-    download_dirs: Vec<std::path::PathBuf>,
-    protected_paths: HashSet<std::path::PathBuf>,
-) -> (Vec<ScannedFile>, u64) {
+fn allocated_file_bytes(metadata: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.blocks().saturating_mul(512)
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.len()
+    }
+}
+
+async fn scan_download_dirs(download_dirs: Vec<std::path::PathBuf>) -> Vec<ScannedFile> {
     let thirty_days = Duration::from_hours(720);
     let now = std::time::SystemTime::now();
 
     tokio::task::spawn_blocking(move || {
         let mut files = Vec::new();
-        let mut protected_size = 0u64;
 
         for download_dir in download_dirs {
             if !download_dir.exists() {
@@ -214,14 +238,13 @@ async fn scan_download_dirs(
                 {
                     continue;
                 }
-                let Ok(metadata) = entry.metadata() else {
+                let Ok(metadata) = std::fs::symlink_metadata(&path) else {
                     continue;
                 };
-                let size = metadata.len();
-                if is_protected_path(&path, &protected_paths) {
-                    protected_size += size;
+                if !metadata.is_file() {
                     continue;
                 }
+                let size = allocated_file_bytes(&metadata);
 
                 let (modified, expired) = match metadata.modified() {
                     Ok(modified) => {
@@ -241,25 +264,38 @@ async fn scan_download_dirs(
             }
         }
 
-        (files, protected_size)
+        files
     })
     .await
     .unwrap_or_else(|e| {
         error!("Cache scan task failed: {}", e);
-        (Vec::new(), 0)
+        Vec::new()
     })
 }
 
+#[cfg(test)]
 async fn clean_download_dirs(
     download_dirs: &[std::path::PathBuf],
     protected_paths: &HashSet<std::path::PathBuf>,
     limit: u64,
 ) {
-    let (scanned, mut total_size) =
-        scan_download_dirs(download_dirs.to_vec(), protected_paths.clone()).await;
+    let scanned = scan_download_dirs(download_dirs.to_vec()).await;
+    evict_scanned_files(scanned, protected_paths, limit).await;
+}
 
+async fn evict_scanned_files(
+    scanned: Vec<ScannedFile>,
+    protected_paths: &HashSet<std::path::PathBuf>,
+    limit: u64,
+) {
+    let mut total_size = 0;
     let mut files = Vec::new();
     for entry in scanned {
+        if is_protected_path(&entry.path, protected_paths) {
+            total_size += entry.size;
+            continue;
+        }
+
         if entry.expired {
             info!(
                 "File older than 30 days, deleting: {}",
@@ -296,16 +332,6 @@ async fn clean_download_dirs(
         for entry in files {
             if total_size <= limit {
                 break;
-            }
-
-            if entry.size > limit {
-                info!(
-                    "cache soft limit exceeded by single retained file: {} size={} limit={}",
-                    path_name_for_log(&entry.path),
-                    entry.size,
-                    limit
-                );
-                continue;
             }
 
             debug!(
@@ -358,9 +384,11 @@ mod tests {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).expect("create parent");
         }
-        let file = std::fs::File::create(path).expect("create file");
-        file.set_len(u64::try_from(len).expect("len fits in u64"))
-            .expect("set len");
+        std::fs::write(path, vec![0x5a; len]).expect("write file");
+        let file = std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open file");
         let modified = SystemTime::now().checked_sub(age).expect("valid mtime");
         file.set_modified(modified).expect("set modified");
     }
@@ -509,11 +537,12 @@ mod tests {
         write_file_with_age(&newest_young, 40, Duration::from_hours(1));
 
         let protected = HashSet::from([protected_exact.clone(), root.join("active_dir")]);
-        // Protected total = 70; young unprotected = 10 + 50 + 40 = 100.
-        // Total after expired removal = 170. With limit 115, deleting oldest
-        // unprotected (almost_expired: 10 is oldest young, then oldest_young: 50)
-        // brings total to 110 <= 115, keeping newest_young (40).
-        clean_download_dirs(std::slice::from_ref(&root), &protected, 115).await;
+        // Keep the protected files and exactly one unprotected file.
+        let limit = [&protected_exact, &protected_dir_child, &newest_young]
+            .iter()
+            .map(|path| allocated_file_bytes(&std::fs::metadata(path).unwrap()))
+            .sum();
+        clean_download_dirs(std::slice::from_ref(&root), &protected, limit).await;
 
         assert!(meta_old.exists(), ".metadata must never be evicted");
         assert!(
@@ -549,53 +578,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clean_download_dirs_skips_single_file_larger_than_limit_and_handles_zero_limit() {
+    async fn eviction_respects_ownership_acquired_after_the_scan() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let video = root.join("active.mkv");
+        write_file_with_age(&video, 64 * 1024, Duration::from_secs(60));
+        let scanned = scan_download_dirs(vec![root.to_path_buf()]).await;
+        assert_eq!(scanned.len(), 1);
+        assert!(scanned[0].size > 1);
+
+        evict_scanned_files(scanned, &HashSet::from([video.clone()]), 1).await;
+
+        assert!(video.is_file());
+    }
+
+    #[tokio::test]
+    async fn clean_download_dirs_evicts_inactive_oversized_files_and_handles_zero_limit() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path().join("dl");
         let huge = root.join("huge.mkv");
         let small = root.join("small.mkv");
         let expired = root.join("old.mkv");
 
-        write_file_with_age(&huge, 500, Duration::from_hours(20));
-        write_file_with_age(&small, 40, Duration::from_hours(1));
-        write_file_with_age(&expired, 20, Duration::from_hours(721));
+        write_file_with_age(&huge, 64 * 1024, Duration::from_hours(20));
+        write_file_with_age(&small, 4 * 1024, Duration::from_hours(1));
+        write_file_with_age(&expired, 4 * 1024, Duration::from_hours(721));
 
-        // limit = 0 (e.g., negative/NaN cache_size) still evicts expired files, skips size eviction
-        // even for a 0-byte file (which satisfies size <= limit).
-        let zero_byte = root.join("zero.bin");
-        write_file_with_age(&zero_byte, 0, Duration::from_hours(1));
         clean_download_dirs(std::slice::from_ref(&root), &HashSet::new(), 0).await;
         assert!(!expired.exists());
         assert!(huge.exists());
         assert!(small.exists());
-        assert!(zero_byte.exists(), "limit = 0 must skip size eviction");
-        std::fs::remove_file(&zero_byte).expect("remove zero_byte");
 
-        // Exact boundary: total_size == limit (540 == 540) must NOT evict anything.
-        clean_download_dirs(std::slice::from_ref(&root), &HashSet::new(), 540).await;
-        assert!(huge.exists());
+        let limit = allocated_file_bytes(&std::fs::metadata(&small).unwrap());
+        assert!(allocated_file_bytes(&std::fs::metadata(&huge).unwrap()) > limit);
+        clean_download_dirs(std::slice::from_ref(&root), &HashSet::new(), limit).await;
+        assert!(!huge.exists());
         assert!(small.exists());
-
-        // With limit = 100, huge (500 > 100) is skipped rather than deleted, while small (40) is deleted.
-        clean_download_dirs(std::slice::from_ref(&root), &HashSet::new(), 100).await;
-        assert!(
-            huge.exists(),
-            "single retained file larger than limit must be skipped"
-        );
-        assert!(
-            !small.exists(),
-            "smaller file must still be evicted while total_size > limit"
-        );
-
-        // Exact boundary: single file with size == limit (500 == 500) IS eligible for eviction when total_size > limit.
-        let extra = root.join("extra.mkv");
-        write_file_with_age(&extra, 1, Duration::from_hours(1));
-        clean_download_dirs(std::slice::from_ref(&root), &HashSet::new(), 500).await;
-        assert!(
-            !huge.exists(),
-            "file with size == limit must be evicted when total_size > limit"
-        );
-        assert!(extra.exists());
     }
 
     #[tokio::test]
