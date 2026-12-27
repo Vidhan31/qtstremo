@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 class QAbstractNativeEventFilter;
 class QJSEngine;
@@ -333,6 +334,9 @@ private:
     void loadResolvedMedia(const QString& urlOrPath, const QVector<PlayerHttpHeaderEntry>& headers,
                            double startOffsetSecs, const QVector<PlayerSubtitleEntry>& subtitles,
                            std::uint64_t generation);
+    void syncMinimizedPause();
+    bool shouldPauseForMinimizedWindow() const;
+    bool requestPause(bool paused);
     void applyHttpHeaders(const QVector<PlayerHttpHeaderEntry>& headers);
     void applySubtitleStyle(const PlayerSubtitleStyleEntry& style);
     bool isCurrentPlaylistEntryLoaded() const;
@@ -407,6 +411,7 @@ private:
     std::shared_ptr<WakeupState> m_wakeupState;
 
     mpv_handle* m_mpv = nullptr;
+    std::optional<PlayerLoadMediaEntry> m_pendingMediaLoad;
     std::uint64_t m_streamGeneration = 0;
     std::int64_t m_activePlaylistEntryId = 0;
     std::int64_t m_startedPlaylistEntryId = 0;
@@ -417,7 +422,12 @@ private:
     bool m_fileLoaded = false;
     bool m_coreIdle = true;
     bool m_paused = false;
+    bool m_requestedPause = false;
+    bool m_pauseOnMinimize = false;
+    bool m_pausedForMinimize = false;
     bool m_buffering = false;
+    std::uint64_t m_cachePauseEvents = 0;
+    std::uint64_t m_filteredHwdecTextureWarnings = 0;
     bool m_seeking = false;
     bool m_eofReached = false;
     bool m_playing = false;

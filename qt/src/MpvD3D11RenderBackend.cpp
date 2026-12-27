@@ -110,8 +110,8 @@ DxgiAdapterInfo queryAdapterInfo(ID3D11Device* device) {
         if (SUCCEEDED(adapter1->GetDesc1(&desc1))) {
             info.vendor = vendorNameFromPciId(desc1.VendorId);
             info.renderer = QString::fromWCharArray(desc1.Description);
-            info.isSoftware = ((desc1.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0U) ||
-                              isSoftwareOrTranslationRenderer(info.vendor, info.renderer);
+            info.isSoftware =
+                ((desc1.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0U) || isSoftwareRenderer(info.vendor, info.renderer);
             return info;
         }
     }
@@ -120,7 +120,7 @@ DxgiAdapterInfo queryAdapterInfo(ID3D11Device* device) {
     if (SUCCEEDED(adapter->GetDesc(&desc))) {
         info.vendor = vendorNameFromPciId(desc.VendorId);
         info.renderer = QString::fromWCharArray(desc.Description);
-        info.isSoftware = isSoftwareOrTranslationRenderer(info.vendor, info.renderer);
+        info.isSoftware = isSoftwareRenderer(info.vendor, info.renderer);
     }
     return info;
 }
@@ -303,6 +303,11 @@ void MpvD3D11RenderBackend::onSceneGraphError(QQuickWindow::SceneGraphError erro
                                            .arg(static_cast<int>(error))
                                            .arg(sanitizeMediaTargetForLog(message));
     m_recreateRequested.store(true, std::memory_order_release);
+    auto next = diagnostics();
+    next.activeRenderer = VideoRendererActive::None;
+    next.contextCreationFailed = true;
+    next.fallbackReason = tr("Qt could not prepare the video output.");
+    updateDiagnostics(next);
     emit contextInvalidated();
 }
 
@@ -355,7 +360,9 @@ void MpvD3D11RenderBackend::onMpvUpdate(void* ctx) {
     if (state == nullptr || !state->enabled.load(std::memory_order_acquire)) {
         return;
     }
-    state->pendingUpdate.store(true, std::memory_order_release);
+    if (state->pendingUpdate.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
     const QMutexLocker lock(&state->mutex);
     if (!state->enabled.load(std::memory_order_acquire) || state->window == nullptr) {
         return;
@@ -477,6 +484,7 @@ bool MpvD3D11RenderBackend::ensureRenderContextOnRenderThread(mpv_handle* mpv, I
     if (!ok) {
         qCCritical(lcMpvD3D11) << "failed to create libmpv D3D11 render context:" << mpv_error_string(err);
         next.activeRenderer = VideoRendererActive::None;
+        next.contextCreationFailed = true;
         next.fallbackReason =
             QStringLiteral("Failed to create libmpv render context: %1").arg(QString::fromUtf8(mpv_error_string(err)));
         updateDiagnostics(next);
@@ -500,7 +508,12 @@ bool MpvD3D11RenderBackend::ensureRenderContextOnRenderThread(mpv_handle* mpv, I
     updateDiagnostics(next);
     const bool swRenderer = adapterInfo.isSoftware;
     QMetaObject::invokeMethod(
-        this, [this, hwdecChain, swRenderer]() { emit hwdecPolicyDetected(hwdecChain, swRenderer); },
+        this,
+        [this, hwdecChain, swRenderer]() {
+            if (!m_recreateRequested.load(std::memory_order_acquire)) {
+                emit hwdecPolicyDetected(hwdecChain, swRenderer);
+            }
+        },
         Qt::QueuedConnection);
     if (!fallbackReason.isEmpty()) {
         emitFallbackIfNeeded(fallbackReason);
@@ -566,7 +579,12 @@ void MpvD3D11RenderBackend::onBeforeRenderPassRecording() {
                     {.type = MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, .data = &block},
                     {.type = MPV_RENDER_PARAM_INVALID, .data = nullptr},
                 };
-                mpv_render_context_render(m_renderCtx, skipParams);
+                if (mpv_render_context_render(m_renderCtx, skipParams) >= 0) {
+                    // libmpv expects completion feedback for a skipped frame too.
+                    mpv_render_context_report_swap(m_renderCtx);
+                    m_hiddenFramesSkipped.fetch_add(1, std::memory_order_relaxed);
+                    m_swapReports.fetch_add(1, std::memory_order_relaxed);
+                }
             }
         }
         return;
@@ -666,6 +684,7 @@ void MpvD3D11RenderBackend::onBeforeRenderPassRecording() {
     d3dContext->ClearState();
     window->endExternalCommands();
 
+    countRender(hasNewFrame, renderErr >= 0);
     if (renderErr < 0) {
         if (m_lastRenderError != renderErr) {
             m_lastRenderError = renderErr;
@@ -697,6 +716,7 @@ void MpvD3D11RenderBackend::onBeforeRenderPassRecording() {
 void MpvD3D11RenderBackend::onFrameSwapped() {
     if (m_renderCtx != nullptr && m_renderedNewFrame.exchange(false, std::memory_order_acq_rel)) {
         mpv_render_context_report_swap(m_renderCtx);
+        m_swapReports.fetch_add(1, std::memory_order_relaxed);
     }
 }
 

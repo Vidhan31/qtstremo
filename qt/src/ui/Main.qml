@@ -26,10 +26,10 @@ T.ApplicationWindow {
 
     onInPlayerRouteChanged: {
         window.playerHudVisible = true;
-        MpvPlayerController.setActive(window.inPlayerRoute);
         if (!window.inPlayerRoute) {
             MpvPlayerController.stop();
         }
+        MpvPlayerController.setActive(window.inPlayerRoute);
     }
 
     Connections {

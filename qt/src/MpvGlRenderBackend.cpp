@@ -329,6 +329,11 @@ void MpvGlRenderBackend::onSceneGraphError(QQuickWindow::SceneGraphError error, 
                                         .arg(sanitizeMediaTargetForLog(message));
     m_recreateRequested.store(true, std::memory_order_release);
     m_targetDepthDirty.store(true, std::memory_order_release);
+    auto next = diagnostics();
+    next.activeRenderer = VideoRendererActive::None;
+    next.contextCreationFailed = true;
+    next.fallbackReason = tr("Qt could not prepare the video output.");
+    updateDiagnostics(next);
     emit contextInvalidated();
 }
 
@@ -399,7 +404,9 @@ void MpvGlRenderBackend::onMpvUpdate(void* ctx) {
     if (state == nullptr || !state->enabled.load(std::memory_order_acquire)) {
         return;
     }
-    state->pendingUpdate.store(true, std::memory_order_release);
+    if (state->pendingUpdate.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
     const QMutexLocker lock(&state->mutex);
     if (!state->enabled.load(std::memory_order_acquire) || state->window == nullptr) {
         return;
@@ -416,6 +423,7 @@ void MpvGlRenderBackend::destroyRenderContextOnRenderThread(bool emitInvalidated
     mpv_render_context_free(m_renderCtx);
     m_renderCtx = nullptr;
     m_renderCtxMpv = nullptr;
+    m_lastRenderError = 0;
     m_renderedNewFrame.store(false, std::memory_order_release);
     m_targetDepthDirty.store(true, std::memory_order_release);
 
@@ -498,7 +506,7 @@ bool MpvGlRenderBackend::ensureRenderContextOnRenderThread(mpv_handle* mpv) {
     }
 
     const GlCapabilityInfo glInfo = queryGlCapabilities(glCtx);
-    const bool swRenderer = isSoftwareOrTranslationRenderer(glInfo.vendor, glInfo.renderer);
+    const bool swRenderer = isSoftwareRenderer(glInfo.vendor, glInfo.renderer);
     const QString hwdecChain = recommendedLinuxHwdecChain(glInfo.vendor, glInfo.renderer);
 
     VideoRendererPreference requested = VideoRendererPreference::GpuNext;
@@ -545,6 +553,7 @@ bool MpvGlRenderBackend::ensureRenderContextOnRenderThread(mpv_handle* mpv) {
     if (!ok) {
         qCCritical(lcMpvGl) << "failed to create libmpv OpenGL render context:" << mpv_error_string(err);
         next.activeRenderer = VideoRendererActive::None;
+        next.contextCreationFailed = true;
         next.fallbackReason =
             QStringLiteral("Failed to create libmpv render context: %1").arg(QString::fromUtf8(mpv_error_string(err)));
         updateDiagnostics(next);
@@ -566,7 +575,12 @@ bool MpvGlRenderBackend::ensureRenderContextOnRenderThread(mpv_handle* mpv) {
 
     updateDiagnostics(next);
     QMetaObject::invokeMethod(
-        this, [this, hwdecChain, swRenderer]() { emit hwdecPolicyDetected(hwdecChain, swRenderer); },
+        this,
+        [this, hwdecChain, swRenderer]() {
+            if (!m_recreateRequested.load(std::memory_order_acquire)) {
+                emit hwdecPolicyDetected(hwdecChain, swRenderer);
+            }
+        },
         Qt::QueuedConnection);
     if (!fallbackReason.isEmpty()) {
         emitFallbackIfNeeded(fallbackReason);
@@ -632,7 +646,12 @@ void MpvGlRenderBackend::onBeforeRenderPassRecording() {
                     {.type = MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, .data = &block},
                     {.type = MPV_RENDER_PARAM_INVALID, .data = nullptr},
                 };
-                mpv_render_context_render(m_renderCtx, skipParams);
+                if (mpv_render_context_render(m_renderCtx, skipParams) >= 0) {
+                    // libmpv expects completion feedback for a skipped frame too.
+                    mpv_render_context_report_swap(m_renderCtx);
+                    m_hiddenFramesSkipped.fetch_add(1, std::memory_order_relaxed);
+                    m_swapReports.fetch_add(1, std::memory_order_relaxed);
+                }
             }
         }
         return;
@@ -687,10 +706,18 @@ void MpvGlRenderBackend::onBeforeRenderPassRecording() {
         {.type = MPV_RENDER_PARAM_INVALID, .data = nullptr},
     };
     QQuickOpenGLUtils::resetOpenGLState();
-    mpv_render_context_render(m_renderCtx, params);
+    const int renderErr = mpv_render_context_render(m_renderCtx, params);
 
     window->endExternalCommands();
-
+    countRender(hasNewFrame, renderErr >= 0);
+    if (renderErr < 0) {
+        if (m_lastRenderError != renderErr) {
+            qCWarning(lcMpvGl) << "mpv_render_context_render failed:" << mpv_error_string(renderErr);
+        }
+        m_lastRenderError = renderErr;
+        return;
+    }
+    m_lastRenderError = 0;
     if (hasNewFrame) {
         m_renderedNewFrame.store(true, std::memory_order_release);
     }
@@ -712,6 +739,7 @@ void MpvGlRenderBackend::onBeforeRenderPassRecording() {
 void MpvGlRenderBackend::onFrameSwapped() {
     if (m_renderCtx != nullptr && m_renderedNewFrame.exchange(false, std::memory_order_acq_rel)) {
         mpv_render_context_report_swap(m_renderCtx);
+        m_swapReports.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
