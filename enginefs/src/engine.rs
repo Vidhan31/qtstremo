@@ -385,18 +385,31 @@ impl<H: TorrentHandle> Engine<H> {
         let length = files[file_idx].length;
         let name = files[file_idx].name.clone();
 
-        // Try to recover bitrate from probe cache if available
+        // Estimate the total container bitrate from cached probe metadata.
+        // A direct stream should never wait for a probe just to size its window.
         let bitrate = {
             let cache = self.probe_cache.lock().await;
             cache.get(&file_idx).and_then(|res| {
-                // Find video stream and get its bitrate
-                res.streams
-                    .iter()
-                    .filter(|s| s.codec_type == "video")
-                    .find_map(|s| s.bitrate)
+                if res.duration.is_finite() && res.duration >= 1.0 && length > 0 {
+                    #[expect(
+                        clippy::as_conversions,
+                        clippy::cast_precision_loss,
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "Approximate positive container bitrate for read-ahead"
+                    )]
+                    let bytes_per_second = (length as f64 / res.duration).ceil() as u64;
+                    Some(bytes_per_second)
+                } else {
+                    res.streams
+                        .iter()
+                        .filter(|s| matches!(s.codec_type.as_str(), "video" | "audio"))
+                        .filter_map(|s| s.bitrate)
+                        .reduce(u64::saturating_add)
+                        .map(|bits| bits.div_ceil(8))
+                }
             })
         };
-
         if let Some(br) = bitrate {
             tracing::debug!(
                 "get_file: using bitrate {} B/s from probe cache for file {}",
@@ -436,13 +449,7 @@ impl<H: TorrentHandle> Engine<H> {
         let reader_start = Instant::now();
         let reader = self
             .handle
-            .get_file_reader(
-                file_idx,
-                start_offset,
-                priority,
-                bitrate.map(|b| b / 8),
-                intent,
-            )
+            .get_file_reader(file_idx, start_offset, priority, bitrate, intent)
             .await
             .ok()?;
         tracing::debug!(
@@ -1290,14 +1297,14 @@ mod tests {
         assert!(engine.get_file(5, 0, 1).await.is_none());
         assert_eq!(engine.active_streams.load(Ordering::Relaxed), 0);
 
-        // DirectInitial at offset 0 with non-255 priority prepares file and passes video bitrate/8.
+        // DirectInitial at offset 0 with non-255 priority prepares file and passes the container byte rate.
         let fh = engine
             .get_file_with_intent(0, 0, 7, PlaybackIntent::DirectInitial)
             .await
             .expect("open direct initial");
         assert_eq!(engine.active_streams.load(Ordering::Relaxed), 1);
         assert_eq!(handle.state().prepare_calls, vec![0]);
-        assert_eq!(handle.state().recorded_bitrates, vec![Some(1_000_000)]);
+        assert_eq!(handle.state().recorded_bitrates, vec![Some(1)]);
         drop(fh);
         assert_eq!(engine.active_streams.load(Ordering::Relaxed), 0);
 

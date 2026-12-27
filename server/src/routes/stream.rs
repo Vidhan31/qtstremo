@@ -340,25 +340,14 @@ fn ensure_download_disk_ready_with(
     scope: DiskCheckScope,
     available_space: impl FnOnce() -> Option<u64>,
 ) -> Result<(), String> {
-    std::fs::create_dir_all(root).map_err(|e| {
-        format!(
-            "download cache path is not writable: {} ({})",
-            root.display(),
-            e
-        )
-    })?;
+    std::fs::create_dir_all(root)
+        .map_err(|e| format!("download cache path is not writable ({})", e.kind()))?;
 
     let probe_seq = WRITE_PROBE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let probe_path = root.join(format!(".write-test-{}-{probe_seq}", std::process::id()));
     let write_result = std::fs::write(&probe_path, b"ok");
     let _ = std::fs::remove_file(&probe_path);
-    write_result.map_err(|e| {
-        format!(
-            "download cache path is not writable: {} ({})",
-            root.display(),
-            e
-        )
-    })?;
+    write_result.map_err(|e| format!("download cache path is not writable ({})", e.kind()))?;
 
     let existing_len = root
         .join(file_name)
@@ -366,19 +355,11 @@ fn ensure_download_disk_ready_with(
         .map_or(0, |metadata| metadata.len().min(file_size));
     let required = required_download_space(file_size, existing_len, requested_len, scope);
 
-    let available = available_space().ok_or_else(|| {
-        format!(
-            "could not determine available disk space for download cache: {}",
-            root.display()
-        )
-    })?;
+    let available = available_space().ok_or("could not determine available cache space")?;
 
     if available < required {
         return Err(format!(
-            "insufficient download cache space: available={} required={} root={}",
-            available,
-            required,
-            root.display()
+            "insufficient download cache space (available={available}, required={required})"
         ));
     }
 
@@ -608,12 +589,12 @@ pub(crate) async fn stream_video(
     let stream_id = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed);
     let query = PlaybackQuery::parse(query_str.as_deref());
     let prefer_disk_stream = state.download_engine_disk_backed;
-    let mut engine_fs = if prefer_disk_stream {
+    let engine_fs = if prefer_disk_stream {
         Arc::clone(&state.download_engine)
     } else {
         Arc::clone(&state.engine)
     };
-    let mut download_storage_mode = if prefer_disk_stream {
+    let download_storage_mode = if prefer_disk_stream {
         "diskBacked"
     } else {
         "memoryOnly"
@@ -629,7 +610,7 @@ pub(crate) async fn stream_video(
     let range_header = headers
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok());
-    let mut target = match prepare_stream_target(
+    let target = match prepare_stream_target(
         &engine_fs,
         &info_hash,
         &requested_idx,
@@ -643,7 +624,8 @@ pub(crate) async fn stream_video(
         Err(resp) => return *resp,
     };
 
-    if prefer_disk_stream {
+    // Complete files can be replayed from disk without allocating more space.
+    if prefer_disk_stream && !target.engine.handle.is_file_complete(target.idx).await {
         let download_dir = engine_fs.download_dir.clone();
         let check_name = target.name.clone();
         let scope = disk_space_check_scope(StreamRequestFlags {
@@ -669,23 +651,13 @@ pub(crate) async fn stream_video(
                 info_hash = %info_hash,
                 file_idx = target.idx,
                 error = %err,
-                "disk-backed stream unavailable; switching this request to memory-only mode"
+                "disk-backed stream cannot allocate cache space"
             );
-            engine_fs = Arc::clone(&state.engine);
-            download_storage_mode = "memoryOnlyLowDiskFallback";
-            target = match prepare_stream_target(
-                &engine_fs,
-                &info_hash,
-                &requested_idx,
-                query_str.as_deref(),
-                &query.filters,
-                range_header,
+            return (
+                StatusCode::INSUFFICIENT_STORAGE,
+                "Torrent cache has insufficient space or is not writable",
             )
-            .await
-            {
-                Ok(target) => target,
-                Err(resp) => return *resp,
-            };
+                .into_response();
         }
     }
 
@@ -1301,7 +1273,7 @@ mod tests {
         )
         .expect_err("full download must reserve the safety margin");
         assert!(
-            err.contains("insufficient download cache space: available=1000 required=536871912"),
+            err.contains("insufficient download cache space (available=1000, required=536871912)"),
             "{err}"
         );
     }
@@ -1604,7 +1576,7 @@ mod tests {
         .expect_err("one byte below the margin must fail");
         assert!(
             err.contains(
-                "insufficient download cache space: available=536870911 required=536870912"
+                "insufficient download cache space (available=536870911, required=536870912)"
             ),
             "{err}"
         );

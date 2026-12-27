@@ -641,22 +641,13 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
         source: TorrentSource,
         extra_trackers: Option<Vec<String>>,
     ) -> Result<Arc<Engine<B::Handle>>> {
-        // Start with default trackers
-        let mut trackers: Vec<String> = DEFAULT_TRACKERS
-            .iter()
-            .map(std::string::ToString::to_string)
-            .collect();
-
-        // Add cached trackers from tracker manager (already ranked by RTT)
-        let cached_trackers = self.tracker_manager.get_trackers().await;
-        trackers.extend(cached_trackers);
-
-        // Add any extra trackers provided
-        if let Some(extra) = extra_trackers {
-            trackers.extend(extra);
-        }
-        trackers.sort();
-        trackers.dedup();
+        // Keep the addon's trackers first, followed by the cached RTT ranking
+        // and the built-in fallback list. Deduplicate without changing order.
+        let mut trackers = extra_trackers.unwrap_or_default();
+        trackers.extend(self.tracker_manager.get_trackers().await);
+        trackers.extend(DEFAULT_TRACKERS.iter().map(ToString::to_string));
+        let mut seen = std::collections::HashSet::new();
+        trackers.retain(|tracker| seen.insert(tracker.clone()));
 
         debug!(count = trackers.len(), "Adding torrent with trackers");
 

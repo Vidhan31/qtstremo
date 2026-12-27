@@ -10,7 +10,6 @@ use tokio::sync::RwLock;
 use crate::backend::{
     BackendMemoryDiagnostics, TorrentBackend, TorrentMemoryDiagnostics, TorrentSource,
 };
-use crate::tracker_prober::TrackerProber;
 
 use libtorrent_sys::{LibtorrentSession, SessionSettings};
 
@@ -23,8 +22,6 @@ mod stream;
 
 pub use handle::LibtorrentTorrentHandle;
 pub use playback::{LibtorrentNetworkPhase, LibtorrentPlaybackPermit, LibtorrentPlaybackStart};
-
-use crate::DEFAULT_TRACKERS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LibtorrentStorageMode {
@@ -371,8 +368,7 @@ impl LibtorrentBackend {
     }
     fn start_monitor_task(&self) {
         // === FAST ALERT PUMP ===
-        // Process alerts every 5ms for minimal latency on piece notifications
-        // This is CRITICAL for streaming - wakes waiting streams immediately when pieces finish
+        // Wake on libtorrent alerts, with a periodic drain as a safety net.
         let alert_session = self.session.clone();
         let alert_piece_cache = self.piece_cache.clone();
         let alert_piece_waiter = self.piece_waiter.clone();
@@ -382,7 +378,14 @@ impl LibtorrentBackend {
 
         tokio::spawn(async move {
             // REDUCED to 5ms for instant piece notifications
-            let mut interval = tokio::time::interval(std::time::Duration::from_millis(5));
+            let alert_ready = Arc::new(tokio::sync::Notify::new());
+            let notifier = Arc::clone(&alert_ready);
+            alert_session
+                .write()
+                .await
+                .set_alert_notifier(move || notifier.notify_one());
+            // Drain alerts already queued before registering the notifier.
+            alert_ready.notify_one();
 
             // Fetch accurate alert types directly from C++ libtorrent
             let piece_finished_alert_type = libtorrent_sys::get_piece_finished_alert_type();
@@ -400,7 +403,9 @@ impl LibtorrentBackend {
             let memory_token = alert_session.read().await.memory_session_token();
 
             loop {
-                interval.tick().await;
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(1), alert_ready.notified())
+                        .await;
 
                 let alerts = {
                     let mut session = alert_session.write().await;
@@ -447,6 +452,16 @@ impl LibtorrentBackend {
                     }
 
                     // Hash failures are expected on unhealthy peers; libtorrent re-downloads the piece.
+                    // A file check can restore pieces without individual verification
+                    // alerts. A dropped alert can also leave a cached snapshot stale.
+                    match alert.what.as_str() {
+                        "torrent_checked" => {
+                            alert_playback.resync_completion(Some(alert.info_hash.clone()))
+                        }
+                        "alerts_dropped" => alert_playback.resync_completion(None),
+                        _ => {}
+                    }
+
                     if alert.alert_type == hash_failed_alert_type {
                         alert_playback
                             .observe_piece_invalidated(&alert.info_hash, alert.piece_index);
@@ -854,12 +869,6 @@ impl LibtorrentBackend {
                         p.save_path = save_path.clone();
                         p.paused = true;
                         p.auto_managed = false;
-                        // Inject known trackers immediately
-                        for &t in DEFAULT_TRACKERS {
-                            if !p.trackers.contains(&t.to_string()) {
-                                p.trackers.push(t.to_string());
-                            }
-                        }
                         match session.add_torrent(&p) {
                             Ok(handle) => handle,
                             Err(e) => {
@@ -910,10 +919,7 @@ impl LibtorrentBackend {
         // Instant Loading Part 2: tracker injection. The playback coordinator
         // owns resume and announce ordering.
         //
-        // Keep caller-supplied magnet / .torrent metainfo trackers strictly on
-        // the native libtorrent handle so TrackerProber (which does not use
-        // libtorrent's tracker proxy or SSRF controls) never contacts them
-        // directly. Preserve each native tracker's tier and order.
+        // Preserve the native tiers for trackers from the magnet or metainfo.
         let mut preserved_native_trackers: Vec<libtorrent_sys::TrackerEntry> = Vec::new();
         if is_torrent_bytes {
             preserved_native_trackers = handle
@@ -941,34 +947,8 @@ impl LibtorrentBackend {
             }
         }
 
-        let mut rank_trackers: Vec<String> = trackers.clone();
-        for &t in DEFAULT_TRACKERS {
-            if !rank_trackers.iter().any(|existing| existing == t) {
-                rank_trackers.push(t.to_string());
-            }
-        }
-
-        let final_trackers = merge_tracker_entries(&rank_trackers, &preserved_native_trackers);
-
-        // Replace (rather than append) so stale prior-session trackers loaded
-        // from fastresume cannot receive an initial announce before async
-        // ranking finishes.
+        let final_trackers = merge_tracker_entries(&trackers, &preserved_native_trackers);
         handle.replace_trackers_with_tiers(&final_trackers);
-
-        // Background: Rank only base/default/caller-extra trackers and re-apply
-        // while preserving native magnet / .torrent metainfo trackers.
-        let mut rank_handle = handle.clone();
-        tokio::spawn(async move {
-            let ranked_urls = TrackerProber::rank_trackers(rank_trackers).await;
-            let ranked = merge_tracker_entries(&ranked_urls, &preserved_native_trackers);
-            if rank_handle.is_valid() {
-                rank_handle.replace_trackers_with_tiers(&ranked);
-                tracing::debug!(
-                    "Trackers ranked and updated for {}",
-                    rank_handle.info_hash()
-                );
-            }
-        });
 
         let info_hash = handle.info_hash();
         drop(session);

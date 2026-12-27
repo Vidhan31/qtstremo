@@ -6,8 +6,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use crate::backend::priorities::{
-    BLOCKED_REPLAN_INTERVAL_MS, PlaybackIntent, disk_backed_forward_window_pieces_for,
-    playback_deadline_step_ms,
+    BLOCKED_REPLAN_INTERVAL_MS, PlaybackIntent, disk_playback_window, playback_deadline_step_ms,
 };
 use crate::metadata_pins::MetadataPinRegistry;
 use crate::piece_waiter::PieceWaiterRegistry;
@@ -73,7 +72,6 @@ pub(crate) struct LibtorrentDiskFileStream {
     file_cursor: u64,
     seek_pending: bool,
     open_file: Option<tokio::task::JoinHandle<std::io::Result<tokio::fs::File>>>,
-    scratch: Vec<u8>,
     verified_piece: Option<i32>,
     broker_piece: Option<(i32, Arc<Vec<u8>>)>,
     piece_read: Option<(i32, PieceReadTask)>,
@@ -138,7 +136,6 @@ impl LibtorrentDiskFileStream {
             file_cursor: 0,
             seek_pending: false,
             open_file: None,
-            scratch: vec![0; 256 * 1024],
             verified_piece: None,
             broker_piece: None,
             piece_read: None,
@@ -277,10 +274,13 @@ impl LibtorrentDiskFileStream {
         }
 
         let priority_intent = self.priority_intent();
-        let sequential_download = false;
-        self.handle.set_sequential_download(false);
-        let configured_forward_window =
-            disk_backed_forward_window_pieces_for(priority_intent, self.piece_length);
+        let download_rate = self.handle.status().download_rate.max(0) as u64;
+        let configured_forward_window = disk_playback_window(
+            priority_intent,
+            self.piece_length,
+            self.bitrate_bytes_per_sec,
+            download_rate,
+        );
         let forward_window = self.active_forward_window(priority_intent, configured_forward_window);
         let window_end = forward_window_end(piece, self.last_piece, forward_window);
         let presence = self.handle.piece_presence(piece, window_end);
@@ -315,12 +315,8 @@ impl LibtorrentDiskFileStream {
             4
         };
         let deadline_jitter = (self.stream_id % 10) as i32 * 5;
-        let status = self.handle.status();
-        let deadline_step = playback_deadline_step_ms(
-            self.piece_length,
-            self.bitrate_bytes_per_sec,
-            status.download_rate.max(0) as u64,
-        );
+        let deadline_step =
+            playback_deadline_step_ms(self.piece_length, self.bitrate_bytes_per_sec, download_rate);
         let mut assignments = (piece..=window_end)
             .filter(|p| piece_is_missing(&presence, piece, *p))
             .map(|p| {
@@ -350,7 +346,6 @@ impl LibtorrentDiskFileStream {
             intent = ?self.playback_intent,
             priority_intent = ?priority_intent,
             piece,
-            sequential_download,
             forward_window,
             configured_forward_window,
             cues_pending,
@@ -411,10 +406,15 @@ impl LibtorrentDiskFileStream {
             } else {
                 verified_bytes_estimate.div_ceil(self.piece_length) as usize
             };
-            let configured_forward_window =
-                disk_backed_forward_window_pieces_for(self.playback_intent, self.piece_length);
+            let intent = self.priority_intent();
+            let configured_forward_window = disk_playback_window(
+                intent,
+                self.piece_length,
+                self.bitrate_bytes_per_sec,
+                status.download_rate.max(0) as u64,
+            );
             let active_forward_window =
-                self.active_forward_window(self.playback_intent, configured_forward_window);
+                self.active_forward_window(intent, configured_forward_window);
             let cluster_end = forward_window_end(piece, self.last_piece, active_forward_window);
             let active_presence = self.handle.piece_presence(piece, cluster_end);
             let ready_in_active_window = active_presence
@@ -737,38 +737,26 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
             }
         }
 
-        let to_read = buf
-            .remaining()
-            .min(verified_available)
-            .min(self.scratch.len());
-        let read_poll = {
-            let this = self.as_mut().get_mut();
-            let (file, scratch) = (&mut this.file, &mut this.scratch);
-            let Some(file) = file.as_mut() else {
-                return Poll::Pending;
-            };
-            let mut scratch_buf = tokio::io::ReadBuf::new(&mut scratch[..to_read]);
-            match Pin::new(file).poll_read(cx, &mut scratch_buf) {
-                Poll::Ready(Ok(())) => {
-                    let read = scratch_buf.filled().len();
-                    Poll::Ready(Ok(read))
-                }
-                Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
-                Poll::Pending => Poll::Pending,
-            }
+        let to_read = buf.remaining().min(verified_available).min(256 * 1024);
+        let check_sparse_head = self.current_pos == 0 && !self.first_read_logged;
+        let Some(file) = self.file.as_mut() else {
+            return Poll::Pending;
         };
-        let read = match read_poll {
-            Poll::Ready(Ok(read)) => read,
-            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-            Poll::Pending => return Poll::Pending,
+        let (read, retry) = {
+            let mut limited = buf.take(to_read);
+            match Pin::new(file).poll_read(cx, &mut limited) {
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+            let read = limited.filled().len();
+            let retry =
+                read == 0 || (check_sparse_head && limited.filled().iter().all(|&byte| byte == 0));
+            (read, retry)
         };
         self.file_cursor = self.file_cursor.saturating_add(read as u64);
 
-        if read == 0
-            || (self.current_pos == 0
-                && !self.first_read_logged
-                && self.scratch[..read].iter().all(|&byte| byte == 0))
-        {
+        if retry {
             const MAX_DISK_READ_RETRIES: u32 = 200;
             self.disk_read_retries = self.disk_read_retries.saturating_add(1);
             if self.disk_read_retries > MAX_DISK_READ_RETRIES {
@@ -784,7 +772,10 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
             return Poll::Pending;
         }
 
-        buf.put_slice(&self.scratch[..read]);
+        // SAFETY: the sub-buffer starts at the parent's unfilled region and
+        // AsyncRead initialized every byte in the sub-buffer's filled region.
+        unsafe { buf.assume_init(read) };
+        buf.advance(read);
         self.current_pos = self.current_pos.saturating_add(read as u64);
         self.consecutive_waits = 0;
         self.disk_read_retries = 0;
