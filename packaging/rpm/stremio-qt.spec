@@ -10,6 +10,7 @@ URL:            https://github.com/Vidhan31/qtstremo
 # low-level system libraries).
 %global debug_package %{nil}
 %global __brp_check_rpaths %{nil}
+%global __provides_exclude_from ^%{_libdir}/%{name}/.*$
 
 Requires:       hicolor-icon-theme
 Requires:       qt6-qtbase >= 6.12

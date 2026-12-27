@@ -74,7 +74,18 @@ cp -a "${STAGE_DIR}/bin" "${PKG_ROOT}/opt/stremio-qt/"
 cp -a "${STAGE_DIR}/lib" "${PKG_ROOT}/opt/stremio-qt/"
 if command -v patchelf >/dev/null 2>&1; then
   patchelf --set-rpath "\$ORIGIN/../lib" "${PKG_ROOT}/opt/stremio-qt/bin/stremio-qt"
-  find "${PKG_ROOT}/opt/stremio-qt/lib" -maxdepth 1 -type f -name 'libmpv.so*' -exec patchelf --set-rpath "\$ORIGIN" {} +
+  find "${PKG_ROOT}/opt/stremio-qt/lib" -maxdepth 1 -type f -name '*.so*' -exec sh -c '
+    for f in "$@"; do
+      if patchelf --print-rpath "$f" >/dev/null 2>&1; then
+        cur="$(patchelf --print-rpath "$f")"
+        case ":${cur}:" in
+          *:\$ORIGIN:*) ;;
+          "::") patchelf --set-rpath "\$ORIGIN" "$f" ;;
+          *) patchelf --set-rpath "\$ORIGIN:${cur}" "$f" ;;
+        esac
+      fi
+    done
+  ' _ {} +
 fi
 
 # Move desktop integration files to standard FHS locations.

@@ -1016,6 +1016,10 @@ jobs:
           WINDOWS_SIGNING_MODE: ${{ needs.windows-msix.outputs.signing_mode }}
         run: |
           set -euo pipefail
+          if [[ "${SOURCE_SHA}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::Refusing to publish release: resolved source_sha (${SOURCE_SHA}) does not match workflow GITHUB_SHA (${GITHUB_SHA}). Dispatch this workflow from the tag ref instead."
+            exit 1
+          fi
           if [[ "${WINDOWS_SIGNING_MODE}" != "repository" ]]; then
             echo "::error::Refusing to publish release: Windows MSIX signing_mode is '${WINDOWS_SIGNING_MODE}', expected 'repository' (configure WINDOWS_CERT_PFX_BASE64)."
             exit 1
