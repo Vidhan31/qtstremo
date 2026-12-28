@@ -1279,12 +1279,14 @@ void MpvPlayerController::applyHttpHeaders(const QVector<PlayerHttpHeaderEntry>&
 }
 
 void MpvPlayerController::applySubtitleStyle(const PlayerSubtitleStyleEntry& style) {
+    const int previousPromptSeconds = nextEpisodePromptSeconds();
     m_subtitleStyle = style;
     m_hasSubtitleStyle = true;
     const double nextSeek = style.seekStepSeconds > 0.0F ? static_cast<double>(style.seekStepSeconds) : 10.0;
     const double nextShortSeek =
         style.shortSeekStepSeconds > 0.0F ? static_cast<double>(style.shortSeekStepSeconds) : 5.0;
-    if (std::abs(m_seekStepSeconds - nextSeek) > 0.001 || std::abs(m_shortSeekStepSeconds - nextShortSeek) > 0.001) {
+    if (std::abs(m_seekStepSeconds - nextSeek) > 0.001 || std::abs(m_shortSeekStepSeconds - nextShortSeek) > 0.001 ||
+        previousPromptSeconds != nextEpisodePromptSeconds()) {
         m_seekStepSeconds = nextSeek;
         m_shortSeekStepSeconds = nextShortSeek;
         emit preferencesChanged();
@@ -1310,7 +1312,7 @@ void MpvPlayerController::applySubtitleStyle(const PlayerSubtitleStyleEntry& sty
     const double fontSize = std::clamp(55.0 * (static_cast<double>(style.sizePercent) / 100.0), 20.0, 120.0);
     setPropertyStringOrWarn(m_mpv, "sub-font-size", QByteArray::number(fontSize, 'f', 1).constData());
     setPropertyStringOrWarn(m_mpv, "sub-bold", style.bold ? "yes" : "no");
-    const int subPos = std::clamp(100 - style.offsetPercent, 50, 100);
+    const int subPos = std::clamp(100 - style.offsetPercent, 0, 100);
     setPropertyStringOrWarn(m_mpv, "sub-pos", QByteArray::number(subPos).constData());
     const QString assOverride = resolveEffectiveSubAssOverride();
     setPropertyStringOrWarn(m_mpv, "sub-ass-override", assOverride.toUtf8().constData());
@@ -1333,6 +1335,10 @@ void MpvPlayerController::applySubtitleStyle(const PlayerSubtitleStyleEntry& sty
         setPropertyStringOrWarn(m_mpv, "sub-border-color", outlineColor.toUtf8().constData());
     }
 #endif
+}
+
+int MpvPlayerController::nextEpisodePromptSeconds() const {
+    return m_hasSubtitleStyle ? static_cast<int>(std::min(m_subtitleStyle.nextVideoPopupSeconds, 300U)) : 0;
 }
 
 void MpvPlayerController::rebuildSubtitleTrackList() {

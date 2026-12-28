@@ -16,8 +16,8 @@ use stremio_core::{
     constants::{
         CONTENT_SETTINGS_STORAGE_KEY, DISMISSED_EVENTS_STORAGE_KEY, LIBRARY_RECENT_STORAGE_KEY,
         LIBRARY_STORAGE_KEY, NOTIFICATIONS_STORAGE_KEY, PROFILE_STORAGE_KEY,
-        SEARCH_HISTORY_STORAGE_KEY, STREAM_PRESETS_STORAGE_KEY, STREAMING_SERVER_URLS_STORAGE_KEY,
-        STREAMS_STORAGE_KEY,
+        SEARCH_HISTORY_STORAGE_KEY, STREAM_PRESETS_STORAGE_KEY, STREAMING_SERVER_URL,
+        STREAMING_SERVER_URLS_STORAGE_KEY, STREAMS_STORAGE_KEY,
     },
     models::{
         calendar::Calendar,
@@ -37,7 +37,9 @@ use stremio_core::{
         Env, Runtime, RuntimeAction,
         msg::{Action, ActionCtx, ActionLoad, ActionStreamingServer, CreateTorrentArgs},
     },
-    types::{addon::Descriptor, profile::UID, resource::MetaItemPreview},
+    types::{
+        addon::Descriptor, profile::UID, resource::MetaItemPreview, server_urls::ServerUrlsBucket,
+    },
 };
 
 use crate::{
@@ -65,6 +67,29 @@ use crate::{
     ui::{PlayerOpeningView, UiEvent, UiHandle},
     ui_state::AppUiState,
 };
+
+fn streaming_server_at_startup(
+    saved: &url::Url,
+    embedded: url::Url,
+    servers: &ServerUrlsBucket,
+) -> url::Url {
+    let loopback = match saved.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        None => false,
+    };
+    // The embedded server's resolved port may have been saved after a fallback
+    // bind. Explicitly added loopback endpoints belong to the server picker.
+    if !matches!(saved.scheme(), "http" | "https")
+        || saved.host().is_none()
+        || saved == &*STREAMING_SERVER_URL
+        || (loopback && !servers.items.contains_key(saved))
+    {
+        return embedded;
+    }
+    saved.clone()
+}
 
 /// Holds the hydrated `stremio-core` storage buckets read during startup.
 pub struct StartupStorage {
@@ -729,9 +754,18 @@ impl AppSession {
                 .context("could not remove a migrated provider key from local storage")?;
         }
         let server_url = format!("http://{}", server_handle.http_addr());
-        startup_storage.profile.settings.streaming_server_url = url::Url::parse(&server_url)?;
+        let embedded_url = url::Url::parse(&server_url)?;
+        startup_storage.profile.settings.streaming_server_url = streaming_server_at_startup(
+            &startup_storage.profile.settings.streaming_server_url,
+            embedded_url,
+            &startup_storage.server_urls,
+        );
         ui.emit(UiEvent::ServerStatus {
-            url: server_url,
+            url: startup_storage
+                .profile
+                .settings
+                .streaming_server_url
+                .to_string(),
             status: "Online".to_owned(),
         });
 
@@ -1696,6 +1730,32 @@ mod tests {
             resource::Stream,
         },
     };
+
+    #[test]
+    fn startup_updates_the_embedded_address_and_preserves_external_servers() {
+        let parse = |value| url::Url::parse(value).expect("valid server URL");
+        let embedded = parse("http://127.0.0.1:32123");
+        let mut servers = ServerUrlsBucket::default();
+        servers.add_url::<DesktopEnv>(parse("http://127.0.0.1:11471"));
+        for saved in [
+            "http://127.0.0.1:11470",
+            "http://127.0.0.1:32122/",
+            "file:///tmp/invalid-server",
+        ] {
+            assert_eq!(
+                streaming_server_at_startup(&parse(saved), embedded.clone(), &servers),
+                embedded,
+                "saved URL {saved} should use the current embedded server"
+            );
+        }
+        for saved in ["https://remote.example/stremio/", "http://127.0.0.1:11471"] {
+            assert_eq!(
+                streaming_server_at_startup(&parse(saved), embedded.clone(), &servers),
+                parse(saved),
+                "saved URL {saved} should survive startup"
+            );
+        }
+    }
 
     struct RecordingSink(Arc<Mutex<Vec<UiEvent>>>);
 

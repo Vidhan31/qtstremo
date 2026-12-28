@@ -357,6 +357,14 @@ pub struct DetailsUserRatingView {
     pub error: String,
 }
 
+/// Label, icon, or artwork supplied by an addon for a stream.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StreamBadgeView {
+    pub label: String,
+    pub image_url: String,
+    pub is_icon: bool,
+}
+
 /// UI-agnostic stream link view model.
 #[derive(Clone, Debug)]
 pub struct StreamLinkView {
@@ -370,6 +378,7 @@ pub struct StreamLinkView {
     pub score_reasons: Vec<String>,
     pub score_summary: String,
     pub filtered: bool,
+    pub badges: Vec<StreamBadgeView>,
 }
 
 /// UI-agnostic casting target descriptor.

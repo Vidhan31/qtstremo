@@ -337,6 +337,15 @@ pub(crate) fn to_stream_link(stream: StreamLinkView) -> ffi::StreamLinkData {
         score_reasons: stream.score_reasons,
         score_summary: stream.score_summary,
         filtered: stream.filtered,
+        badges: stream
+            .badges
+            .into_iter()
+            .map(|badge| ffi::StreamBadgeData {
+                label: badge.label,
+                image_url: badge.image_url,
+                is_icon: badge.is_icon,
+            })
+            .collect(),
     }
 }
 
@@ -404,10 +413,29 @@ pub(crate) fn to_content_settings_sync(
     }
 }
 
+pub(crate) fn rgba_from_argb(argb: u32) -> client_core::config::RgbaColor {
+    let [a, r, g, b] = argb.to_be_bytes();
+    client_core::config::RgbaColor { r, g, b, a }
+}
+
+fn argb_from_rgba(color: Option<client_core::config::RgbaColor>) -> Option<u32> {
+    color.map(|color| u32::from_be_bytes([color.a, color.r, color.g, color.b]))
+}
+
 pub(crate) fn to_settings_sync(view: SettingsSyncView) -> ffi::SettingsSyncData {
     ffi::SettingsSyncData {
         interface_language: view.interface_language,
         subtitles_language: view.subtitles_language,
+        seek_duration: view.seek_duration.parse().unwrap_or(10),
+        seek_short_duration: view.seek_short_duration.parse().unwrap_or(3),
+        next_video_popup_duration: view.next_video_popup_duration.parse().unwrap_or(35),
+        subtitles_size: view.subtitles_size.parse().unwrap_or(100),
+        subtitles_offset: view.subtitles_offset.parse().unwrap_or(5),
+        subtitles_bold: view.subtitles_bold,
+        subtitles_text_color: argb_from_rgba(view.subtitles_text_color).unwrap_or(0xFFFF_FFFF),
+        subtitles_background_color: argb_from_rgba(view.subtitles_background_color).unwrap_or(0),
+        subtitles_outline_color: argb_from_rgba(view.subtitles_outline_color)
+            .unwrap_or(0xFF00_0000),
         audio_language: view.audio_language,
         hardware_acceleration: view.hardware_acceleration,
         binge_watching: view.binge_watching,
@@ -1527,6 +1555,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "checks each field of the shared settings snapshot"
+    )]
     fn maps_settings_projection() {
         let view = SettingsSyncView {
             locale: "en-US".to_owned(),
@@ -1540,16 +1572,21 @@ mod tests {
             play_in_background: false,
             subtitles_auto_select: true,
             subtitles_font: "Arial".to_owned(),
-            subtitles_size: "100%".to_owned(),
-            subtitles_bold: false,
-            subtitles_offset: "0".to_owned(),
-            seek_duration: "10".to_owned(),
+            subtitles_size: "125".to_owned(),
+            subtitles_bold: true,
+            subtitles_offset: "20".to_owned(),
+            seek_duration: "12".to_owned(),
             seek_short_duration: "5".to_owned(),
             next_video_popup_duration: "3".to_owned(),
             external_player: String::new(),
             audio_language: "English".to_owned(),
             ass_subtitles_styling: false,
-            subtitles_text_color: None,
+            subtitles_text_color: Some(client_core::config::RgbaColor {
+                r: 0xFE,
+                g: 0xDC,
+                b: 0xBA,
+                a: 0x80,
+            }),
             subtitles_background_color: None,
             subtitles_outline_color: None,
             user_id: "user-1".to_owned(),
@@ -1579,6 +1616,22 @@ mod tests {
         let data = to_settings_sync(view);
         assert_eq!(data.interface_language, "English");
         assert_eq!(data.subtitles_language, "Spanish");
+        assert_eq!(data.subtitles_size, 125);
+        assert!(data.subtitles_bold);
+        assert_eq!(data.subtitles_offset, 20);
+        assert_eq!(data.seek_duration, 12);
+        assert_eq!(data.seek_short_duration, 5);
+        assert_eq!(data.next_video_popup_duration, 3);
+        assert_eq!(data.subtitles_text_color, 0x80FE_DCBA);
+        assert_eq!(
+            super::rgba_from_argb(data.subtitles_text_color),
+            client_core::config::RgbaColor {
+                r: 0xFE,
+                g: 0xDC,
+                b: 0xBA,
+                a: 0x80,
+            }
+        );
         assert!(data.hardware_acceleration);
         assert!(!data.binge_watching);
         assert!(!data.pause_on_minimize);
@@ -2016,8 +2069,16 @@ mod tests {
             score_reasons: vec!["1080p".to_owned()],
             score_summary: "+10".to_owned(),
             filtered: false,
+            badges: vec![client_core::ui::StreamBadgeView {
+                label: "HDR".to_owned(),
+                image_url: "https://example.com/hdr.png".to_owned(),
+                is_icon: true,
+            }],
         });
         assert_eq!(stream.score, 10);
+        assert_eq!(stream.badges[0].label, "HDR");
+        assert_eq!(stream.badges[0].image_url, "https://example.com/hdr.png");
+        assert!(stream.badges[0].is_icon);
 
         let suggestion = to_search_suggestion(SearchSuggestionView {
             id: "tt01".to_owned(),
@@ -2390,6 +2451,7 @@ mod tests {
                 score_reasons: Vec::new(),
                 score_summary: String::new(),
                 filtered: false,
+                badges: Vec::new(),
             };
             assert_eq!(
                 to_stream_link(stream).progress,

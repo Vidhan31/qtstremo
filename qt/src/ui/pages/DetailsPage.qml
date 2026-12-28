@@ -1041,6 +1041,7 @@ Item {
                             required property int score
                             required property string scoreSummary
                             required property bool filtered
+                            required property streamBadgeList badges
 
                             width: streamsList.width
                             implicitHeight: Math.max(88, streamRow.implicitHeight + Theme.spaceMd * 2)
@@ -1056,6 +1057,12 @@ Item {
                                 }
                                 if (streamDelegate.filtered) {
                                     text = text.length > 0 ? text + ", " + qsTr("Filtered") : qsTr("Filtered");
+                                }
+                                for (let i = 0; i < streamDelegate.badges.count; ++i) {
+                                    const label = streamDelegate.badges.badgeAt(i).label;
+                                    if (label.length > 0) {
+                                        text = text.length > 0 ? qsTr("%1, %2").arg(text).arg(label) : label;
+                                    }
                                 }
                                 return text;
                             }
@@ -1123,6 +1130,56 @@ Item {
                                             font.family: Theme.fontFamily
                                             font.pixelSize: Theme.fontMicro
                                             font.weight: Font.Bold
+                                        }
+                                    }
+
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        visible: streamDelegate.badges.count > 0
+                                        spacing: Theme.spaceXs
+                                        Accessible.ignored: true
+
+                                        Repeater {
+                                            model: streamDelegate.badges.count
+
+                                            delegate: RowLayout {
+                                                id: streamBadge
+
+                                                required property int index
+
+                                                readonly property streamBadgeEntry badge: streamDelegate.badges.badgeAt(
+                                                                                              index)
+                                                spacing: Theme.spaceXxs
+                                                visible: badgeImage.status !== Image.Error
+                                                         || streamBadge.badge.label.length > 0
+                                                Accessible.ignored: true
+
+                                                Image {
+                                                    id: badgeImage
+
+                                                    Layout.preferredHeight: Theme.badgeHeight
+                                                    Layout.preferredWidth: streamBadge.badge.isIcon ? Theme.badgeHeight :
+                                                                                                      Theme.badgeHeight
+                                                                                                      * 4
+                                                    visible: streamBadge.badge.imageSource.length > 0 && status
+                                                             !== Image.Error
+                                                    source: streamBadge.badge.imageSource
+                                                    sourceSize: Qt.size(Layout.preferredWidth, Layout.preferredHeight)
+                                                    fillMode: Image.PreserveAspectFit
+                                                    asynchronous: true
+                                                    Accessible.ignored: true
+                                                }
+
+                                                AppBadge {
+                                                    id: badgeLabel
+
+                                                    visible: text.length > 0 && (streamBadge.badge.isIcon ||
+                                                                                 !badgeImage.visible)
+                                                    text: streamBadge.badge.label
+                                                    horizontalPadding: Theme.spaceXs
+                                                    Accessible.ignored: true
+                                                }
+                                            }
                                         }
                                     }
 

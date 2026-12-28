@@ -12,11 +12,11 @@ use stremio_core::{
         addon::{Descriptor, ResourcePath},
         content_settings::{ContentSettingsBucket, ContentSettingsGroup},
         profile::Settings,
-        resource::{MetaItemPreview, Stream},
+        resource::{MetaItemPreview, Stream, StreamBadge},
     },
 };
 
-use crate::app_model::AppModel;
+use crate::{app_model::AppModel, ui::StreamBadgeView};
 
 /// Everything the hover trailer popup needs about one catalog item.
 #[derive(Clone, Debug)]
@@ -51,6 +51,27 @@ pub struct StreamSelectionView {
     pub score: i32,
     pub score_reasons: Vec<String>,
     pub filtered: bool,
+    pub badges: Vec<StreamBadgeView>,
+}
+
+fn project_badge(badge: &StreamBadge) -> Option<StreamBadgeView> {
+    let (label, image, is_icon) = match badge {
+        StreamBadge::Label { label } => (Some(label.as_str()), None, false),
+        StreamBadge::Image { image, label } => (label.as_deref(), Some(image), false),
+        StreamBadge::Icon { icon, label } => (label.as_deref(), Some(icon), true),
+    };
+    let label = label.unwrap_or_default().trim();
+    let image_url = image
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map_or("", url::Url::as_str);
+    if label.is_empty() && image_url.is_empty() {
+        return None;
+    }
+    Some(StreamBadgeView {
+        label: label.to_owned(),
+        image_url: image_url.to_owned(),
+        is_icon,
+    })
 }
 
 #[derive(Clone)]
@@ -262,6 +283,7 @@ impl PlaybackSelections {
                 );
                 views.push(StreamSelectionView {
                     id: id.clone(),
+                    badges: stream.badges.iter().filter_map(project_badge).collect(),
                     name: name.clone(),
                     description: formatted_description.clone(),
                     thumbnail: stream.thumbnail.clone(),

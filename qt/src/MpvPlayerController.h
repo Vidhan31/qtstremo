@@ -49,6 +49,7 @@ class MpvPlayerController : public QObject {
     Q_PROPERTY(bool eofReached READ eofReached NOTIFY playbackStateChanged FINAL)
     Q_PROPERTY(double position READ position NOTIFY positionChanged FINAL)
     Q_PROPERTY(double duration READ duration NOTIFY durationChanged FINAL)
+    Q_PROPERTY(int nextEpisodePromptSeconds READ nextEpisodePromptSeconds NOTIFY preferencesChanged FINAL)
     Q_PROPERTY(double bufferedPosition READ bufferedPosition NOTIFY bufferStateChanged FINAL)
     Q_PROPERTY(int cacheBufferingPercent READ cacheBufferingPercent NOTIFY bufferStateChanged FINAL)
     Q_PROPERTY(double cacheSpeedBytesPerSec READ cacheSpeedBytesPerSec NOTIFY bufferStateChanged FINAL)
@@ -181,6 +182,7 @@ public:
     QString openingTitle() const;
     QString streamLabel() const;
     bool hasNextEpisode() const;
+    int nextEpisodePromptSeconds() const;
     QString nextEpisodeTitle() const;
     bool skipSegmentVisible() const;
     QString skipSegmentLabel() const;

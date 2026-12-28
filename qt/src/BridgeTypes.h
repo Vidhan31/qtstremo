@@ -1,9 +1,12 @@
 #pragma once
 
+#include <QColor>
+#include <QList>
 #include <QMetaType>
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <QtQml/qqmlregistration.h>
 
 #include <cstdint>
 
@@ -261,6 +264,34 @@ struct DetailsSyncState {
     DetailsUserRatingState userRating;
 };
 
+struct StreamBadgeEntry {
+    Q_GADGET
+    QML_VALUE_TYPE(streamBadgeEntry)
+    Q_PROPERTY(QString label MEMBER label CONSTANT)
+    Q_PROPERTY(QString imageSource MEMBER imageSource CONSTANT)
+    Q_PROPERTY(bool isIcon MEMBER isIcon CONSTANT)
+
+public:
+    QString label;
+    QString imageSource;
+    bool isIcon = false;
+
+    bool operator==(const StreamBadgeEntry&) const = default;
+};
+
+struct StreamBadgeList {
+    Q_GADGET
+    QML_VALUE_TYPE(streamBadgeList)
+    Q_PROPERTY(int count READ count CONSTANT)
+
+public:
+    QList<StreamBadgeEntry> entries;
+
+    int count() const { return static_cast<int>(entries.size()); }
+    Q_INVOKABLE stremio::qt::StreamBadgeEntry badgeAt(int index) const { return entries.value(index); }
+    bool operator==(const StreamBadgeList&) const = default;
+};
+
 struct StreamEntry {
     QString streamId;
     QString name;
@@ -272,6 +303,7 @@ struct StreamEntry {
     QStringList scoreReasons;
     QString scoreSummary;
     bool filtered = false;
+    StreamBadgeList badges {};
     // Thumbnail source + formatted description, precomputed at
     // ingestion (the latter re-runs a dozen QString::replace scans
     // of `description`).
@@ -282,6 +314,15 @@ struct StreamEntry {
 struct SettingsSyncState {
     QString interfaceLanguage;
     QString subtitlesLanguage;
+    int seekDuration = 10;
+    int seekShortDuration = 3;
+    int nextVideoPopupDuration = 35;
+    int subtitlesSize = 100;
+    int subtitlesOffset = 5;
+    bool subtitlesBold = false;
+    QColor subtitlesTextColor = QColor::fromRgba(0xFFFFFFFFU);
+    QColor subtitlesBackgroundColor = QColor::fromRgba(0x00000000U);
+    QColor subtitlesOutlineColor = QColor::fromRgba(0xFF000000U);
     QString audioLanguage;
     bool hardwareAcceleration = false;
     bool bingeWatching = false;

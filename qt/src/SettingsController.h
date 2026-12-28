@@ -23,6 +23,15 @@ class SettingsController : public QObject {
     QML_SINGLETON
 
     Q_PROPERTY(QString interfaceLanguage READ interfaceLanguage NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(int seekDuration READ seekDuration NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(int seekShortDuration READ seekShortDuration NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(int nextVideoPopupDuration READ nextVideoPopupDuration NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(int subtitlesSize READ subtitlesSize NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(int subtitlesOffset READ subtitlesOffset NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(bool subtitlesBold READ subtitlesBold NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(QColor subtitlesTextColor READ subtitlesTextColor NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(QColor subtitlesBackgroundColor READ subtitlesBackgroundColor NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(QColor subtitlesOutlineColor READ subtitlesOutlineColor NOTIFY settingsChanged FINAL)
     Q_PROPERTY(QString subtitlesLanguage READ subtitlesLanguage NOTIFY settingsChanged FINAL)
     Q_PROPERTY(QString audioLanguage READ audioLanguage NOTIFY settingsChanged FINAL)
     Q_PROPERTY(bool hardwareAcceleration READ hardwareAcceleration NOTIFY settingsChanged FINAL)
@@ -161,6 +170,15 @@ public:
     static SettingsController* create(QQmlEngine* qmlEngine, QJSEngine* jsEngine);
 
     QString interfaceLanguage() const;
+    int seekDuration() const;
+    int seekShortDuration() const;
+    int nextVideoPopupDuration() const;
+    int subtitlesSize() const;
+    int subtitlesOffset() const;
+    bool subtitlesBold() const;
+    QColor subtitlesTextColor() const;
+    QColor subtitlesBackgroundColor() const;
+    QColor subtitlesOutlineColor() const;
     QString subtitlesLanguage() const;
     QString audioLanguage() const;
     bool hardwareAcceleration() const;
@@ -287,6 +305,15 @@ public:
     QString buildVersion() const;
 
     Q_INVOKABLE void changeInterfaceLanguage(const QString& lang);
+    Q_INVOKABLE void changeSeekDuration(int value);
+    Q_INVOKABLE void changeSeekShortDuration(int value);
+    Q_INVOKABLE void changeNextVideoPopupDuration(int value);
+    Q_INVOKABLE void changeSubtitlesSize(int value);
+    Q_INVOKABLE void changeSubtitlesOffset(int value);
+    Q_INVOKABLE void changeSubtitlesBold(bool value);
+    Q_INVOKABLE void changeSubtitlesTextColor(const QColor& value);
+    Q_INVOKABLE void changeSubtitlesBackgroundColor(const QColor& value);
+    Q_INVOKABLE void changeSubtitlesOutlineColor(const QColor& value);
     Q_INVOKABLE void changeSubtitlesLanguage(const QString& lang);
     Q_INVOKABLE void changeAudioLanguage(const QString& lang);
     Q_INVOKABLE void changeTorrentProfile(const QString& profile);
@@ -416,6 +443,15 @@ private:
     QPointer<BridgeClient> m_bridge;
     BoardCatalogListModel* m_boardCatalogsModel = nullptr;
     QString m_interfaceLanguage;
+    int m_seekDuration = 10;
+    int m_seekShortDuration = 3;
+    int m_nextVideoPopupDuration = 35;
+    int m_subtitlesSize = 100;
+    int m_subtitlesOffset = 5;
+    bool m_subtitlesBold = false;
+    QColor m_subtitlesTextColor = QColor::fromRgba(0xFFFFFFFFU);
+    QColor m_subtitlesBackgroundColor = QColor::fromRgba(0x00000000U);
+    QColor m_subtitlesOutlineColor = QColor::fromRgba(0xFF000000U);
     QString m_subtitlesLanguage;
     QString m_audioLanguage;
     bool m_hardwareAcceleration = true;

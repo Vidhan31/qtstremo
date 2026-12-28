@@ -72,7 +72,7 @@ mod bridge_impl {
         task::{AbortHandle, JoinHandle},
     };
 
-    use crate::convert::{dispatch_initial_state, dispatch_ui_event};
+    use crate::convert::{dispatch_initial_state, dispatch_ui_event, rgba_from_argb};
 
     #[cxx::bridge(namespace = "stremio::bridge")]
     pub(crate) mod ffi {
@@ -390,6 +390,13 @@ mod bridge_impl {
 
         /// Stream entry shown in the Details stream selector panel.
         #[derive(Debug, Clone, PartialEq)]
+        struct StreamBadgeData {
+            label: String,
+            image_url: String,
+            is_icon: bool,
+        }
+
+        #[derive(Debug, Clone, PartialEq)]
         struct StreamLinkData {
             id: String,
             name: String,
@@ -401,6 +408,7 @@ mod bridge_impl {
             score_reasons: Vec<String>,
             score_summary: String,
             filtered: bool,
+            badges: Vec<StreamBadgeData>,
         }
 
         /// Synced profile + streaming-server settings for the settings page.
@@ -408,6 +416,15 @@ mod bridge_impl {
         struct SettingsSyncData {
             interface_language: String,
             subtitles_language: String,
+            seek_duration: i32,
+            seek_short_duration: i32,
+            next_video_popup_duration: i32,
+            subtitles_size: i32,
+            subtitles_offset: i32,
+            subtitles_bold: bool,
+            subtitles_text_color: u32,
+            subtitles_background_color: u32,
+            subtitles_outline_color: u32,
             audio_language: String,
             hardware_acceleration: bool,
             binge_watching: bool,
@@ -956,6 +973,15 @@ mod bridge_impl {
             fn sync_now(&self) -> Result<()>;
             fn export_account_data(&self) -> Result<()>;
             fn settings_change_interface_language(&self, lang: &str) -> Result<()>;
+            fn settings_change_seek_duration(&self, value: i32) -> Result<()>;
+            fn settings_change_seek_short_duration(&self, value: i32) -> Result<()>;
+            fn settings_change_next_video_popup_duration(&self, value: i32) -> Result<()>;
+            fn settings_change_subtitles_size(&self, value: i32) -> Result<()>;
+            fn settings_change_subtitles_offset(&self, value: i32) -> Result<()>;
+            fn settings_change_subtitles_bold(&self, value: bool) -> Result<()>;
+            fn settings_change_subtitles_text_color(&self, value: u32) -> Result<()>;
+            fn settings_change_subtitles_background_color(&self, value: u32) -> Result<()>;
+            fn settings_change_subtitles_outline_color(&self, value: u32) -> Result<()>;
             fn settings_change_subtitles_language(&self, lang: &str) -> Result<()>;
             fn settings_change_audio_language(&self, lang: &str) -> Result<()>;
             fn settings_change_torrent_profile(&self, profile: &str) -> Result<()>;
@@ -1645,6 +1671,54 @@ mod bridge_impl {
 
         fn settings_change_interface_language(&self, lang: &str) -> Result<(), String> {
             self.with_controllers(|c| c.settings.change_interface_language(lang))
+        }
+
+        fn settings_change_seek_duration(&self, value: i32) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_seek_duration(&value.to_string()))
+        }
+
+        fn settings_change_seek_short_duration(&self, value: i32) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_seek_short_duration(&value.to_string()))
+        }
+
+        fn settings_change_next_video_popup_duration(&self, value: i32) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.settings
+                    .change_next_video_popup_duration(&value.to_string());
+            })
+        }
+
+        fn settings_change_subtitles_size(&self, value: i32) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_subtitles_size(&value.to_string()))
+        }
+
+        fn settings_change_subtitles_offset(&self, value: i32) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_subtitles_offset(&value.to_string()))
+        }
+
+        fn settings_change_subtitles_bold(&self, value: bool) -> Result<(), String> {
+            self.with_controllers(|c| c.settings.change_subtitles_bold(value))
+        }
+
+        fn settings_change_subtitles_text_color(&self, value: u32) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.settings
+                    .change_subtitles_text_color(rgba_from_argb(value));
+            })
+        }
+
+        fn settings_change_subtitles_background_color(&self, value: u32) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.settings
+                    .change_subtitles_background_color(rgba_from_argb(value));
+            })
+        }
+
+        fn settings_change_subtitles_outline_color(&self, value: u32) -> Result<(), String> {
+            self.with_controllers(|c| {
+                c.settings
+                    .change_subtitles_outline_color(rgba_from_argb(value));
+            })
         }
 
         fn settings_change_subtitles_language(&self, lang: &str) -> Result<(), String> {
