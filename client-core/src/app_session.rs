@@ -761,7 +761,11 @@ impl AppSession {
             &startup_storage.server_urls,
         );
         ui.emit(UiEvent::ServerStatus {
-            url: server_url,
+            url: startup_storage
+                .profile
+                .settings
+                .streaming_server_url
+                .to_string(),
             status: "Online".to_owned(),
         });
 

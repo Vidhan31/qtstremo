@@ -1150,7 +1150,8 @@ Item {
                                                 readonly property streamBadgeEntry badge: streamDelegate.badges.badgeAt(
                                                                                               index)
                                                 spacing: Theme.spaceXxs
-                                                visible: badgeImage.status !== Image.Error || badgeLabel.visible
+                                                visible: badgeImage.status !== Image.Error
+                                                         || streamBadge.badge.label.length > 0
                                                 Accessible.ignored: true
 
                                                 Image {
