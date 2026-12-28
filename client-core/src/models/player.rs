@@ -562,7 +562,11 @@ pub fn build_subtitle_style(settings: &ProfileSettings) -> PlayerSubtitleStyleVi
         outline_color_hex: settings.subtitles_outline_color.clone(),
         seek_step_seconds: settings.seek_time_duration as f32 / 1_000.0,
         short_seek_step_seconds: settings.seek_short_time_duration as f32 / 1_000.0,
-        next_video_popup_seconds: settings.next_video_notification_duration / 1_000,
+        next_video_popup_seconds: if settings.binge_watching {
+            settings.next_video_notification_duration / 1_000
+        } else {
+            0
+        },
         audio_language: settings.audio_language.clone().unwrap_or_default(),
     }
 }
@@ -2359,6 +2363,18 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn next_episode_prompt_timing_follows_the_active_profile() {
+        let mut settings = ProfileSettings {
+            binge_watching: true,
+            next_video_notification_duration: 45_000,
+            ..Default::default()
+        };
+        assert_eq!(build_subtitle_style(&settings).next_video_popup_seconds, 45);
+        settings.binge_watching = false;
+        assert_eq!(build_subtitle_style(&settings).next_video_popup_seconds, 0);
+    }
 
     fn http_selected(url: &str, headers: Option<HashMap<String, String>>) -> Selected {
         Selected {

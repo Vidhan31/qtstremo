@@ -93,6 +93,12 @@ fn stream_selections_fingerprint(stream_selection_views: &[StreamSelectionView])
             fingerprint.str(reason);
         }
         fingerprint.bool(stream.filtered);
+        fingerprint.usize(stream.badges.len());
+        for badge in &stream.badges {
+            fingerprint.str(&badge.label);
+            fingerprint.str(&badge.image_url);
+            fingerprint.bool(badge.is_icon);
+        }
     }
     fingerprint.finish()
 }
@@ -116,6 +122,7 @@ pub fn build_stream_selections_event(stream_selection_views: Vec<StreamSelection
                 score_reasons: link.score_reasons,
                 score_summary,
                 filtered: link.filtered,
+                badges: link.badges,
             }
         })
         .collect();
@@ -3415,6 +3422,7 @@ mod tests {
                 score: 10,
                 score_reasons: vec!["1080p".to_owned()],
                 filtered: false,
+                badges: Vec::new(),
             }
         }
 
@@ -3439,6 +3447,12 @@ mod tests {
         thumbnail_only.thumbnail = Some("https://example.com/t.jpg".to_owned());
         let mut progress_only = view();
         progress_only.progress = 0.75;
+        let mut badge_only = view();
+        badge_only.badges.push(crate::ui::StreamBadgeView {
+            label: "HDR10".to_owned(),
+            image_url: String::new(),
+            is_icon: false,
+        });
         let mut reordered_reasons = view();
         reordered_reasons.score_reasons = vec!["HDR".to_owned(), "1080p".to_owned()];
         let reasons_two = {
@@ -3452,6 +3466,7 @@ mod tests {
             ("filtered", &filtered_only),
             ("thumbnail", &thumbnail_only),
             ("progress", &progress_only),
+            ("badge", &badge_only),
         ] {
             assert_ne!(
                 super::stream_selections_fingerprint(std::slice::from_ref(changed)),
@@ -3481,6 +3496,7 @@ mod tests {
                 score: 0,
                 score_reasons: Vec::new(),
                 filtered: false,
+                badges: Vec::new(),
             }
         }
 

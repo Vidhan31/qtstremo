@@ -87,6 +87,13 @@ Item {
     readonly property bool nonDefaultSpeed: Math.abs(MpvPlayerController.playbackSpeed - 1.0) >= 0.01
     readonly property bool hasActiveSubtitle: MpvPlayerController.activeSubtitleTrackId > 0
                                               || MpvPlayerController.activeSecondarySubtitleTrackId > 0
+    readonly property bool timedNextEpisode: MpvPlayerController.nextEpisodePromptSeconds > 0
+                                             && MpvPlayerController.duration > 0 && MpvPlayerController.position > 0
+                                             && MpvPlayerController.duration - MpvPlayerController.position
+                                             <= MpvPlayerController.nextEpisodePromptSeconds
+    readonly property bool showNextEpisode: MpvPlayerController.hasNextEpisode && (controlsVisible
+                                                                                   || MpvPlayerController.eofReached
+                                                                                   || timedNextEpisode)
     readonly property int targetSubMargin: (MpvPlayerController.hasMedia && playerPageRoot.controlsVisible
                                             && playerPageRoot.height > 0) ? Math.max(22, Math.min(160, Math.round((
                                                                                                                       bottomBar.height
@@ -1449,10 +1456,8 @@ Item {
                                                                                                 + Theme.spaceSm :
                                                                                                 Theme.space2xl)
         spacing: Theme.spaceSm
-        visible: MpvPlayerController.hasMedia && (MpvPlayerController.skipSegmentVisible || (
-                                                      MpvPlayerController.hasNextEpisode && (
-                                                          playerPageRoot.controlsVisible
-                                                          || MpvPlayerController.eofReached)))
+        visible: MpvPlayerController.hasMedia && (MpvPlayerController.skipSegmentVisible
+                                                  || playerPageRoot.showNextEpisode)
 
         AppButton {
             variant: "primary"
@@ -1468,8 +1473,7 @@ Item {
         AppButton {
             variant: "secondary"
             buttonRadius: Theme.radiusPill
-            visible: MpvPlayerController.hasNextEpisode && (playerPageRoot.controlsVisible
-                                                            || MpvPlayerController.eofReached)
+            visible: playerPageRoot.showNextEpisode
             text: MpvPlayerController.nextEpisodeTitle.length > 0 ? qsTr("Next: %1").arg(
                                                                         MpvPlayerController.nextEpisodeTitle) : qsTr(
                                                                         "Next Episode")

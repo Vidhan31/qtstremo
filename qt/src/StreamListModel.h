@@ -26,6 +26,7 @@ public:
         ScoreRole,
         ScoreSummaryRole,
         FilteredRole,
+        BadgesRole,
     };
     Q_ENUM(Role)
 

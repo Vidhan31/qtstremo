@@ -440,6 +440,7 @@ fn parse_magnet(url: &Url) -> anyhow::Result<DeepLink> {
                 name,
                 description: None,
                 thumbnail: None,
+                badges: Vec::new(),
                 subtitles: Vec::new(),
                 behavior_hints: StreamBehaviorHints::default(),
             },

@@ -17,6 +17,49 @@ Item {
     readonly property bool compactLayout: width < Math.round(840 * Theme.uiScale)
     readonly property Item pageHeading: settingsSectionHeader.headingItem
 
+    component PlaybackNumberRow: SettingsRow {
+        id: numberRow
+
+        required property int value
+        required property int minimumValue
+        required property int maximumValue
+        property int stepSize: 1
+        signal valueEdited(int newValue)
+
+        AppStepper {
+            accessibleName: numberRow.title
+            value: numberRow.value
+            minimumValue: numberRow.minimumValue
+            maximumValue: numberRow.maximumValue
+            stepSize: numberRow.stepSize
+            onValueStepped: step => numberRow.valueEdited(Math.max(minimumValue, Math.min(maximumValue, value + step)))
+        }
+    }
+
+    component SubtitleColorRow: SettingsRow {
+        id: colorRow
+
+        required property color currentColor
+        signal colorEdited(color newColor)
+
+        AppButton {
+            text: qsTr("Choose color")
+            Accessible.name: qsTr("Choose %1").arg(colorRow.title)
+            onClicked: {
+                subtitleColorDialog.selectedColor = colorRow.currentColor;
+                subtitleColorDialog.open();
+            }
+
+            ColorDialog {
+                id: subtitleColorDialog
+
+                title: colorRow.title
+                options: ColorDialog.ShowAlphaChannel
+                onAccepted: colorRow.colorEdited(selectedColor)
+            }
+        }
+    }
+
     // Settings section title + subtitle. The heading is the page's initial
     // focus target (see onActiveSectionChanged), so it carries an underline
     // while focused instead of landing invisibly.
@@ -898,6 +941,35 @@ Item {
                                     }
                                 }
 
+                                PlaybackNumberRow {
+                                    title: qsTr("Long seek interval (seconds)")
+                                    description: qsTr("Used by J and L or Shift with the arrow keys.")
+                                    value: SettingsController.seekDuration
+                                    minimumValue: 1
+                                    maximumValue: 120
+                                    onValueEdited: newValue => SettingsController.changeSeekDuration(newValue)
+                                }
+
+                                PlaybackNumberRow {
+                                    title: qsTr("Short seek interval (seconds)")
+                                    description: qsTr("Used by the seek buttons and the left and right arrow keys.")
+                                    value: SettingsController.seekShortDuration
+                                    minimumValue: 1
+                                    maximumValue: 120
+                                    onValueEdited: newValue => SettingsController.changeSeekShortDuration(newValue)
+                                }
+
+                                PlaybackNumberRow {
+                                    title: qsTr("Next episode prompt (seconds)")
+                                    description: qsTr(
+                                                     "Show the prompt this long before the end when binge watching is enabled. Set to 0 to turn off the timed prompt.")
+                                    value: SettingsController.nextVideoPopupDuration
+                                    minimumValue: 0
+                                    maximumValue: 300
+                                    stepSize: 5
+                                    onValueEdited: newValue => SettingsController.changeNextVideoPopupDuration(newValue)
+                                }
+
                                 SettingsRow {
                                     title: qsTr("Play in background")
                                     description: qsTr("Keep audio playback active when the app is in the background.")
@@ -1440,6 +1512,53 @@ Item {
                                          === 3
                                 Layout.fillWidth: true
                                 title: qsTr("Subtitles (libass)")
+
+                                PlaybackNumberRow {
+                                    title: qsTr("Primary subtitle size (%)")
+                                    value: SettingsController.subtitlesSize
+                                    minimumValue: 50
+                                    maximumValue: 200
+                                    stepSize: 5
+                                    onValueEdited: newValue => SettingsController.changeSubtitlesSize(newValue)
+                                }
+
+                                PlaybackNumberRow {
+                                    title: qsTr("Primary subtitle offset (%)")
+                                    description: qsTr("Distance up from the bottom of the video.")
+                                    value: SettingsController.subtitlesOffset
+                                    minimumValue: 0
+                                    maximumValue: 100
+                                    stepSize: 5
+                                    onValueEdited: newValue => SettingsController.changeSubtitlesOffset(newValue)
+                                }
+
+                                SettingsRow {
+                                    title: qsTr("Bold primary subtitles")
+
+                                    AppSwitch {
+                                        checked: SettingsController.subtitlesBold
+                                        onToggled: SettingsController.changeSubtitlesBold(checked)
+                                    }
+                                }
+
+                                SubtitleColorRow {
+                                    title: qsTr("Subtitle text color")
+                                    currentColor: SettingsController.subtitlesTextColor
+                                    onColorEdited: newColor => SettingsController.changeSubtitlesTextColor(newColor)
+                                }
+
+                                SubtitleColorRow {
+                                    title: qsTr("Subtitle background color")
+                                    currentColor: SettingsController.subtitlesBackgroundColor
+                                    onColorEdited: newColor => SettingsController.changeSubtitlesBackgroundColor(
+                                                                   newColor)
+                                }
+
+                                SubtitleColorRow {
+                                    title: qsTr("Subtitle outline color")
+                                    currentColor: SettingsController.subtitlesOutlineColor
+                                    onColorEdited: newColor => SettingsController.changeSubtitlesOutlineColor(newColor)
+                                }
 
                                 SettingsRow {
                                     title: qsTr("ASS / SSA style override")

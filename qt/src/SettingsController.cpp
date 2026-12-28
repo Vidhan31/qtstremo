@@ -56,6 +56,42 @@ QString SettingsController::interfaceLanguage() const {
     return m_interfaceLanguage;
 }
 
+int SettingsController::seekDuration() const {
+    return m_seekDuration;
+}
+
+int SettingsController::seekShortDuration() const {
+    return m_seekShortDuration;
+}
+
+int SettingsController::nextVideoPopupDuration() const {
+    return m_nextVideoPopupDuration;
+}
+
+int SettingsController::subtitlesSize() const {
+    return m_subtitlesSize;
+}
+
+int SettingsController::subtitlesOffset() const {
+    return m_subtitlesOffset;
+}
+
+bool SettingsController::subtitlesBold() const {
+    return m_subtitlesBold;
+}
+
+QColor SettingsController::subtitlesTextColor() const {
+    return m_subtitlesTextColor;
+}
+
+QColor SettingsController::subtitlesBackgroundColor() const {
+    return m_subtitlesBackgroundColor;
+}
+
+QColor SettingsController::subtitlesOutlineColor() const {
+    return m_subtitlesOutlineColor;
+}
+
 QString SettingsController::subtitlesLanguage() const {
     return m_subtitlesLanguage;
 }
@@ -581,6 +617,74 @@ QString SettingsController::buildVersion() const {
 void SettingsController::changeInterfaceLanguage(const QString& lang) {
     dispatchString(m_bridge.data(), lang,
                    [](const auto& session, rust::Str value) { session.settings_change_interface_language(value); });
+}
+
+void SettingsController::changeSeekDuration(int value) {
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([value](const auto& session) { session.settings_change_seek_duration(value); });
+    }
+}
+
+void SettingsController::changeSeekShortDuration(int value) {
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession(
+            [value](const auto& session) { session.settings_change_seek_short_duration(value); });
+    }
+}
+
+void SettingsController::changeNextVideoPopupDuration(int value) {
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession(
+            [value](const auto& session) { session.settings_change_next_video_popup_duration(value); });
+    }
+}
+
+void SettingsController::changeSubtitlesSize(int value) {
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([value](const auto& session) { session.settings_change_subtitles_size(value); });
+    }
+}
+
+void SettingsController::changeSubtitlesOffset(int value) {
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([value](const auto& session) { session.settings_change_subtitles_offset(value); });
+    }
+}
+
+void SettingsController::changeSubtitlesBold(bool value) {
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([value](const auto& session) { session.settings_change_subtitles_bold(value); });
+    }
+}
+
+void SettingsController::changeSubtitlesTextColor(const QColor& value) {
+    if (!value.isValid()) {
+        return;
+    }
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession(
+            [value](const auto& session) { session.settings_change_subtitles_text_color(value.rgba()); });
+    }
+}
+
+void SettingsController::changeSubtitlesBackgroundColor(const QColor& value) {
+    if (!value.isValid()) {
+        return;
+    }
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession(
+            [value](const auto& session) { session.settings_change_subtitles_background_color(value.rgba()); });
+    }
+}
+
+void SettingsController::changeSubtitlesOutlineColor(const QColor& value) {
+    if (!value.isValid()) {
+        return;
+    }
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession(
+            [value](const auto& session) { session.settings_change_subtitles_outline_color(value.rgba()); });
+    }
 }
 
 void SettingsController::changeSubtitlesLanguage(const QString& lang) {
@@ -1580,6 +1684,15 @@ void SettingsController::setBtProxySendHostInConnect(bool enabled) {
 
 void SettingsController::handleSettingsSynced(const SettingsSyncState& state) {
     m_interfaceLanguage = state.interfaceLanguage;
+    m_seekDuration = state.seekDuration;
+    m_seekShortDuration = state.seekShortDuration;
+    m_nextVideoPopupDuration = state.nextVideoPopupDuration;
+    m_subtitlesSize = state.subtitlesSize;
+    m_subtitlesOffset = state.subtitlesOffset;
+    m_subtitlesBold = state.subtitlesBold;
+    m_subtitlesTextColor = state.subtitlesTextColor;
+    m_subtitlesBackgroundColor = state.subtitlesBackgroundColor;
+    m_subtitlesOutlineColor = state.subtitlesOutlineColor;
     m_subtitlesLanguage = state.subtitlesLanguage;
     m_audioLanguage = state.audioLanguage;
     m_hardwareAcceleration = state.hardwareAcceleration;
@@ -1752,6 +1865,15 @@ void SettingsController::handleStreamingLogsText(const QString& logsText) {
 
 void SettingsController::handleProfileReset() {
     m_interfaceLanguage.clear();
+    m_seekDuration = 10;
+    m_seekShortDuration = 3;
+    m_nextVideoPopupDuration = 35;
+    m_subtitlesSize = 100;
+    m_subtitlesOffset = 5;
+    m_subtitlesBold = false;
+    m_subtitlesTextColor = QColor::fromRgba(0xFFFFFFFFU);
+    m_subtitlesBackgroundColor = QColor::fromRgba(0x00000000U);
+    m_subtitlesOutlineColor = QColor::fromRgba(0xFF000000U);
     m_subtitlesLanguage.clear();
     m_audioLanguage.clear();
     m_hardwareAcceleration = true;

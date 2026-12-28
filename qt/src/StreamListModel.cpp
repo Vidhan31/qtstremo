@@ -36,7 +36,8 @@ QString formatStreamDescription(const QString& raw) {
 bool streamFieldsEqual(const StreamEntry& a, const StreamEntry& b) {
     return a.streamId == b.streamId && a.name == b.name && a.description == b.description && a.provider == b.provider &&
            a.thumbnailUrl == b.thumbnailUrl && a.progress == b.progress && a.score == b.score &&
-           a.scoreReasons == b.scoreReasons && a.scoreSummary == b.scoreSummary && a.filtered == b.filtered;
+           a.scoreReasons == b.scoreReasons && a.scoreSummary == b.scoreSummary && a.filtered == b.filtered &&
+           a.badges == b.badges;
 }
 
 QVector<int> streamChangedRoles(const StreamEntry& a, const StreamEntry& b) {
@@ -64,6 +65,9 @@ QVector<int> streamChangedRoles(const StreamEntry& a, const StreamEntry& b) {
     }
     if (a.filtered != b.filtered) {
         roles.append(StreamListModel::FilteredRole);
+    }
+    if (a.badges != b.badges) {
+        roles.append(StreamListModel::BadgesRole);
     }
     return roles;
 }
@@ -108,6 +112,8 @@ QVariant StreamListModel::data(const QModelIndex& index, int role) const {
             return s.scoreSummary;
         case FilteredRole:
             return s.filtered;
+        case BadgesRole:
+            return QVariant::fromValue(s.badges);
         default:
             return {};
     }
@@ -124,6 +130,7 @@ QHash<int, QByteArray> StreamListModel::roleNames() const {
         {ScoreRole, "score"},
         {ScoreSummaryRole, "scoreSummary"},
         {FilteredRole, "filtered"},
+        {BadgesRole, "badges"},
     };
     return kRoleNames;
 }

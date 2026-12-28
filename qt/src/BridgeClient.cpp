@@ -2,6 +2,7 @@
 
 #include "BridgeCallbacks.h"
 #include "StremioImageProvider.h"
+#include "ThemeHelper.h"
 #include "qt_bridge_cxx/lib.h"
 
 #include <QByteArray>
@@ -1982,6 +1983,15 @@ void on_streams_synced(std::size_t receiver, rust::Slice<const StreamLinkData> s
     QVector<stremio::qt::StreamEntry> converted;
     converted.reserve(static_cast<qsizetype>(streams.size()));
     for (const auto& s : streams) {
+        QList<stremio::qt::StreamBadgeEntry> badges;
+        badges.reserve(static_cast<qsizetype>(s.badges.size()));
+        for (const auto& badge : s.badges) {
+            badges.append(stremio::qt::StreamBadgeEntry {
+                .label = stremio::qt::toQString(badge.label),
+                .imageSource = stremio::qt::encodeMediaImageUrl(stremio::qt::toQString(badge.image_url)),
+                .isIcon = badge.is_icon,
+            });
+        }
         converted.append(stremio::qt::StreamEntry {
             .streamId = stremio::qt::toQString(s.id),
             .name = stremio::qt::toQString(s.name),
@@ -1993,6 +2003,7 @@ void on_streams_synced(std::size_t receiver, rust::Slice<const StreamLinkData> s
             .scoreReasons = stremio::qt::toStringList(s.score_reasons),
             .scoreSummary = stremio::qt::toQString(s.score_summary),
             .filtered = s.filtered,
+            .badges = {std::move(badges)},
         });
     }
     stremio::qt::CallbackAccess::onStreamsSynced(receiver, converted, stremio::qt::toStringList(providers));
@@ -2226,6 +2237,15 @@ void on_settings_synced(std::size_t receiver, const SettingsSyncData& data) {
         stremio::qt::SettingsSyncState {
             .interfaceLanguage = stremio::qt::toQString(data.interface_language),
             .subtitlesLanguage = stremio::qt::toQString(data.subtitles_language),
+            .seekDuration = data.seek_duration,
+            .seekShortDuration = data.seek_short_duration,
+            .nextVideoPopupDuration = data.next_video_popup_duration,
+            .subtitlesSize = data.subtitles_size,
+            .subtitlesOffset = data.subtitles_offset,
+            .subtitlesBold = data.subtitles_bold,
+            .subtitlesTextColor = QColor::fromRgba(data.subtitles_text_color),
+            .subtitlesBackgroundColor = QColor::fromRgba(data.subtitles_background_color),
+            .subtitlesOutlineColor = QColor::fromRgba(data.subtitles_outline_color),
             .audioLanguage = stremio::qt::toQString(data.audio_language),
             .hardwareAcceleration = data.hardware_acceleration,
             .bingeWatching = data.binge_watching,
