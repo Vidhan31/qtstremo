@@ -1007,6 +1007,67 @@ Item {
                         }
                     }
 
+                    // Pre-download cache reuse and disk space estimate banner
+                    Rectangle {
+                        visible: DetailsController.estimateSelectionId.length > 0
+                                 || DetailsController.estimateError.length > 0
+                        Layout.fillWidth: true
+                        implicitHeight: estimateRow.implicitHeight + Theme.spaceSm * 2
+                        radius: Theme.radiusMd
+                        color: DetailsController.estimateHasEnoughSpace && DetailsController.estimateError.length === 0
+                               ? Theme.overlay : Theme.warningBorder
+                        border.color: DetailsController.estimateHasEnoughSpace
+                                      && DetailsController.estimateError.length === 0 ? Theme.borderSubtle :
+                                                                                        Theme.warning
+                        border.width: Theme.borderWidth
+
+                        RowLayout {
+                            id: estimateRow
+
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceSm
+                            spacing: Theme.spaceSm
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: {
+                                    if (DetailsController.estimateError.length > 0) {
+                                        return DetailsController.estimateError;
+                                    }
+                                    let msg = qsTr("Save needs %1 on disk").arg(DownloadsController.formatBytes(
+                                                                                    DetailsController.estimateRequiredBytes));
+                                    if (DetailsController.estimateCachedBytes > 0) {
+                                        msg = qsTr("%1 (%2 cached, %3 to download)").arg(msg).arg(
+                                                    DownloadsController.formatBytes(
+                                                        DetailsController.estimateCachedBytes)).arg(
+                                                    DownloadsController.formatBytes(
+                                                        DetailsController.estimateRemainingBytes));
+                                    }
+                                    if (!DetailsController.estimateHasEnoughSpace) {
+                                        msg = qsTr("%1 — not enough free space").arg(msg);
+                                    }
+                                    return msg;
+                                }
+                                textFormat: Text.PlainText
+                                color: DetailsController.estimateHasEnoughSpace
+                                       && DetailsController.estimateError.length === 0 ? Theme.textSecondary :
+                                                                                         Theme.warning
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontMicro
+                                wrapMode: Text.WordWrap
+                            }
+
+                            AppIconButton {
+                                iconName: "close"
+                                iconSize: Theme.iconXs
+                                buttonSize: Theme.touchTargetMin
+                                tooltipText: qsTr("Dismiss estimate")
+                                accessibleName: qsTr("Dismiss download estimate")
+                                onClicked: DetailsController.clearDownloadEstimate()
+                            }
+                        }
+                    }
+
                     ListView {
                         id: streamsList
 
@@ -1042,6 +1103,11 @@ Item {
                             required property string scoreSummary
                             required property bool filtered
                             required property streamBadgeList badges
+                            required property bool canDownload
+                            required property bool canDownloadSeason
+                            required property string downloadId
+                            required property string downloadStatus
+                            required property real downloadProgress
 
                             width: streamsList.width
                             implicitHeight: Math.max(88, streamRow.implicitHeight + Theme.spaceMd * 2)
@@ -1210,6 +1276,49 @@ Item {
                                             font.pixelSize: Theme.fontMicro
                                             maximumLineCount: 1
                                             elide: Text.ElideRight
+                                        }
+
+                                        AppIconButton {
+                                            visible: streamDelegate.canDownload && streamDelegate.downloadStatus.length
+                                                     === 0
+                                            iconName: "download"
+                                            iconSize: Theme.iconSm
+                                            buttonSize: Theme.touchTargetMin
+                                            iconColor: Theme.textMuted
+                                            tooltipText: qsTr("Download for offline viewing")
+                                            accessibleName: qsTr("Download %1").arg(streamDelegate.name)
+                                            onClicked: {
+                                                DetailsController.estimateStreamDownload(streamDelegate.streamId);
+                                                DetailsController.downloadStream(streamDelegate.streamId);
+                                            }
+                                        }
+
+                                        AppIconButton {
+                                            visible: streamDelegate.canDownload && streamDelegate.canDownloadSeason
+                                            iconName: "episodes"
+                                            iconSize: Theme.iconSm
+                                            buttonSize: Theme.touchTargetMin
+                                            iconColor: Theme.textMuted
+                                            tooltipText: qsTr("Download unwatched episodes")
+                                            accessibleName: qsTr("Download season for %1").arg(streamDelegate.name)
+                                            onClicked: DetailsController.downloadSeasonForStream(
+                                                           streamDelegate.streamId)
+                                        }
+
+                                        AppBadge {
+                                            visible: streamDelegate.downloadStatus.length > 0
+                                            text: streamDelegate.downloadStatus === "finished" ? qsTr("Offline") : (
+                                                                                                     streamDelegate.downloadStatus
+                                                                                                     === "running"
+                                                                                                     ? qsTr("%1%").arg(
+                                                                                                           Math.round(
+                                                                                                               streamDelegate.downloadProgress
+                                                                                                               * 100)) : streamDelegate.downloadStatus)
+                                            fillColor: streamDelegate.downloadStatus === "finished" ? Theme.successFill :
+                                                                                                      Theme.accentSoft
+                                            labelColor: streamDelegate.downloadStatus === "finished"
+                                                        ? Theme.textOnAccent : Theme.accentBright
+                                            badgeRadius: Theme.radiusPill
                                         }
 
                                         AppIconButton {

@@ -170,6 +170,21 @@ pub trait TorrentHandle: Send + Sync + Clone {
     fn is_file_complete(&self, _file_idx: usize) -> impl std::future::Future<Output = bool> + Send {
         async move { false }
     }
+    /// Exact piece-coverage summary for a single file within this torrent.
+    fn file_piece_coverage(
+        &self,
+        _file_idx: usize,
+    ) -> impl std::future::Future<Output = Option<FilePieceCoverage>> + Send {
+        async move { None }
+    }
+    /// Exact unique piece coverage across multiple files, counting shared
+    /// boundary pieces at most once. Returns `(cached_bytes, remaining_bytes)`.
+    fn pack_piece_coverage(
+        &self,
+        _file_indices: &[usize],
+    ) -> impl std::future::Future<Output = Option<(u64, u64)>> + Send {
+        async move { None }
+    }
     /// Whether this handle owns file selection, resume, and idle-pause
     /// lifecycle internally.
     fn manages_playback_lifecycle(&self) -> bool {
@@ -775,9 +790,138 @@ pub struct EngineStats {
     pub has_metadata: bool,
 }
 
+/// Exact byte-intersection piece coverage for a single torrent file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilePieceCoverage {
+    /// Bytes within the file whose backing pieces are verified present.
+    pub cached_bytes: u64,
+    /// Total length of the file in bytes.
+    pub total_bytes: u64,
+    /// Whether every piece intersecting this file is verified present.
+    pub is_complete: bool,
+    /// Piece length in bytes for the containing torrent.
+    pub piece_length: u64,
+}
+
+/// Computes exact cached bytes for a single file by intersecting each present
+/// piece with `[file_offset, file_offset + file_size)`.
+#[must_use]
+pub fn exact_file_cached_bytes(
+    file_offset: u64,
+    file_size: u64,
+    piece_length: u64,
+    piece_presence: &[u8],
+) -> (u64, bool) {
+    if file_size == 0 {
+        return (0, true);
+    }
+    if piece_length == 0 || piece_presence.is_empty() {
+        return (0, false);
+    }
+    let file_end = file_offset.saturating_add(file_size);
+    let first_piece = file_offset / piece_length;
+    let last_piece = file_end.saturating_sub(1) / piece_length;
+    let mut cached = 0u64;
+    let mut complete = true;
+    for piece in first_piece..=last_piece {
+        let piece_start = piece.saturating_mul(piece_length);
+        let piece_end = piece_start.saturating_add(piece_length);
+        let overlap_start = file_offset.max(piece_start);
+        let overlap_end = file_end.min(piece_end);
+        let overlap = overlap_end.saturating_sub(overlap_start);
+        let present = usize::try_from(piece)
+            .ok()
+            .and_then(|idx| piece_presence.get(idx))
+            .is_some_and(|flag| *flag != 0);
+        if present {
+            cached = cached.saturating_add(overlap);
+        } else if overlap > 0 {
+            complete = false;
+        }
+    }
+    (cached.min(file_size), complete)
+}
+
+/// Computes unique `(cached_bytes, remaining_bytes)` across a set of files
+/// `(file_offset, file_size)` so shared boundary pieces are counted once.
+#[must_use]
+pub fn exact_pack_piece_bytes(
+    files: &[(u64, u64)],
+    piece_length: u64,
+    piece_presence: &[u8],
+) -> (u64, u64) {
+    if piece_length == 0 || files.is_empty() {
+        return (0, 0);
+    }
+    let mut seen_pieces = std::collections::HashSet::new();
+    let mut cached_bytes = 0u64;
+    let mut remaining_bytes = 0u64;
+    for &(file_offset, file_size) in files {
+        if file_size == 0 {
+            continue;
+        }
+        let file_end = file_offset.saturating_add(file_size);
+        let first_piece = file_offset / piece_length;
+        let last_piece = file_end.saturating_sub(1) / piece_length;
+        for piece in first_piece..=last_piece {
+            if !seen_pieces.insert(piece) {
+                continue;
+            }
+            let piece_start = piece.saturating_mul(piece_length);
+            let piece_end = piece_start.saturating_add(piece_length);
+            let total_torrent_bytes = u64::try_from(piece_presence.len())
+                .unwrap_or(0)
+                .saturating_mul(piece_length);
+            let span = if total_torrent_bytes > 0 {
+                piece_end
+                    .min(total_torrent_bytes)
+                    .saturating_sub(piece_start)
+            } else {
+                piece_length
+            };
+            let present = usize::try_from(piece)
+                .ok()
+                .and_then(|idx| piece_presence.get(idx))
+                .is_some_and(|flag| *flag != 0);
+            if present {
+                cached_bytes = cached_bytes.saturating_add(span);
+            } else {
+                remaining_bytes = remaining_bytes.saturating_add(span);
+            }
+        }
+    }
+    (cached_bytes, remaining_bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_file_cached_bytes_intersects_boundary_pieces() {
+        // Piece length 100. File starts at 60 and spans 180 bytes -> [60, 240).
+        // Intersects piece 0 (40 bytes), piece 1 (100 bytes), piece 2 (40 bytes).
+        assert_eq!(
+            exact_file_cached_bytes(60, 180, 100, &[1, 0, 1]),
+            (80, false)
+        );
+        assert_eq!(
+            exact_file_cached_bytes(60, 180, 100, &[1, 1, 1]),
+            (180, true)
+        );
+        assert_eq!(exact_file_cached_bytes(60, 0, 100, &[0, 0, 0]), (0, true));
+        assert_eq!(exact_file_cached_bytes(0, 180, 0, &[]), (0, false));
+    }
+
+    #[test]
+    fn exact_pack_piece_bytes_counts_shared_boundary_piece_once() {
+        // Piece length 100. File A: [0, 150) -> pieces 0, 1.
+        // File B: [150, 250) -> pieces 1, 2. Piece 1 is shared.
+        assert_eq!(
+            exact_pack_piece_bytes(&[(0, 150), (150, 250)], 100, &[1, 0, 1]),
+            (200, 100)
+        );
+    }
 
     #[test]
     fn effective_connection_limits_caps_per_torrent() {

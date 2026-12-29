@@ -2801,6 +2801,49 @@ Item {
                         onToggled: MpvPlayerController.setSessionDebandEnabled(checked)
                     }
                 }
+
+                Rectangle {
+                    visible: MpvPlayerController.canDownloadCurrentStream || MpvPlayerController.isLocalPlayback
+                             || MpvPlayerController.downloadStatus.length > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Theme.borderWidth
+                    Layout.topMargin: Theme.spaceXxs
+                    Layout.bottomMargin: Theme.spaceXxs
+                    color: Theme.popupDivider
+                    Accessible.ignored: true
+                }
+
+                RowLayout {
+                    visible: MpvPlayerController.canDownloadCurrentStream || MpvPlayerController.isLocalPlayback
+                             || MpvPlayerController.downloadStatus.length > 0
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSm
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: MpvPlayerController.isLocalPlayback || MpvPlayerController.downloadStatus === "finished"
+                              ? qsTr("Available offline") : (MpvPlayerController.downloadStatus === "running" ? qsTr(
+                                                                                                                    "Downloading (%1%)").arg(
+                                                                                                                    Math.round(
+                                                                                                                        MpvPlayerController.downloadProgress
+                                                                                                                        * 100)) : qsTr(
+                                                                                                                    "Offline download"))
+                        color: MpvPlayerController.isLocalPlayback || MpvPlayerController.downloadStatus === "finished"
+                               ? Theme.success : Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontMicro
+                        elide: Text.ElideRight
+                    }
+
+                    AppButton {
+                        visible: MpvPlayerController.canDownloadCurrentStream && !MpvPlayerController.isLocalPlayback
+                                 && MpvPlayerController.downloadStatus.length === 0
+                        variant: "secondary"
+                        buttonRadius: Theme.radiusPill
+                        text: qsTr("Download")
+                        onClicked: MpvPlayerController.downloadCurrentStream()
+                    }
+                }
             }
         }
     }

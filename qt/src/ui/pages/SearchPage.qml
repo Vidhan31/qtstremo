@@ -76,6 +76,124 @@ Item {
             }
         }
 
+        // Offline on-device matches (available even with no network)
+        ColumnLayout {
+            visible: SearchController.onDeviceDownloadsModel.count > 0
+            Layout.fillWidth: true
+            spacing: Theme.spaceSm
+
+            Text {
+                text: qsTr("On this device")
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontH2
+                font.weight: Font.DemiBold
+                Accessible.role: Accessible.Heading
+            }
+
+            ListView {
+                id: offlineSearchList
+
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.round(88 * Theme.uiScale)
+                orientation: ListView.Horizontal
+                spacing: Theme.spaceMd
+                clip: true
+                model: SearchController.onDeviceDownloadsModel
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("Downloads matching search")
+
+                delegate: T.Button {
+                    id: offlineHit
+
+                    required property string downloadId
+                    required property string title
+                    required property string subtitle
+                    required property string posterSource
+
+                    width: Math.round(280 * Theme.uiScale)
+                    height: offlineSearchList.height
+                    padding: Theme.spaceSm
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Play %1 offline").arg(offlineHit.title)
+                    onClicked: SearchController.playDownload(offlineHit.downloadId)
+
+                    background: RowButtonBackground {
+                        hovered: offlineHit.hovered
+                        down: offlineHit.down
+                        focused: offlineHit.visualFocus
+                        restFill: Theme.surface
+                        restBorder: Theme.borderSubtle
+                    }
+
+                    contentItem: RowLayout {
+                        spacing: Theme.spaceSm
+
+                        Rectangle {
+                            Layout.preferredWidth: Math.round(44 * Theme.uiScale)
+                            Layout.preferredHeight: Math.round(64 * Theme.uiScale)
+                            radius: Theme.radiusXs
+                            color: Theme.controlBackground
+                            clip: true
+                            Accessible.ignored: true
+
+                            Image {
+                                anchors.fill: parent
+                                visible: offlineHit.posterSource.length > 0 && status === Image.Ready
+                                source: offlineHit.posterSource
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                Accessible.ignored: true
+                            }
+
+                            AppIcon {
+                                anchors.centerIn: parent
+                                visible: offlineHit.posterSource.length === 0
+                                iconName: "download"
+                                iconSize: Theme.iconMd
+                                tintColor: Theme.success
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: offlineHit.title
+                                textFormat: Text.PlainText
+                                color: Theme.textPrimary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontBody
+                                font.weight: Font.Medium
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                visible: offlineHit.subtitle.length > 0
+                                Layout.fillWidth: true
+                                text: offlineHit.subtitle
+                                textFormat: Text.PlainText
+                                color: Theme.textSecondary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontMicro
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                text: qsTr("Offline")
+                                color: Theme.success
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontMicro
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true

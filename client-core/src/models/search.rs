@@ -144,6 +144,7 @@ impl SearchController {
         let local_search_execution = Arc::clone(&self.local_search_execution);
         let request_query = query.to_owned();
         let query = query.trim().to_owned();
+        let query_for_device = query.clone();
         *pending = Some(tokio::spawn(async move {
             tokio::time::sleep(LOCAL_SEARCH_DEBOUNCE).await;
             let _ = run_if_local_search_current(
@@ -170,6 +171,12 @@ impl SearchController {
                     {
                         ui.emit(UiEvent::SearchLocalSynced(suggestions));
                     }
+                    let on_device = crate::models::downloads::build_on_device_search_results(
+                        &model,
+                        &query_for_device,
+                    );
+                    drop(model);
+                    ui.emit(UiEvent::SearchDownloadsSynced(on_device));
                 },
             )
             .await;
@@ -212,6 +219,12 @@ impl SearchController {
             *state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+        if let Ok(model) = self.runtime.model() {
+            let on_device =
+                crate::models::downloads::build_on_device_search_results(&model, &query);
+            drop(model);
+            self.ui.emit(UiEvent::SearchDownloadsSynced(on_device));
         }
         self.ui.emit(UiEvent::SearchSubmitted {
             query: query.clone(),

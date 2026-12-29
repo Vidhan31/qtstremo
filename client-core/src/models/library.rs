@@ -109,6 +109,7 @@ pub struct LibraryController {
     navigation: NavigationController,
     ui: UiHandle,
     ui_state: Arc<AppUiState>,
+    downloads: Option<crate::models::downloads::DownloadsController>,
 }
 
 impl_opaque_debug!(LibraryController);
@@ -126,7 +127,17 @@ impl LibraryController {
             navigation,
             ui,
             ui_state,
+            downloads: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_downloads(
+        mut self,
+        downloads: crate::models::downloads::DownloadsController,
+    ) -> Self {
+        self.downloads = Some(downloads);
+        self
     }
 
     pub fn load_next_page(&self) {
@@ -365,11 +376,10 @@ impl LibraryController {
             return;
         }
         // Quick Play always targets the resume video while
-        // `time_offset > 0`, in every library mode; only the card's
-        // details navigation keeps the videos-first selection. A stale
-        // `state.video_id` left behind by a rewind/mark-as-watched
-        // (both clear the offset) must not resurrect the old episode.
-        let saved_stream = self.runtime.model().ok().and_then(|model| {
+        // `time_offset > 0`, in every library mode; prefer a verified
+        // finished offline download before falling back to the saved
+        // online stream.
+        let play_target = self.runtime.model().ok().and_then(|model| {
             let item = model.ctx.library.items.get(id)?;
             let video_id = library_details_video_id(
                 item.state.video_id.as_deref(),
@@ -377,7 +387,7 @@ impl LibraryController {
                 item.behavior_hints.default_video_id.as_deref(),
                 false,
             )?;
-            model
+            let saved_stream = model
                 .ctx
                 .streams
                 .items
@@ -385,15 +395,23 @@ impl LibraryController {
                     meta_id: id.to_owned(),
                     video_id: video_id.to_owned(),
                 })
-                .cloned()
+                .cloned();
+            Some((video_id.to_owned(), saved_stream))
         });
-        if let Some(saved_stream) = saved_stream {
-            crate::deep_link::open_saved_stream(
-                &self.ui,
-                &self.runtime,
-                &self.navigation,
-                saved_stream,
-            );
+        if let Some((video_id, saved_stream)) = play_target {
+            if let Some(downloads) = &self.downloads
+                && downloads.try_play_offline_for_video(id, &video_id)
+            {
+                return;
+            }
+            if let Some(saved_stream) = saved_stream {
+                crate::deep_link::open_saved_stream(
+                    &self.ui,
+                    &self.runtime,
+                    &self.navigation,
+                    saved_stream,
+                );
+            }
         }
     }
 }
@@ -428,7 +446,7 @@ pub fn build_sync<F: LibraryFilter>(
         .map(|q| q.clone())
         .unwrap_or_default();
     let normalized_query = query.to_lowercase();
-    let (authenticated, notification_counts, saved_stream_keys) = runtime
+    let (authenticated, notification_counts, saved_stream_keys, offline_keys) = runtime
         .model()
         .ok()
         .map(|model| {
@@ -446,7 +464,20 @@ pub fn build_sync<F: LibraryFilter>(
                 .keys()
                 .cloned()
                 .collect::<std::collections::HashSet<_>>();
-            (model.ctx.profile.auth.is_some(), counts, saved_stream_keys)
+            let uid = model.ctx.profile.uid();
+            let offline_keys = model
+                .ctx
+                .downloads
+                .visible(&uid)
+                .filter(|d| d.status == stremio_core::types::downloads::DownloadStatus::Finished)
+                .filter_map(|d| Some((d.meta_id()?.to_owned(), d.video_id()?.to_owned())))
+                .collect::<std::collections::HashSet<_>>();
+            (
+                model.ctx.profile.auth.is_some(),
+                counts,
+                saved_stream_keys,
+                offline_keys,
+            )
         })
         .unwrap_or_default();
 
@@ -499,6 +530,9 @@ pub fn build_sync<F: LibraryFilter>(
                 meta_id: item.id.clone(),
                 video_id: video_id.to_owned(),
             })
+        }));
+        fingerprint.bool(play_video_id.is_some_and(|video_id| {
+            offline_keys.contains(&(item.id.clone(), video_id.to_owned()))
         }));
         fingerprint.str(&item.name);
         fingerprint.optional_str(item.poster.as_ref().map(url::Url::as_str));
@@ -574,10 +608,20 @@ pub fn build_sync<F: LibraryFilter>(
                     false,
                 )
                 .is_some_and(|video_id| {
-                    saved_stream_keys.contains(&StreamsItemKey {
-                        meta_id: item.id.clone(),
-                        video_id: video_id.to_owned(),
-                    })
+                    offline_keys.contains(&(item.id.clone(), video_id.to_owned()))
+                        || saved_stream_keys.contains(&StreamsItemKey {
+                            meta_id: item.id.clone(),
+                            video_id: video_id.to_owned(),
+                        })
+                }),
+                is_offline_available: library_details_video_id(
+                    item.state.video_id.as_deref(),
+                    item.state.time_offset,
+                    item.behavior_hints.default_video_id.as_deref(),
+                    false,
+                )
+                .is_some_and(|video_id| {
+                    offline_keys.contains(&(item.id.clone(), video_id.to_owned()))
                 }),
             }
         })

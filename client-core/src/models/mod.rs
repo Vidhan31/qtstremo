@@ -5,6 +5,7 @@ pub mod calendar;
 pub mod content_settings;
 pub mod details;
 pub mod discover;
+pub mod downloads;
 pub mod events;
 pub mod library;
 pub mod pagination;
@@ -490,6 +491,7 @@ pub fn catalog_media_card(item: &MetaItemPreview) -> MediaCardView {
         progress_value: 0.0,
         new_videos: 0,
         can_play: false,
+        is_offline_available: false,
     }
 }
 

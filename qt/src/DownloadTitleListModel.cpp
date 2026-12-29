@@ -1,0 +1,232 @@
+#include "DownloadTitleListModel.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace stremio::qt {
+
+namespace {
+
+int statusPriority(const QString& status) {
+    if (status == QLatin1String("running")) {
+        return 3;
+    }
+    if (status == QLatin1String("error")) {
+        return 2;
+    }
+    if (status == QLatin1String("paused")) {
+        return 1;
+    }
+    return 0;
+}
+
+void recomputeTitleAggregates(DownloadTitleEntry& title) {
+    double totalSum = 0.0;
+    double downloadedSum = 0.0;
+    double unfinishedTotal = 0.0;
+    double unfinishedDownloaded = 0.0;
+    int finishedCount = 0;
+    int bestPriority = -1;
+    QString bestStatus = QStringLiteral("finished");
+    bool hasUnfinished = false;
+
+    for (const auto& item : title.items.entries) {
+        totalSum += item.totalBytes;
+        downloadedSum += item.downloadedBytes;
+        if (item.status == QLatin1String("finished")) {
+            ++finishedCount;
+            continue;
+        }
+        hasUnfinished = true;
+        unfinishedTotal += item.totalBytes;
+        unfinishedDownloaded += item.downloadedBytes;
+        const int prio = statusPriority(item.status);
+        if (prio > bestPriority) {
+            bestPriority = prio;
+            bestStatus = item.status;
+        }
+    }
+
+    title.totalBytes = totalSum;
+    title.downloadedBytes = downloadedSum;
+    title.finishedCount = finishedCount;
+    if (!hasUnfinished) {
+        title.aggregateStatus = QStringLiteral("finished");
+        title.aggregateProgress = 100.0;
+    } else {
+        title.aggregateStatus = bestStatus;
+        if (unfinishedTotal > 0.0) {
+            title.aggregateProgress = std::clamp((unfinishedDownloaded / unfinishedTotal) * 100.0, 0.0, 100.0);
+        } else {
+            double progressSum = 0.0;
+            int unfinishedCount = 0;
+            for (const auto& item : title.items.entries) {
+                if (item.status != QLatin1String("finished")) {
+                    progressSum += item.progress;
+                    ++unfinishedCount;
+                }
+            }
+            title.aggregateProgress =
+                unfinishedCount > 0 ? std::clamp(progressSum / static_cast<double>(unfinishedCount), 0.0, 100.0) : 0.0;
+        }
+    }
+}
+
+bool titleFieldsEqual(const DownloadTitleEntry& a, const DownloadTitleEntry& b) {
+    return a.key == b.key && a.metaId == b.metaId && a.mediaType == b.mediaType && a.title == b.title &&
+           a.posterUrl == b.posterUrl && a.ownerProfileId == b.ownerProfileId && a.isOwnProfile == b.isOwnProfile &&
+           a.isIndividualFiles == b.isIndividualFiles && a.totalBytes == b.totalBytes &&
+           a.downloadedBytes == b.downloadedBytes && a.aggregateStatus == b.aggregateStatus &&
+           a.aggregateProgress == b.aggregateProgress && a.finishedCount == b.finishedCount && a.items == b.items;
+}
+
+} // namespace
+
+DownloadTitleListModel::DownloadTitleListModel(QObject* parent)
+    : QAbstractListModel(parent) { }
+
+int DownloadTitleListModel::rowCount(const QModelIndex& parent) const {
+    return parent.isValid() ? 0 : static_cast<int>(m_titles.size());
+}
+
+QVariant DownloadTitleListModel::data(const QModelIndex& index, int role) const {
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_titles.size()) {
+        return {};
+    }
+    const auto& title = m_titles.at(index.row());
+    switch (role) {
+        case KeyRole:
+            return title.key;
+        case MetaIdRole:
+            return title.metaId;
+        case MediaTypeRole:
+            return title.mediaType;
+        case TitleRole:
+            return title.title;
+        case PosterSourceRole:
+            return title.posterSource;
+        case OwnerProfileIdRole:
+            return title.ownerProfileId;
+        case IsOwnProfileRole:
+            return title.isOwnProfile;
+        case IsIndividualFilesRole:
+            return title.isIndividualFiles;
+        case TotalBytesRole:
+            return title.totalBytes;
+        case DownloadedBytesRole:
+            return title.downloadedBytes;
+        case AggregateStatusRole:
+            return title.aggregateStatus;
+        case AggregateProgressRole:
+            return title.aggregateProgress;
+        case FinishedCountRole:
+            return title.finishedCount;
+        case ItemsRole:
+            return QVariant::fromValue(title.items);
+        default:
+            return {};
+    }
+}
+
+QHash<int, QByteArray> DownloadTitleListModel::roleNames() const {
+    static const QHash<int, QByteArray> kRoleNames = {
+        {KeyRole, "titleKey"},
+        {MetaIdRole, "metaId"},
+        {MediaTypeRole, "mediaType"},
+        {TitleRole, "title"},
+        {PosterSourceRole, "posterSource"},
+        {OwnerProfileIdRole, "ownerProfileId"},
+        {IsOwnProfileRole, "isOwnProfile"},
+        {IsIndividualFilesRole, "isIndividualFiles"},
+        {TotalBytesRole, "totalBytes"},
+        {DownloadedBytesRole, "downloadedBytes"},
+        {AggregateStatusRole, "aggregateStatus"},
+        {AggregateProgressRole, "aggregateProgress"},
+        {FinishedCountRole, "finishedCount"},
+        {ItemsRole, "items"},
+    };
+    return kRoleNames;
+}
+
+int DownloadTitleListModel::count() const {
+    return static_cast<int>(m_titles.size());
+}
+
+void DownloadTitleListModel::setTitles(QVector<DownloadTitleEntry> titles) {
+    if (m_titles.size() == titles.size()) {
+        bool sameKeys = true;
+        for (int i = 0; i < m_titles.size(); ++i) {
+            if (m_titles.at(i).key != titles.at(i).key) {
+                sameKeys = false;
+                break;
+            }
+        }
+        if (sameKeys) {
+            for (int i = 0; i < m_titles.size(); ++i) {
+                if (!titleFieldsEqual(m_titles.at(i), titles.at(i))) {
+                    m_titles[i] = std::move(titles[i]);
+                    const QModelIndex idx = index(i);
+                    emit dataChanged(idx, idx);
+                }
+            }
+            return;
+        }
+    }
+
+    beginResetModel();
+    m_titles = std::move(titles);
+    endResetModel();
+    emit countChanged();
+}
+
+bool DownloadTitleListModel::applyProgressPatch(const DownloadProgressPatchEntry& patch,
+                                                double* outTotalSpeedBytesPerSec) {
+    bool updated = false;
+    double totalSpeed = 0.0;
+    for (int row = 0; row < m_titles.size(); ++row) {
+        auto& title = m_titles[row];
+        bool rowChanged = false;
+        for (auto& item : title.items.entries) {
+            if (item.id == patch.id) {
+                item.status = patch.status;
+                item.queueReason = patch.queueReason;
+                item.progress = std::clamp(patch.progress, 0.0, 100.0);
+                item.downloadedBytes = patch.downloadedBytes;
+                item.totalBytes = patch.totalBytes;
+                item.speedBytesPerSec = patch.speedBytesPerSec;
+                rowChanged = true;
+                updated = true;
+            }
+            if (item.status == QLatin1String("running")) {
+                totalSpeed += item.speedBytesPerSec;
+            }
+        }
+        if (rowChanged) {
+            recomputeTitleAggregates(title);
+            const QModelIndex idx = index(row);
+            emit dataChanged(idx, idx,
+                             {TotalBytesRole, DownloadedBytesRole, AggregateStatusRole, AggregateProgressRole,
+                              FinishedCountRole, ItemsRole});
+        }
+    }
+    if (outTotalSpeedBytesPerSec != nullptr) {
+        *outTotalSpeedBytesPerSec = totalSpeed;
+    }
+    return updated;
+}
+
+const QVector<DownloadTitleEntry>& DownloadTitleListModel::titles() const {
+    return m_titles;
+}
+
+void DownloadTitleListModel::clear() {
+    if (m_titles.isEmpty()) {
+        return;
+    }
+    beginResetModel();
+    m_titles.clear();
+    endResetModel();
+    emit countChanged();
+}
+
+} // namespace stremio::qt

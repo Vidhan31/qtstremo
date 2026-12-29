@@ -830,6 +830,20 @@ void MpvPlayerController::attachBridge(BridgeClient* bridge) {
             &MpvPlayerController::handlePlayerSleepTimerLabel);
     connect(m_bridge, &BridgeClient::playerMediaCommandReceived, this, &MpvPlayerController::handlePlayerMediaCommand);
     connect(m_bridge, &BridgeClient::playerErrorReceived, this, &MpvPlayerController::handlePlayerError);
+    connect(m_bridge, &BridgeClient::playerDownloadStateUpdated, this,
+            [this](const QString& downloadId, const QString& status, double progress, bool canDownload,
+                   bool isLocalPlayback) {
+                if (m_downloadId == downloadId && m_downloadStatus == status && m_downloadProgress == progress &&
+                    m_canDownloadCurrentStream == canDownload && m_isLocalPlayback == isLocalPlayback) {
+                    return;
+                }
+                m_downloadId = downloadId;
+                m_downloadStatus = status;
+                m_downloadProgress = progress;
+                m_canDownloadCurrentStream = canDownload;
+                m_isLocalPlayback = isLocalPlayback;
+                emit downloadStateChanged();
+            });
     connect(m_bridge, &BridgeClient::playerCloseRequested, this, &MpvPlayerController::handlePlayerCloseRequested);
     connect(m_bridge, &BridgeClient::playerEpisodeFallbackToDetails, this,
             &MpvPlayerController::handlePlayerEpisodeFallback);
@@ -1366,14 +1380,14 @@ QString MpvPlayerController::loadAddonSubtitle(const PlayerSubtitleEntry& sub, b
     if (m_mpv == nullptr || sub.url.isEmpty() || m_requestedAddonUrls.contains(sub.url)) {
         return {};
     }
-    if (!isPublicHttpUrl(sub.url)) {
+    const QString serverUrl = m_bridge.isNull() ? QString() : m_bridge->serverUrl();
+    const bool urlAllowed = sub.isLocal ? isAllowedPlaybackUrl(sub.url, serverUrl) : isPublicHttpUrl(sub.url);
+    if (!urlAllowed) {
         qCWarning(lcMpv).noquote() << QStringLiteral("refusing addon subtitle with disallowed URL: %1")
                                           .arg(sanitizeMediaTargetForLog(sub.url));
         return {};
     }
-    QString playbackUrl = m_httpHeadersActive
-                              ? proxiedSubtitleUrl(m_bridge.isNull() ? QString() : m_bridge->serverUrl(), sub.url)
-                              : sub.url;
+    QString playbackUrl = (!sub.isLocal && m_httpHeadersActive) ? proxiedSubtitleUrl(serverUrl, sub.url) : sub.url;
     if (playbackUrl.isEmpty()) {
         qCWarning(lcMpv).noquote() << QStringLiteral(
                                           "refusing addon subtitle without a valid streaming server proxy: %1")
@@ -1418,8 +1432,10 @@ void MpvPlayerController::maybeAutoLoadPreferredAddonSubtitle() {
     if (preferredLang.isEmpty()) {
         return;
     }
+    const QString serverUrl = m_bridge.isNull() ? QString() : m_bridge->serverUrl();
     for (const auto& sub : m_addonSubtitles) {
-        if (sub.url.isEmpty() || m_requestedAddonUrls.contains(sub.url) || !isPublicHttpUrl(sub.url)) {
+        const bool urlAllowed = sub.isLocal ? isAllowedPlaybackUrl(sub.url, serverUrl) : isPublicHttpUrl(sub.url);
+        if (sub.url.isEmpty() || m_requestedAddonUrls.contains(sub.url) || !urlAllowed) {
             continue;
         }
         if (sub.lang.trimmed().compare(preferredLang, Qt::CaseInsensitive) == 0) {
@@ -1777,6 +1793,15 @@ void MpvPlayerController::stop() {
     m_paused = false;
     m_requestedPause = false;
     m_buffering = false;
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([](const auto& session) { session.downloads_notify_player_buffering(false); });
+    }
+    m_downloadId.clear();
+    m_downloadStatus.clear();
+    m_downloadProgress = 0.0;
+    m_canDownloadCurrentStream = false;
+    m_isLocalPlayback = false;
+    emit downloadStateChanged();
     m_seeking = false;
     m_coreIdle = true;
     m_position = 0.0;
@@ -3074,8 +3099,41 @@ void MpvPlayerController::setDiagnosticsExportStatus(const QString& status) {
     }
 }
 
+QString MpvPlayerController::downloadId() const {
+    return m_downloadId;
+}
+
+QString MpvPlayerController::downloadStatus() const {
+    return m_downloadStatus;
+}
+
+double MpvPlayerController::downloadProgress() const {
+    return m_downloadProgress;
+}
+
+bool MpvPlayerController::canDownloadCurrentStream() const {
+    return m_canDownloadCurrentStream;
+}
+
+bool MpvPlayerController::isLocalPlayback() const {
+    return m_isLocalPlayback;
+}
+
+void MpvPlayerController::downloadCurrentStream() {
+    if (m_bridge.isNull()) {
+        return;
+    }
+    m_bridge->withActiveSession([](const auto& session) { session.downloads_add_current_player_stream(); });
+}
+
 void MpvPlayerController::handleSystemSuspending() {
-    if (m_shuttingDown || !m_active || !m_hasMedia) {
+    if (m_shuttingDown) {
+        return;
+    }
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([](const auto& session) { session.downloads_notify_system_sleep(); });
+    }
+    if (!m_active || !m_hasMedia) {
         return;
     }
     saveResumeRecoverySnapshot();
@@ -3085,7 +3143,13 @@ void MpvPlayerController::handleSystemSuspending() {
 }
 
 void MpvPlayerController::handleSystemResuming() {
-    if (m_shuttingDown || !m_active || !m_hasMedia || m_renderBackend == nullptr) {
+    if (m_shuttingDown) {
+        return;
+    }
+    if (!m_bridge.isNull()) {
+        m_bridge->withActiveSession([](const auto& session) { session.downloads_notify_system_wake(); });
+    }
+    if (!m_active || !m_hasMedia || m_renderBackend == nullptr) {
         return;
     }
     qCInfo(lcMpv) << "system resumed from sleep; recreating libmpv render context";
@@ -3137,7 +3201,7 @@ void MpvPlayerController::disconnectSleepMonitor() {
 
 #if defined(Q_OS_LINUX) && defined(STREMIO_HAS_DBUS) && STREMIO_HAS_DBUS
 void MpvPlayerController::onPrepareForSleep(bool goingToSleep) {
-    if (m_shuttingDown || !m_active || !m_hasMedia) {
+    if (m_shuttingDown) {
         return;
     }
     if (goingToSleep) {
@@ -3602,6 +3666,11 @@ void MpvPlayerController::drainEvents() {
                                 m_buffering = nextBuffering;
                                 if (nextBuffering && m_hasMedia) {
                                     ++m_cachePauseEvents;
+                                }
+                                if (!m_bridge.isNull()) {
+                                    m_bridge->withActiveSession([nextBuffering](const auto& session) {
+                                        session.downloads_notify_player_buffering(nextBuffering);
+                                    });
                                 }
                                 emit playbackStateChanged();
                             }

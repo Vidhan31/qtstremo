@@ -13,6 +13,10 @@ use crate::{
 
 /// UI-agnostic media card view model shared across board, discover, library, and search.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "card presentation flags (checkmark, progress bar, quick-play, offline badge) are independent UI fields"
+)]
 pub struct MediaCardView {
     pub id: String,
     pub media_type: String,
@@ -25,6 +29,7 @@ pub struct MediaCardView {
     pub progress_value: f32,
     pub new_videos: i32,
     pub can_play: bool,
+    pub is_offline_available: bool,
 }
 
 /// UI-agnostic catalog section view model for Board and Search.
@@ -379,6 +384,11 @@ pub struct StreamLinkView {
     pub score_summary: String,
     pub filtered: bool,
     pub badges: Vec<StreamBadgeView>,
+    pub can_download: bool,
+    pub can_download_season: bool,
+    pub download_id: String,
+    pub download_status: String,
+    pub download_progress: f32,
 }
 
 /// UI-agnostic casting target descriptor.
@@ -566,6 +576,7 @@ pub struct PlayerSubtitleView {
     pub lang: String,
     pub label: String,
     pub url: String,
+    pub is_local: bool,
 }
 
 impl std::fmt::Debug for PlayerSubtitleView {
@@ -575,6 +586,7 @@ impl std::fmt::Debug for PlayerSubtitleView {
             .field("lang", &self.lang)
             .field("label", &self.label)
             .field("url", &core_env::sanitized_url_for_log(&self.url))
+            .field("is_local", &self.is_local)
             .finish()
     }
 }
@@ -878,6 +890,145 @@ pub enum TaskbarButtonState {
     Hidden,
     Playing,
     Paused,
+}
+
+/// Single offline download item (movie or episode) projected for the UI.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent UI capability and track availability flags"
+)]
+pub struct DownloadItemView {
+    pub id: String,
+    pub meta_id: String,
+    pub video_id: String,
+    pub media_type: String,
+    pub title: String,
+    pub episode_title: String,
+    pub season: i32,
+    pub episode: i32,
+    pub file_name: String,
+    pub thumbnail_url: String,
+    pub status: String,
+    pub queue_reason: String,
+    pub progress: f32,
+    pub total_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub speed_bytes_per_sec: u64,
+    pub error: String,
+    pub created_at_ms: i64,
+    pub watched: bool,
+    pub playback_progress: f32,
+    pub playback_time_left_ms: u64,
+    pub subtitle_languages: Vec<String>,
+    pub audio_languages: Vec<String>,
+    pub tracks_probed: bool,
+    pub missing_preferred_audio: bool,
+    pub missing_preferred_subtitle: bool,
+    pub failed_asset_count: u32,
+    pub file_available: bool,
+    pub drive_available: bool,
+    pub can_play: bool,
+    pub is_own_profile: bool,
+}
+
+/// Grouped offline downloads title (movie, series, or individual files).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DownloadTitleView {
+    pub key: String,
+    pub meta_id: String,
+    pub media_type: String,
+    pub title: String,
+    pub poster_url: String,
+    pub background_url: String,
+    pub owner_profile_id: String,
+    pub is_own_profile: bool,
+    pub is_individual_files: bool,
+    pub total_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub aggregate_status: String,
+    pub aggregate_progress: f32,
+    pub finished_count: u32,
+    pub items: Vec<DownloadItemView>,
+}
+
+/// Incremental row update pushed directly from the embedded download manager.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DownloadProgressPatch {
+    pub id: String,
+    pub status: String,
+    pub queue_reason: String,
+    pub progress: f32,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bytes_per_sec: u64,
+}
+
+/// Persistent downloads volume disk usage summary.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DownloadsDiskUsageView {
+    pub media_bytes: u64,
+    pub asset_bytes: u64,
+    pub reserved_bytes: u64,
+    pub available_bytes: u64,
+    pub available_known: bool,
+    pub drive_available: bool,
+    pub download_count: u32,
+}
+
+/// Pre-download torrent cache reuse and disk space estimate.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DownloadEstimateView {
+    pub selection_id: String,
+    pub total_bytes: u64,
+    pub cached_bytes: u64,
+    pub remaining_network_bytes: u64,
+    pub required_destination_bytes: u64,
+    pub available_bytes: u64,
+    pub available_known: bool,
+    pub has_enough_space: bool,
+    pub error: String,
+}
+
+/// Full Downloads destination projection snapshot.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent downloads service readiness, auth, entitlement, and connectivity flags"
+)]
+pub struct DownloadsSyncView {
+    pub loaded: bool,
+    pub failed: bool,
+    pub authenticated: bool,
+    pub can_add: bool,
+    pub server_mismatch: bool,
+    pub is_online: bool,
+    pub active_count: u32,
+    pub total_speed_bytes_per_sec: u64,
+    pub disk_usage: DownloadsDiskUsageView,
+    pub titles: Vec<DownloadTitleView>,
+}
+
+/// Download notification toast with optional Undo IDs (10s window).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DownloadToastView {
+    pub message: String,
+    pub is_error: bool,
+    pub undo_ids: Vec<String>,
+    pub undo_timeout_ms: u32,
+}
+
+/// On-device offline search hit backed by visible personal downloads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalSearchDownloadView {
+    pub download_id: String,
+    pub meta_id: String,
+    pub media_type: String,
+    pub video_id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub poster_url: String,
+    pub status: String,
 }
 
 /// Sink implemented by the active UI frontend (Qt QML).
@@ -1235,4 +1386,25 @@ pub enum UiEvent {
     },
     /// Clears transient UI dialogs and caches immediately on profile switch.
     ProfileSwitchedCleanup,
+
+    /// Full Downloads destination snapshot updated.
+    DownloadsSynced(DownloadsSyncView),
+    /// Incremental byte/speed/status update for a single active download row.
+    DownloadProgressUpdated(DownloadProgressPatch),
+    /// Pre-download torrent cache reuse and disk space estimate updated.
+    DownloadEstimateUpdated(DownloadEstimateView),
+    /// Download status or error toast, optionally offering Undo for newly added IDs.
+    DownloadToast(DownloadToastView),
+    /// On-device offline search hits updated.
+    SearchDownloadsSynced(Vec<LocalSearchDownloadView>),
+    /// Active player download availability/progress updated.
+    PlayerDownloadStateUpdated {
+        download_id: String,
+        status: String,
+        progress: f32,
+        can_download: bool,
+        is_local_playback: bool,
+    },
+    /// Active download transfer count changed (for nav badge & close confirmation).
+    DownloadsActiveCountChanged(u32),
 }

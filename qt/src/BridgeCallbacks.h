@@ -39,6 +39,14 @@ struct SearchResultsSyncData;
 struct SearchSuggestionData;
 struct StreamLinkData;
 struct PlayerSkipSegmentData;
+struct DownloadEstimateData;
+struct DownloadItemData;
+struct DownloadProgressPatchData;
+struct DownloadTitleData;
+struct DownloadToastData;
+struct DownloadsDiskUsageData;
+struct DownloadsSyncData;
+struct SearchDownloadData;
 
 void on_ui_loading(std::size_t receiver, bool loading);
 void on_session_started(std::size_t receiver, bool ok, rust::Str error);
@@ -129,6 +137,15 @@ void on_community_addons_loaded(std::size_t receiver, rust::Slice<const AddonIte
                                 bool append, std::uint64_t revision);
 void on_community_addons_unavailable(std::size_t receiver, rust::Str message, std::uint64_t revision);
 void on_community_adult_unlocked(std::size_t receiver);
+
+void on_downloads_synced(std::size_t receiver, const DownloadsSyncData& data);
+void on_download_progress_updated(std::size_t receiver, const DownloadProgressPatchData& data);
+void on_download_estimate_updated(std::size_t receiver, const DownloadEstimateData& data);
+void on_download_toast(std::size_t receiver, const DownloadToastData& data);
+void on_search_downloads_synced(std::size_t receiver, rust::Slice<const SearchDownloadData> items);
+void on_player_download_state_updated(std::size_t receiver, rust::Str download_id, rust::Str status, float progress,
+                                      bool can_download, bool is_local_playback);
+void on_downloads_active_count_changed(std::size_t receiver, std::uint32_t count);
 
 void on_image_fetched(std::size_t receiver, const ImageResultData& result);
 

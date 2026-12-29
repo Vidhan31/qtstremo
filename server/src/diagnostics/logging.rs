@@ -58,8 +58,16 @@ fn format_headers(headers: &axum::http::HeaderMap) -> String {
             let _ = write!(out, "<redacted:{} bytes>", value.len());
         } else {
             match value.to_str() {
-                // Referrer headers carry the target URL incl. query tokens.
-                Ok(v) if name.as_str() == "referer" => out.push_str(strip_query(v)),
+                // Referrer headers carry target URLs incl. query tokens and IPC keys.
+                Ok(v) if name.as_str() == "referer" => {
+                    let stripped = strip_query(v);
+                    if let Ok(parsed) = url::Url::parse(stripped) {
+                        out.push_str(&parsed.origin().ascii_serialization());
+                        out.push_str(&crate::span_path(parsed.path()));
+                    } else {
+                        out.push_str(&crate::span_path(stripped));
+                    }
+                }
                 Ok(v) => out.push_str(v),
                 Err(_) => {
                     let _ = write!(out, "<binary:{} bytes>", value.len());
@@ -129,18 +137,25 @@ pub(crate) fn log_unhandled(
     let peer = peer.map_or_else(|| "unknown".to_string(), |p| p.to_string());
     let host = header_value(&header::HOST);
     let user_agent = header_value(&header::USER_AGENT);
-    let referer = strip_query(&header_value(&header::REFERER)).to_owned();
+    let referer_raw = strip_query(&header_value(&header::REFERER)).to_owned();
+    let referer = if let Ok(parsed) = url::Url::parse(&referer_raw) {
+        let redacted_path = crate::span_path(parsed.path());
+        format!("{}{redacted_path}", parsed.origin().ascii_serialization())
+    } else {
+        crate::span_path(&referer_raw)
+    };
     let origin = strip_query(&header_value(&header::ORIGIN)).to_owned();
     let range = header_value(&header::RANGE);
     let content_type = header_value(&header::CONTENT_TYPE);
     let content_length = header_value(&header::CONTENT_LENGTH);
     let headers_dump = format_headers(headers);
     let query_len = uri.query().map_or(0, str::len);
+    let safe_path = crate::span_path(uri.path());
 
     // `tracing::event!` needs a constant level, so branch on the helper.
     if unhandled_level(status) == tracing::Level::WARN {
         tracing::warn!(
-            reason, status, peer = %peer, method = %method, path = uri.path(),
+            reason, status, peer = %peer, method = %method, path = %safe_path,
             query_len, version = ?version, host = %host, user_agent = %user_agent,
             referer = %referer, origin = %origin, range = %range,
             content_type = %content_type, content_length = %content_length,
@@ -149,7 +164,7 @@ pub(crate) fn log_unhandled(
         );
     } else {
         tracing::error!(
-            reason, status, peer = %peer, method = %method, path = uri.path(),
+            reason, status, peer = %peer, method = %method, path = %safe_path,
             query_len, version = ?version, host = %host, user_agent = %user_agent,
             referer = %referer, origin = %origin, range = %range,
             content_type = %content_type, content_length = %content_length,

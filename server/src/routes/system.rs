@@ -856,6 +856,17 @@ pub(crate) async fn update_settings(
     // Build the candidate locally; live settings (and therefore GETs)
     // keep showing the previous values until the candidate persists.
     let mut settings = state.settings.read().await.clone();
+    if let Some(ref candidate_cache_root) = patch.cache_root {
+        let trimmed = candidate_cache_root.trim();
+        if !trimmed.is_empty()
+            && crate::downloader::paths_overlap(
+                std::path::Path::new(trimmed),
+                state.download_manager.root_dir(),
+            )
+        {
+            anyhow::bail!("cache root cannot overlap with persistent offline downloads directory");
+        }
+    }
     patch.apply(&mut settings);
 
     let seeding_enabled = settings.seeding_enabled;
@@ -921,6 +932,19 @@ pub(crate) async fn set_settings(
     State(state): State<AppState>,
     Json(patch): Json<ServerSettingsPatch>,
 ) -> AppResult<Json<SuccessResponse>> {
+    if let Some(ref candidate_cache_root) = patch.cache_root {
+        let trimmed = candidate_cache_root.trim();
+        if !trimmed.is_empty()
+            && crate::downloader::paths_overlap(
+                std::path::Path::new(trimmed),
+                state.download_manager.root_dir(),
+            )
+        {
+            return Err(AppError::bad_request(
+                "cache root cannot overlap with persistent offline downloads directory",
+            ));
+        }
+    }
     update_settings(&state, patch)
         .await
         .map_err(|e| AppError::internal(anyhow::anyhow!("Failed to save settings: {e}")))?;

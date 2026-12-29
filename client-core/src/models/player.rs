@@ -184,7 +184,28 @@ pub fn resolve_stream(
     selected: &Selected,
     streaming_server_url: Option<&Url>,
 ) -> Result<ResolvedStream, StreamResolveError> {
+    resolve_stream_with_local(selected, streaming_server_url, None)
+}
+
+/// Like [`resolve_stream`], but additionally permits the exact verified local
+/// offline download URL matching `local_ctx` without relaxing public-host rules
+/// for addon or imported deep-link streams.
+///
+/// # Errors
+///
+/// Returns [`StreamResolveError`] when the source is unsupported or disallowed.
+pub fn resolve_stream_with_local(
+    selected: &Selected,
+    streaming_server_url: Option<&Url>,
+    local_ctx: Option<&crate::models::downloads::VerifiedLocalPlayback>,
+) -> Result<ResolvedStream, StreamResolveError> {
     match &selected.stream.source {
+        StreamSource::Url { url } if local_ctx.is_some_and(|ctx| ctx.matches_media_url(url)) => {
+            Ok(ResolvedStream {
+                url: url.to_string(),
+                http_headers: Vec::new(),
+            })
+        }
         StreamSource::Url { url } if url.scheme() == "magnet" => Err(StreamResolveError::new(
             "Bare magnet links cannot be streamed without an info hash.",
         )),
@@ -355,10 +376,21 @@ pub fn resolve_resume_offset_secs(player: &Player, selected: &Selected) -> f64 {
 /// subtitle addons.
 #[must_use]
 pub fn collect_subtitles(player: &Player) -> Vec<PlayerSubtitleView> {
+    collect_subtitles_with_local(player, None)
+}
+
+/// Like [`collect_subtitles`], but additionally admits verified finished local
+/// subtitle assets matching `local_ctx` with `is_local: true`.
+#[must_use]
+pub fn collect_subtitles_with_local(
+    player: &Player,
+    local_ctx: Option<&crate::models::downloads::VerifiedLocalPlayback>,
+) -> Vec<PlayerSubtitleView> {
     let mut seen_urls = HashSet::new();
     let mut out = Vec::new();
     let mut push_sub = |sub: &Subtitles, idx: usize| {
-        if !is_allowed_addon_url(&sub.url) {
+        let is_local = local_ctx.is_some_and(|ctx| ctx.matches_subtitle_url(&sub.url));
+        if !is_local && !is_allowed_addon_url(&sub.url) {
             return;
         }
         let url_str = sub.url.to_string();
@@ -385,6 +417,7 @@ pub fn collect_subtitles(player: &Player) -> Vec<PlayerSubtitleView> {
             lang: sub.lang.trim().to_owned(),
             label,
             url: url_str,
+            is_local,
         });
     };
 
@@ -1046,6 +1079,8 @@ pub struct PlayerController {
     ui: UiHandle,
     media_session: Arc<MediaSession>,
     state: Arc<Mutex<PlayerSessionState>>,
+    local_playback: crate::models::downloads::LocalPlaybackRegistry,
+    downloads: Option<crate::models::downloads::DownloadsController>,
 }
 
 impl_opaque_debug!(PlayerController);
@@ -1064,7 +1099,20 @@ impl PlayerController {
             ui,
             media_session,
             state: Arc::new(Mutex::new(PlayerSessionState::default())),
+            local_playback: crate::models::downloads::LocalPlaybackRegistry::default(),
+            downloads: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_downloads(
+        mut self,
+        local_playback: crate::models::downloads::LocalPlaybackRegistry,
+        downloads: crate::models::downloads::DownloadsController,
+    ) -> Self {
+        self.local_playback = local_playback;
+        self.downloads = Some(downloads);
+        self
     }
 
     /// Attaches OS media controls (MPRIS on Linux, SMTC on Windows).
@@ -1093,7 +1141,13 @@ impl PlayerController {
         let server_fallback = streaming_server_url
             .cloned()
             .or_else(|| config::with_config(|cfg| Url::parse(&cfg.server_url).ok()));
-        let subtitles = collect_subtitles(player);
+        let active_local_ctx = self.local_playback.get().filter(|ctx| {
+            matches!(&selected.stream.source, StreamSource::Url { url } if ctx.matches_media_url(url))
+        });
+        if active_local_ctx.is_none() && self.local_playback.get().is_some() {
+            self.local_playback.clear();
+        }
+        let subtitles = collect_subtitles_with_local(player, active_local_ctx.as_ref());
         let episode_selector = build_episode_selector(player, Utc::now());
         let meta_preview = player
             .meta_item
@@ -1112,10 +1166,20 @@ impl PlayerController {
             .to_owned();
         let cover_url = meta_preview
             .and_then(|preview| preview.poster.as_ref())
-            .map(ToString::to_string);
+            .map(ToString::to_string)
+            .or_else(|| {
+                active_local_ctx
+                    .as_ref()
+                    .and_then(|ctx| ctx.local_poster_url.clone())
+            });
         let fallback_cover_url = meta_preview
             .and_then(|preview| preview.background.as_ref())
-            .map(ToString::to_string);
+            .map(ToString::to_string)
+            .or_else(|| {
+                active_local_ctx
+                    .as_ref()
+                    .and_then(|ctx| ctx.local_background_url.clone())
+            });
         let active_video_id = selected
             .stream_request
             .as_ref()
@@ -1194,7 +1258,11 @@ impl PlayerController {
                     state.last_position_secs = resume_offset_secs;
                 }
 
-                match resolve_stream(selected, server_fallback.as_ref()) {
+                match resolve_stream_with_local(
+                    selected,
+                    server_fallback.as_ref(),
+                    active_local_ctx.as_ref(),
+                ) {
                     Ok(resolved) => {
                         tracing::info!(
                             generation = state.generation,
@@ -1368,6 +1436,56 @@ impl PlayerController {
                 duration_secs,
             );
         }
+        self.emit_player_download_state(selected, active_local_ctx.is_some());
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "reports whether the current player session uses a verified local download"
+    )]
+    fn emit_player_download_state(&self, selected: &Selected, is_local_playback: bool) {
+        let Ok(model) = self.runtime.model() else {
+            return;
+        };
+        let can_download = !is_local_playback
+            && model.ctx.profile.has_feature::<DesktopEnv>(|f| f.downloads)
+            && crate::models::downloads::is_downloadable_stream(&selected.stream)
+            && selected.stream_request.is_some()
+            && selected.meta_request.is_some();
+        let matched = crate::models::downloads::find_matching_download(
+            &model,
+            &selected.stream,
+            selected.stream_request.as_ref(),
+        );
+        let (download_id, status, progress) = if is_local_playback {
+            let id = self
+                .local_playback
+                .get()
+                .map_or_else(String::new, |c| c.download_id);
+            (id, "finished".to_owned(), 100.0_f32)
+        } else if let Some(d) = matched {
+            let status = match d.status {
+                stremio_core::types::downloads::DownloadStatus::Running => "running",
+                stremio_core::types::downloads::DownloadStatus::Paused => "paused",
+                stremio_core::types::downloads::DownloadStatus::Finished => "finished",
+                stremio_core::types::downloads::DownloadStatus::Error => "error",
+            };
+            (
+                d.id.clone(),
+                status.to_owned(),
+                crate::models::progress_to_f32(d.progress),
+            )
+        } else {
+            (String::new(), String::new(), 0.0_f32)
+        };
+        drop(model);
+        self.ui.emit(UiEvent::PlayerDownloadStateUpdated {
+            download_id,
+            status,
+            progress,
+            can_download,
+            is_local_playback,
+        });
     }
 
     /// Emits deduplicated subtitle styling, language, and seek preferences to the UI.
@@ -1678,6 +1796,10 @@ impl PlayerController {
 
     /// Advances playback to `player.next_video` / `player.next_stream`, or returns to
     /// details when no matching stream is available yet.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "handles offline-only autoplay, binge stream launch, and remote Details fallback in one transition"
+    )]
     pub fn play_next_episode(&self) {
         let next_info = self.runtime.model().ok().and_then(|model| {
             let next_video = model.player.next_video.clone()?;
@@ -1702,6 +1824,20 @@ impl PlayerController {
         let Some((next_video, prev_selected, meta_id, series_name, next_stream)) = next_info else {
             return;
         };
+
+        // During verified offline playback, autoplay MUST only advance to an
+        // eligible finished next episode download — never jump to remote Details.
+        if self.local_playback.get().is_some() {
+            if let Some(downloads) = &self.downloads
+                && downloads.try_play_offline_for_video(&meta_id, &next_video.id)
+            {
+                return;
+            }
+            self.ui.emit(UiEvent::PlayerStatusMessage(
+                "Next episode is not downloaded for offline playback.".to_owned(),
+            ));
+            return;
+        }
 
         self.runtime.dispatch(RuntimeAction {
             field: Some(AppModelField::Player),
@@ -1925,6 +2061,7 @@ impl PlayerController {
     }
 
     fn reset_active_session(&self) {
+        self.local_playback.clear();
         let had_active = {
             let mut state = self
                 .state

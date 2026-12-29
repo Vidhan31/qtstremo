@@ -30,8 +30,12 @@ pub(crate) async fn install_blockers(state: &AppState) -> Vec<String> {
         active_disk_files.insert((lease.info_hash.clone(), lease.file_idx));
     }
     let active_disk_downloads = active_disk_files.len();
-    if active_disk_downloads > 0 {
+    let active_direct_downloads = state.download_manager.active_transfer_count().await;
+    if active_disk_downloads > 0 || active_direct_downloads > 0 {
         blockers.push("activeDownloads".to_string());
+    }
+    if state.download_manager.active_offline_playback_count().await > 0 {
+        push_once(&mut blockers, "activeOfflinePlayback");
     }
 
     state.prune_expired_archive_sessions();

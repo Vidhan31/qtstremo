@@ -29,6 +29,7 @@ public:
         ProgressValueRole,
         NewVideosRole,
         CanPlayRole,
+        IsOfflineAvailableRole,
     };
     Q_ENUM(Role)
 

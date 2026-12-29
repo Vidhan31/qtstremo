@@ -99,6 +99,7 @@ QVector<MediaCardEntry> convertMediaCards(const rust::Vec<stremio::bridge::Media
             .progressValue = card.progress_value,
             .newVideos = card.new_videos,
             .canPlay = card.can_play,
+            .isOfflineAvailable = card.is_offline_available,
         });
     }
     return out;
@@ -553,6 +554,39 @@ struct CallbackAccess {
         postToReceiver(receiver, [](BridgeClient* client) { client->handleRustCommunityAdultUnlocked(); });
     }
 
+    static void onDownloadsSynced(std::size_t receiver, const DownloadsSyncState& state) {
+        postToReceiver(receiver, [state](BridgeClient* client) { client->handleRustDownloadsSynced(state); });
+    }
+
+    static void onDownloadProgressUpdated(std::size_t receiver, const DownloadProgressPatchEntry& patch) {
+        postToReceiver(receiver, [patch](BridgeClient* client) { client->handleRustDownloadProgressUpdated(patch); });
+    }
+
+    static void onDownloadEstimateUpdated(std::size_t receiver, const DownloadEstimateEntry& estimate) {
+        postToReceiver(receiver,
+                       [estimate](BridgeClient* client) { client->handleRustDownloadEstimateUpdated(estimate); });
+    }
+
+    static void onDownloadToast(std::size_t receiver, const DownloadToastEntry& toast) {
+        postToReceiver(receiver, [toast](BridgeClient* client) { client->handleRustDownloadToast(toast); });
+    }
+
+    static void onSearchDownloadsSynced(std::size_t receiver, const QVector<SearchDownloadEntry>& items) {
+        postToReceiver(receiver, [items](BridgeClient* client) { client->handleRustSearchDownloadsSynced(items); });
+    }
+
+    static void onPlayerDownloadStateUpdated(std::size_t receiver, const QString& downloadId, const QString& status,
+                                             double progress, bool canDownload, bool isLocalPlayback) {
+        postToReceiver(receiver, [downloadId, status, progress, canDownload, isLocalPlayback](BridgeClient* client) {
+            client->handleRustPlayerDownloadStateUpdated(downloadId, status, progress, canDownload, isLocalPlayback);
+        });
+    }
+
+    static void onDownloadsActiveCountChanged(std::size_t receiver, int count) {
+        postToReceiver(receiver,
+                       [count](BridgeClient* client) { client->handleRustDownloadsActiveCountChanged(count); });
+    }
+
     static void onImageFetched(std::size_t receiver, std::uint64_t requestId, bool ok, bool encoded,
                                std::uint32_t width, std::uint32_t height, const QByteArray& data,
                                const QString& error) {
@@ -605,6 +639,9 @@ struct BridgeClient::Impl {
     std::optional<StreamingServerConfigState> lastStreamingServerConfig;
     std::optional<TidbSettingsState> lastTidbSettings;
     std::optional<VideoEngineSettingsState> lastVideoEngineSettings;
+    std::optional<DownloadsSyncState> lastDownloads;
+    std::optional<QVector<SearchDownloadEntry>> lastSearchDownloads;
+    std::optional<int> lastDownloadsActiveCount;
 };
 
 BridgeClient::BridgeClient(QObject* parent)
@@ -1082,6 +1119,18 @@ void BridgeClient::replaySearchState() const {
     if (m_impl->lastSearchHistory.has_value()) {
         emit const_cast<BridgeClient*>(this)->searchHistorySynced(*m_impl->lastSearchHistory);
     }
+    if (m_impl->lastSearchDownloads.has_value()) {
+        emit const_cast<BridgeClient*>(this)->searchDownloadsSynced(*m_impl->lastSearchDownloads);
+    }
+}
+
+void BridgeClient::replayDownloadsState() const {
+    if (m_impl->lastDownloads.has_value()) {
+        emit const_cast<BridgeClient*>(this)->downloadsSynced(*m_impl->lastDownloads);
+    }
+    if (m_impl->lastDownloadsActiveCount.has_value()) {
+        emit const_cast<BridgeClient*>(this)->downloadsActiveCountChanged(*m_impl->lastDownloadsActiveCount);
+    }
 }
 
 void BridgeClient::replayAddonsState() const {
@@ -1190,6 +1239,9 @@ void BridgeClient::handleRustProfileSwitchedCleanup() {
     m_impl->lastProviders.clear();
     m_impl->lastSearchResults.reset();
     m_impl->lastSearchHistory.reset();
+    m_impl->lastSearchDownloads.reset();
+    m_impl->lastDownloads.reset();
+    m_impl->lastDownloadsActiveCount.reset();
     m_impl->lastContentSettings.reset();
     m_impl->lastContentSettingsError.clear();
     m_impl->lastSettings.reset();
@@ -1277,6 +1329,9 @@ void BridgeClient::handleRustLoggedOut() {
     m_impl->lastRankingSettings.reset();
     m_impl->lastSearchResults.reset();
     m_impl->lastSearchHistory.reset();
+    m_impl->lastSearchDownloads.reset();
+    m_impl->lastDownloads.reset();
+    m_impl->lastDownloadsActiveCount.reset();
     m_impl->lastAddons.reset();
     m_impl->lastAddonDetails.reset();
     // Startup snapshots (bootstrap options, streaming-server config)
@@ -1563,6 +1618,40 @@ void BridgeClient::handleRustCommunityAddonsUnavailable(const QString& message, 
 
 void BridgeClient::handleRustCommunityAdultUnlocked() {
     emit communityAdultUnlocked();
+}
+
+void BridgeClient::handleRustDownloadsSynced(const DownloadsSyncState& state) {
+    m_impl->lastDownloads = state;
+    m_impl->lastDownloadsActiveCount = state.activeCount;
+    emit downloadsSynced(state);
+    emit downloadsActiveCountChanged(state.activeCount);
+}
+
+void BridgeClient::handleRustDownloadProgressUpdated(const DownloadProgressPatchEntry& patch) {
+    emit downloadProgressUpdated(patch);
+}
+
+void BridgeClient::handleRustDownloadEstimateUpdated(const DownloadEstimateEntry& estimate) {
+    emit downloadEstimateUpdated(estimate);
+}
+
+void BridgeClient::handleRustDownloadToast(const DownloadToastEntry& toast) {
+    emit downloadToastReceived(toast);
+}
+
+void BridgeClient::handleRustSearchDownloadsSynced(const QVector<SearchDownloadEntry>& items) {
+    m_impl->lastSearchDownloads = items;
+    emit searchDownloadsSynced(items);
+}
+
+void BridgeClient::handleRustPlayerDownloadStateUpdated(const QString& downloadId, const QString& status,
+                                                        double progress, bool canDownload, bool isLocalPlayback) {
+    emit playerDownloadStateUpdated(downloadId, status, progress, canDownload, isLocalPlayback);
+}
+
+void BridgeClient::handleRustDownloadsActiveCountChanged(int count) {
+    m_impl->lastDownloadsActiveCount = count;
+    emit downloadsActiveCountChanged(count);
 }
 
 void BridgeClient::handleRustImageFetched(std::uint64_t requestId, bool ok, bool encoded, std::uint32_t width,
@@ -2004,6 +2093,11 @@ void on_streams_synced(std::size_t receiver, rust::Slice<const StreamLinkData> s
             .scoreSummary = stremio::qt::toQString(s.score_summary),
             .filtered = s.filtered,
             .badges = {std::move(badges)},
+            .canDownload = s.can_download,
+            .canDownloadSeason = s.can_download_season,
+            .downloadId = stremio::qt::toQString(s.download_id),
+            .downloadStatus = stremio::qt::toQString(s.download_status),
+            .downloadProgress = s.download_progress,
         });
     }
     stremio::qt::CallbackAccess::onStreamsSynced(receiver, converted, stremio::qt::toStringList(providers));
@@ -2044,6 +2138,7 @@ void on_player_load_media(std::size_t receiver, const PlayerLoadMediaData& data)
             .lang = stremio::qt::toQString(sub.lang),
             .label = stremio::qt::toQString(sub.label),
             .url = stremio::qt::toQString(sub.url),
+            .isLocal = sub.is_local,
         });
     }
     stremio::qt::CallbackAccess::onPlayerLoadMedia(receiver,
@@ -2069,6 +2164,7 @@ void on_player_subtitles_updated(std::size_t receiver, rust::Slice<const PlayerS
             .lang = stremio::qt::toQString(sub.lang),
             .label = stremio::qt::toQString(sub.label),
             .url = stremio::qt::toQString(sub.url),
+            .isLocal = sub.is_local,
         });
     }
     stremio::qt::CallbackAccess::onPlayerSubtitlesUpdated(receiver, converted);
@@ -2445,6 +2541,161 @@ void on_community_addons_unavailable(std::size_t receiver, rust::Str message, st
 
 void on_community_adult_unlocked(std::size_t receiver) {
     stremio::qt::CallbackAccess::onCommunityAdultUnlocked(receiver);
+}
+
+void on_downloads_synced(std::size_t receiver, const DownloadsSyncData& data) {
+    QVector<stremio::qt::DownloadTitleEntry> titles;
+    titles.reserve(static_cast<qsizetype>(data.titles.size()));
+    for (const auto& t : data.titles) {
+        QList<stremio::qt::DownloadItemEntry> items;
+        items.reserve(static_cast<qsizetype>(t.items.size()));
+        for (const auto& item : t.items) {
+            const QString thumbUrl = stremio::qt::toQString(item.thumbnail_url);
+            items.append(stremio::qt::DownloadItemEntry {
+                .id = stremio::qt::toQString(item.id),
+                .metaId = stremio::qt::toQString(item.meta_id),
+                .videoId = stremio::qt::toQString(item.video_id),
+                .mediaType = stremio::qt::toQString(item.media_type),
+                .title = stremio::qt::toQString(item.title),
+                .episodeTitle = stremio::qt::toQString(item.episode_title),
+                .season = item.season,
+                .episode = item.episode,
+                .fileName = stremio::qt::toQString(item.file_name),
+                .thumbnailUrl = thumbUrl,
+                .thumbnailSource = stremio::qt::encodeMediaImageUrl(thumbUrl),
+                .status = stremio::qt::toQString(item.status),
+                .queueReason = stremio::qt::toQString(item.queue_reason),
+                .progress = static_cast<double>(item.progress),
+                .totalBytes = static_cast<double>(item.total_bytes),
+                .downloadedBytes = static_cast<double>(item.downloaded_bytes),
+                .speedBytesPerSec = static_cast<double>(item.speed_bytes_per_sec),
+                .error = stremio::qt::toQString(item.error),
+                .createdAtMs = item.created_at_ms,
+                .watched = item.watched,
+                .playbackProgress = static_cast<double>(item.playback_progress),
+                .playbackTimeLeftMs = static_cast<double>(item.playback_time_left_ms),
+                .subtitleLanguages = stremio::qt::toStringList(item.subtitle_languages),
+                .audioLanguages = stremio::qt::toStringList(item.audio_languages),
+                .tracksProbed = item.tracks_probed,
+                .missingPreferredAudio = item.missing_preferred_audio,
+                .missingPreferredSubtitle = item.missing_preferred_subtitle,
+                .failedAssetCount = static_cast<int>(item.failed_asset_count),
+                .fileAvailable = item.file_available,
+                .driveAvailable = item.drive_available,
+                .canPlay = item.can_play,
+                .isOwnProfile = item.is_own_profile,
+            });
+        }
+        const QString posterUrl = stremio::qt::toQString(t.poster_url);
+        titles.append(stremio::qt::DownloadTitleEntry {
+            .key = stremio::qt::toQString(t.key),
+            .metaId = stremio::qt::toQString(t.meta_id),
+            .mediaType = stremio::qt::toQString(t.media_type),
+            .title = stremio::qt::toQString(t.title),
+            .posterUrl = posterUrl,
+            .posterSource = stremio::qt::encodeMediaImageUrl(posterUrl),
+            .backgroundUrl = stremio::qt::toQString(t.background_url),
+            .ownerProfileId = stremio::qt::toQString(t.owner_profile_id),
+            .isOwnProfile = t.is_own_profile,
+            .isIndividualFiles = t.is_individual_files,
+            .totalBytes = static_cast<double>(t.total_bytes),
+            .downloadedBytes = static_cast<double>(t.downloaded_bytes),
+            .aggregateStatus = stremio::qt::toQString(t.aggregate_status),
+            .aggregateProgress = static_cast<double>(t.aggregate_progress),
+            .finishedCount = static_cast<int>(t.finished_count),
+            .items = {std::move(items)},
+        });
+    }
+    stremio::qt::CallbackAccess::onDownloadsSynced(
+        receiver, stremio::qt::DownloadsSyncState {
+                      .loaded = data.loaded,
+                      .failed = data.failed,
+                      .authenticated = data.authenticated,
+                      .canAdd = data.can_add,
+                      .serverMismatch = data.server_mismatch,
+                      .isOnline = data.is_online,
+                      .activeCount = static_cast<int>(data.active_count),
+                      .totalSpeedBytesPerSec = static_cast<double>(data.total_speed_bytes_per_sec),
+                      .diskUsage =
+                          stremio::qt::DownloadsDiskUsageEntry {
+                              .mediaBytes = static_cast<double>(data.disk_usage.media_bytes),
+                              .assetBytes = static_cast<double>(data.disk_usage.asset_bytes),
+                              .reservedBytes = static_cast<double>(data.disk_usage.reserved_bytes),
+                              .availableBytes = static_cast<double>(data.disk_usage.available_bytes),
+                              .availableKnown = data.disk_usage.available_known,
+                              .driveAvailable = data.disk_usage.drive_available,
+                              .downloadCount = static_cast<int>(data.disk_usage.download_count),
+                          },
+                      .titles = std::move(titles),
+                  });
+}
+
+void on_download_progress_updated(std::size_t receiver, const DownloadProgressPatchData& data) {
+    stremio::qt::CallbackAccess::onDownloadProgressUpdated(
+        receiver, stremio::qt::DownloadProgressPatchEntry {
+                      .id = stremio::qt::toQString(data.id),
+                      .status = stremio::qt::toQString(data.status),
+                      .queueReason = stremio::qt::toQString(data.queue_reason),
+                      .progress = static_cast<double>(data.progress),
+                      .downloadedBytes = static_cast<double>(data.downloaded_bytes),
+                      .totalBytes = static_cast<double>(data.total_bytes),
+                      .speedBytesPerSec = static_cast<double>(data.speed_bytes_per_sec),
+                  });
+}
+
+void on_download_estimate_updated(std::size_t receiver, const DownloadEstimateData& data) {
+    stremio::qt::CallbackAccess::onDownloadEstimateUpdated(
+        receiver, stremio::qt::DownloadEstimateEntry {
+                      .selectionId = stremio::qt::toQString(data.selection_id),
+                      .totalBytes = static_cast<double>(data.total_bytes),
+                      .cachedBytes = static_cast<double>(data.cached_bytes),
+                      .remainingNetworkBytes = static_cast<double>(data.remaining_network_bytes),
+                      .requiredDestinationBytes = static_cast<double>(data.required_destination_bytes),
+                      .availableBytes = static_cast<double>(data.available_bytes),
+                      .availableKnown = data.available_known,
+                      .hasEnoughSpace = data.has_enough_space,
+                      .error = stremio::qt::toQString(data.error),
+                  });
+}
+
+void on_download_toast(std::size_t receiver, const DownloadToastData& data) {
+    stremio::qt::CallbackAccess::onDownloadToast(receiver, stremio::qt::DownloadToastEntry {
+                                                               .message = stremio::qt::toQString(data.message),
+                                                               .isError = data.is_error,
+                                                               .undoIds = stremio::qt::toStringList(data.undo_ids),
+                                                               .undoTimeoutMs = static_cast<int>(data.undo_timeout_ms),
+                                                           });
+}
+
+void on_search_downloads_synced(std::size_t receiver, rust::Slice<const SearchDownloadData> items) {
+    QVector<stremio::qt::SearchDownloadEntry> out;
+    out.reserve(static_cast<qsizetype>(items.size()));
+    for (const auto& item : items) {
+        const QString posterUrl = stremio::qt::toQString(item.poster_url);
+        out.append(stremio::qt::SearchDownloadEntry {
+            .downloadId = stremio::qt::toQString(item.download_id),
+            .metaId = stremio::qt::toQString(item.meta_id),
+            .mediaType = stremio::qt::toQString(item.media_type),
+            .videoId = stremio::qt::toQString(item.video_id),
+            .title = stremio::qt::toQString(item.title),
+            .subtitle = stremio::qt::toQString(item.subtitle),
+            .posterUrl = posterUrl,
+            .posterSource = stremio::qt::encodeMediaImageUrl(posterUrl),
+            .status = stremio::qt::toQString(item.status),
+        });
+    }
+    stremio::qt::CallbackAccess::onSearchDownloadsSynced(receiver, out);
+}
+
+void on_player_download_state_updated(std::size_t receiver, rust::Str download_id, rust::Str status, float progress,
+                                      bool can_download, bool is_local_playback) {
+    stremio::qt::CallbackAccess::onPlayerDownloadStateUpdated(
+        receiver, stremio::qt::toQString(download_id), stremio::qt::toQString(status), static_cast<double>(progress),
+        can_download, is_local_playback);
+}
+
+void on_downloads_active_count_changed(std::size_t receiver, std::uint32_t count) {
+    stremio::qt::CallbackAccess::onDownloadsActiveCountChanged(receiver, static_cast<int>(count));
 }
 
 void on_image_fetched(std::size_t receiver, const ImageResultData& result) {

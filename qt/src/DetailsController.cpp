@@ -42,6 +42,8 @@ DetailsController::DetailsController(BridgeClient* bridge, QObject* parent)
                 &DetailsController::handleActiveSeasonChanged);
         connect(m_bridge, &BridgeClient::detailsTrailerIdUpdated, this, &DetailsController::handleTrailerIdUpdated);
         connect(m_bridge, &BridgeClient::streamsSynced, this, &DetailsController::handleStreamsSynced);
+        connect(m_bridge, &BridgeClient::downloadEstimateUpdated, this,
+                &DetailsController::handleDownloadEstimateUpdated);
         connect(m_bridge, &BridgeClient::detailsStreamLoadingCountChanged, this,
                 &DetailsController::handleStreamLoadingCount);
         connect(m_bridge, &BridgeClient::rankingSettingsUpdated, this, &DetailsController::handleRankingSettings);
@@ -560,6 +562,7 @@ void DetailsController::handleProfileSwitchedCleanup() {
     m_providers.clear();
     m_activeProvider = QStringLiteral("All");
     m_playerOpening = PlayerOpeningEntry {};
+    m_downloadEstimate = DownloadEstimateEntry {};
     m_episodesModel->clear();
     m_streamsModel->clear();
     emit loadingChanged();
@@ -571,6 +574,82 @@ void DetailsController::handleProfileSwitchedCleanup() {
     emit rankingChanged();
     emit userRatingChanged();
     emit playerOpeningChanged();
+    emit downloadEstimateChanged();
+}
+
+QString DetailsController::estimateSelectionId() const {
+    return m_downloadEstimate.selectionId;
+}
+
+double DetailsController::estimateTotalBytes() const {
+    return m_downloadEstimate.totalBytes;
+}
+
+double DetailsController::estimateCachedBytes() const {
+    return m_downloadEstimate.cachedBytes;
+}
+
+double DetailsController::estimateRemainingBytes() const {
+    return m_downloadEstimate.remainingNetworkBytes;
+}
+
+double DetailsController::estimateRequiredBytes() const {
+    return m_downloadEstimate.requiredDestinationBytes;
+}
+
+double DetailsController::estimateAvailableBytes() const {
+    return m_downloadEstimate.availableBytes;
+}
+
+bool DetailsController::estimateAvailableKnown() const {
+    return m_downloadEstimate.availableKnown;
+}
+
+bool DetailsController::estimateHasEnoughSpace() const {
+    return m_downloadEstimate.hasEnoughSpace;
+}
+
+QString DetailsController::estimateError() const {
+    return m_downloadEstimate.error;
+}
+
+void DetailsController::downloadStream(const QString& streamId) {
+    if (m_bridge.isNull() || streamId.isEmpty()) {
+        return;
+    }
+    const QByteArray utf8 = streamId.toUtf8();
+    m_bridge->withActiveSession([&utf8](const auto& session) { session.downloads_add_selection(toRustStr(utf8)); });
+}
+
+void DetailsController::downloadSeasonForStream(const QString& streamId) {
+    if (m_bridge.isNull() || streamId.isEmpty()) {
+        return;
+    }
+    const QByteArray utf8 = streamId.toUtf8();
+    m_bridge->withActiveSession(
+        [&utf8](const auto& session) { session.downloads_add_season_for_selection(toRustStr(utf8)); });
+}
+
+void DetailsController::estimateStreamDownload(const QString& streamId) {
+    if (m_bridge.isNull() || streamId.isEmpty()) {
+        return;
+    }
+    const QByteArray utf8 = streamId.toUtf8();
+    m_bridge->withActiveSession(
+        [&utf8](const auto& session) { session.downloads_estimate_selection(toRustStr(utf8)); });
+}
+
+void DetailsController::clearDownloadEstimate() {
+    if (m_downloadEstimate.selectionId.isEmpty() && m_downloadEstimate.error.isEmpty()) {
+        return;
+    }
+    m_downloadEstimate = DownloadEstimateEntry {};
+    emit downloadEstimateChanged();
+}
+
+void DetailsController::handleDownloadEstimateUpdated(const DownloadEstimateEntry& estimate) {
+    m_downloadEstimate = estimate;
+    emit downloadEstimateChanged();
 }
 
 void DetailsController::applyStreamFilter() {

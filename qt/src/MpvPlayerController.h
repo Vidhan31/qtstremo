@@ -120,6 +120,11 @@ class MpvPlayerController : public QObject {
     Q_PROPERTY(int targetHeight READ targetHeight NOTIFY diagnosticsChanged FINAL)
     Q_PROPERTY(int targetBitDepth READ targetBitDepth NOTIFY diagnosticsChanged FINAL)
     Q_PROPERTY(QString diagnosticsExportStatus READ diagnosticsExportStatus NOTIFY diagnosticsExportStatusChanged FINAL)
+    Q_PROPERTY(QString downloadId READ downloadId NOTIFY downloadStateChanged FINAL)
+    Q_PROPERTY(QString downloadStatus READ downloadStatus NOTIFY downloadStateChanged FINAL)
+    Q_PROPERTY(double downloadProgress READ downloadProgress NOTIFY downloadStateChanged FINAL)
+    Q_PROPERTY(bool canDownloadCurrentStream READ canDownloadCurrentStream NOTIFY downloadStateChanged FINAL)
+    Q_PROPERTY(bool isLocalPlayback READ isLocalPlayback NOTIFY downloadStateChanged FINAL)
 
 public:
     explicit MpvPlayerController(QObject* parent = nullptr);
@@ -214,6 +219,11 @@ public:
     int targetHeight() const;
     int targetBitDepth() const;
     QString diagnosticsExportStatus() const;
+    QString downloadId() const;
+    QString downloadStatus() const;
+    double downloadProgress() const;
+    bool canDownloadCurrentStream() const;
+    bool isLocalPlayback() const;
 
     void attachWindow(QQuickWindow* window);
     void attachBridge(BridgeClient* bridge);
@@ -295,6 +305,7 @@ public:
     Q_INVOKABLE void clearError();
     Q_INVOKABLE void clearStatusMessage();
     Q_INVOKABLE void clearDiagnosticsExportStatus();
+    Q_INVOKABLE void downloadCurrentStream();
 
 signals:
     void activeChanged();
@@ -324,6 +335,7 @@ signals:
     void tracksChanged();
     void displayRefreshRateChanged();
     void closeRequested();
+    void downloadStateChanged();
 
 private:
     struct WakeupState {
@@ -433,6 +445,11 @@ private:
     bool m_pauseOnMinimize = false;
     bool m_pausedForMinimize = false;
     bool m_buffering = false;
+    QString m_downloadId;
+    QString m_downloadStatus;
+    double m_downloadProgress = 0.0;
+    bool m_canDownloadCurrentStream = false;
+    bool m_isLocalPlayback = false;
     std::uint64_t m_cachePauseEvents = 0;
     std::uint64_t m_filteredHwdecTextureWarnings = 0;
     bool m_seeking = false;

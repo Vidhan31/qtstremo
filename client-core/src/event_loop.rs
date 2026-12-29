@@ -93,6 +93,11 @@ fn stream_selections_fingerprint(stream_selection_views: &[StreamSelectionView])
             fingerprint.str(reason);
         }
         fingerprint.bool(stream.filtered);
+        fingerprint.bool(stream.can_download);
+        fingerprint.bool(stream.can_download_season);
+        fingerprint.str(&stream.download_id);
+        fingerprint.str(&stream.download_status);
+        fingerprint.u64(stream.download_progress.to_bits().into());
         fingerprint.usize(stream.badges.len());
         for badge in &stream.badges {
             fingerprint.str(&badge.label);
@@ -123,6 +128,11 @@ pub fn build_stream_selections_event(stream_selection_views: Vec<StreamSelection
                 score_summary,
                 filtered: link.filtered,
                 badges: link.badges,
+                can_download: link.can_download,
+                can_download_season: link.can_download_season,
+                download_id: link.download_id,
+                download_status: link.download_status,
+                download_progress: link.download_progress,
             }
         })
         .collect();
@@ -322,6 +332,7 @@ pub fn start_event_loop(
     discord_rpc: Arc<DiscordRpc>,
     community_addons: crate::community_addons::CommunityAddonsController,
     player: Arc<models::player::PlayerController>,
+    downloads: Option<models::downloads::DownloadsController>,
 ) -> tokio::task::JoinHandle<RuntimeEventReceiver> {
     tokio::spawn(async move {
         let mut first_render = true;
@@ -364,6 +375,9 @@ pub fn start_event_loop(
                                 }
                             }
                             Ok(RuntimeEvent::CoreEvent(event)) => {
+                                if let Some(downloads) = &downloads {
+                                    handle_download_core_event(&event, downloads);
+                                }
                                 handle_core_event(
                                     &event,
                                     &runtime,
@@ -600,7 +614,8 @@ pub fn start_event_loop(
                     let details_sync_needed = (meta_details_changed || details_context_changed)
                         && details_projection_changed;
                     let details_stream_sync_needed = (meta_details_changed
-                        || content_settings_changed)
+                        || content_settings_changed
+                        || fields.contains(&AppModelField::Downloads))
                         && details_route_id.is_some();
                     let details_library_sync_needed =
                         details_context_changed && details_route_id.is_some();
@@ -628,6 +643,9 @@ pub fn start_event_loop(
                         || fields.contains(&AppModelField::Ctx))
                         && active_tab == 4;
                     let data_export_sync_needed = fields.contains(&AppModelField::DataExport);
+                    let downloads_sync_needed = first_render
+                        || fields.contains(&AppModelField::Downloads)
+                        || fields.contains(&AppModelField::Ctx);
                     let calendar_fingerprint_changed = if active_tab == 5
                         && (first_render
                             || fields.contains(&AppModelField::Calendar)
@@ -804,7 +822,7 @@ pub fn start_event_loop(
                         }
                     });
 
-                    let stream_selection_views = if details_stream_sync_needed {
+                    let mut stream_selection_views = if details_stream_sync_needed {
                         playback_selections.rebuild(
                             &model.meta_details,
                             &model.ctx.profile.addons,
@@ -813,6 +831,13 @@ pub fn start_event_loop(
                     } else {
                         Vec::default()
                     };
+                    if details_stream_sync_needed {
+                        models::downloads::enrich_stream_views_with_downloads(
+                            &model,
+                            &playback_selections,
+                            &mut stream_selection_views,
+                        );
+                    }
                     let stream_selection_fingerprint = details_stream_sync_needed
                         .then(|| stream_selections_fingerprint(&stream_selection_views));
                     let trailer_selection_id = details_stream_sync_needed
@@ -1258,6 +1283,9 @@ pub fn start_event_loop(
                     if data_export_sync_needed && let Some(data_export) = &data_export_cloned {
                         models::settings::sync_data_export(&ui, data_export, &runtime);
                     }
+                    if downloads_sync_needed && let Some(downloads) = &downloads {
+                        downloads.sync_now();
+                    }
 
                     #[cfg(debug_assertions)]
                     tracing::trace!(
@@ -1266,6 +1294,9 @@ pub fn start_event_loop(
                     );
                 }
                 RuntimeEvent::CoreEvent(event) => {
+                    if let Some(downloads) = &downloads {
+                        handle_download_core_event(&event, downloads);
+                    }
                     handle_core_event(
                         &event,
                         &runtime,
@@ -1587,6 +1618,7 @@ fn handle_core_event(
             models::details::clear_user_rating_sync_state();
             ui_state.set_guest_mode(false);
             let _ = ui_state.consume_profile_manager_operation();
+            ui.emit(UiEvent::SearchDownloadsSynced(Vec::new()));
             ui.emit(UiEvent::ProfileSwitchedCleanup);
             // The cleanup also clears the frontend's recent searches.
             // Core preserves the bucket for a same-profile switch
@@ -1798,9 +1830,20 @@ fn handle_core_event(
             playback_selections.clear();
             spawn_ranking_reload(ui, playback_selections, live_profile_scope(runtime));
             ui.emit(UiEvent::Loading(false));
+            ui.emit(UiEvent::SearchDownloadsSynced(Vec::new()));
             ui.emit(UiEvent::LoggedOut);
         }
+        Event::DownloadAdded { .. }
+        | Event::DownloadSeasonAdded { .. }
+        | Event::DownloadRemoved { .. } => {
+            // Handled via `handle_download_core_event` without exposing `download_url`.
+        }
         Event::Error { error, source } => match source.as_ref() {
+            Event::DownloadAdded { .. }
+            | Event::DownloadSeasonAdded { .. }
+            | Event::DownloadRemoved { .. } => {
+                // Handled via `handle_download_core_event` with safe toast messaging.
+            }
             Event::UserAuthenticated { auth_request } => {
                 match ui_state.take_auth_completion(auth_request) {
                     AuthCompletion::Cancelled => {
@@ -2013,6 +2056,33 @@ fn handle_core_event(
     }
 }
 
+fn handle_download_core_event(event: &Event, downloads: &models::downloads::DownloadsController) {
+    match event {
+        Event::DownloadAdded { .. } => downloads.handle_core_download_added(),
+        Event::DownloadSeasonAdded {
+            download_ids,
+            skipped,
+        } => downloads.handle_core_season_added(download_ids, *skipped),
+        Event::DownloadRemoved { id } => downloads.handle_core_download_removed(id),
+        Event::Error { error, source } => {
+            let kind = match source.as_ref() {
+                Event::DownloadAdded { .. } => Some(models::downloads::DownloadEventErrorKind::Add),
+                Event::DownloadSeasonAdded { .. } => {
+                    Some(models::downloads::DownloadEventErrorKind::SeasonAdd)
+                }
+                Event::DownloadRemoved { id } => Some(
+                    models::downloads::DownloadEventErrorKind::Remove(id.clone()),
+                ),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                downloads.handle_core_download_error(kind, &format_ctx_error(error));
+            }
+        }
+        _ => {}
+    }
+}
+
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "success distinguishes a settled pull from a failed one in the same consumption path"
@@ -2144,6 +2214,7 @@ mod tests {
             ),
             addon_details: stremio_core::models::addon_details::AddonDetails::default(),
             streaming_server,
+            downloads: stremio_core::models::downloads::Downloads::default(),
             profiles_manager: stremio_core::models::profiles_manager::ProfilesManager::default(),
         };
         let (runtime, rx) = Runtime::<core_env::DesktopEnv, _>::new(model, vec![], 16);
@@ -3196,9 +3267,10 @@ mod tests {
         let recorded = events
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded.len(), 3);
         assert!(matches!(recorded[0], UiEvent::Loading(false)));
-        assert!(matches!(recorded[1], UiEvent::LoggedOut));
+        assert!(matches!(&recorded[1], UiEvent::SearchDownloadsSynced(items) if items.is_empty()));
+        assert!(matches!(recorded[2], UiEvent::LoggedOut));
     }
 
     #[test]
@@ -3423,6 +3495,11 @@ mod tests {
                 score_reasons: vec!["1080p".to_owned()],
                 filtered: false,
                 badges: Vec::new(),
+                can_download: false,
+                can_download_season: false,
+                download_id: String::new(),
+                download_status: String::new(),
+                download_progress: 0.0,
             }
         }
 
@@ -3497,6 +3574,11 @@ mod tests {
                 score_reasons: Vec::new(),
                 filtered: false,
                 badges: Vec::new(),
+                can_download: false,
+                can_download_season: false,
+                download_id: String::new(),
+                download_status: String::new(),
+                download_progress: 0.0,
             }
         }
 
@@ -3930,6 +4012,7 @@ mod tests {
             Arc::new(crate::discord::DiscordRpc::new()),
             crate::community_addons::CommunityAddonsController::new(),
             player,
+            None,
         );
 
         shutdown_tx

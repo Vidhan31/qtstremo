@@ -2501,6 +2501,7 @@ mod tests {
             ),
             addon_details: stremio_core::models::addon_details::AddonDetails::default(),
             streaming_server,
+            downloads: stremio_core::models::downloads::Downloads::default(),
             profiles_manager: stremio_core::models::profiles_manager::ProfilesManager::default(),
         };
         model.meta_details.meta_items.push(ResourceLoadable {
@@ -2715,6 +2716,7 @@ mod tests {
                     stremio_core::models::catalog_with_filters::CatalogWithFilters::default(),
                 addon_details: stremio_core::models::addon_details::AddonDetails::default(),
                 streaming_server,
+                downloads: stremio_core::models::downloads::Downloads::default(),
                 profiles_manager: stremio_core::models::profiles_manager::ProfilesManager::default(),
             };
             let (runtime, rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 16);
