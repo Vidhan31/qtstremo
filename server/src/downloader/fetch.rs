@@ -36,6 +36,7 @@ pub fn build_public_client() -> reqwest::Client {
 
 pub(crate) fn build_public_client_with_lookup(lookup: fn(&str) -> LookupFuture) -> reqwest::Client {
     reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(PublicOnlyResolver::with_lookup(lookup)))
         .pool_idle_timeout(Some(Duration::from_secs(90)))
@@ -92,11 +93,28 @@ pub async fn get_public_following_redirects(
     timeout: Option<Duration>,
     lookup: fn(&str) -> LookupFuture,
 ) -> Result<(Url, reqwest::Response), String> {
+    let initial_origin = initial_url.origin();
     let mut current = initial_url;
+    let mut send_extra_headers = true;
     let mut redirects = 0usize;
     loop {
+        if current.scheme() == "http"
+            && (!current.username().is_empty() || current.password().is_some())
+        {
+            return Err("plaintext HTTP URLs must not contain credentials".to_owned());
+        }
         preflight_public_url(&current, lookup).await?;
-        let headers = sanitize_request_headers(extra_headers, current.scheme() == "https");
+        if current.origin() != initial_origin {
+            // Once a redirect leaves the initial origin, permanently drop caller-supplied
+            // headers (including Authorization/Cookie) for this and all subsequent hops.
+            send_extra_headers = false;
+        }
+        let hop_headers = if send_extra_headers {
+            extra_headers
+        } else {
+            &[]
+        };
+        let headers = sanitize_request_headers(hop_headers, current.scheme() == "https");
         let mut req = client.get(current.clone()).headers(headers);
         if let Some(limit) = timeout {
             req = req.timeout(limit);

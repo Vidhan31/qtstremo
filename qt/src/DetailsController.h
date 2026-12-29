@@ -210,6 +210,7 @@ private:
     bool m_showFilteredStreams = false;
     PlayerOpeningEntry m_playerOpening;
     DownloadEstimateEntry m_downloadEstimate;
+    QString m_requestedEstimateSelectionId;
 };
 
 } // namespace stremio::qt

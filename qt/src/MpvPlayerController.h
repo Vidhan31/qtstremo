@@ -136,6 +136,7 @@ public:
     static bool shouldUseFfmpegStream(const QString& url, const QString& serverUrl);
     static bool isAllowedAddonSubtitleUrl(const QString& rawUrl);
     static bool isAllowedPlaybackUrl(const QString& rawUrl, const QString& serverUrl);
+    static bool isAllowedVerifiedLocalUrl(const QString& rawUrl);
     static QString proxiedSubtitleUrl(const QString& serverUrl, const QString& subtitleUrl);
 
     bool backendAvailable() const;

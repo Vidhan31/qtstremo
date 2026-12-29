@@ -1,5 +1,7 @@
 #include "DownloadTitleListModel.h"
 
+#include "ModelUtils.h"
+
 #include <algorithm>
 #include <utility>
 
@@ -38,8 +40,10 @@ void recomputeTitleAggregates(DownloadTitleEntry& title) {
             continue;
         }
         hasUnfinished = true;
-        unfinishedTotal += item.totalBytes;
-        unfinishedDownloaded += item.downloadedBytes;
+        if (item.totalBytes > 0.0) {
+            unfinishedTotal += item.totalBytes;
+            unfinishedDownloaded += std::min(item.downloadedBytes, item.totalBytes);
+        }
         const int prio = statusPriority(item.status);
         if (prio > bestPriority) {
             bestPriority = prio;
@@ -78,6 +82,50 @@ bool titleFieldsEqual(const DownloadTitleEntry& a, const DownloadTitleEntry& b) 
            a.isIndividualFiles == b.isIndividualFiles && a.totalBytes == b.totalBytes &&
            a.downloadedBytes == b.downloadedBytes && a.aggregateStatus == b.aggregateStatus &&
            a.aggregateProgress == b.aggregateProgress && a.finishedCount == b.finishedCount && a.items == b.items;
+}
+
+QVector<int> titleChangedRoles(const DownloadTitleEntry& a, const DownloadTitleEntry& b) {
+    QVector<int> roles;
+    if (a.metaId != b.metaId) {
+        roles.append(DownloadTitleListModel::MetaIdRole);
+    }
+    if (a.mediaType != b.mediaType) {
+        roles.append(DownloadTitleListModel::MediaTypeRole);
+    }
+    if (a.title != b.title) {
+        roles.append(DownloadTitleListModel::TitleRole);
+    }
+    if (a.posterUrl != b.posterUrl) {
+        roles.append(DownloadTitleListModel::PosterSourceRole);
+    }
+    if (a.ownerProfileId != b.ownerProfileId) {
+        roles.append(DownloadTitleListModel::OwnerProfileIdRole);
+    }
+    if (a.isOwnProfile != b.isOwnProfile) {
+        roles.append(DownloadTitleListModel::IsOwnProfileRole);
+    }
+    if (a.isIndividualFiles != b.isIndividualFiles) {
+        roles.append(DownloadTitleListModel::IsIndividualFilesRole);
+    }
+    if (a.totalBytes != b.totalBytes) {
+        roles.append(DownloadTitleListModel::TotalBytesRole);
+    }
+    if (a.downloadedBytes != b.downloadedBytes) {
+        roles.append(DownloadTitleListModel::DownloadedBytesRole);
+    }
+    if (a.aggregateStatus != b.aggregateStatus) {
+        roles.append(DownloadTitleListModel::AggregateStatusRole);
+    }
+    if (a.aggregateProgress != b.aggregateProgress) {
+        roles.append(DownloadTitleListModel::AggregateProgressRole);
+    }
+    if (a.finishedCount != b.finishedCount) {
+        roles.append(DownloadTitleListModel::FinishedCountRole);
+    }
+    if (a.items != b.items) {
+        roles.append(DownloadTitleListModel::ItemsRole);
+    }
+    return roles;
 }
 
 } // namespace
@@ -153,30 +201,30 @@ int DownloadTitleListModel::count() const {
 }
 
 void DownloadTitleListModel::setTitles(QVector<DownloadTitleEntry> titles) {
-    if (m_titles.size() == titles.size()) {
-        bool sameKeys = true;
-        for (int i = 0; i < m_titles.size(); ++i) {
-            if (m_titles.at(i).key != titles.at(i).key) {
-                sameKeys = false;
-                break;
-            }
-        }
-        if (sameKeys) {
-            for (int i = 0; i < m_titles.size(); ++i) {
-                if (!titleFieldsEqual(m_titles.at(i), titles.at(i))) {
-                    m_titles[i] = std::move(titles[i]);
-                    const QModelIndex idx = index(i);
-                    emit dataChanged(idx, idx);
-                }
-            }
-            return;
-        }
+    const int previousCount = static_cast<int>(m_titles.size());
+    const DiffOperations ops {
+        .beginRemoveRow = [this](int row) { beginRemoveRows(QModelIndex(), row, row); },
+        .endRemoveRows = [this]() { endRemoveRows(); },
+        .beginInsertRow = [this](int row) { beginInsertRows(QModelIndex(), row, row); },
+        .endInsertRows = [this]() { endInsertRows(); },
+        .beginMoveRow =
+            [this](int from, int to) {
+                const int dest = to > from ? to + 1 : to;
+                beginMoveRows(QModelIndex(), from, from, QModelIndex(), dest);
+            },
+        .endMoveRows = [this]() { endMoveRows(); },
+        .dataChanged =
+            [this](int row, const QVector<int>& roles) {
+                const QModelIndex idx = index(row);
+                emit dataChanged(idx, idx, roles);
+            },
+    };
+    applyKeyedDiff(
+        ops, m_titles, std::move(titles), [](const DownloadTitleEntry& entry) { return entry.key; }, titleFieldsEqual,
+        titleChangedRoles);
+    if (static_cast<int>(m_titles.size()) != previousCount) {
+        emit countChanged();
     }
-
-    beginResetModel();
-    m_titles = std::move(titles);
-    endResetModel();
-    emit countChanged();
 }
 
 bool DownloadTitleListModel::applyProgressPatch(const DownloadProgressPatchEntry& patch,
@@ -223,9 +271,10 @@ void DownloadTitleListModel::clear() {
     if (m_titles.isEmpty()) {
         return;
     }
-    beginResetModel();
+    const int last = static_cast<int>(m_titles.size()) - 1;
+    beginRemoveRows(QModelIndex(), 0, last);
     m_titles.clear();
-    endResetModel();
+    endRemoveRows();
     emit countChanged();
 }
 

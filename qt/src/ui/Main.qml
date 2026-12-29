@@ -517,28 +517,32 @@ T.ApplicationWindow {
     }
 
     // Active-downloads close confirmation dialog
-    T.Popup {
+    DialogShell {
         id: closeDownloadsDialog
 
         parent: window.contentItem
         anchors.centerIn: parent
         width: Math.min(window.width - Theme.spaceXl * 2, Theme.dialogWidthMd)
         padding: Theme.spaceLg
-        modal: true
-        focus: true
-        closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
-        background: PopupPanel {}
+        titleText: qsTr("Downloads in progress")
+        firstFocusItem: closeCancelButton
+        firstTrapItem: closeCancelButton
+        lastTrapItem: closeQuitButton
 
         contentItem: ColumnLayout {
             spacing: Theme.spaceMd
+            Accessible.role: Accessible.Dialog
+            Accessible.name: closeDownloadsDialog.titleText
 
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Downloads in progress")
+                text: closeDownloadsDialog.titleText
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontH2
                 font.weight: Font.DemiBold
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
             }
 
             Text {
@@ -549,6 +553,8 @@ T.ApplicationWindow {
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
                 wrapMode: Text.WordWrap
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
             }
 
             RowLayout {
@@ -560,14 +566,21 @@ T.ApplicationWindow {
                 }
 
                 AppButton {
+                    id: closeCancelButton
+
                     variant: "secondary"
                     text: qsTr("Cancel")
+                    KeyNavigation.tab: closeMinimizeButton
                     onClicked: closeDownloadsDialog.close()
                 }
 
                 AppButton {
+                    id: closeMinimizeButton
+
                     variant: "secondary"
                     text: qsTr("Minimize")
+                    KeyNavigation.backtab: closeCancelButton
+                    KeyNavigation.tab: closeQuitButton
                     onClicked: {
                         closeDownloadsDialog.close();
                         window.showMinimized();
@@ -575,8 +588,11 @@ T.ApplicationWindow {
                 }
 
                 AppButton {
+                    id: closeQuitButton
+
                     variant: "primary"
                     text: qsTr("Pause and quit")
+                    KeyNavigation.backtab: closeMinimizeButton
                     onClicked: {
                         closeDownloadsDialog.close();
                         DownloadsController.pauseAll();

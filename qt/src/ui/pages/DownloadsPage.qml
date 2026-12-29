@@ -82,10 +82,13 @@ Item {
                     font.pixelSize: Theme.fontH1
                     font.weight: Font.DemiBold
                     Accessible.role: Accessible.Heading
+                    Accessible.name: text
                 }
 
                 Text {
                     visible: DownloadsController.loaded && !DownloadsController.serverMismatch
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
                     text: {
                         const used = DownloadsController.formatBytes(DownloadsController.mediaBytes
                                                                      + DownloadsController.assetBytes);
@@ -247,94 +250,35 @@ Item {
             Layout.fillHeight: true
 
             // 1. Server mismatch
-            ColumnLayout {
+            PageState {
                 anchors.centerIn: parent
                 width: Math.min(parent.width - Theme.spaceXl * 2, Theme.dialogWidthLg)
                 visible: DownloadsController.serverMismatch
-                spacing: Theme.spaceMd
-
-                AppIcon {
-                    Layout.alignment: Qt.AlignHCenter
-                    iconName: "warning"
-                    iconSize: Theme.icon4xl
-                    tintColor: Theme.warning
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: qsTr("Downloads are stored on the local server")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontH2
-                    font.weight: Font.DemiBold
-                    wrapMode: Text.WordWrap
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: qsTr(
-                              "You are currently using a remote streaming server. Switch back to the built-in local server to view and manage offline downloads.")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                    wrapMode: Text.WordWrap
-                }
-
-                AppButton {
-                    Layout.alignment: Qt.AlignHCenter
-                    variant: "primary"
-                    text: qsTr("Switch to local server")
-                    onClicked: DownloadsController.switchToLocalServer()
-                }
+                iconName: "warning"
+                title: qsTr("Downloads are stored on the local server")
+                description: qsTr(
+                                 "You are currently using a remote streaming server. Switch back to the built-in local server to view and manage offline downloads.")
+                actionLabel: qsTr("Switch to local server")
+                onActionTriggered: DownloadsController.switchToLocalServer()
             }
 
             // 2. Service error
-            ColumnLayout {
+            PageState {
                 anchors.centerIn: parent
                 width: Math.min(parent.width - Theme.spaceXl * 2, Theme.dialogWidthLg)
                 visible: !DownloadsController.serverMismatch && DownloadsController.failed
-                spacing: Theme.spaceMd
-
-                AppIcon {
-                    Layout.alignment: Qt.AlignHCenter
-                    iconName: "warning"
-                    iconSize: Theme.icon4xl
-                    tintColor: Theme.danger
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: qsTr("Could not load downloads")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontH2
-                    font.weight: Font.DemiBold
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: qsTr("Check that the local downloads folder is accessible and try again.")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                    wrapMode: Text.WordWrap
-                }
-
-                AppButton {
-                    Layout.alignment: Qt.AlignHCenter
-                    variant: "primary"
-                    text: qsTr("Retry")
-                    onClicked: DownloadsController.refresh()
-                }
+                iconName: "warning"
+                severity: "error"
+                title: qsTr("Could not load downloads")
+                description: qsTr("Check that the local downloads folder is accessible and try again.")
+                actionLabel: qsTr("Retry")
+                onActionTriggered: DownloadsController.refresh()
             }
 
             // 3. Loading
             ColumnLayout {
                 anchors.centerIn: parent
+                width: Math.min(parent.width - Theme.spaceXl * 2, Theme.dialogWidthLg)
                 visible: !DownloadsController.serverMismatch && !DownloadsController.failed &&
                          !DownloadsController.loaded
                 spacing: Theme.spaceMd
@@ -346,52 +290,23 @@ Item {
                     accessibleLabel: qsTr("Loading downloads")
                 }
 
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("Loading downloads...")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
+                PageState {
+                    Layout.fillWidth: true
+                    title: qsTr("Loading downloads...")
                 }
             }
 
             // 4. Empty
-            ColumnLayout {
+            PageState {
                 anchors.centerIn: parent
                 width: Math.min(parent.width - Theme.spaceXl * 2, Theme.dialogWidthLg)
                 visible: !DownloadsController.serverMismatch && !DownloadsController.failed
                          && DownloadsController.loaded && !downloadsPageRoot.hasAnyDownloads
-                spacing: Theme.spaceMd
-
-                AppIcon {
-                    Layout.alignment: Qt.AlignHCenter
-                    iconName: "download"
-                    iconSize: Theme.icon5xl
-                    tintColor: Theme.textMuted
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: qsTr("No downloads yet")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontH2
-                    font.weight: Font.DemiBold
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: DownloadsController.canAdd ? qsTr(
-                                                           "Open any movie or show and choose Download on a stream to save it for offline viewing.") :
-                                                       qsTr("A Stremio Supporter subscription is required to start new downloads. Existing downloads remain playable here even after a subscription ends.")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                    lineHeight: Theme.lineHeightBody
-                    wrapMode: Text.WordWrap
-                }
+                iconName: "download"
+                title: qsTr("No downloads yet")
+                description: DownloadsController.canAdd ? qsTr(
+                                                              "Open any movie or show and choose Download on a stream to save it for offline viewing.") :
+                                                          qsTr("A Stremio Supporter subscription is required to start new downloads. Existing downloads remain playable here even after a subscription ends.")
             }
 
             // 5. Grouped title cards
@@ -495,6 +410,8 @@ Item {
                                         font.pixelSize: Theme.fontH2
                                         font.weight: Font.DemiBold
                                         elide: Text.ElideRight
+                                        Accessible.role: Accessible.Heading
+                                        Accessible.name: text
                                     }
 
                                     AppBadge {
@@ -588,7 +505,8 @@ Item {
                                 readonly property downloadItemEntry entry: titleCard.items.itemAt(index)
                                 readonly property string reasonText: DownloadsController.queueReasonLabel(
                                                                          itemRow.entry.queueReason)
-                                readonly property bool itemSelected: DownloadsController.isSelected(itemRow.entry.id)
+                                readonly property bool itemSelected: DownloadsController.selectionRevision >= 0
+                                                                     && DownloadsController.isSelected(itemRow.entry.id)
                                 readonly property string displayTitle: {
                                     if (itemRow.entry.season > 0 || itemRow.entry.episode > 0) {
                                         const epCode = qsTr("S%1E%2").arg(downloadsPageRoot.padTwo(
@@ -639,10 +557,14 @@ Item {
                                             font.pixelSize: Theme.fontBody
                                             font.weight: Font.Medium
                                             elide: Text.ElideRight
+                                            Accessible.role: Accessible.StaticText
+                                            Accessible.name: text
                                         }
 
                                         Text {
                                             Layout.fillWidth: true
+                                            Accessible.role: Accessible.StaticText
+                                            Accessible.name: text
                                             text: {
                                                 let out = "";
                                                 if (itemRow.entry.status === "running") {
@@ -697,6 +619,8 @@ Item {
                                             font.family: Theme.fontFamily
                                             font.pixelSize: Theme.fontMicro
                                             wrapMode: Text.WordWrap
+                                            Accessible.role: Accessible.StaticText
+                                            Accessible.name: text
                                         }
 
                                         // Offline audio/subtitle track availability badges
@@ -829,38 +753,45 @@ Item {
     }
 
     // Confirmed single or bulk deletion dialog
-    T.Popup {
+    DialogShell {
         id: confirmRemovePopup
 
         parent: downloadsPageRoot
         anchors.centerIn: parent
         width: Math.min(downloadsPageRoot.width - Theme.spaceXl * 2, Theme.dialogWidthSm)
         padding: Theme.spaceLg
-        modal: true
-        focus: true
-        closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
-        background: PopupPanel {}
+        titleText: qsTr("Remove download?")
+        firstFocusItem: removeCancelButton
+        firstTrapItem: removeCancelButton
+        lastTrapItem: removeConfirmButton
 
         contentItem: ColumnLayout {
             spacing: Theme.spaceMd
+            Accessible.role: Accessible.Dialog
+            Accessible.name: confirmRemovePopup.titleText
 
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Remove download?")
+                text: confirmRemovePopup.titleText
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontH2
                 font.weight: Font.DemiBold
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
             }
 
             Text {
                 Layout.fillWidth: true
                 text: qsTr("Delete \"%1\" and its saved offline files from this device?").arg(
                           downloadsPageRoot.pendingRemoveTitle)
+                textFormat: Text.PlainText
                 color: Theme.textSecondary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
                 wrapMode: Text.WordWrap
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
             }
 
             RowLayout {
@@ -872,14 +803,20 @@ Item {
                 }
 
                 AppButton {
+                    id: removeCancelButton
+
                     variant: "secondary"
                     text: qsTr("Cancel")
+                    KeyNavigation.tab: removeConfirmButton
                     onClicked: confirmRemovePopup.close()
                 }
 
                 AppButton {
+                    id: removeConfirmButton
+
                     variant: "danger"
                     text: qsTr("Delete")
+                    KeyNavigation.backtab: removeCancelButton
                     onClicked: {
                         confirmRemovePopup.close();
                         if (downloadsPageRoot.pendingRemoveBulk) {

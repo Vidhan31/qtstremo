@@ -268,6 +268,7 @@ impl LibtorrentTorrentHandle {
             &ranges,
             piece_length,
             &presence,
+            Some(offset),
         ))
     }
 

@@ -603,6 +603,8 @@ pub struct PlayerLoadMediaView {
     pub is_series: bool,
     pub active_video_id: String,
     pub subtitles: Vec<PlayerSubtitleView>,
+    /// True strictly when `VerifiedLocalPlayback::matches_media_url` accepted this URL.
+    pub is_local: bool,
 }
 
 impl std::fmt::Debug for PlayerLoadMediaView {
@@ -617,6 +619,7 @@ impl std::fmt::Debug for PlayerLoadMediaView {
             .field("is_series", &self.is_series)
             .field("active_video_id", &self.active_video_id)
             .field("subtitle_count", &self.subtitles.len())
+            .field("is_local", &self.is_local)
             .finish()
     }
 }

@@ -203,6 +203,40 @@ async fn get_by_id(
     }
 }
 
+const MAX_ADD_JSON_DEPTH: usize = 32;
+
+fn json_exceeds_max_depth(bytes: &[u8], max_depth: usize) -> bool {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for &b in bytes {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth = depth.saturating_add(1);
+                if depth > max_depth {
+                    return true;
+                }
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 async fn add_post(
     State(state): State<AppState>,
     Path(ipc_key): Path<String>,
@@ -213,6 +247,20 @@ async fn add_post(
 ) -> Response {
     if let Err(resp) = authorize(&state, &ipc_key, peer, trusted, &headers).await {
         return resp;
+    }
+    if body.len() > MAX_ADD_BODY_BYTES {
+        return error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "download payload exceeds maximum size",
+            None,
+        );
+    }
+    if json_exceeds_max_depth(&body, MAX_ADD_JSON_DEPTH) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "download payload nesting exceeds maximum depth",
+            None,
+        );
     }
     let payload: AddDownloadPayload = match serde_json::from_slice(&body) {
         Ok(payload) => payload,
@@ -381,10 +429,13 @@ async fn serve_asset(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let safe_ct = crate::downloader::types::sanitize_asset_content_type(key, &content_type);
     let mut res_headers = HeaderMap::new();
-    let ct_val = HeaderValue::try_from(content_type)
-        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    res_headers.insert(header::CONTENT_TYPE, ct_val);
+    res_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(safe_ct));
+    res_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     res_headers.insert(header::CONTENT_LENGTH, len.into());
     if matches!(mode, ServeMode::Head) {
         return (StatusCode::OK, res_headers, Body::empty()).into_response();

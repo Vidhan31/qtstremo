@@ -805,6 +805,14 @@ impl DownloadsController {
             return false;
         };
         drop(model);
+        // Core's local_stream() does not verify disk or volume presence; check
+        // natively so Quick Play retains its saved-stream fallback when unavailable.
+        if !self
+            .download_manager
+            .is_download_available_sync(&download.id)
+        {
+            return false;
+        }
         self.launch_verified_local(&download, stream);
         true
     }

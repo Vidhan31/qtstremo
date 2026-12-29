@@ -4290,6 +4290,16 @@ private slots:
         QVERIFY(!MpvPlayerController::isAllowedPlaybackUrl(QStringLiteral("http://192.168.1.50:11471/abc/0"),
                                                            QStringLiteral("http://192.168.1.50:11470/")));
         QVERIFY(!MpvPlayerController::isAllowedPlaybackUrl(QStringLiteral("http://127.0.0.1:11470/abc/0"), QString()));
+        QVERIFY(MpvPlayerController::isAllowedVerifiedLocalUrl(
+            QStringLiteral("http://127.0.0.1:11470/ipc/downloader/stream?id=abc")));
+        QVERIFY(MpvPlayerController::isAllowedVerifiedLocalUrl(
+            QStringLiteral("http://[::1]:11470/ipc/downloader/asset?id=abc&key=subtitles-0")));
+        QVERIFY(!MpvPlayerController::isAllowedVerifiedLocalUrl(
+            QStringLiteral("http://user:pass@127.0.0.1:11470/ipc/downloader/stream?id=abc")));
+        QVERIFY(!MpvPlayerController::isAllowedVerifiedLocalUrl(
+            QStringLiteral("http://192.168.1.50:11470/ipc/downloader/stream?id=abc")));
+        QVERIFY(!MpvPlayerController::isAllowedVerifiedLocalUrl(
+            QStringLiteral("https://127.0.0.1:11470/ipc/downloader/stream?id=abc")));
 
         // Addon subtitles with active HTTP headers are fetched through the local
         // streaming server proxy URL, preserving the original URL as the query value.

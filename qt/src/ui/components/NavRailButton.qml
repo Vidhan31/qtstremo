@@ -61,7 +61,7 @@ T.Button {
                 text: navRailButtonRoot.badgeCount > 99 ? qsTr("99+") : qsTr("%1").arg(navRailButtonRoot.badgeCount)
                 color: Theme.textOnAccent
                 font.family: Theme.fontFamily
-                font.pixelSize: Math.max(10, Math.round(10 * Theme.uiScale))
+                font.pixelSize: Theme.fontMicro
                 font.weight: Font.Bold
                 Accessible.ignored: true
             }

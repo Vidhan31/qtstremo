@@ -858,6 +858,9 @@ pub(crate) async fn update_settings(
     let mut settings = state.settings.read().await.clone();
     if let Some(ref candidate_cache_root) = patch.cache_root {
         let trimmed = candidate_cache_root.trim();
+        if trimmed.contains('\0') {
+            anyhow::bail!("cache root cannot contain null bytes");
+        }
         if !trimmed.is_empty()
             && crate::downloader::paths_overlap(
                 std::path::Path::new(trimmed),
@@ -934,6 +937,11 @@ pub(crate) async fn set_settings(
 ) -> AppResult<Json<SuccessResponse>> {
     if let Some(ref candidate_cache_root) = patch.cache_root {
         let trimmed = candidate_cache_root.trim();
+        if trimmed.contains('\0') {
+            return Err(AppError::bad_request(
+                "cache root cannot contain null bytes",
+            ));
+        }
         if !trimmed.is_empty()
             && crate::downloader::paths_overlap(
                 std::path::Path::new(trimmed),

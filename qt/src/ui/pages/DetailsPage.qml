@@ -1091,7 +1091,7 @@ Item {
                             verticalScrollBar: streamsScrollBar
                         }
 
-                        delegate: T.Button {
+                        delegate: Item {
                             id: streamDelegate
 
                             required property int index
@@ -1110,264 +1110,292 @@ Item {
                             required property real downloadProgress
 
                             width: streamsList.width
-                            implicitHeight: Math.max(88, streamRow.implicitHeight + Theme.spaceMd * 2)
-                            padding: Theme.spaceMd
-                            focusPolicy: Qt.StrongFocus
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("%1 stream: %2").arg(streamDelegate.provider).arg(streamDelegate.name)
-                            Accessible.description: {
-                                var text = streamDelegate.description;
-                                if (streamDelegate.scoreSummary.length > 0) {
-                                    text = text.length > 0 ? text + ", " + streamDelegate.scoreSummary :
-                                                             streamDelegate.scoreSummary;
-                                }
-                                if (streamDelegate.filtered) {
-                                    text = text.length > 0 ? text + ", " + qsTr("Filtered") : qsTr("Filtered");
-                                }
-                                for (let i = 0; i < streamDelegate.badges.count; ++i) {
-                                    const label = streamDelegate.badges.badgeAt(i).label;
-                                    if (label.length > 0) {
-                                        text = text.length > 0 ? qsTr("%1, %2").arg(text).arg(label) : label;
-                                    }
-                                }
-                                return text;
-                            }
-                            onClicked: DetailsController.playStream(streamDelegate.streamId)
+                            implicitHeight: Math.max(88, streamContent.implicitHeight + Theme.spaceMd * 2)
 
-                            background: RowButtonBackground {
-                                hovered: streamDelegate.hovered
-                                down: streamDelegate.down
-                                focused: streamDelegate.visualFocus
+                            RowButtonBackground {
+                                anchors.fill: parent
+                                hovered: playStreamButton.hovered
+                                down: playStreamButton.down
+                                focused: playStreamButton.visualFocus
                                 restFill: Theme.highContrast ? Theme.surface : Theme.overlay
                                 restBorder: Theme.highContrast ? Theme.borderSubtle : "transparent"
                             }
 
-                            contentItem: RowLayout {
-                                id: streamRow
+                            T.Button {
+                                id: playStreamButton
 
-                                spacing: Theme.spaceMd
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spaceXs
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: Theme.spaceSm
-
-                                        Text {
-                                            text: streamDelegate.provider
-                                            textFormat: Text.PlainText
-                                            color: Theme.textPrimary
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.fontMicro
-                                            font.weight: Font.Bold
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Text {
-                                            Layout.fillWidth: true
-                                            visible: streamDelegate.name.length > 0 && streamDelegate.name
-                                                     !== streamDelegate.provider
-                                            text: streamDelegate.name
-                                            textFormat: Text.PlainText
-                                            color: Theme.accentBright
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.fontMicro
-                                            font.weight: Font.DemiBold
-                                            maximumLineCount: 1
-                                            elide: Text.ElideRight
-                                        }
-
-                                        AppBadge {
-                                            visible: streamDelegate.filtered
-                                            text: qsTr("Filtered")
-                                            fillColor: Theme.warningBorder
-                                            labelColor: Theme.warning
-                                            badgeRadius: Theme.radiusPill
-                                            horizontalPadding: Theme.spaceXs
-                                            verticalPadding: 2
-                                        }
-
-                                        Text {
-                                            visible: DetailsController.rankingMode !== "Original"
-                                            text: (streamDelegate.score >= 0 ? "+" : "") + streamDelegate.score
-                                            color: streamDelegate.score >= 0 ? Theme.success : Theme.textMuted
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.fontMicro
-                                            font.weight: Font.Bold
+                                anchors.fill: parent
+                                focusPolicy: Qt.StrongFocus
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("%1 stream: %2").arg(streamDelegate.provider).arg(
+                                                     streamDelegate.name)
+                                Accessible.description: {
+                                    var text = streamDelegate.description;
+                                    if (streamDelegate.scoreSummary.length > 0) {
+                                        text = text.length > 0 ? text + ", " + streamDelegate.scoreSummary :
+                                                                 streamDelegate.scoreSummary;
+                                    }
+                                    if (streamDelegate.filtered) {
+                                        text = text.length > 0 ? text + ", " + qsTr("Filtered") : qsTr("Filtered");
+                                    }
+                                    for (let i = 0; i < streamDelegate.badges.count; ++i) {
+                                        const label = streamDelegate.badges.badgeAt(i).label;
+                                        if (label.length > 0) {
+                                            text = text.length > 0 ? qsTr("%1, %2").arg(text).arg(label) : label;
                                         }
                                     }
+                                    return text;
+                                }
+                                onClicked: DetailsController.playStream(streamDelegate.streamId)
 
-                                    Flow {
-                                        Layout.fillWidth: true
-                                        visible: streamDelegate.badges.count > 0
-                                        spacing: Theme.spaceXs
-                                        Accessible.ignored: true
+                                background: Item {}
 
-                                        Repeater {
-                                            model: streamDelegate.badges.count
+                                contentItem: Item {}
+                            }
 
-                                            delegate: RowLayout {
-                                                id: streamBadge
+                            ColumnLayout {
+                                id: streamContent
 
-                                                required property int index
+                                anchors.left: parent.left
+                                anchors.right: streamPlayIcon.left
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.leftMargin: Theme.spaceMd
+                                anchors.rightMargin: Theme.spaceMd
+                                spacing: Theme.spaceXs
 
-                                                readonly property streamBadgeEntry badge: streamDelegate.badges.badgeAt(
-                                                                                              index)
-                                                spacing: Theme.spaceXxs
-                                                visible: badgeImage.status !== Image.Error
-                                                         || streamBadge.badge.label.length > 0
-                                                Accessible.ignored: true
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spaceSm
 
-                                                Image {
-                                                    id: badgeImage
-
-                                                    Layout.preferredHeight: Theme.badgeHeight
-                                                    Layout.preferredWidth: streamBadge.badge.isIcon ? Theme.badgeHeight :
-                                                                                                      Theme.badgeHeight
-                                                                                                      * 4
-                                                    visible: streamBadge.badge.imageSource.length > 0 && status
-                                                             !== Image.Error
-                                                    source: streamBadge.badge.imageSource
-                                                    sourceSize: Qt.size(Layout.preferredWidth, Layout.preferredHeight)
-                                                    fillMode: Image.PreserveAspectFit
-                                                    asynchronous: true
-                                                    Accessible.ignored: true
-                                                }
-
-                                                AppBadge {
-                                                    id: badgeLabel
-
-                                                    visible: text.length > 0 && (streamBadge.badge.isIcon ||
-                                                                                 !badgeImage.visible)
-                                                    text: streamBadge.badge.label
-                                                    horizontalPadding: Theme.spaceXs
-                                                    Accessible.ignored: true
-                                                }
-                                            }
-                                        }
+                                    Text {
+                                        text: streamDelegate.provider
+                                        textFormat: Text.PlainText
+                                        color: Theme.textPrimary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontMicro
+                                        font.weight: Font.Bold
+                                        elide: Text.ElideRight
                                     }
 
                                     Text {
                                         Layout.fillWidth: true
-                                        visible: streamDelegate.description.length > 0
-                                        text: streamDelegate.description
+                                        visible: streamDelegate.name.length > 0 && streamDelegate.name
+                                                 !== streamDelegate.provider
+                                        text: streamDelegate.name
                                         textFormat: Text.PlainText
-                                        color: Theme.textPrimary
+                                        color: Theme.accentBright
                                         font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontCaption
-                                        lineHeight: 1.35
-                                        wrapMode: Text.Wrap
-                                        maximumLineCount: 3
+                                        font.pixelSize: Theme.fontMicro
+                                        font.weight: Font.DemiBold
+                                        maximumLineCount: 1
                                         elide: Text.ElideRight
                                     }
 
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: Theme.spaceXxs
+                                    AppBadge {
+                                        visible: streamDelegate.filtered
+                                        text: qsTr("Filtered")
+                                        fillColor: Theme.warningBorder
+                                        labelColor: Theme.warning
+                                        badgeRadius: Theme.radiusPill
+                                        horizontalPadding: Theme.spaceXs
+                                        verticalPadding: 2
+                                    }
 
-                                        Text {
-                                            Layout.fillWidth: true
-                                            text: streamDelegate.scoreSummary
-                                            textFormat: Text.PlainText
-                                            color: Theme.textSecondary
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.fontMicro
-                                            maximumLineCount: 1
-                                            elide: Text.ElideRight
-                                        }
+                                    Text {
+                                        visible: DetailsController.rankingMode !== "Original"
+                                        text: (streamDelegate.score >= 0 ? "+" : "") + streamDelegate.score
+                                        color: streamDelegate.score >= 0 ? Theme.success : Theme.textMuted
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontMicro
+                                        font.weight: Font.Bold
+                                    }
+                                }
 
-                                        AppIconButton {
-                                            visible: streamDelegate.canDownload && streamDelegate.downloadStatus.length
-                                                     === 0
-                                            iconName: "download"
-                                            iconSize: Theme.iconSm
-                                            buttonSize: Theme.touchTargetMin
-                                            iconColor: Theme.textMuted
-                                            tooltipText: qsTr("Download for offline viewing")
-                                            accessibleName: qsTr("Download %1").arg(streamDelegate.name)
-                                            onClicked: {
-                                                DetailsController.estimateStreamDownload(streamDelegate.streamId);
-                                                DetailsController.downloadStream(streamDelegate.streamId);
+                                Flow {
+                                    Layout.fillWidth: true
+                                    visible: streamDelegate.badges.count > 0
+                                    spacing: Theme.spaceXs
+                                    Accessible.ignored: true
+
+                                    Repeater {
+                                        model: streamDelegate.badges.count
+
+                                        delegate: RowLayout {
+                                            id: streamBadge
+
+                                            required property int index
+
+                                            readonly property streamBadgeEntry badge: streamDelegate.badges.badgeAt(
+                                                                                          index)
+                                            spacing: Theme.spaceXxs
+                                            visible: badgeImage.status !== Image.Error
+                                                     || streamBadge.badge.label.length > 0
+                                            Accessible.ignored: true
+
+                                            Image {
+                                                id: badgeImage
+
+                                                Layout.preferredHeight: Theme.badgeHeight
+                                                Layout.preferredWidth: streamBadge.badge.isIcon ? Theme.badgeHeight :
+                                                                                                  Theme.badgeHeight * 4
+                                                visible: streamBadge.badge.imageSource.length > 0 && status
+                                                         !== Image.Error
+                                                source: streamBadge.badge.imageSource
+                                                sourceSize: Qt.size(Layout.preferredWidth, Layout.preferredHeight)
+                                                fillMode: Image.PreserveAspectFit
+                                                asynchronous: true
+                                                Accessible.ignored: true
                                             }
-                                        }
 
-                                        AppIconButton {
-                                            visible: streamDelegate.canDownload && streamDelegate.canDownloadSeason
-                                            iconName: "episodes"
-                                            iconSize: Theme.iconSm
-                                            buttonSize: Theme.touchTargetMin
-                                            iconColor: Theme.textMuted
-                                            tooltipText: qsTr("Download unwatched episodes")
-                                            accessibleName: qsTr("Download season for %1").arg(streamDelegate.name)
-                                            onClicked: DetailsController.downloadSeasonForStream(
-                                                           streamDelegate.streamId)
-                                        }
+                                            AppBadge {
+                                                id: badgeLabel
 
-                                        AppBadge {
-                                            visible: streamDelegate.downloadStatus.length > 0
-                                            text: streamDelegate.downloadStatus === "finished" ? qsTr("Offline") : (
-                                                                                                     streamDelegate.downloadStatus
-                                                                                                     === "running"
-                                                                                                     ? qsTr("%1%").arg(
-                                                                                                           Math.round(
-                                                                                                               streamDelegate.downloadProgress
-                                                                                                               * 100)) : streamDelegate.downloadStatus)
-                                            fillColor: streamDelegate.downloadStatus === "finished" ? Theme.successFill :
-                                                                                                      Theme.accentSoft
-                                            labelColor: streamDelegate.downloadStatus === "finished"
-                                                        ? Theme.textOnAccent : Theme.accentBright
-                                            badgeRadius: Theme.radiusPill
-                                        }
+                                                visible: text.length > 0 && (streamBadge.badge.isIcon ||
+                                                                             !badgeImage.visible)
 
-                                        AppIconButton {
-                                            iconName: "link"
-                                            iconSize: Theme.iconSm
-                                            buttonSize: Theme.touchTargetMin
-                                            iconColor: Theme.textMuted
-                                            tooltipText: qsTr("Copy stream link")
-                                            accessibleName: qsTr("Copy stream link for %1").arg(streamDelegate.name)
-                                            onClicked: {
-                                                if (DetailsController.copyStreamLink(streamDelegate.streamId)) {
-                                                    ThemeHelper.announce(detailsPageRoot, qsTr("Stream link copied"),
-                                                                         false);
-                                                }
-                                            }
-                                        }
-
-                                        AppIconButton {
-                                            iconName: "magnet-link"
-                                            iconSize: Theme.iconSm
-                                            buttonSize: Theme.touchTargetMin
-                                            iconColor: Theme.textMuted
-                                            tooltipText: qsTr("Copy magnet link")
-                                            accessibleName: qsTr("Copy magnet link for %1").arg(streamDelegate.name)
-                                            onClicked: {
-                                                if (DetailsController.copyMagnetLink(streamDelegate.streamId)) {
-                                                    ThemeHelper.announce(detailsPageRoot, qsTr("Magnet link copied"),
-                                                                         false);
-                                                }
+                                                text: streamBadge.badge.label
+                                                horizontalPadding: Theme.spaceXs
+                                                Accessible.ignored: true
                                             }
                                         }
                                     }
                                 }
 
-                                Rectangle {
-                                    Layout.alignment: Qt.AlignVCenter
-                                    implicitWidth: Theme.controlHeight
-                                    implicitHeight: Theme.controlHeight
-                                    radius: Theme.controlHeight / 2
-                                    color: (streamDelegate.index === 0 || streamDelegate.hovered
-                                            || streamDelegate.down) ? Theme.accent : Theme.overlay
-                                    Accessible.ignored: true
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: streamDelegate.description.length > 0
+                                    text: streamDelegate.description
+                                    textFormat: Text.PlainText
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontCaption
+                                    lineHeight: 1.35
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 3
+                                    elide: Text.ElideRight
+                                }
 
-                                    AppIcon {
-                                        anchors.centerIn: parent
-                                        iconName: "play"
-                                        iconSize: Theme.iconMd
-                                        tintColor: Theme.textPrimary
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spaceXxs
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: streamDelegate.scoreSummary
+                                        textFormat: Text.PlainText
+                                        color: Theme.textSecondary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontMicro
+                                        maximumLineCount: 1
+                                        elide: Text.ElideRight
                                     }
+
+                                    // Reserve the exact exclusion zone occupied by the sibling
+                                    // streamActions row so controls never nest inside playStreamButton.
+                                    Item {
+                                        Layout.preferredWidth: streamActions.implicitWidth
+                                        Layout.preferredHeight: streamActions.implicitHeight
+                                        Accessible.ignored: true
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                id: streamActions
+
+                                anchors.right: streamPlayIcon.left
+                                anchors.rightMargin: Theme.spaceMd
+                                anchors.bottom: streamContent.bottom
+                                spacing: Theme.spaceXxs
+
+                                AppIconButton {
+                                    visible: streamDelegate.canDownload && streamDelegate.downloadStatus.length === 0
+                                    iconName: "download"
+                                    iconSize: Theme.iconSm
+                                    buttonSize: Theme.touchTargetMin
+                                    iconColor: Theme.textMuted
+                                    tooltipText: qsTr("Download for offline viewing")
+                                    accessibleName: qsTr("Download %1").arg(streamDelegate.name)
+                                    onClicked: {
+                                        DetailsController.estimateStreamDownload(streamDelegate.streamId);
+                                        DetailsController.downloadStream(streamDelegate.streamId);
+                                    }
+                                }
+
+                                AppIconButton {
+                                    visible: streamDelegate.canDownload && streamDelegate.canDownloadSeason
+                                    iconName: "episodes"
+                                    iconSize: Theme.iconSm
+                                    buttonSize: Theme.touchTargetMin
+                                    iconColor: Theme.textMuted
+                                    tooltipText: qsTr("Download unwatched episodes")
+                                    accessibleName: qsTr("Download season for %1").arg(streamDelegate.name)
+                                    onClicked: DetailsController.downloadSeasonForStream(streamDelegate.streamId)
+                                }
+
+                                AppBadge {
+                                    visible: streamDelegate.downloadStatus.length > 0
+                                    text: streamDelegate.downloadStatus === "finished" ? qsTr("Offline") : (
+                                                                                             streamDelegate.downloadStatus
+                                                                                             === "running" ? qsTr(
+                                                                                                                 "%1%").arg(
+                                                                                                                 Math.round(
+                                                                                                                     streamDelegate.downloadProgress
+                                                                                                                     * 100)) : streamDelegate.downloadStatus)
+                                    fillColor: streamDelegate.downloadStatus === "finished" ? Theme.successFill :
+                                                                                              Theme.accentSoft
+                                    labelColor: streamDelegate.downloadStatus === "finished" ? Theme.textOnAccent :
+                                                                                               Theme.accentBright
+                                    badgeRadius: Theme.radiusPill
+                                }
+
+                                AppIconButton {
+                                    iconName: "link"
+                                    iconSize: Theme.iconSm
+                                    buttonSize: Theme.touchTargetMin
+                                    iconColor: Theme.textMuted
+                                    tooltipText: qsTr("Copy stream link")
+                                    accessibleName: qsTr("Copy stream link for %1").arg(streamDelegate.name)
+                                    onClicked: {
+                                        if (DetailsController.copyStreamLink(streamDelegate.streamId)) {
+                                            ThemeHelper.announce(detailsPageRoot, qsTr("Stream link copied"), false);
+                                        }
+                                    }
+                                }
+
+                                AppIconButton {
+                                    iconName: "magnet-link"
+                                    iconSize: Theme.iconSm
+                                    buttonSize: Theme.touchTargetMin
+                                    iconColor: Theme.textMuted
+                                    tooltipText: qsTr("Copy magnet link")
+                                    accessibleName: qsTr("Copy magnet link for %1").arg(streamDelegate.name)
+                                    onClicked: {
+                                        if (DetailsController.copyMagnetLink(streamDelegate.streamId)) {
+                                            ThemeHelper.announce(detailsPageRoot, qsTr("Magnet link copied"), false);
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                id: streamPlayIcon
+
+                                anchors.right: parent.right
+                                anchors.rightMargin: Theme.spaceMd
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Theme.controlHeight
+                                height: Theme.controlHeight
+                                radius: Theme.controlHeight / 2
+                                color: (streamDelegate.index === 0 || playStreamButton.hovered
+                                        || playStreamButton.down) ? Theme.accent : Theme.overlay
+                                Accessible.ignored: true
+
+                                AppIcon {
+                                    anchors.centerIn: parent
+                                    iconName: "play"
+                                    iconSize: Theme.iconMd
+                                    tintColor: Theme.textPrimary
                                 }
                             }
                         }

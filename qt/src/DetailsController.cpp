@@ -426,6 +426,7 @@ void DetailsController::handleLoadingChanged(bool loading) {
         m_activeProvider = QStringLiteral("All");
         m_streamLoadingCount = 0;
         m_streamsModel->clear();
+        clearDownloadEstimate();
         emit detailsChanged();
         emit flagsChanged();
         emit seasonChanged();
@@ -436,9 +437,14 @@ void DetailsController::handleLoadingChanged(bool loading) {
 }
 
 void DetailsController::handleNavigationChanged(const NavigationSnapshotState& state) {
+    const bool contextChanged = (m_showDetails != state.showDetails) || (m_detailsMediaId != state.detailsMediaId) ||
+                                (m_discoverPreviewId != state.discoverPreviewId);
     m_showDetails = state.showDetails;
     m_detailsMediaId = state.detailsMediaId;
     m_discoverPreviewId = state.discoverPreviewId;
+    if (contextChanged) {
+        clearDownloadEstimate();
+    }
 }
 
 void DetailsController::handleDetailsSynced(const DetailsSyncState& state) {
@@ -453,7 +459,12 @@ void DetailsController::handleDetailsSynced(const DetailsSyncState& state) {
         return;
     }
 
+    const bool selectionChanged =
+        state.routeReset || state.mediaId != m_details.mediaId || state.activeEpisodeId != m_details.activeEpisodeId;
     m_details = state;
+    if (selectionChanged) {
+        clearDownloadEstimate();
+    }
     m_posterSource = encodeMediaImageUrl(m_details.posterUrl);
     m_logoSource = encodeMediaImageUrl(m_details.logoUrl);
     m_backgroundSource = encodeMediaImageUrl(m_details.backgroundUrl);
@@ -563,6 +574,7 @@ void DetailsController::handleProfileSwitchedCleanup() {
     m_activeProvider = QStringLiteral("All");
     m_playerOpening = PlayerOpeningEntry {};
     m_downloadEstimate = DownloadEstimateEntry {};
+    m_requestedEstimateSelectionId.clear();
     m_episodesModel->clear();
     m_streamsModel->clear();
     emit loadingChanged();
@@ -634,12 +646,14 @@ void DetailsController::estimateStreamDownload(const QString& streamId) {
     if (m_bridge.isNull() || streamId.isEmpty()) {
         return;
     }
+    m_requestedEstimateSelectionId = streamId;
     const QByteArray utf8 = streamId.toUtf8();
     m_bridge->withActiveSession(
         [&utf8](const auto& session) { session.downloads_estimate_selection(toRustStr(utf8)); });
 }
 
 void DetailsController::clearDownloadEstimate() {
+    m_requestedEstimateSelectionId.clear();
     if (m_downloadEstimate.selectionId.isEmpty() && m_downloadEstimate.error.isEmpty()) {
         return;
     }
@@ -648,6 +662,9 @@ void DetailsController::clearDownloadEstimate() {
 }
 
 void DetailsController::handleDownloadEstimateUpdated(const DownloadEstimateEntry& estimate) {
+    if (m_requestedEstimateSelectionId.isEmpty() || estimate.selectionId != m_requestedEstimateSelectionId) {
+        return;
+    }
     m_downloadEstimate = estimate;
     emit downloadEstimateChanged();
 }

@@ -580,6 +580,7 @@ mod bridge_impl {
             is_series: bool,
             active_video_id: String,
             subtitles: Vec<PlayerSubtitleData>,
+            is_local: bool,
         }
 
         /// Subtitle styling, language, and seek preferences projected from settings.

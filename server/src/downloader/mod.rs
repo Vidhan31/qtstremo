@@ -97,14 +97,32 @@ impl Drop for OfflinePlaybackGuard {
     fn drop(&mut self) {
         let manager = Arc::clone(&self.manager);
         let id = self.id.clone();
-        let remaining = manager.release_playback_ref(&id);
-        if remaining == 0
-            && let Ok(handle) = tokio::runtime::Handle::try_current()
-        {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
-                manager.finalize_deferred_removal_if_pending(&id).await;
+                manager.release_playback_ref_and_finalize(&id).await;
             });
+        } else {
+            // Outside an active runtime (rare teardown path), best-effort non-blocking release.
+            let _ = manager.try_release_playback_ref(&id);
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DriveState {
+    Ready,
+    Unavailable,
+}
+
+struct WorkerDoneGuard {
+    done_tx: tokio::sync::watch::Sender<bool>,
+    schedule_notify: Arc<Notify>,
+}
+
+impl Drop for WorkerDoneGuard {
+    fn drop(&mut self) {
+        let _ = self.done_tx.send(true);
+        self.schedule_notify.notify_one();
     }
 }
 
@@ -112,15 +130,35 @@ struct ActiveWorker {
     generation: u64,
     cancel: CancellationToken,
     torrent_hash: Option<String>,
+    done: tokio::sync::watch::Receiver<bool>,
 }
 
 struct ManagerInner {
     index: types::DownloadsIndexFile,
+    index_degraded: bool,
     workers: HashMap<String, ActiveWorker>,
+    retiring_workers: HashMap<String, Vec<tokio::sync::watch::Receiver<bool>>>,
     generations: HashMap<String, u64>,
     playback_refs: HashMap<String, usize>,
     reserved_bytes: HashMap<String, u64>,
     scheduler_started: bool,
+}
+
+fn prune_retiring_workers(retiring: &mut HashMap<String, Vec<tokio::sync::watch::Receiver<bool>>>) {
+    retiring.retain(|_, list| {
+        list.retain(|rx| !*rx.borrow());
+        !list.is_empty()
+    });
+}
+
+fn push_retiring(inner: &mut ManagerInner, id: &str, done: tokio::sync::watch::Receiver<bool>) {
+    if !*done.borrow() {
+        inner
+            .retiring_workers
+            .entry(id.to_owned())
+            .or_default()
+            .push(done);
+    }
 }
 
 /// Coordinates persistent offline downloads independently of the evictable streaming cache.
@@ -131,7 +169,7 @@ pub struct DownloadManager {
     download_engine_disk_backed: bool,
     ipc_key: RwLock<Option<String>>,
     inner: Mutex<ManagerInner>,
-    schedule_notify: Notify,
+    schedule_notify: Arc<Notify>,
     event_tx: broadcast::Sender<DownloadManagerEvent>,
     http_client: reqwest::Client,
     dns_lookup: fn(&str) -> LookupFuture,
@@ -186,13 +224,15 @@ impl DownloadManager {
             ipc_key: RwLock::new(initial_ipc_key.filter(|k| !k.trim().is_empty())),
             inner: Mutex::new(ManagerInner {
                 index,
+                index_degraded: !index_loaded_cleanly,
                 workers: HashMap::new(),
+                retiring_workers: HashMap::new(),
                 generations: HashMap::new(),
                 playback_refs: HashMap::new(),
                 reserved_bytes: HashMap::new(),
                 scheduler_started: false,
             }),
-            schedule_notify: Notify::new(),
+            schedule_notify: Arc::new(Notify::new()),
             event_tx,
             http_client,
             dns_lookup: system_dns_lookup,
@@ -233,13 +273,15 @@ impl DownloadManager {
             ipc_key: RwLock::new(Some(ipc_key.to_owned())),
             inner: Mutex::new(ManagerInner {
                 index,
+                index_degraded: !index_loaded_cleanly,
                 workers: HashMap::new(),
+                retiring_workers: HashMap::new(),
                 generations: HashMap::new(),
                 playback_refs: HashMap::new(),
                 reserved_bytes: HashMap::new(),
                 scheduler_started: false,
             }),
-            schedule_notify: Notify::new(),
+            schedule_notify: Arc::new(Notify::new()),
             event_tx,
             http_client,
             dns_lookup: system_dns_lookup,
@@ -394,9 +436,25 @@ impl DownloadManager {
             .map(StoredDownload::to_wire)
     }
 
-    /// Returns extended native metadata for all visible records (no secrets).
+    /// Returns extended native metadata for all visible records (no secrets),
+    /// refreshing availability flags for finished items whose file or volume returned.
     pub async fn list_details(&self) -> Vec<DownloadNativeDetails> {
-        let inner = self.inner.lock().await;
+        let drive_state = if storage::is_dir_writable(&self.paths.root) {
+            DriveState::Ready
+        } else {
+            DriveState::Unavailable
+        };
+        let current_vol = storage::volume_identity(&self.paths.root);
+        let mut inner = self.inner.lock().await;
+        let mut changed = false;
+        for item in inner.index.items.values_mut() {
+            if self.refresh_item_availability(item, drive_state, current_vol.as_ref()) {
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = storage::save_index(&self.paths, &inner.index).await;
+        }
         inner
             .index
             .items
@@ -405,10 +463,97 @@ impl DownloadManager {
             .collect()
     }
 
-    /// Returns extended native metadata for one download ID.
+    /// Returns extended native metadata for one download ID, refreshing
+    /// availability flags if the backing file or volume state changed.
     pub async fn get_details(&self, id: &str) -> Option<DownloadNativeDetails> {
-        let inner = self.inner.lock().await;
+        let drive_state = if storage::is_dir_writable(&self.paths.root) {
+            DriveState::Ready
+        } else {
+            DriveState::Unavailable
+        };
+        let current_vol = storage::volume_identity(&self.paths.root);
+        let mut inner = self.inner.lock().await;
+        let changed = inner.index.items.get_mut(id).is_some_and(|item| {
+            self.refresh_item_availability(item, drive_state, current_vol.as_ref())
+        });
+        if changed {
+            let _ = storage::save_index(&self.paths, &inner.index).await;
+        }
         inner.index.items.get(id).map(StoredDownload::to_details)
+    }
+
+    fn refresh_item_availability(
+        &self,
+        item: &mut StoredDownload,
+        drive_state: DriveState,
+        current_vol: Option<&types::VolumeIdentity>,
+    ) -> bool {
+        if item.pending_removal || item.status != DownloadWireStatus::Finished {
+            return false;
+        }
+        let vol_ok = item.volume_id.is_none()
+            || current_vol.is_none()
+            || item.volume_id.as_ref() == current_vol;
+        let (next_published, next_reason) = if drive_state == DriveState::Unavailable || !vol_ok {
+            (false, QueueReason::DriveUnavailable)
+        } else {
+            let exists = self
+                .paths
+                .media_path(&item.id)
+                .is_some_and(|path| std::fs::metadata(&path).is_ok_and(|meta| meta.is_file()));
+            if exists {
+                (true, QueueReason::None)
+            } else {
+                (false, QueueReason::FileMissing)
+            }
+        };
+        let reason_matches = item.queue_reason == next_reason
+            || (next_reason == QueueReason::None
+                && !matches!(
+                    item.queue_reason,
+                    QueueReason::FileMissing | QueueReason::DriveUnavailable
+                ));
+        if item.media_published == next_published && reason_matches {
+            return false;
+        }
+        item.media_published = next_published;
+        if next_reason != QueueReason::None
+            || matches!(
+                item.queue_reason,
+                QueueReason::FileMissing | QueueReason::DriveUnavailable
+            )
+        {
+            item.queue_reason = next_reason;
+        }
+        true
+    }
+
+    /// Synchronously checks whether a finished download's backing file exists on the
+    /// expected volume and is not pending removal. Used by Quick Play fallbacks.
+    #[must_use]
+    pub fn is_download_available_sync(&self, id: &str) -> bool {
+        let Some(path) = self.paths.media_path(id) else {
+            return false;
+        };
+        if !std::fs::metadata(&path).is_ok_and(|meta| meta.is_file()) {
+            return false;
+        }
+        let Ok(inner) = self.inner.try_lock() else {
+            return true;
+        };
+        let Some(item) = inner.index.items.get(id) else {
+            return false;
+        };
+        if item.pending_removal || item.status != DownloadWireStatus::Finished {
+            return false;
+        }
+        if let Some(expected_vol) = &item.volume_id
+            && let Some(current_vol) = storage::volume_identity(&self.paths.root)
+            && expected_vol != &current_vol
+        {
+            return false;
+        }
+        true
     }
 
     /// Returns current disk usage and volume availability for persistent downloads.
@@ -732,12 +877,18 @@ impl DownloadManager {
     ///
     /// Returns [`DownloadControlError`] if the ID does not exist or persistence fails.
     pub async fn pause(&self, id: &str) -> Result<(), DownloadControlError> {
-        let cancel = {
+        let (cancel, mut waiters) = {
             let mut inner = self.inner.lock().await;
+            prune_retiring_workers(&mut inner.retiring_workers);
             if !inner.index.items.contains_key(id) {
                 return Err(DownloadControlError::NotFound);
             }
-            let cancel = inner.workers.remove(id).map(|w| w.cancel);
+            let retired = inner.workers.remove(id);
+            let cancel = retired.as_ref().map(|w| w.cancel.clone());
+            if let Some(worker) = retired {
+                push_retiring(&mut inner, id, worker.done);
+            }
+            let waiters = inner.retiring_workers.get(id).cloned().unwrap_or_default();
             let next_gen = self.next_generation.fetch_add(1, Ordering::AcqRel);
             inner.generations.insert(id.to_owned(), next_gen);
             let Some(item) = inner.index.items.get_mut(id) else {
@@ -763,13 +914,22 @@ impl DownloadManager {
                 item.progress = types::compute_progress(item.downloaded, item.total);
             }
             inner.reserved_bytes.remove(id);
-            storage::save_index(&self.paths, &inner.index)
-                .await
-                .map_err(|err| DownloadControlError::Internal(err.to_string()))?;
-            cancel
+            let save_res = storage::save_index(&self.paths, &inner.index).await;
+            if let Err(err) = save_res {
+                if let Some(token) = cancel {
+                    token.cancel();
+                }
+                return Err(DownloadControlError::Internal(err.to_string()));
+            }
+            (cancel, waiters)
         };
         if let Some(token) = cancel {
             token.cancel();
+        }
+        // Wait for the retired worker to finish flushing/closing its file handles
+        // before returning so any subsequent resume gets exclusive ownership.
+        for rx in &mut waiters {
+            let _ = rx.wait_for(|&done| done).await;
         }
         self.emit(DownloadManagerEvent::StateChanged {
             id: id.to_owned(),
@@ -915,52 +1075,64 @@ impl DownloadManager {
     ///
     /// Returns [`DownloadControlError`] if the ID does not exist or persistence fails.
     pub async fn remove(&self, id: &str) -> Result<(), DownloadControlError> {
-        let (cancel, remove_paths, deferred) = {
+        let (cancel, mut waiters, remove_paths, deferred) = {
             let mut inner = self.inner.lock().await;
+            prune_retiring_workers(&mut inner.retiring_workers);
             if !inner.index.items.contains_key(id) {
                 return Err(DownloadControlError::NotFound);
             }
-            let cancel = inner.workers.remove(id).map(|w| w.cancel);
+            let retired = inner.workers.remove(id);
+            let cancel = retired.as_ref().map(|w| w.cancel.clone());
+            if let Some(worker) = retired {
+                push_retiring(&mut inner, id, worker.done);
+            }
+            let waiters = inner.retiring_workers.get(id).cloned().unwrap_or_default();
             let next_gen = self.next_generation.fetch_add(1, Ordering::AcqRel);
             inner.generations.insert(id.to_owned(), next_gen);
-            inner.reserved_bytes.remove(id);
 
             let in_use = inner.playback_refs.get(id).copied().unwrap_or(0) > 0;
-            if in_use {
-                if let Some(item) = inner.index.items.get_mut(id) {
+            // Stage index mutations against a clone so failed persistence never leaves
+            // the in-memory record or shared-asset refcounts discarded.
+            let mut staged = inner.index.clone();
+            let (paths_to_delete, deferred) = if in_use {
+                if let Some(item) = staged.items.get_mut(id) {
                     item.pending_removal = true;
                     item.queue_reason = QueueReason::RemovalDeferred;
                     item.speed = 0;
                 }
-                storage::save_index(&self.paths, &inner.index)
-                    .await
-                    .map_err(|err| DownloadControlError::Internal(err.to_string()))?;
-                (cancel, Vec::new(), true)
+                (Vec::new(), true)
             } else {
-                let removed = inner.index.items.remove(id);
+                let removed = staged.items.remove(id);
                 let mut paths_to_delete = Vec::new();
                 if let Some(item) = removed {
                     for asset in item.assets {
                         if let Some(shared_key) = asset.shared_hash
-                            && let Some(path) = storage::release_shared_asset(
-                                &self.paths,
-                                &mut inner.index,
-                                &shared_key,
-                            )
+                            && let Some(path) =
+                                storage::release_shared_asset(&self.paths, &mut staged, &shared_key)
                         {
                             paths_to_delete.push(path);
                         }
                     }
                 }
-                storage::save_index(&self.paths, &inner.index)
-                    .await
-                    .map_err(|err| DownloadControlError::Internal(err.to_string()))?;
-                (cancel, paths_to_delete, false)
+                (paths_to_delete, false)
+            };
+            if let Err(err) = storage::save_index(&self.paths, &staged).await {
+                if let Some(token) = cancel {
+                    token.cancel();
+                }
+                return Err(DownloadControlError::Internal(err.to_string()));
             }
+            inner.index = staged;
+            inner.reserved_bytes.remove(id);
+            (cancel, waiters, paths_to_delete, deferred)
         };
 
         if let Some(token) = cancel {
             token.cancel();
+        }
+        // Wait for any retiring worker to close files before deleting them on disk.
+        for rx in &mut waiters {
+            let _ = rx.wait_for(|&done| done).await;
         }
         if deferred {
             self.emit(DownloadManagerEvent::StateChanged {
@@ -1045,23 +1217,28 @@ impl DownloadManager {
         ))
     }
 
-    fn release_playback_ref(&self, id: &str) -> usize {
-        if let Ok(mut inner) = self.inner.try_lock()
-            && let Some(count) = inner.playback_refs.get_mut(id)
-        {
-            *count = count.saturating_sub(1);
-            let rem = *count;
-            if rem == 0 {
-                inner.playback_refs.remove(id);
+    fn try_release_playback_ref(&self, id: &str) -> bool {
+        if let Ok(mut inner) = self.inner.try_lock() {
+            if let Some(count) = inner.playback_refs.get_mut(id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    inner.playback_refs.remove(id);
+                }
             }
-            return rem;
+            return true;
         }
-        0
+        false
     }
 
-    async fn finalize_deferred_removal_if_pending(&self, id: &str) {
+    async fn release_playback_ref_and_finalize(&self, id: &str) {
         let remove_paths = {
             let mut inner = self.inner.lock().await;
+            if let Some(count) = inner.playback_refs.get_mut(id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    inner.playback_refs.remove(id);
+                }
+            }
             if inner.playback_refs.get(id).copied().unwrap_or(0) > 0 {
                 return;
             }
@@ -1172,11 +1349,12 @@ impl DownloadManager {
     async fn checkpoint_active_with_reason(&self, reason: QueueReason) {
         let cancels: Vec<CancellationToken> = {
             let mut inner = self.inner.lock().await;
-            let cancels = inner
-                .workers
-                .drain()
-                .map(|(_, worker)| worker.cancel)
-                .collect();
+            let drained: Vec<(String, ActiveWorker)> = inner.workers.drain().collect();
+            let mut cancels = Vec::with_capacity(drained.len());
+            for (id, worker) in drained {
+                push_retiring(&mut inner, &id, worker.done);
+                cancels.push(worker.cancel);
+            }
             for item in inner.index.items.values_mut() {
                 if item.status == DownloadWireStatus::Running && !item.pending_removal {
                     item.queue_reason = reason;
@@ -1189,7 +1367,10 @@ impl DownloadManager {
                     }
                 }
             }
-            let _ = storage::save_index(&self.paths, &inner.index).await;
+            // Never persist an empty degraded index over a quarantined recovery state.
+            if !(inner.index_degraded && inner.index.items.is_empty()) {
+                let _ = storage::save_index(&self.paths, &inner.index).await;
+            }
             cancels
         };
         for token in cancels {
@@ -1210,6 +1391,7 @@ impl DownloadManager {
             let mut cancels = Vec::new();
             for id in to_yield {
                 if let Some(worker) = inner.workers.remove(&id) {
+                    push_retiring(&mut inner, &id, worker.done);
                     cancels.push((id.clone(), worker.cancel));
                 }
                 let next_gen = self.next_generation.fetch_add(1, Ordering::AcqRel);
@@ -1252,7 +1434,8 @@ impl DownloadManager {
         }
         let max_concurrent = self.max_concurrent.load(Ordering::Acquire).max(1);
         let candidates: Vec<Candidate> = {
-            let inner = self.inner.lock().await;
+            let mut inner = self.inner.lock().await;
+            prune_retiring_workers(&mut inner.retiring_workers);
             if inner.workers.len() >= max_concurrent {
                 return;
             }
@@ -1264,6 +1447,7 @@ impl DownloadManager {
                     item.status == DownloadWireStatus::Running
                         && !item.pending_removal
                         && !inner.workers.contains_key(&item.id)
+                        && !inner.retiring_workers.contains_key(&item.id)
                 })
                 .map(|item| {
                     let hash = match &item.source {
@@ -1282,13 +1466,13 @@ impl DownloadManager {
         let mut sorted = candidates;
         sorted.sort_by_key(|(id, _, ep, created)| (*ep, *created, id.clone()));
 
-        let mut to_launch: Vec<(String, u64, CancellationToken, Option<String>)> = Vec::new();
+        let mut launched_count = 0usize;
         let mut reason_updates: Vec<(String, QueueReason)> = Vec::new();
 
         for (id, hash, _, _) in sorted {
             let busy_slots = {
                 let inner = self.inner.lock().await;
-                inner.workers.len() + to_launch.len()
+                inner.workers.len()
             };
             if busy_slots >= max_concurrent {
                 break;
@@ -1300,9 +1484,6 @@ impl DownloadManager {
                         .workers
                         .values()
                         .any(|w| w.torrent_hash.as_deref() == Some(info_hash.as_str()))
-                        || to_launch
-                            .iter()
-                            .any(|(_, _, _, h)| h.as_deref() == Some(info_hash.as_str()))
                 };
                 if pack_busy {
                     reason_updates.push((id, QueueReason::WaitingForPackTurn));
@@ -1315,7 +1496,20 @@ impl DownloadManager {
             }
 
             let mut inner = self.inner.lock().await;
-            if inner.workers.contains_key(&id) {
+            prune_retiring_workers(&mut inner.retiring_workers);
+            if inner.workers.len() >= max_concurrent
+                || inner.workers.contains_key(&id)
+                || inner.retiring_workers.contains_key(&id)
+            {
+                continue;
+            }
+            if let Some(ref info_hash) = hash
+                && inner
+                    .workers
+                    .values()
+                    .any(|w| w.torrent_hash.as_deref() == Some(info_hash.as_str()))
+            {
+                reason_updates.push((id, QueueReason::WaitingForPackTurn));
                 continue;
             }
             let Some(item) = inner.index.items.get_mut(&id) else {
@@ -1327,17 +1521,32 @@ impl DownloadManager {
             item.queue_reason = QueueReason::None;
             let generation = self.next_generation.fetch_add(1, Ordering::AcqRel);
             let cancel = CancellationToken::new();
+            let (done_tx, done_rx) = tokio::sync::watch::channel(false);
             inner.generations.insert(id.clone(), generation);
             inner.workers.insert(
                 id.clone(),
                 ActiveWorker {
                     generation,
                     cancel: cancel.clone(),
-                    torrent_hash: hash.clone(),
+                    torrent_hash: hash,
+                    done: done_rx,
                 },
             );
-            to_launch.push((id, generation, cancel, hash));
+            let manager = Arc::clone(self);
+            let worker_id = id.clone();
+            let schedule_notify = Arc::clone(&self.schedule_notify);
+            tokio::spawn(async move {
+                let _done_guard = WorkerDoneGuard {
+                    done_tx,
+                    schedule_notify,
+                };
+                manager
+                    .run_download_worker(worker_id, generation, cancel)
+                    .await;
+            });
+            launched_count += 1;
         }
+        let _ = launched_count;
 
         if !reason_updates.is_empty() {
             let mut inner = self.inner.lock().await;
@@ -1355,13 +1564,6 @@ impl DownloadManager {
                     });
                 }
             }
-        }
-
-        for (id, generation, cancel, _) in to_launch {
-            let manager = Arc::clone(self);
-            tokio::spawn(async move {
-                manager.run_download_worker(id, generation, cancel).await;
-            });
         }
     }
 
@@ -1467,37 +1669,60 @@ impl DownloadManager {
             return Err("invalid download id".to_owned());
         };
 
-        let existing_len = std::fs::metadata(&partial_path).map_or(0, |m| m.len());
-        let validator = saved_etag.as_deref().or(saved_last_modified.as_deref());
+        let validator = saved_etag
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                saved_last_modified
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        let existing_len = if validator.is_some() {
+            std::fs::metadata(&partial_path).map_or(0, |m| m.len())
+        } else {
+            // Without a resume validator, restart from byte zero rather than mixing
+            // a saved prefix with a potentially changed resource.
+            let _ = std::fs::remove_file(&partial_path);
+            0
+        };
         let range = (existing_len > 0).then_some((existing_len, validator));
 
-        let (final_url, mut resp) = if self.allow_loopback_http_for_tests
-            && matches!(
-                parsed_url.host_str(),
-                Some("127.0.0.1" | "localhost" | "::1")
-            ) {
-            let mut req = self.http_client.get(parsed_url.clone());
-            if let Some((offset, val)) = range {
-                req = req.header(reqwest::header::RANGE, format!("bytes={offset}-"));
-                if let Some(val) = val {
-                    req = req.header(reqwest::header::IF_RANGE, val);
+        let request_fut = async {
+            if self.allow_loopback_http_for_tests
+                && matches!(
+                    parsed_url.host_str(),
+                    Some("127.0.0.1" | "localhost" | "::1")
+                )
+            {
+                let mut req = self.http_client.get(parsed_url.clone());
+                if let Some((offset, val)) = range {
+                    req = req.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+                    if let Some(val) = val {
+                        req = req.header(reqwest::header::IF_RANGE, val);
+                    }
                 }
-            }
-            let r = req
-                .send()
+                let r = req
+                    .send()
+                    .await
+                    .map_err(|err| format!("request failed: {}", err.without_url()))?;
+                Ok((parsed_url, r))
+            } else {
+                fetch::get_public_following_redirects(
+                    &self.http_client,
+                    parsed_url,
+                    &extra_headers,
+                    range,
+                    None,
+                    self.dns_lookup,
+                )
                 .await
-                .map_err(|err| format!("request failed: {}", err.without_url()))?;
-            (parsed_url, r)
-        } else {
-            fetch::get_public_following_redirects(
-                &self.http_client,
-                parsed_url,
-                &extra_headers,
-                range,
-                None,
-                self.dns_lookup,
-            )
-            .await?
+            }
+        };
+        let (final_url, mut resp) = tokio::select! {
+            () = cancel.cancelled() => return Ok(()),
+            res = request_fut => res?,
         };
 
         if cancel.is_cancelled() {
@@ -1561,10 +1786,15 @@ impl DownloadManager {
                     .ok_or_else(|| "Missing Content-Range on 206 response".to_owned())?;
                 let (start, _end, total) = fetch::parse_content_range(range_hdr)
                     .ok_or_else(|| "Invalid Content-Range header".to_owned())?;
-                let validator_changed = saved_etag
-                    .as_deref()
-                    .zip(new_etag.as_deref())
-                    .is_some_and(|(old, new)| old != new);
+                let validator_changed = if let Some(old_etag) = saved_etag.as_deref() {
+                    new_etag.as_deref().is_some_and(|new| old_etag != new)
+                } else if let Some(old_lm) = saved_last_modified.as_deref() {
+                    new_last_modified
+                        .as_deref()
+                        .is_some_and(|new| old_lm != new)
+                } else {
+                    true
+                };
                 if start != existing_len || validator_changed {
                     // Never concatenate mismatched versions.
                     let _ = std::fs::remove_file(&partial_path);
@@ -2021,22 +2251,6 @@ impl DownloadManager {
         size: u64,
         content_type: Option<String>,
     ) -> Result<(), String> {
-        if !self.is_current_worker(id, generation).await {
-            return Ok(());
-        }
-        tokio::fs::rename(partial_path, final_path)
-            .await
-            .map_err(|err| format!("failed publishing completed file: {err}"))?;
-        #[cfg(unix)]
-        if let Some(parent) = final_path.parent()
-            && let Ok(dir) = tokio::fs::File::open(parent).await
-        {
-            let _ = dir.sync_all().await;
-        }
-
-        // Probe exact saved file tracks off the critical publish path.
-        let probed = enginefs::engine::probe_file_tracks(final_path).await.ok();
-
         let updated = {
             let mut inner = self.inner.lock().await;
             if inner
@@ -2046,12 +2260,26 @@ impl DownloadManager {
             {
                 return Ok(());
             }
+            if inner
+                .index
+                .items
+                .get(id)
+                .is_none_or(|item| item.pending_removal)
+            {
+                return Ok(());
+            }
+            tokio::fs::rename(partial_path, final_path)
+                .await
+                .map_err(|err| format!("failed publishing completed file: {err}"))?;
+            #[cfg(unix)]
+            if let Some(parent) = final_path.parent()
+                && let Ok(dir) = tokio::fs::File::open(parent).await
+            {
+                let _ = dir.sync_all().await;
+            }
             let Some(item) = inner.index.items.get_mut(id) else {
                 return Ok(());
             };
-            if item.pending_removal {
-                return Ok(());
-            }
             item.status = DownloadWireStatus::Finished;
             item.queue_reason = QueueReason::None;
             item.total = size;
@@ -2063,7 +2291,6 @@ impl DownloadManager {
             if content_type.is_some() {
                 item.content_type = content_type;
             }
-            item.probed_tracks = probed;
             inner.reserved_bytes.remove(id);
             let _ = storage::save_index(&self.paths, &inner.index).await;
             true
@@ -2075,6 +2302,18 @@ impl DownloadManager {
                 queue_reason: QueueReason::None,
                 removed: false,
             });
+            // Probe exact saved file tracks outside the completion transaction so
+            // pause/shutdown cannot leave a published `.bin` stuck in Running.
+            if let Ok(probed) = enginefs::engine::probe_file_tracks(final_path).await {
+                let mut inner = self.inner.lock().await;
+                if let Some(item) = inner.index.items.get_mut(id)
+                    && !item.pending_removal
+                    && item.status == DownloadWireStatus::Finished
+                {
+                    item.probed_tracks = Some(probed);
+                    let _ = storage::save_index(&self.paths, &inner.index).await;
+                }
+            }
         }
         Ok(())
     }
@@ -2365,6 +2604,31 @@ impl DownloadManager {
     }
 }
 
+fn recover_published_media_if_valid(paths: &DownloadPaths, item: &mut StoredDownload) -> bool {
+    let has_partial = paths
+        .partial_path(&item.id)
+        .is_some_and(|partial| std::fs::metadata(partial).is_ok_and(|m| m.is_file()));
+    if has_partial {
+        return false;
+    }
+    let Some(final_len) = paths.media_path(&item.id).and_then(|final_path| {
+        let meta = std::fs::metadata(final_path).ok()?;
+        let valid =
+            meta.is_file() && meta.len() > 0 && (item.total == 0 || meta.len() == item.total);
+        valid.then_some(meta.len())
+    }) else {
+        return false;
+    };
+    item.status = DownloadWireStatus::Finished;
+    item.queue_reason = QueueReason::None;
+    item.total = final_len;
+    item.downloaded = final_len;
+    item.progress = 100.0;
+    item.error = None;
+    item.media_published = true;
+    true
+}
+
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "records whether index.json parsed cleanly before startup orphan sweep"
@@ -2404,36 +2668,40 @@ fn reconcile_on_startup(
                     QueueReason::FileMissing
                 };
             }
-            DownloadWireStatus::Paused => {
-                if let Some(partial) = paths.partial_path(&item.id)
-                    && let Ok(meta) = std::fs::metadata(&partial)
-                {
-                    item.downloaded = meta.len();
-                    item.progress = types::compute_progress(item.downloaded, item.total);
+            DownloadWireStatus::Paused | DownloadWireStatus::Running => {
+                if recover_published_media_if_valid(paths, item) {
+                    continue;
                 }
-                if item.queue_reason == QueueReason::PausedForShutdown {
-                    item.status = DownloadWireStatus::Running;
-                    item.queue_reason = QueueReason::WaitingForSlot;
-                }
-            }
-            DownloadWireStatus::Running => {
-                if let Some(partial) = paths.partial_path(&item.id)
-                    && let Ok(meta) = std::fs::metadata(&partial)
-                {
-                    if item.total > 0 {
-                        item.downloaded = meta.len().min(item.total);
+                if item.status == DownloadWireStatus::Paused {
+                    if let Some(partial) = paths.partial_path(&item.id)
+                        && let Ok(meta) = std::fs::metadata(&partial)
+                    {
+                        item.downloaded = meta.len();
                         item.progress = types::compute_progress(item.downloaded, item.total);
+                    }
+                    if item.queue_reason == QueueReason::PausedForShutdown {
+                        item.status = DownloadWireStatus::Running;
+                        item.queue_reason = QueueReason::WaitingForSlot;
+                    }
+                } else {
+                    if let Some(partial) = paths.partial_path(&item.id)
+                        && let Ok(meta) = std::fs::metadata(&partial)
+                    {
+                        if item.total > 0 {
+                            item.downloaded = meta.len().min(item.total);
+                            item.progress = types::compute_progress(item.downloaded, item.total);
+                        } else {
+                            // Unknown totals restart cleanly (matching server.js 4.25.2).
+                            let _ = std::fs::remove_file(&partial);
+                            item.downloaded = 0;
+                            item.progress = 0.0;
+                        }
                     } else {
-                        // Unknown totals restart cleanly (matching server.js 4.25.2).
-                        let _ = std::fs::remove_file(&partial);
                         item.downloaded = 0;
                         item.progress = 0.0;
                     }
-                } else {
-                    item.downloaded = 0;
-                    item.progress = 0.0;
+                    item.queue_reason = QueueReason::WaitingForSlot;
                 }
-                item.queue_reason = QueueReason::WaitingForSlot;
             }
             DownloadWireStatus::Error => {
                 item.queue_reason = QueueReason::None;

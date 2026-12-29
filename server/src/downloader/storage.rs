@@ -25,6 +25,9 @@ pub struct DownloadPaths {
     pub shared_assets_dir: PathBuf,
     /// Versioned atomic JSON index (`<root>/index.json`).
     pub index_path: PathBuf,
+    /// Durable recovery marker written when `index.json` is quarantined.
+    /// Prevents destructive orphan sweeps across restarts until recovery is resolved.
+    pub quarantine_marker_path: PathBuf,
 }
 
 impl DownloadPaths {
@@ -37,6 +40,7 @@ impl DownloadPaths {
             assets_dir: root.join("assets"),
             shared_assets_dir: root.join("shared-assets"),
             index_path: root.join("index.json"),
+            quarantine_marker_path: root.join("index.quarantined"),
             root,
         }
     }
@@ -122,31 +126,61 @@ pub fn paths_overlap(a: &Path, b: &Path) -> bool {
 }
 
 fn normalize_for_overlap(path: &Path) -> PathBuf {
-    if let Ok(canon) = std::fs::canonicalize(path) {
-        return canon;
-    }
-    // Canonicalize the deepest existing ancestor so non-existent subdirectories
-    // under a symlinked parent still resolve accurately.
-    let mut tail = Vec::new();
-    let mut current = path.to_path_buf();
-    while !current.exists() {
-        let Some(name) = current.file_name().map(std::ffi::OsStr::to_os_string) else {
-            break;
-        };
-        tail.push(name);
-        let Some(parent) = current.parent().map(Path::to_path_buf) else {
-            break;
-        };
-        if parent == current {
-            break;
+    use std::path::Component;
+
+    let mut resolved = PathBuf::new();
+    let mut missing_tail = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(prefix) => {
+                if missing_tail.is_empty() {
+                    resolved.push(prefix.as_os_str());
+                } else {
+                    missing_tail.push(prefix.as_os_str().to_os_string());
+                }
+            }
+            Component::RootDir => {
+                if missing_tail.is_empty() {
+                    resolved.push(comp.as_os_str());
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !missing_tail.is_empty() {
+                    missing_tail.pop();
+                } else if resolved.as_os_str().is_empty() {
+                    resolved.push(comp.as_os_str());
+                } else {
+                    let candidate = resolved.join(comp.as_os_str());
+                    if let Ok(canon) = std::fs::canonicalize(&candidate) {
+                        resolved = canon;
+                    } else if matches!(
+                        resolved.components().next_back(),
+                        Some(Component::Normal(_))
+                    ) {
+                        resolved.pop();
+                    }
+                }
+            }
+            Component::Normal(name) => {
+                if missing_tail.is_empty() {
+                    resolved.push(name);
+                    if let Ok(canon) = std::fs::canonicalize(&resolved) {
+                        resolved = canon;
+                    } else {
+                        resolved.pop();
+                        missing_tail.push(name.to_os_string());
+                    }
+                } else {
+                    missing_tail.push(name.to_os_string());
+                }
+            }
         }
-        current = parent;
     }
-    let mut base = std::fs::canonicalize(&current).unwrap_or(current);
-    for component in tail.into_iter().rev() {
-        base.push(component);
+    for component in missing_tail {
+        resolved.push(component);
     }
-    base
+    resolved
 }
 
 /// Returns the current volume identity for `path`, if accessible.
@@ -274,10 +308,20 @@ pub async fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<
 }
 
 /// Loads `index.json`, quarantining corrupt JSON rather than silently discarding it.
-/// Returns `(index, loaded_cleanly)`.
+/// Returns `(index, loaded_cleanly)`. While a durable quarantine marker exists on disk,
+/// `loaded_cleanly` remains `false` across restarts so destructive orphan sweeping stays
+/// disabled until recovery is explicitly resolved.
 pub fn load_index(paths: &DownloadPaths) -> (DownloadsIndexFile, bool) {
+    let quarantined = paths.quarantine_marker_path.exists()
+        || std::fs::read_dir(&paths.root).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                let name = entry.file_name();
+                let s = name.to_string_lossy();
+                s.starts_with("index.corrupt.") && s.ends_with(".json")
+            })
+        });
     if !paths.index_path.exists() {
-        return (DownloadsIndexFile::default(), true);
+        return (DownloadsIndexFile::default(), !quarantined);
     }
     let raw = match std::fs::read_to_string(&paths.index_path) {
         Ok(raw) => raw,
@@ -287,14 +331,19 @@ pub fn load_index(paths: &DownloadPaths) -> (DownloadsIndexFile, bool) {
         }
     };
     match serde_json::from_str::<DownloadsIndexFile>(&raw) {
-        Ok(index) => (index, true),
+        Ok(index) => (index, !quarantined),
         Err(error) => {
             let ts = chrono::Utc::now().timestamp_millis();
             let quarantine = paths.root.join(format!("index.corrupt.{ts}.json"));
+            let quarantine_name = quarantine.file_name().map_or_else(
+                || "<corrupt>".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
             let _ = std::fs::rename(&paths.index_path, &quarantine);
+            let _ = std::fs::write(&paths.quarantine_marker_path, quarantine_name.as_bytes());
             tracing::error!(
                 %error,
-                quarantined = %quarantine.file_name().map_or_else(|| "<corrupt>".to_owned(), |n| n.to_string_lossy().into_owned()),
+                quarantined = %quarantine_name,
                 "downloads index was corrupt; quarantined and starting fresh"
             );
             (DownloadsIndexFile::default(), false)

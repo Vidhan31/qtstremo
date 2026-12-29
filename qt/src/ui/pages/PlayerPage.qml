@@ -2821,15 +2821,26 @@ Item {
 
                     Text {
                         Layout.fillWidth: true
-                        text: MpvPlayerController.isLocalPlayback || MpvPlayerController.downloadStatus === "finished"
-                              ? qsTr("Available offline") : (MpvPlayerController.downloadStatus === "running" ? qsTr(
-                                                                                                                    "Downloading (%1%)").arg(
-                                                                                                                    Math.round(
-                                                                                                                        MpvPlayerController.downloadProgress
-                                                                                                                        * 100)) : qsTr(
-                                                                                                                    "Offline download"))
+                        text: {
+                            if (MpvPlayerController.isLocalPlayback || MpvPlayerController.downloadStatus
+                                    === "finished") {
+                                return qsTr("Available offline");
+                            }
+                            if (MpvPlayerController.downloadStatus === "running") {
+                                return qsTr("Downloading (%1%)").arg(Math.round(MpvPlayerController.downloadProgress
+                                                                                * 100));
+                            }
+                            if (MpvPlayerController.downloadStatus === "paused") {
+                                return qsTr("Download paused");
+                            }
+                            if (MpvPlayerController.downloadStatus === "error") {
+                                return qsTr("Download failed");
+                            }
+                            return qsTr("Offline download");
+                        }
                         color: MpvPlayerController.isLocalPlayback || MpvPlayerController.downloadStatus === "finished"
-                               ? Theme.success : Theme.textSecondary
+                               ? Theme.success : (MpvPlayerController.downloadStatus === "error" ? Theme.danger :
+                                                                                                   Theme.textSecondary)
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontMicro
                         elide: Text.ElideRight

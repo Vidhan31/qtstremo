@@ -421,6 +421,17 @@ bool MpvPlayerController::isAllowedPlaybackUrl(const QString& rawUrl, const QStr
     return sameUrlOrigin(url, server);
 }
 
+bool MpvPlayerController::isAllowedVerifiedLocalUrl(const QString& rawUrl) {
+    const QUrl url(rawUrl.trimmed());
+    const QString scheme = url.scheme().toLower();
+    if (!url.isValid() || scheme != QLatin1String("http") || !url.userInfo().isEmpty()) {
+        return false;
+    }
+    const QString host = url.host().toLower();
+    return host == QLatin1String("127.0.0.1") || host == QLatin1String("localhost") || host == QLatin1String("::1") ||
+           host.endsWith(QLatin1String(".localhost"));
+}
+
 QString MpvPlayerController::proxiedSubtitleUrl(const QString& serverUrl, const QString& subtitleUrl) {
     return buildProxiedSubtitleUrl(serverUrl, subtitleUrl);
 }
@@ -1036,7 +1047,11 @@ void MpvPlayerController::shutdown() {
     m_coreIdle = true;
     m_paused = false;
     m_requestedPause = false;
+    const bool wasBuffering = m_buffering;
     m_buffering = false;
+    if (wasBuffering && !m_bridge.isNull()) {
+        m_bridge->withActiveSession([](const auto& session) { session.downloads_notify_player_buffering(false); });
+    }
     m_eofReached = false;
     m_hwdecContextId = 0;
     m_dv7FilterApplied = false;
@@ -1225,7 +1240,11 @@ void MpvPlayerController::loadResolvedMedia(const QString& urlOrPath, const QVec
         // A replacement may inherit pause=yes without a property change event.
         reportPauseToBridge(true);
     }
+    const bool wasBuffering = m_buffering;
     m_buffering = false;
+    if (wasBuffering && !m_bridge.isNull()) {
+        m_bridge->withActiveSession([](const auto& session) { session.downloads_notify_player_buffering(false); });
+    }
     m_position = std::max(0.0, startOffsetSecs);
     m_duration = 0.0;
     emit mediaStateChanged();
@@ -1381,7 +1400,7 @@ QString MpvPlayerController::loadAddonSubtitle(const PlayerSubtitleEntry& sub, b
         return {};
     }
     const QString serverUrl = m_bridge.isNull() ? QString() : m_bridge->serverUrl();
-    const bool urlAllowed = sub.isLocal ? isAllowedPlaybackUrl(sub.url, serverUrl) : isPublicHttpUrl(sub.url);
+    const bool urlAllowed = sub.isLocal ? isAllowedVerifiedLocalUrl(sub.url) : isPublicHttpUrl(sub.url);
     if (!urlAllowed) {
         qCWarning(lcMpv).noquote() << QStringLiteral("refusing addon subtitle with disallowed URL: %1")
                                           .arg(sanitizeMediaTargetForLog(sub.url));
@@ -1434,7 +1453,7 @@ void MpvPlayerController::maybeAutoLoadPreferredAddonSubtitle() {
     }
     const QString serverUrl = m_bridge.isNull() ? QString() : m_bridge->serverUrl();
     for (const auto& sub : m_addonSubtitles) {
-        const bool urlAllowed = sub.isLocal ? isAllowedPlaybackUrl(sub.url, serverUrl) : isPublicHttpUrl(sub.url);
+        const bool urlAllowed = sub.isLocal ? isAllowedVerifiedLocalUrl(sub.url) : isPublicHttpUrl(sub.url);
         if (sub.url.isEmpty() || m_requestedAddonUrls.contains(sub.url) || !urlAllowed) {
             continue;
         }
@@ -1792,7 +1811,11 @@ void MpvPlayerController::stop() {
     m_eofReached = false;
     m_paused = false;
     m_requestedPause = false;
+    const bool wasBuffering = m_buffering;
     m_buffering = false;
+    if (wasBuffering && !m_bridge.isNull()) {
+        m_bridge->withActiveSession([](const auto& session) { session.downloads_notify_player_buffering(false); });
+    }
     if (!m_bridge.isNull()) {
         m_bridge->withActiveSession([](const auto& session) { session.downloads_notify_player_buffering(false); });
     }
@@ -3280,7 +3303,9 @@ void MpvPlayerController::handlePlayerOpening(const PlayerOpeningEntry& data) {
 
 void MpvPlayerController::handlePlayerLoadMedia(const PlayerLoadMediaEntry& data) {
     const QString serverUrl = m_bridge.isNull() ? QString() : m_bridge->serverUrl();
-    if (!isAllowedPlaybackUrl(data.url, serverUrl)) {
+    const bool urlAllowed =
+        data.isLocal ? isAllowedVerifiedLocalUrl(data.url) : isAllowedPlaybackUrl(data.url, serverUrl);
+    if (!urlAllowed) {
         cancelPendingMediaLoad();
         qCWarning(lcMpv).noquote()
             << QStringLiteral("refusing addon media with disallowed URL: %1").arg(sanitizeMediaTargetForLog(data.url));

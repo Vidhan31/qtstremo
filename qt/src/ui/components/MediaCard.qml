@@ -25,7 +25,7 @@ T.Button {
     property bool selected: false
     property bool dismissible: false
     property bool libraryActionsEnabled: false
-    property bool isOfflineAvailable: false
+    required property bool isOfflineAvailable
     property int cardWidthOverride: 0
     property int posterHeightOverride: 0
 
@@ -194,8 +194,8 @@ T.Button {
                 anchors.top: parent.top
                 anchors.right: parent.right
                 anchors.margins: Theme.spaceSm
-                width: 24
-                height: 24
+                width: Theme.badgeHeight
+                height: Theme.badgeHeight
                 radius: width / 2
                 color: Theme.accent
                 Accessible.ignored: true
@@ -239,8 +239,8 @@ T.Button {
                 anchors.bottom: parent.bottom
                 anchors.left: parent.left
                 anchors.margins: Theme.spaceSm
-                width: 24
-                height: 24
+                width: Theme.badgeHeight
+                height: Theme.badgeHeight
                 radius: width / 2
                 color: Theme.successFill
                 Accessible.ignored: true

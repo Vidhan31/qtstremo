@@ -714,6 +714,44 @@ pub fn guess_media_content_type(file_name: Option<&str>) -> &'static str {
     }
 }
 
+/// Restricts an asset MIME type to a safe non-executable allowlist for its asset kind.
+#[must_use]
+pub fn sanitize_asset_content_type(key: &str, raw_content_type: &str) -> &'static str {
+    let essence = raw_content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(key, "poster" | "background" | "logo" | "thumbnail") {
+        match essence.as_str() {
+            "image/png" => "image/png",
+            "image/jpeg" | "image/jpg" => "image/jpeg",
+            "image/gif" => "image/gif",
+            "image/webp" => "image/webp",
+            "image/bmp" => "image/bmp",
+            "image/avif" => "image/avif",
+            _ => "application/octet-stream",
+        }
+    } else if key == "meta" {
+        match essence.as_str() {
+            "application/json" => "application/json",
+            _ => "application/octet-stream",
+        }
+    } else if key.starts_with("subtitles-") {
+        match essence.as_str() {
+            "text/vtt" => "text/vtt",
+            "application/x-subrip" => "application/x-subrip",
+            "application/ttml+xml" => "application/ttml+xml",
+            "text/x-ssa" => "text/x-ssa",
+            "text/x-ass" => "text/x-ass",
+            _ => "text/plain; charset=utf-8",
+        }
+    } else {
+        "application/octet-stream"
+    }
+}
+
 /// Computes a safe MIME type for an asset given response header, key, and filename/url.
 #[must_use]
 pub fn guess_asset_content_type(
@@ -725,7 +763,7 @@ pub fn guess_asset_content_type(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return ct.to_owned();
+        return sanitize_asset_content_type(key, ct).to_owned();
     }
     if key == "meta" {
         return "application/json".to_owned();
@@ -735,7 +773,7 @@ pub fn guess_asset_content_type(
     {
         let guess = mime_guess::from_path(parsed.path()).first_or_octet_stream();
         if guess != mime_guess::mime::APPLICATION_OCTET_STREAM {
-            return guess.essence_str().to_owned();
+            return sanitize_asset_content_type(key, guess.essence_str()).to_owned();
         }
     }
     if key.starts_with("subtitles-") {

@@ -358,6 +358,33 @@ async fn corrupt_index_is_quarantined_and_cache_root_overlap_is_rejected() {
                 .starts_with("index.corrupt.")
         });
     assert!(quarantined, "quarantined backup file exists");
+    assert!(
+        paths.quarantine_marker_path.exists(),
+        "durable quarantine marker exists"
+    );
+
+    // A clean empty index written afterward must still load as unclean while quarantined.
+    let sentinel_media = paths.media_path("keepme1234").expect("media path");
+    std::fs::write(&sentinel_media, b"keep").expect("write sentinel media");
+    storage::save_index(&paths, &types::DownloadsIndexFile::default())
+        .await
+        .expect("save empty index");
+    let (_reloaded, clean_after_restart) = storage::load_index(&paths);
+    assert!(
+        !clean_after_restart,
+        "quarantine persists across restarts until resolved"
+    );
+    let _mgr = DownloadManager::new(
+        &temp.path().join("config"),
+        Arc::clone(&state.engine),
+        Arc::clone(&state.download_engine),
+        false,
+        Some("k1".to_owned()),
+    );
+    assert!(
+        sentinel_media.exists(),
+        "orphan sweep must not delete media while quarantined"
+    );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -382,6 +409,142 @@ async fn corrupt_index_is_quarantined_and_cache_root_overlap_is_rejected() {
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // Missing-ancestor `..` traversal resolving inside downloads dir is also rejected.
+    let config_dir = temp.path().join("config");
+    let traversal_patch = json!({
+        "cacheRoot": format!("{}/missing-cache/../downloads/media", config_dir.to_string_lossy())
+    });
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/settings"))
+        .json(&traversal_patch)
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn published_file_recovered_on_restart_and_details_refresh_availability() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config_dir = temp.path().join("config");
+    let engine_root = temp.path().join("engine");
+    std::fs::create_dir_all(&config_dir).expect("mkdir");
+    std::fs::create_dir_all(&engine_root).expect("mkdir");
+    let engine = Arc::new(
+        enginefs::EngineFS::new(engine_root, enginefs::backend::BackendConfig::default())
+            .await
+            .expect("engine"),
+    );
+    let paths = DownloadPaths::from_config_dir(&config_dir);
+    paths.ensure_dirs().expect("dirs");
+    let id = "recover012345678";
+    let final_path = paths.media_path(id).expect("media path");
+    std::fs::write(&final_path, b"complete-video-bytes").expect("write final");
+
+    let mut index = types::DownloadsIndexFile::default();
+    index.items.insert(
+        id.to_owned(),
+        stream_server::downloader::StoredDownload {
+            id: id.to_owned(),
+            url: "https://cdn.example/video.mp4".to_owned(),
+            source: stream_server::downloader::ResolvedSource::Http {
+                url: "https://cdn.example/video.mp4".to_owned(),
+                headers: Vec::new(),
+                etag: None,
+                last_modified: None,
+            },
+            status: DownloadWireStatus::Running,
+            queue_reason: stream_server::downloader::QueueReason::None,
+            progress: 99.0,
+            total: 20,
+            downloaded: 20,
+            speed: 0,
+            error: None,
+            file_name: Some("video.mp4".to_owned()),
+            name: Some("Recover".to_owned()),
+            player_url: None,
+            created_at: 1_700_000_000_000,
+            content_type: Some("video/mp4".to_owned()),
+            owner_profile_id: None,
+            package: None,
+            assets: Vec::new(),
+            probed_tracks: None,
+            volume_id: None,
+            pending_removal: false,
+            media_published: false,
+            episode_order: None,
+        },
+    );
+    storage::save_index(&paths, &index).await.expect("save");
+
+    let manager = DownloadManager::new(
+        &config_dir,
+        Arc::clone(&engine),
+        engine,
+        false,
+        Some("k1".to_owned()),
+    );
+    let recovered = manager.get_wire(id).await.expect("recovered record");
+    assert_eq!(recovered.status, DownloadWireStatus::Finished);
+    assert_eq!(recovered.downloaded, 20);
+    assert!(manager.is_download_available_sync(id));
+
+    // Missing file marks unavailable; restoring it clears stale FileMissing state.
+    std::fs::remove_file(&final_path).expect("remove final");
+    assert!(!manager.is_download_available_sync(id));
+    let missing_details = manager.get_details(id).await.expect("details missing");
+    assert!(!missing_details.file_available);
+    assert_eq!(
+        missing_details.queue_reason,
+        stream_server::downloader::QueueReason::FileMissing
+    );
+
+    std::fs::write(&final_path, b"complete-video-bytes").expect("restore final");
+    let restored_details = manager.get_details(id).await.expect("details restored");
+    assert!(restored_details.file_available);
+    assert_eq!(
+        restored_details.queue_reason,
+        stream_server::downloader::QueueReason::None
+    );
+}
+
+#[tokio::test]
+async fn asset_content_type_allowlist_and_nosniff_and_plaintext_creds_rejected() {
+    assert_eq!(
+        types::sanitize_asset_content_type("poster", "image/svg+xml"),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        types::sanitize_asset_content_type("poster", "text/html"),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        types::sanitize_asset_content_type("poster", "image/png; charset=binary"),
+        "image/png"
+    );
+    assert_eq!(
+        types::sanitize_asset_content_type("meta", "text/html"),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        types::sanitize_asset_content_type("subtitles-0", "text/html"),
+        "text/plain; charset=utf-8"
+    );
+
+    let client = stream_server::downloader::fetch::build_public_client();
+    let url = url::Url::parse("http://user:pass@93.184.216.34/movie.mkv").expect("url");
+    let err = stream_server::downloader::fetch::get_public_following_redirects(
+        &client,
+        url,
+        &[],
+        None,
+        None,
+        |_| Box::pin(async { Ok(vec!["93.184.216.34:80".parse().expect("addr")]) }),
+    )
+    .await
+    .expect_err("plaintext credentials rejected");
+    assert!(err.contains("credentials"), "unexpected error: {err}");
 }
 
 #[tokio::test]

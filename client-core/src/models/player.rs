@@ -51,6 +51,7 @@ const DEFAULT_MEDIA_SEEK_SECS: f64 = 10.0;
 pub struct ResolvedStream {
     pub url: String,
     pub http_headers: Vec<PlayerHttpHeaderView>,
+    pub is_local: bool,
 }
 
 impl std::fmt::Debug for ResolvedStream {
@@ -58,6 +59,7 @@ impl std::fmt::Debug for ResolvedStream {
         f.debug_struct("ResolvedStream")
             .field("url", &core_env::sanitized_url_for_log(&self.url))
             .field("http_header_count", &self.http_headers.len())
+            .field("is_local", &self.is_local)
             .finish()
     }
 }
@@ -204,6 +206,7 @@ pub fn resolve_stream_with_local(
             Ok(ResolvedStream {
                 url: url.to_string(),
                 http_headers: Vec::new(),
+                is_local: true,
             })
         }
         StreamSource::Url { url } if url.scheme() == "magnet" => Err(StreamResolveError::new(
@@ -231,6 +234,7 @@ pub fn resolve_stream_with_local(
             Ok(ResolvedStream {
                 url: url.to_string(),
                 http_headers,
+                is_local: false,
             })
         }
         StreamSource::Torrent { .. }
@@ -284,6 +288,7 @@ fn convert_via_server(
     Ok(ResolvedStream {
         url: url.to_string(),
         http_headers: Vec::new(),
+        is_local: false,
     })
 }
 
@@ -1282,6 +1287,7 @@ impl PlayerController {
                             is_series,
                             active_video_id,
                             subtitles: subtitles.clone(),
+                            is_local: resolved.is_local,
                         });
                     }
                     Err(error) => {
@@ -1462,7 +1468,7 @@ impl PlayerController {
                 .local_playback
                 .get()
                 .map_or_else(String::new, |c| c.download_id);
-            (id, "finished".to_owned(), 100.0_f32)
+            (id, "finished".to_owned(), 1.0_f32)
         } else if let Some(d) = matched {
             let status = match d.status {
                 stremio_core::types::downloads::DownloadStatus::Running => "running",
@@ -1473,7 +1479,7 @@ impl PlayerController {
             (
                 d.id.clone(),
                 status.to_owned(),
-                crate::models::progress_to_f32(d.progress),
+                (crate::models::progress_to_f32(d.progress) / 100.0_f32).clamp(0.0, 1.0),
             )
         } else {
             (String::new(), String::new(), 0.0_f32)

@@ -24,13 +24,22 @@ Item {
             if (!SearchController.loading && SearchController.submittedQuery.length > 0) {
                 const query = SearchController.submittedQuery;
                 const catalogsWithResults = SearchController.catalogsWithResults;
+                const offlineCount = SearchController.onDeviceDownloadsModel.count;
                 const failedCatalogs = SearchController.failedCatalogCount;
-                let message = catalogsWithResults === 0 ? qsTr("No results for \"%1\"").arg(query) : qsTr(
-                                                              "%1 %2 with results for \"%3\"").arg(
-                                                              catalogsWithResults).arg(catalogsWithResults === 1 ? qsTr(
-                                                                                                                       "catalog") :
-                                                                                                                   qsTr("catalogs")).arg(
-                                                              query);
+                let message = "";
+                if (catalogsWithResults > 0) {
+                    message = qsTr("%1 %2 with results for \"%3\"").arg(catalogsWithResults).arg(catalogsWithResults
+                                                                                                 === 1 ? qsTr(
+                                                                                                             "catalog") :
+                                                                                                         qsTr("catalogs")).arg(
+                                query);
+                } else if (offlineCount > 0) {
+                    message = qsTr("%1 offline %2 for \"%3\"").arg(offlineCount).arg(offlineCount === 1 ? qsTr("match") :
+                                                                                                          qsTr("matches")).arg(
+                                query);
+                } else {
+                    message = qsTr("No results for \"%1\"").arg(query);
+                }
                 if (failedCatalogs > 0) {
                     const failedText = failedCatalogs === 1 ? qsTr("%1 catalog failed to load").arg(failedCatalogs) : qsTr(
                                                                   "%1 catalogs failed to load").arg(failedCatalogs);
@@ -89,6 +98,7 @@ Item {
                 font.pixelSize: Theme.fontH2
                 font.weight: Font.DemiBold
                 Accessible.role: Accessible.Heading
+                Accessible.name: text
             }
 
             ListView {
@@ -252,7 +262,8 @@ Item {
             PageState {
                 anchors.centerIn: parent
                 width: Math.min(parent.width - Theme.spaceXl * 2, Math.round(560 * Theme.uiScale))
-                visible: SearchController.resultsModel.count === 0 && !SearchController.loading
+                visible: SearchController.resultsModel.count === 0 && SearchController.onDeviceDownloadsModel.count
+                         === 0 && !SearchController.loading
                 iconName: "search"
                 title: SearchController.submittedQuery.length > 0 ? qsTr("No matching titles for \"%1\"").arg(
                                                                         SearchController.submittedQuery) : qsTr(

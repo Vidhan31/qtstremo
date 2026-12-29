@@ -800,6 +800,7 @@ pub(crate) fn to_player_load_media(view: PlayerLoadMediaView) -> ffi::PlayerLoad
         is_series: view.is_series,
         active_video_id: view.active_video_id,
         subtitles: view.subtitles.into_iter().map(to_player_subtitle).collect(),
+        is_local: view.is_local,
     }
 }
 
@@ -2329,6 +2330,7 @@ mod tests {
                 url: "https://subs.example/en.srt".to_owned(),
                 is_local: false,
             }],
+            is_local: false,
         });
         assert_eq!(load_media.generation, 7);
         assert_eq!(load_media.http_headers.len(), 1);

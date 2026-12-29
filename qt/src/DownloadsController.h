@@ -44,6 +44,7 @@ class DownloadsController : public QObject {
     Q_PROPERTY(bool toastCanUndo READ toastCanUndo NOTIFY toastChanged FINAL)
     Q_PROPERTY(bool selectionMode READ selectionMode NOTIFY selectionChanged FINAL)
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged FINAL)
+    Q_PROPERTY(int selectionRevision READ selectionRevision NOTIFY selectionChanged FINAL)
     Q_PROPERTY(stremio::qt::DownloadTitleListModel* titlesModel READ titlesModel CONSTANT FINAL)
 
 public:
@@ -71,6 +72,7 @@ public:
     bool toastCanUndo() const;
     bool selectionMode() const;
     int selectedCount() const;
+    int selectionRevision() const;
     DownloadTitleListModel* titlesModel() const;
 
     Q_INVOKABLE void refresh();
@@ -122,6 +124,7 @@ private:
     DownloadToastEntry m_toast;
     QTimer m_toastTimer;
     bool m_selectionMode = false;
+    int m_selectionRevision = 0;
     QSet<QString> m_selectedIds;
 };
 

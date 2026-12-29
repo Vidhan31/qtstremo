@@ -844,15 +844,27 @@ pub fn exact_file_cached_bytes(
 
 /// Computes unique `(cached_bytes, remaining_bytes)` across a set of files
 /// `(file_offset, file_size)` so shared boundary pieces are counted once.
+/// When `total_torrent_bytes` is provided, the final piece is capped at the
+/// torrent's actual length rather than rounded up to `piece_length`.
 #[must_use]
 pub fn exact_pack_piece_bytes(
     files: &[(u64, u64)],
     piece_length: u64,
     piece_presence: &[u8],
+    total_torrent_bytes: Option<u64>,
 ) -> (u64, u64) {
     if piece_length == 0 || files.is_empty() {
         return (0, 0);
     }
+    let torrent_len = total_torrent_bytes
+        .filter(|&len| len > 0)
+        .unwrap_or_else(|| {
+            files
+                .iter()
+                .map(|&(offset, size)| offset.saturating_add(size))
+                .max()
+                .unwrap_or(0)
+        });
     let mut seen_pieces = std::collections::HashSet::new();
     let mut cached_bytes = 0u64;
     let mut remaining_bytes = 0u64;
@@ -869,13 +881,8 @@ pub fn exact_pack_piece_bytes(
             }
             let piece_start = piece.saturating_mul(piece_length);
             let piece_end = piece_start.saturating_add(piece_length);
-            let total_torrent_bytes = u64::try_from(piece_presence.len())
-                .unwrap_or(0)
-                .saturating_mul(piece_length);
-            let span = if total_torrent_bytes > 0 {
-                piece_end
-                    .min(total_torrent_bytes)
-                    .saturating_sub(piece_start)
+            let span = if torrent_len > 0 {
+                piece_end.min(torrent_len).saturating_sub(piece_start)
             } else {
                 piece_length
             };
@@ -918,8 +925,22 @@ mod tests {
         // Piece length 100. File A: [0, 150) -> pieces 0, 1.
         // File B: [150, 250) -> pieces 1, 2. Piece 1 is shared.
         assert_eq!(
-            exact_pack_piece_bytes(&[(0, 150), (150, 250)], 100, &[1, 0, 1]),
-            (200, 100)
+            exact_pack_piece_bytes(&[(0, 150), (150, 250)], 100, &[1, 0, 1], Some(250)),
+            (150, 100)
+        );
+    }
+
+    #[test]
+    fn exact_pack_piece_bytes_caps_partial_final_piece() {
+        // Single 150-byte file, 100-byte pieces, presence [1, 1] -> (150, 0), not (200, 0).
+        assert_eq!(
+            exact_pack_piece_bytes(&[(0, 150)], 100, &[1, 1], Some(150)),
+            (150, 0)
+        );
+        // Without explicit torrent length, inferred end still caps the final piece.
+        assert_eq!(
+            exact_pack_piece_bytes(&[(0, 150)], 100, &[1, 1], None),
+            (150, 0)
         );
     }
 

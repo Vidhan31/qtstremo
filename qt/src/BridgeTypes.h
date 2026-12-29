@@ -462,6 +462,7 @@ struct PlayerLoadMediaEntry {
     bool isSeries = false;
     QString activeVideoId;
     QVector<PlayerSubtitleEntry> subtitles;
+    bool isLocal = false;
 };
 
 struct PlayerSubtitleStyleEntry {

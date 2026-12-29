@@ -117,6 +117,10 @@ int DownloadsController::selectedCount() const {
     return static_cast<int>(m_selectedIds.size());
 }
 
+int DownloadsController::selectionRevision() const {
+    return m_selectionRevision;
+}
+
 DownloadTitleListModel* DownloadsController::titlesModel() const {
     return m_titlesModel;
 }
@@ -273,6 +277,7 @@ void DownloadsController::toggleSelectionMode() {
     if (!m_selectionMode) {
         m_selectedIds.clear();
     }
+    ++m_selectionRevision;
     emit selectionChanged();
 }
 
@@ -289,6 +294,7 @@ void DownloadsController::toggleSelected(const QString& id) {
     } else {
         m_selectedIds.insert(id);
     }
+    ++m_selectionRevision;
     emit selectionChanged();
 }
 
@@ -299,6 +305,7 @@ void DownloadsController::selectAll() {
             m_selectedIds.insert(item.id);
         }
     }
+    ++m_selectionRevision;
     emit selectionChanged();
 }
 
@@ -307,6 +314,7 @@ void DownloadsController::clearSelection() {
         return;
     }
     m_selectedIds.clear();
+    ++m_selectionRevision;
     emit selectionChanged();
 }
 
@@ -317,6 +325,7 @@ void DownloadsController::removeSelected() {
     const QStringList ids = m_selectedIds.values();
     m_selectedIds.clear();
     m_selectionMode = false;
+    ++m_selectionRevision;
     emit selectionChanged();
     removeMany(ids);
 }
@@ -399,6 +408,7 @@ void DownloadsController::handleDownloadsSynced(const DownloadsSyncState& state)
         emit speedChanged();
     }
     if (selectionPruned) {
+        ++m_selectionRevision;
         emit selectionChanged();
     }
     emit stateChanged();
@@ -434,6 +444,7 @@ void DownloadsController::handleProfileSwitchedCleanup() {
     m_activeCount = 0;
     m_totalSpeedBytesPerSec = 0.0;
     m_selectionMode = false;
+    ++m_selectionRevision;
     m_selectedIds.clear();
     dismissToast();
     emit stateChanged();
