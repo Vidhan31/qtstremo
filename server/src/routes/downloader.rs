@@ -262,15 +262,10 @@ async fn add_post(
             None,
         );
     }
-    let payload: AddDownloadPayload = match serde_json::from_slice(&body) {
-        Ok(payload) => payload,
-        Err(err) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                format!("invalid download payload: {err}"),
-                None,
-            );
-        }
+    // Decode only after authorization and validation, including for IPC callers
+    // that omit Content-Type. Keep request data out of error responses.
+    let Ok(Json(payload)) = Json::<AddDownloadPayload>::from_bytes(&body) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid download payload", None);
     };
     match state.download_manager.add_download(payload).await {
         Ok(wire) => (StatusCode::OK, Json(wire)).into_response(),

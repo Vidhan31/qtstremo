@@ -15,6 +15,7 @@ use stream_server::downloader::{
 };
 use stream_server::{AppState, build_router};
 use tokio::net::TcpListener;
+use tower::ServiceExt;
 
 async fn setup_test_state(ipc_key: Option<&str>) -> (tempfile::TempDir, AppState) {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -60,21 +61,6 @@ async fn spawn_router(state: AppState, mode: ConnectMode) -> SocketAddr {
         } else {
             let _ = axum::serve(listener, app).await;
         }
-    });
-    addr
-}
-
-async fn spawn_trusted_in_process_proxy(state: AppState) -> SocketAddr {
-    let inner = build_router(state).layer(axum::middleware::from_fn(
-        |mut req: Request<Body>, next: axum::middleware::Next| async move {
-            req.extensions_mut().insert(TrustedInProcess);
-            next.run(req).await
-        },
-    ));
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, inner).await;
     });
     addr
 }
@@ -179,16 +165,60 @@ async fn downloader_rejects_disabled_missing_peer_wrong_key_and_cross_origin() {
     assert_eq!(parsed, json!([]));
 
     // Valid peerless request WITH TrustedInProcess succeeds.
-    state.http_addr = SocketAddr::from(([127, 0, 0, 1], 0));
-    let trusted_addr = spawn_trusted_in_process_proxy(state).await;
-    let resp = client
-        .get(format!(
-            "http://{trusted_addr}/secret-key-123/downloader/getAll"
-        ))
-        .send()
+    let mut request = Request::get("/secret-key-123/downloader/getAll")
+        .body(Body::empty())
+        .expect("request");
+    request.extensions_mut().insert(TrustedInProcess);
+    let resp = build_router(state)
+        .oneshot(request)
         .await
-        .expect("send");
+        .expect("response");
     assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn downloader_rejects_invalid_payloads_before_adding_downloads() {
+    let (_tmp, state) = setup_test_state(Some("k1")).await;
+    let app = build_router(state);
+    let post = |body: String| {
+        let mut request = Request::post("/k1/downloader/add")
+            .body(Body::from(body))
+            .expect("request");
+        request.extensions_mut().insert(TrustedInProcess);
+        app.clone().oneshot(request)
+    };
+
+    let oversized = " ".repeat(types::MAX_ADD_BODY_BYTES + 1);
+    let resp = post(oversized).await.expect("response");
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // The root object plus 32 arrays exceeds the depth limit by one.
+    let nested = format!(
+        r#"{{"url":"https://example.com/video","package":{}0{}}}"#,
+        "[".repeat(32),
+        "]".repeat(32)
+    );
+    let resp = post(nested).await.expect("response");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = axum::body::to_bytes(resp.into_body(), 1024)
+        .await
+        .expect("body");
+    let error: Value = serde_json::from_slice(&body).expect("error response");
+    assert_eq!(
+        error["error"]["message"],
+        "download payload nesting exceeds maximum depth"
+    );
+
+    // A type error must not echo the submitted value.
+    let resp = post(r#"{"url":"https://example.com/video","assets":"private"}"#.to_owned())
+        .await
+        .expect("response");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = axum::body::to_bytes(resp.into_body(), 1024)
+        .await
+        .expect("body");
+    let error: Value = serde_json::from_slice(&body).expect("error response");
+    assert_eq!(error["error"]["message"], "invalid download payload");
 }
 
 #[tokio::test]
