@@ -80,6 +80,19 @@ pub fn sanitize_request_headers(headers: &[(String, String)], is_https: bool) ->
     map
 }
 
+/// Rejects plaintext HTTP URLs carrying embedded userinfo credentials so reqwest
+/// cannot transmit Basic authorization headers without encryption.
+///
+/// # Errors
+///
+/// Returns an error string when `url` uses `http://` and specifies a username or password.
+pub fn reject_plaintext_http_credentials(url: &Url) -> Result<(), String> {
+    if url.scheme() == "http" && (!url.username().is_empty() || url.password().is_some()) {
+        return Err("plaintext HTTP URLs must not contain credentials".to_owned());
+    }
+    Ok(())
+}
+
 /// Sends a GET request while validating every redirect hop for public-host SSRF safety.
 ///
 /// # Errors
@@ -98,11 +111,7 @@ pub async fn get_public_following_redirects(
     let mut send_extra_headers = true;
     let mut redirects = 0usize;
     loop {
-        if current.scheme() == "http"
-            && (!current.username().is_empty() || current.password().is_some())
-        {
-            return Err("plaintext HTTP URLs must not contain credentials".to_owned());
-        }
+        reject_plaintext_http_credentials(&current)?;
         preflight_public_url(&current, lookup).await?;
         if current.origin() != initial_origin {
             // Once a redirect leaves the initial origin, permanently drop caller-supplied

@@ -1091,7 +1091,7 @@ Item {
                             verticalScrollBar: streamsScrollBar
                         }
 
-                        delegate: Item {
+                        delegate: FocusScope {
                             id: streamDelegate
 
                             required property int index
@@ -1125,6 +1125,7 @@ Item {
                                 id: playStreamButton
 
                                 anchors.fill: parent
+                                focus: true
                                 focusPolicy: Qt.StrongFocus
                                 Accessible.role: Accessible.Button
                                 Accessible.name: qsTr("%1 stream: %2").arg(streamDelegate.provider).arg(

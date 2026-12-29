@@ -424,6 +424,49 @@ async fn corrupt_index_is_quarantined_and_cache_root_overlap_is_rejected() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
+#[cfg(unix)]
+struct RestorePerms {
+    path: std::path::PathBuf,
+    mode: u32,
+}
+
+#[cfg(unix)]
+impl Drop for RestorePerms {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
+    }
+}
+
+#[cfg(unix)]
+async fn assert_readable_when_dir_read_only(
+    manager: &DownloadManager,
+    root: &std::path::Path,
+    id: &str,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let orig_mode = std::fs::metadata(root)
+        .expect("root meta")
+        .permissions()
+        .mode();
+    let _restore = RestorePerms {
+        path: root.to_path_buf(),
+        mode: orig_mode,
+    };
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o555)).expect("set read-only");
+    if !storage::is_dir_writable(root) {
+        let ro_details = manager.get_details(id).await.expect("details read-only");
+        assert!(
+            ro_details.file_available,
+            "readable file must remain playable on a read-only directory"
+        );
+        assert_eq!(
+            ro_details.queue_reason,
+            stream_server::downloader::QueueReason::None
+        );
+    }
+}
+
 #[tokio::test]
 async fn published_file_recovered_on_restart_and_details_refresh_availability() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -507,6 +550,10 @@ async fn published_file_recovered_on_restart_and_details_refresh_availability() 
         restored_details.queue_reason,
         stream_server::downloader::QueueReason::None
     );
+
+    // Readable finished media must remain playable when destination directory becomes read-only.
+    #[cfg(unix)]
+    assert_readable_when_dir_read_only(&manager, &paths.root, id).await;
 }
 
 #[tokio::test]
@@ -532,19 +579,14 @@ async fn asset_content_type_allowlist_and_nosniff_and_plaintext_creds_rejected()
         "text/plain; charset=utf-8"
     );
 
-    let client = stream_server::downloader::fetch::build_public_client();
     let url = url::Url::parse("http://user:pass@93.184.216.34/movie.mkv").expect("url");
-    let err = stream_server::downloader::fetch::get_public_following_redirects(
-        &client,
-        url,
-        &[],
-        None,
-        None,
-        |_| Box::pin(async { Ok(vec!["93.184.216.34:80".parse().expect("addr")]) }),
-    )
-    .await
-    .expect_err("plaintext credentials rejected");
+    let err = stream_server::downloader::fetch::reject_plaintext_http_credentials(&url)
+        .expect_err("plaintext credentials rejected");
     assert!(err.contains("credentials"), "unexpected error: {err}");
+    let https_url = url::Url::parse("https://user:pass@93.184.216.34/movie.mkv").expect("url");
+    assert!(
+        stream_server::downloader::fetch::reject_plaintext_http_credentials(&https_url).is_ok()
+    );
 }
 
 #[tokio::test]

@@ -108,10 +108,8 @@ impl Drop for OfflinePlaybackGuard {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DriveState {
-    Ready,
-    Unavailable,
+fn is_readable_regular_file(path: &Path) -> bool {
+    std::fs::File::open(path).is_ok_and(|file| file.metadata().is_ok_and(|meta| meta.is_file()))
 }
 
 struct WorkerDoneGuard {
@@ -437,18 +435,14 @@ impl DownloadManager {
     }
 
     /// Returns extended native metadata for all visible records (no secrets),
-    /// refreshing availability flags for finished items whose file or volume returned.
+    /// refreshing availability flags for finished items from file accessibility
+    /// and volume identity (independent of destination writability).
     pub async fn list_details(&self) -> Vec<DownloadNativeDetails> {
-        let drive_state = if storage::is_dir_writable(&self.paths.root) {
-            DriveState::Ready
-        } else {
-            DriveState::Unavailable
-        };
         let current_vol = storage::volume_identity(&self.paths.root);
         let mut inner = self.inner.lock().await;
         let mut changed = false;
         for item in inner.index.items.values_mut() {
-            if self.refresh_item_availability(item, drive_state, current_vol.as_ref()) {
+            if self.refresh_item_availability(item, current_vol.as_ref()) {
                 changed = true;
             }
         }
@@ -464,18 +458,16 @@ impl DownloadManager {
     }
 
     /// Returns extended native metadata for one download ID, refreshing
-    /// availability flags if the backing file or volume state changed.
+    /// availability flags from file accessibility and volume identity
+    /// (independent of destination writability).
     pub async fn get_details(&self, id: &str) -> Option<DownloadNativeDetails> {
-        let drive_state = if storage::is_dir_writable(&self.paths.root) {
-            DriveState::Ready
-        } else {
-            DriveState::Unavailable
-        };
         let current_vol = storage::volume_identity(&self.paths.root);
         let mut inner = self.inner.lock().await;
-        let changed = inner.index.items.get_mut(id).is_some_and(|item| {
-            self.refresh_item_availability(item, drive_state, current_vol.as_ref())
-        });
+        let changed = inner
+            .index
+            .items
+            .get_mut(id)
+            .is_some_and(|item| self.refresh_item_availability(item, current_vol.as_ref()));
         if changed {
             let _ = storage::save_index(&self.paths, &inner.index).await;
         }
@@ -485,7 +477,6 @@ impl DownloadManager {
     fn refresh_item_availability(
         &self,
         item: &mut StoredDownload,
-        drive_state: DriveState,
         current_vol: Option<&types::VolumeIdentity>,
     ) -> bool {
         if item.pending_removal || item.status != DownloadWireStatus::Finished {
@@ -494,18 +485,18 @@ impl DownloadManager {
         let vol_ok = item.volume_id.is_none()
             || current_vol.is_none()
             || item.volume_id.as_ref() == current_vol;
-        let (next_published, next_reason) = if drive_state == DriveState::Unavailable || !vol_ok {
-            (false, QueueReason::DriveUnavailable)
-        } else {
-            let exists = self
+        let (next_published, next_reason) = if vol_ok {
+            let readable = self
                 .paths
                 .media_path(&item.id)
-                .is_some_and(|path| std::fs::metadata(&path).is_ok_and(|meta| meta.is_file()));
-            if exists {
+                .is_some_and(|path| is_readable_regular_file(&path));
+            if readable {
                 (true, QueueReason::None)
             } else {
                 (false, QueueReason::FileMissing)
             }
+        } else {
+            (false, QueueReason::DriveUnavailable)
         };
         let reason_matches = item.queue_reason == next_reason
             || (next_reason == QueueReason::None
@@ -1972,17 +1963,18 @@ impl DownloadManager {
         } else {
             let magnet = format!("magnet:?xt=urn:btih:{info_hash}");
             let source = enginefs::backend::TorrentSource::Url(magnet);
-            engine_fs
-                .add_torrent(source, Some(trackers))
-                .await
-                .map_err(|err| format!("failed to start torrent engine: {err}"))?
+            tokio::select! {
+                () = cancel.cancelled() => return Ok(()),
+                res = engine_fs.add_torrent(source, Some(trackers)) => {
+                    res.map_err(|err| format!("failed to start torrent engine: {err}"))?
+                }
+            }
         };
 
-        if cancel.is_cancelled() {
-            return Ok(());
-        }
-
-        let files = engine.handle.get_files().await;
+        let files = tokio::select! {
+            () = cancel.cancelled() => return Ok(()),
+            files = engine.handle.get_files() => files,
+        };
         if files.is_empty() {
             return Err("torrent metadata did not provide any files".to_owned());
         }
@@ -2060,10 +2052,10 @@ impl DownloadManager {
 
         let existing_len = std::fs::metadata(&partial_path).map_or(0, |m| m.len().min(file_size));
         let mut downloaded = existing_len;
-        let Some(mut reader) = engine
-            .get_file_with_intent(file_idx, existing_len, 0, PlaybackIntent::Background)
-            .await
-        else {
+        let Some(mut reader) = (tokio::select! {
+            () = cancel.cancelled() => return Ok(()),
+            reader = engine.get_file_with_intent(file_idx, existing_len, 0, PlaybackIntent::Background) => reader,
+        }) else {
             return Err("failed to open torrent file reader".to_owned());
         };
         if existing_len > 0
@@ -2305,13 +2297,26 @@ impl DownloadManager {
             // Probe exact saved file tracks outside the completion transaction so
             // pause/shutdown cannot leave a published `.bin` stuck in Running.
             if let Ok(probed) = enginefs::engine::probe_file_tracks(final_path).await {
-                let mut inner = self.inner.lock().await;
-                if let Some(item) = inner.index.items.get_mut(id)
-                    && !item.pending_removal
-                    && item.status == DownloadWireStatus::Finished
-                {
-                    item.probed_tracks = Some(probed);
-                    let _ = storage::save_index(&self.paths, &inner.index).await;
+                let updated_tracks = {
+                    let mut inner = self.inner.lock().await;
+                    if let Some(item) = inner.index.items.get_mut(id)
+                        && !item.pending_removal
+                        && item.status == DownloadWireStatus::Finished
+                    {
+                        item.probed_tracks = Some(probed);
+                        let _ = storage::save_index(&self.paths, &inner.index).await;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if updated_tracks {
+                    self.emit(DownloadManagerEvent::StateChanged {
+                        id: id.to_owned(),
+                        status: None,
+                        queue_reason: QueueReason::None,
+                        removed: false,
+                    });
                 }
             }
         }
@@ -2646,9 +2651,26 @@ fn reconcile_on_startup(
         if item.pending_removal {
             continue;
         }
-        if !drive_ok
-            || (item.volume_id.is_some() && current_vol.is_some() && item.volume_id != current_vol)
-        {
+        let vol_ok =
+            item.volume_id.is_none() || current_vol.is_none() || item.volume_id == current_vol;
+        if item.status == DownloadWireStatus::Finished {
+            if vol_ok {
+                let readable = paths
+                    .media_path(&item.id)
+                    .is_some_and(|path| is_readable_regular_file(&path));
+                item.media_published = readable;
+                item.queue_reason = if readable {
+                    QueueReason::None
+                } else {
+                    QueueReason::FileMissing
+                };
+            } else {
+                item.media_published = false;
+                item.queue_reason = QueueReason::DriveUnavailable;
+            }
+            continue;
+        }
+        if !drive_ok || !vol_ok {
             item.queue_reason = QueueReason::DriveUnavailable;
             if item.status == DownloadWireStatus::Running {
                 item.status = DownloadWireStatus::Paused;
@@ -2657,17 +2679,7 @@ fn reconcile_on_startup(
         }
 
         match item.status {
-            DownloadWireStatus::Finished => {
-                let exists = paths
-                    .media_path(&item.id)
-                    .is_some_and(|path| path.is_file());
-                item.media_published = exists;
-                item.queue_reason = if exists {
-                    QueueReason::None
-                } else {
-                    QueueReason::FileMissing
-                };
-            }
+            DownloadWireStatus::Finished => {}
             DownloadWireStatus::Paused | DownloadWireStatus::Running => {
                 if recover_published_media_if_valid(paths, item) {
                     continue;
