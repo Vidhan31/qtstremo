@@ -14,7 +14,7 @@ bool cardFieldsEqual(const MediaCardEntry& a, const MediaCardEntry& b) {
     return a.mediaId == b.mediaId && a.mediaType == b.mediaType && a.videoId == b.videoId && a.title == b.title &&
            a.posterUrl == b.posterUrl && a.description == b.description && a.showCheckmark == b.showCheckmark &&
            a.showProgress == b.showProgress && a.progressValue == b.progressValue && a.newVideos == b.newVideos &&
-           a.canPlay == b.canPlay;
+           a.canPlay == b.canPlay && a.isOfflineAvailable == b.isOfflineAvailable;
 }
 
 QVector<int> cardChangedRoles(const MediaCardEntry& a, const MediaCardEntry& b) {
@@ -49,6 +49,9 @@ QVector<int> cardChangedRoles(const MediaCardEntry& a, const MediaCardEntry& b) 
     }
     if (a.canPlay != b.canPlay) {
         roles.append(MediaCardListModel::CanPlayRole);
+    }
+    if (a.isOfflineAvailable != b.isOfflineAvailable) {
+        roles.append(MediaCardListModel::IsOfflineAvailableRole);
     }
     return roles;
 }
@@ -98,6 +101,8 @@ QVariant MediaCardListModel::data(const QModelIndex& index, int role) const {
             return card.newVideos;
         case CanPlayRole:
             return card.canPlay;
+        case IsOfflineAvailableRole:
+            return card.isOfflineAvailable;
         default:
             return {};
     }
@@ -105,12 +110,19 @@ QVariant MediaCardListModel::data(const QModelIndex& index, int role) const {
 
 QHash<int, QByteArray> MediaCardListModel::roleNames() const {
     static const QHash<int, QByteArray> kRoleNames = {
-        {MediaIdRole, "mediaId"},           {MediaTypeRole, "mediaType"},
-        {VideoIdRole, "videoId"},           {TitleRole, "title"},
-        {PosterUrlRole, "posterUrl"},       {PosterSourceRole, "posterSource"},
-        {DescriptionRole, "description"},   {ShowCheckmarkRole, "showCheckmark"},
-        {ShowProgressRole, "showProgress"}, {ProgressValueRole, "progressValue"},
-        {NewVideosRole, "newVideos"},       {CanPlayRole, "canPlay"},
+        {MediaIdRole, "mediaId"},
+        {MediaTypeRole, "mediaType"},
+        {VideoIdRole, "videoId"},
+        {TitleRole, "title"},
+        {PosterUrlRole, "posterUrl"},
+        {PosterSourceRole, "posterSource"},
+        {DescriptionRole, "description"},
+        {ShowCheckmarkRole, "showCheckmark"},
+        {ShowProgressRole, "showProgress"},
+        {ProgressValueRole, "progressValue"},
+        {NewVideosRole, "newVideos"},
+        {CanPlayRole, "canPlay"},
+        {IsOfflineAvailableRole, "isOfflineAvailable"},
     };
     return kRoleNames;
 }

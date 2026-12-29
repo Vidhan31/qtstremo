@@ -6,11 +6,13 @@ use client_core::{
         AddonDetailsSyncView, AddonItemView, BoardCatalogEntryView, BoardCatalogsSyncView,
         BoardSectionView, BoardSyncView, CalendarCellView, CalendarMediaItemView, CalendarRowView,
         CalendarSyncView, ContentSettingsItemView, ContentSettingsSyncView, DetailsSyncView,
-        DetailsUserRatingView, DiscoverSyncView, EpisodeItemView, LibrarySyncView, MediaCardView,
-        PlayerEpisodeSelectorView, PlayerHttpHeaderView, PlayerLoadMediaView, PlayerMediaCommand,
-        PlayerOpeningView, PlayerSkipSegmentView, PlayerSubtitleStyleView, PlayerSubtitleView,
-        RecentSearchView, SearchResultsSyncView, SearchSuggestionView, SettingsSyncView,
-        SpotlightItemView, StreamLinkView, UiEvent,
+        DetailsUserRatingView, DiscoverSyncView, DownloadEstimateView, DownloadItemView,
+        DownloadProgressPatch, DownloadTitleView, DownloadToastView, DownloadsDiskUsageView,
+        DownloadsSyncView, EpisodeItemView, LibrarySyncView, LocalSearchDownloadView,
+        MediaCardView, PlayerEpisodeSelectorView, PlayerHttpHeaderView, PlayerLoadMediaView,
+        PlayerMediaCommand, PlayerOpeningView, PlayerSkipSegmentView, PlayerSubtitleStyleView,
+        PlayerSubtitleView, RecentSearchView, SearchResultsSyncView, SearchSuggestionView,
+        SettingsSyncView, SpotlightItemView, StreamLinkView, UiEvent,
     },
     ui_state::AppUiState,
 };
@@ -82,6 +84,7 @@ pub(crate) fn to_media_card(card: MediaCardView) -> ffi::MediaCardData {
         progress_value: finite_fraction(card.progress_value),
         new_videos: card.new_videos,
         can_play: card.can_play,
+        is_offline_available: card.is_offline_available,
     }
 }
 
@@ -346,6 +349,11 @@ pub(crate) fn to_stream_link(stream: StreamLinkView) -> ffi::StreamLinkData {
                 is_icon: badge.is_icon,
             })
             .collect(),
+        can_download: stream.can_download,
+        can_download_season: stream.can_download_season,
+        download_id: stream.download_id,
+        download_status: stream.download_status,
+        download_progress: finite_fraction(stream.download_progress),
     }
 }
 
@@ -630,6 +638,150 @@ pub(crate) fn to_player_subtitle(view: PlayerSubtitleView) -> ffi::PlayerSubtitl
         lang: view.lang,
         label: view.label,
         url: view.url,
+        is_local: view.is_local,
+    }
+}
+
+fn finite_percent(value: f32) -> f32 {
+    if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(0.0, 100.0)
+    }
+}
+
+pub(crate) fn to_download_item(view: DownloadItemView) -> ffi::DownloadItemData {
+    ffi::DownloadItemData {
+        id: view.id,
+        meta_id: view.meta_id,
+        video_id: view.video_id,
+        media_type: view.media_type,
+        title: view.title,
+        episode_title: view.episode_title,
+        season: view.season,
+        episode: view.episode,
+        file_name: view.file_name,
+        thumbnail_url: view.thumbnail_url,
+        status: view.status,
+        queue_reason: view.queue_reason,
+        progress: finite_percent(view.progress),
+        total_bytes: view.total_bytes,
+        downloaded_bytes: view.downloaded_bytes,
+        speed_bytes_per_sec: view.speed_bytes_per_sec,
+        error: view.error,
+        created_at_ms: view.created_at_ms,
+        watched: view.watched,
+        playback_progress: finite_fraction(view.playback_progress),
+        playback_time_left_ms: view.playback_time_left_ms,
+        subtitle_languages: view.subtitle_languages,
+        audio_languages: view.audio_languages,
+        tracks_probed: view.tracks_probed,
+        missing_preferred_audio: view.missing_preferred_audio,
+        missing_preferred_subtitle: view.missing_preferred_subtitle,
+        failed_asset_count: view.failed_asset_count,
+        file_available: view.file_available,
+        drive_available: view.drive_available,
+        can_play: view.can_play,
+        is_own_profile: view.is_own_profile,
+    }
+}
+
+pub(crate) fn to_download_title(view: DownloadTitleView) -> ffi::DownloadTitleData {
+    ffi::DownloadTitleData {
+        key: view.key,
+        meta_id: view.meta_id,
+        media_type: view.media_type,
+        title: view.title,
+        poster_url: view.poster_url,
+        background_url: view.background_url,
+        owner_profile_id: view.owner_profile_id,
+        is_own_profile: view.is_own_profile,
+        is_individual_files: view.is_individual_files,
+        total_bytes: view.total_bytes,
+        downloaded_bytes: view.downloaded_bytes,
+        aggregate_status: view.aggregate_status,
+        aggregate_progress: finite_percent(view.aggregate_progress),
+        finished_count: view.finished_count,
+        items: view.items.into_iter().map(to_download_item).collect(),
+    }
+}
+
+pub(crate) fn to_download_progress_patch(
+    patch: DownloadProgressPatch,
+) -> ffi::DownloadProgressPatchData {
+    ffi::DownloadProgressPatchData {
+        id: patch.id,
+        status: patch.status,
+        queue_reason: patch.queue_reason,
+        progress: finite_percent(patch.progress),
+        downloaded_bytes: patch.downloaded_bytes,
+        total_bytes: patch.total_bytes,
+        speed_bytes_per_sec: patch.speed_bytes_per_sec,
+    }
+}
+
+pub(crate) fn to_downloads_disk_usage(
+    usage: &DownloadsDiskUsageView,
+) -> ffi::DownloadsDiskUsageData {
+    ffi::DownloadsDiskUsageData {
+        media_bytes: usage.media_bytes,
+        asset_bytes: usage.asset_bytes,
+        reserved_bytes: usage.reserved_bytes,
+        available_bytes: usage.available_bytes,
+        available_known: usage.available_known,
+        drive_available: usage.drive_available,
+        download_count: usage.download_count,
+    }
+}
+
+pub(crate) fn to_download_estimate(view: DownloadEstimateView) -> ffi::DownloadEstimateData {
+    ffi::DownloadEstimateData {
+        selection_id: view.selection_id,
+        total_bytes: view.total_bytes,
+        cached_bytes: view.cached_bytes,
+        remaining_network_bytes: view.remaining_network_bytes,
+        required_destination_bytes: view.required_destination_bytes,
+        available_bytes: view.available_bytes,
+        available_known: view.available_known,
+        has_enough_space: view.has_enough_space,
+        error: view.error,
+    }
+}
+
+pub(crate) fn to_downloads_sync(view: DownloadsSyncView) -> ffi::DownloadsSyncData {
+    ffi::DownloadsSyncData {
+        loaded: view.loaded,
+        failed: view.failed,
+        authenticated: view.authenticated,
+        can_add: view.can_add,
+        server_mismatch: view.server_mismatch,
+        is_online: view.is_online,
+        active_count: view.active_count,
+        total_speed_bytes_per_sec: view.total_speed_bytes_per_sec,
+        disk_usage: to_downloads_disk_usage(&view.disk_usage),
+        titles: view.titles.into_iter().map(to_download_title).collect(),
+    }
+}
+
+pub(crate) fn to_download_toast(view: DownloadToastView) -> ffi::DownloadToastData {
+    ffi::DownloadToastData {
+        message: view.message,
+        is_error: view.is_error,
+        undo_ids: view.undo_ids,
+        undo_timeout_ms: view.undo_timeout_ms,
+    }
+}
+
+pub(crate) fn to_search_download(view: LocalSearchDownloadView) -> ffi::SearchDownloadData {
+    ffi::SearchDownloadData {
+        download_id: view.download_id,
+        meta_id: view.meta_id,
+        media_type: view.media_type,
+        video_id: view.video_id,
+        title: view.title,
+        subtitle: view.subtitle,
+        poster_url: view.poster_url,
+        status: view.status,
     }
 }
 
@@ -648,6 +800,7 @@ pub(crate) fn to_player_load_media(view: PlayerLoadMediaView) -> ffi::PlayerLoad
         is_series: view.is_series,
         active_video_id: view.active_video_id,
         subtitles: view.subtitles.into_iter().map(to_player_subtitle).collect(),
+        is_local: view.is_local,
     }
 }
 
@@ -1406,6 +1559,46 @@ pub(crate) fn dispatch_ui_event(
                     view.detail.as_deref().unwrap_or(""),
                 );
             }
+            UiEvent::DownloadsSynced(view) => {
+                let data = to_downloads_sync(view);
+                ffi::on_downloads_synced(receiver, &data);
+            }
+            UiEvent::DownloadProgressUpdated(patch) => {
+                let data = to_download_progress_patch(patch);
+                ffi::on_download_progress_updated(receiver, &data);
+            }
+            UiEvent::DownloadEstimateUpdated(view) => {
+                let data = to_download_estimate(view);
+                ffi::on_download_estimate_updated(receiver, &data);
+            }
+            UiEvent::DownloadToast(view) => {
+                let data = to_download_toast(view);
+                ffi::on_download_toast(receiver, &data);
+            }
+            UiEvent::SearchDownloadsSynced(items) => {
+                let data: Vec<ffi::SearchDownloadData> =
+                    items.into_iter().map(to_search_download).collect();
+                ffi::on_search_downloads_synced(receiver, &data);
+            }
+            UiEvent::PlayerDownloadStateUpdated {
+                download_id,
+                status,
+                progress,
+                can_download,
+                is_local_playback,
+            } => {
+                ffi::on_player_download_state_updated(
+                    receiver,
+                    &download_id,
+                    &status,
+                    finite_fraction(progress),
+                    can_download,
+                    is_local_playback,
+                );
+            }
+            UiEvent::DownloadsActiveCountChanged(count) => {
+                ffi::on_downloads_active_count_changed(receiver, count);
+            }
             _ => {}
         }
     }
@@ -1461,6 +1654,7 @@ mod tests {
             progress_value: 0.5,
             new_videos: 2,
             can_play: true,
+            is_offline_available: false,
         }
     }
 
@@ -2074,6 +2268,11 @@ mod tests {
                 image_url: "https://example.com/hdr.png".to_owned(),
                 is_icon: true,
             }],
+            can_download: true,
+            can_download_season: false,
+            download_id: String::new(),
+            download_status: String::new(),
+            download_progress: 0.0,
         });
         assert_eq!(stream.score, 10);
         assert_eq!(stream.badges[0].label, "HDR");
@@ -2129,7 +2328,9 @@ mod tests {
                 lang: "eng".to_owned(),
                 label: "English".to_owned(),
                 url: "https://subs.example/en.srt".to_owned(),
+                is_local: false,
             }],
+            is_local: false,
         });
         assert_eq!(load_media.generation, 7);
         assert_eq!(load_media.http_headers.len(), 1);
@@ -2452,6 +2653,11 @@ mod tests {
                 score_summary: String::new(),
                 filtered: false,
                 badges: Vec::new(),
+                can_download: false,
+                can_download_season: false,
+                download_id: String::new(),
+                download_status: String::new(),
+                download_progress: 0.0,
             };
             assert_eq!(
                 to_stream_link(stream).progress,
@@ -2617,5 +2823,80 @@ mod tests {
         );
         assert!(authenticated.authenticated);
         assert!(!authenticated.guest);
+    }
+
+    #[test]
+    fn download_conversions_clamp_nan_and_preserve_metadata() {
+        let patch = super::to_download_progress_patch(client_core::ui::DownloadProgressPatch {
+            id: "dl-1".to_owned(),
+            status: "running".to_owned(),
+            queue_reason: "waitingForPlayback".to_owned(),
+            progress: f32::NAN,
+            downloaded_bytes: 50,
+            total_bytes: 100,
+            speed_bytes_per_sec: 12,
+        });
+        assert_eq!(patch.progress, 0.0);
+        assert_eq!(patch.queue_reason, "waitingForPlayback");
+
+        let sync = super::to_downloads_sync(client_core::ui::DownloadsSyncView {
+            loaded: true,
+            can_add: false,
+            titles: vec![client_core::ui::DownloadTitleView {
+                key: "tt1:p1".to_owned(),
+                meta_id: "tt1".to_owned(),
+                media_type: "movie".to_owned(),
+                title: "Offline Movie".to_owned(),
+                aggregate_status: "finished".to_owned(),
+                aggregate_progress: 140.0,
+                items: vec![client_core::ui::DownloadItemView {
+                    id: "dl-1".to_owned(),
+                    progress: -5.0,
+                    playback_progress: 2.0,
+                    can_play: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert!(sync.loaded);
+        assert!(!sync.can_add);
+        assert_eq!(sync.titles[0].aggregate_progress, 100.0);
+        assert_eq!(sync.titles[0].items[0].progress, 0.0);
+        assert_eq!(sync.titles[0].items[0].playback_progress, 1.0);
+
+        let est = super::to_download_estimate(client_core::ui::DownloadEstimateView {
+            selection_id: "sel-1".to_owned(),
+            total_bytes: 1000,
+            cached_bytes: 400,
+            remaining_network_bytes: 600,
+            required_destination_bytes: 1000,
+            available_bytes: 5000,
+            available_known: true,
+            has_enough_space: true,
+            error: String::new(),
+        });
+        assert_eq!(est.remaining_network_bytes, 600);
+
+        let toast = super::to_download_toast(client_core::ui::DownloadToastView {
+            message: "Added".to_owned(),
+            is_error: false,
+            undo_ids: vec!["dl-1".to_owned()],
+            undo_timeout_ms: 10_000,
+        });
+        assert_eq!(toast.undo_ids, vec!["dl-1"]);
+
+        let hit = super::to_search_download(client_core::ui::LocalSearchDownloadView {
+            download_id: "dl-1".to_owned(),
+            meta_id: "tt1".to_owned(),
+            media_type: "movie".to_owned(),
+            video_id: "tt1".to_owned(),
+            title: "Offline Movie".to_owned(),
+            subtitle: String::new(),
+            poster_url: "local-download://dl-1/poster".to_owned(),
+            status: "finished".to_owned(),
+        });
+        assert_eq!(hit.poster_url, "local-download://dl-1/poster");
     }
 }

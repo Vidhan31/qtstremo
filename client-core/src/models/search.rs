@@ -213,6 +213,12 @@ impl SearchController {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
+        if let Ok(model) = self.runtime.model() {
+            let on_device =
+                crate::models::downloads::build_on_device_search_results(&model, &query);
+            drop(model);
+            self.ui.emit(UiEvent::SearchDownloadsSynced(on_device));
+        }
         self.ui.emit(UiEvent::SearchSubmitted {
             query: query.clone(),
         });

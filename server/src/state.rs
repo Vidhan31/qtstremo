@@ -64,6 +64,8 @@ pub struct AppState {
     pub updater: Arc<crate::updater::UpdateManager>,
     /// Local media file indexer.
     pub local_index: LocalIndex,
+    /// Persistent offline download manager.
+    pub download_manager: Arc<crate::downloader::DownloadManager>,
     /// Active archive extraction sessions keyed by ID.
     pub archive_cache: Arc<dashmap::DashMap<String, crate::archives::ArchiveSession>>,
     /// Discovered SSDP/DLNA casting devices.
@@ -241,6 +243,13 @@ impl AppState {
     ) -> Self {
         let settings_path = config_dir.join("settings.json");
         let updater = Arc::new(crate::updater::UpdateManager::new(&config_dir));
+        let download_manager = crate::downloader::DownloadManager::new(
+            &config_dir,
+            Arc::clone(&engine),
+            Arc::clone(&download_engine),
+            download_engine_disk_backed,
+            None,
+        );
         let http_client = reqwest::Client::builder()
             .pool_idle_timeout(Some(std::time::Duration::from_secs(90)))
             .connect_timeout(std::time::Duration::from_secs(10))
@@ -268,6 +277,7 @@ impl AppState {
             update_install_exit_enabled: true,
             updater,
             local_index: LocalIndex::new(),
+            download_manager,
             archive_cache: Arc::new(dashmap::DashMap::new()),
             devices: Arc::new(RwLock::new(Vec::new())),
             settings_update_lock: Arc::new(tokio::sync::Mutex::new(())),

@@ -1,7 +1,93 @@
 //! Shared host and address validation for outbound network requests.
 
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use url::Url;
+
+pub(crate) type DnsError = Box<dyn std::error::Error + Send + Sync>;
+pub(crate) type LookupFuture =
+    Pin<Box<dyn Future<Output = std::io::Result<Vec<SocketAddr>>> + Send>>;
+
+pub(crate) fn system_dns_lookup(host: &str) -> LookupFuture {
+    let host = host.to_owned();
+    Box::pin(async move { Ok(tokio::net::lookup_host((host.as_str(), 0)).await?.collect()) })
+}
+
+/// Resolver that validates every resolved address before reqwest connects.
+/// Because reqwest uses the returned socket addresses directly, the address
+/// checked here is the address connected to (no second DNS lookup window).
+pub(crate) struct PublicOnlyResolver {
+    lookup: fn(&str) -> LookupFuture,
+}
+
+impl PublicOnlyResolver {
+    pub(crate) fn system() -> Self {
+        Self {
+            lookup: system_dns_lookup,
+        }
+    }
+
+    pub(crate) fn with_lookup(lookup: fn(&str) -> LookupFuture) -> Self {
+        Self { lookup }
+    }
+}
+
+impl Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        let lookup = self.lookup;
+        Box::pin(async move {
+            let addrs = lookup(&host)
+                .await
+                .map_err(|error| -> DnsError { Box::new(error) })?;
+            let addrs = checked_resolved_addrs(&host, addrs)
+                .map_err(|error| -> DnsError { Box::new(std::io::Error::other(error)) })?;
+            let addrs: Addrs = Box::new(addrs.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+/// Validate that a URL's scheme is `http`/`https`, its host is public, and
+/// any DNS answers resolve solely to public addresses (preventing proxy bypasses).
+pub(crate) async fn preflight_public_url(
+    url: &Url,
+    lookup: fn(&str) -> LookupFuture,
+) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("URL must use http or https".to_owned());
+    }
+    if is_non_public_host(url) {
+        return Err("URL must point to a public host".to_owned());
+    }
+    if matches!(url.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_))) {
+        return Ok(());
+    }
+    let Some(host) = url.host_str() else {
+        return Err("URL is missing a host".to_owned());
+    };
+    let addrs = lookup(host)
+        .await
+        .map_err(|error| format!("failed to resolve host: {error}"))?;
+    checked_resolved_addrs(host, addrs)?;
+    Ok(())
+}
+
+/// Resolve and validate a redirect `Location` against `current`.
+pub(crate) fn validate_public_redirect(current: &Url, location: &str) -> Result<Url, String> {
+    let next = current
+        .join(location)
+        .map_err(|error| format!("invalid redirect location: {error}"))?;
+    if !matches!(next.scheme(), "http" | "https") {
+        return Err("redirect must use http or https".to_owned());
+    }
+    if is_non_public_host(&next) {
+        return Err("redirect must point to a public host".to_owned());
+    }
+    Ok(next)
+}
 
 /// Ranges that must never be reached by a public-network fetch, including
 /// private, loopback, link-local, shared/CGNAT, documentation, multicast,

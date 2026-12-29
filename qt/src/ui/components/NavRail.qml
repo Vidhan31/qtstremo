@@ -112,6 +112,19 @@ Rectangle {
             inactiveIcon: "addons-outline"
             label: qsTr("Addons")
             KeyNavigation.up: calendarButton
+            KeyNavigation.down: downloadsButton
+        }
+
+        NavRailButton {
+            id: downloadsButton
+
+            Layout.alignment: Qt.AlignHCenter
+            tabIndex: NavigationState.DownloadsTab
+            activeIcon: "download"
+            inactiveIcon: "download"
+            label: qsTr("Downloads")
+            badgeCount: DownloadsController.activeCount
+            KeyNavigation.up: addonsButton
             KeyNavigation.down: settingsButton
         }
 
@@ -123,7 +136,7 @@ Rectangle {
             activeIcon: "settings"
             inactiveIcon: "settings-outline"
             label: qsTr("Settings")
-            KeyNavigation.up: addonsButton
+            KeyNavigation.up: downloadsButton
             KeyNavigation.down: logoButton
         }
 

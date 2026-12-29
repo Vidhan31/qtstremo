@@ -37,7 +37,9 @@ bool streamFieldsEqual(const StreamEntry& a, const StreamEntry& b) {
     return a.streamId == b.streamId && a.name == b.name && a.description == b.description && a.provider == b.provider &&
            a.thumbnailUrl == b.thumbnailUrl && a.progress == b.progress && a.score == b.score &&
            a.scoreReasons == b.scoreReasons && a.scoreSummary == b.scoreSummary && a.filtered == b.filtered &&
-           a.badges == b.badges;
+           a.badges == b.badges && a.canDownload == b.canDownload && a.canDownloadSeason == b.canDownloadSeason &&
+           a.downloadId == b.downloadId && a.downloadStatus == b.downloadStatus &&
+           a.downloadProgress == b.downloadProgress;
 }
 
 QVector<int> streamChangedRoles(const StreamEntry& a, const StreamEntry& b) {
@@ -68,6 +70,21 @@ QVector<int> streamChangedRoles(const StreamEntry& a, const StreamEntry& b) {
     }
     if (a.badges != b.badges) {
         roles.append(StreamListModel::BadgesRole);
+    }
+    if (a.canDownload != b.canDownload) {
+        roles.append(StreamListModel::CanDownloadRole);
+    }
+    if (a.canDownloadSeason != b.canDownloadSeason) {
+        roles.append(StreamListModel::CanDownloadSeasonRole);
+    }
+    if (a.downloadId != b.downloadId) {
+        roles.append(StreamListModel::DownloadIdRole);
+    }
+    if (a.downloadStatus != b.downloadStatus) {
+        roles.append(StreamListModel::DownloadStatusRole);
+    }
+    if (a.downloadProgress != b.downloadProgress) {
+        roles.append(StreamListModel::DownloadProgressRole);
     }
     return roles;
 }
@@ -114,6 +131,16 @@ QVariant StreamListModel::data(const QModelIndex& index, int role) const {
             return s.filtered;
         case BadgesRole:
             return QVariant::fromValue(s.badges);
+        case CanDownloadRole:
+            return s.canDownload;
+        case CanDownloadSeasonRole:
+            return s.canDownloadSeason;
+        case DownloadIdRole:
+            return s.downloadId;
+        case DownloadStatusRole:
+            return s.downloadStatus;
+        case DownloadProgressRole:
+            return static_cast<double>(s.downloadProgress);
         default:
             return {};
     }
@@ -131,6 +158,11 @@ QHash<int, QByteArray> StreamListModel::roleNames() const {
         {ScoreSummaryRole, "scoreSummary"},
         {FilteredRole, "filtered"},
         {BadgesRole, "badges"},
+        {CanDownloadRole, "canDownload"},
+        {CanDownloadSeasonRole, "canDownloadSeason"},
+        {DownloadIdRole, "downloadId"},
+        {DownloadStatusRole, "downloadStatus"},
+        {DownloadProgressRole, "downloadProgress"},
     };
     return kRoleNames;
 }

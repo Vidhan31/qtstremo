@@ -410,6 +410,7 @@ set(STREMIO_QML_FILES
     src/ui/pages/CalendarPage.qml
     src/ui/pages/DetailsPage.qml
     src/ui/pages/DiscoverPage.qml
+    src/ui/pages/DownloadsPage.qml
     src/ui/pages/LibraryPage.qml
     src/ui/pages/PlaceholderTabPage.qml
     src/ui/pages/PlayerPage.qml
@@ -530,6 +531,10 @@ qt_add_qml_module(stremio_qt_ui
         src/DiscoverController.h
         src/DiscoverFilterModel.cpp
         src/DiscoverFilterModel.h
+        src/DownloadsController.cpp
+        src/DownloadsController.h
+        src/DownloadTitleListModel.cpp
+        src/DownloadTitleListModel.h
         src/EpisodeListModel.cpp
         src/EpisodeListModel.h
         src/LibraryController.cpp
@@ -545,6 +550,8 @@ qt_add_qml_module(stremio_qt_ui
         src/ProfilePickerController.h
         src/SearchController.cpp
         src/SearchController.h
+        src/SearchDownloadListModel.cpp
+        src/SearchDownloadListModel.h
         src/SettingsController.cpp
         src/SettingsController.h
         src/SpotlightListModel.cpp

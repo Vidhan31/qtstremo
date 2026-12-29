@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Layouts
 import QtQuick.Templates as T
 import Stremio
 
@@ -15,6 +16,7 @@ T.ApplicationWindow {
     readonly property bool inPlayerRoute: workspaceActive && NavigationState.showPlayer
     property bool playerHudVisible: true
     property bool playerTitleBarActive: false
+    property bool confirmedCloseWithDownloads: false
     readonly property bool overlayPlayerTitleBar: window.inPlayerRoute && SettingsController.customTitlebar
                                                   && window.visibility !== Window.FullScreen
     readonly property bool inDetailsRoute: workspaceActive && !inPlayerRoute && NavigationState.showDetails
@@ -68,6 +70,9 @@ T.ApplicationWindow {
         if (NavigationState.activeTab === NavigationState.AddonsTab) {
             return qsTr("Addons page");
         }
+        if (NavigationState.activeTab === NavigationState.DownloadsTab) {
+            return qsTr("Downloads page");
+        }
         if (NavigationState.activeTab === NavigationState.SearchTab) {
             return qsTr("Search page");
         }
@@ -104,6 +109,7 @@ T.ApplicationWindow {
                                           !== NavigationState.DiscoverTab && NavigationState.activeTab
                                           !== NavigationState.LibraryTab && NavigationState.activeTab
                                           !== NavigationState.AddonsTab && NavigationState.activeTab
+                                          !== NavigationState.DownloadsTab && NavigationState.activeTab
                                           !== NavigationState.CalendarTab && NavigationState.activeTab
                                           !== NavigationState.SearchTab && NavigationState.activeTab
                                           !== NavigationState.SettingsTab
@@ -244,7 +250,14 @@ T.ApplicationWindow {
         BridgeClient.startSession();
     }
 
-    onClosing: Qt.quit()
+    onClosing: close => {
+        if (!window.confirmedCloseWithDownloads && DownloadsController.activeTransferCount() > 0) {
+            close.accepted = false;
+            closeDownloadsDialog.open();
+            return;
+        }
+        Qt.quit();
+    }
 
     onActiveChanged: {
         if (window.active && BridgeClient.sessionReady) {
@@ -343,6 +356,13 @@ T.ApplicationWindow {
                 objectName: "addonsPage"
                 anchors.fill: parent
                 visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.AddonsTab
+                Accessible.ignored: !visible
+            }
+
+            DownloadsPage {
+                objectName: "downloadsPage"
+                anchors.fill: parent
+                visible: !window.inDetailsRoute && NavigationState.activeTab === NavigationState.DownloadsTab
                 Accessible.ignored: !visible
             }
 
@@ -470,13 +490,115 @@ T.ApplicationWindow {
             x: Theme.spaceXl
             y: Math.max(Theme.spaceXl, bannerOverlay.height - height - Theme.spaceXl)
             width: Math.max(0, bannerOverlay.width - Theme.spaceXl * 2)
-            message: BridgeClient.globalError.length > 0 ? BridgeClient.globalError : AuthController.dataExportMessage
-            severity: BridgeClient.globalError.length > 0 ? "error" : "info"
+            message: BridgeClient.globalError.length > 0 ? BridgeClient.globalError : (
+                                                               AuthController.dataExportMessage.length > 0
+                                                               ? AuthController.dataExportMessage :
+                                                                 DownloadsController.toastMessage)
+            severity: BridgeClient.globalError.length > 0 ? "error" : (AuthController.dataExportMessage.length > 0
+                                                                       ? "info" : (DownloadsController.toastIsError
+                                                                                   ? "error" : "info"))
+            primaryActionLabel: BridgeClient.globalError.length === 0 && AuthController.dataExportMessage.length === 0
+                                && DownloadsController.toastCanUndo ? qsTr("Undo") : ""
+            onPrimaryActionTriggered: {
+                if (BridgeClient.globalError.length === 0 && AuthController.dataExportMessage.length === 0) {
+                    DownloadsController.undoToast();
+                }
+            }
             onDismissed: {
                 if (BridgeClient.globalError.length > 0) {
                     BridgeClient.clearGlobalError();
-                } else {
+                } else if (AuthController.dataExportMessage.length > 0) {
                     AuthController.clearDataExportMessage();
+                } else {
+                    DownloadsController.dismissToast();
+                }
+            }
+        }
+    }
+
+    // Active-downloads close confirmation dialog
+    DialogShell {
+        id: closeDownloadsDialog
+
+        parent: window.contentItem
+        anchors.centerIn: parent
+        width: Math.min(window.width - Theme.spaceXl * 2, Theme.dialogWidthMd)
+        padding: Theme.spaceLg
+        titleText: qsTr("Downloads in progress")
+        firstFocusItem: closeCancelButton
+        firstTrapItem: closeCancelButton
+        lastTrapItem: closeQuitButton
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceMd
+            Accessible.role: Accessible.Dialog
+            Accessible.name: closeDownloadsDialog.titleText
+
+            Text {
+                Layout.fillWidth: true
+                text: closeDownloadsDialog.titleText
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontH2
+                font.weight: Font.DemiBold
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: qsTr(
+                          "Active downloads will pause if you quit. You can minimize Stremio to keep downloading in the background.")
+                color: Theme.textSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+                wrapMode: Text.WordWrap
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                AppButton {
+                    id: closeCancelButton
+
+                    variant: "secondary"
+                    text: qsTr("Cancel")
+                    KeyNavigation.tab: closeMinimizeButton
+                    onClicked: closeDownloadsDialog.close()
+                }
+
+                AppButton {
+                    id: closeMinimizeButton
+
+                    variant: "secondary"
+                    text: qsTr("Minimize")
+                    KeyNavigation.backtab: closeCancelButton
+                    KeyNavigation.tab: closeQuitButton
+                    onClicked: {
+                        closeDownloadsDialog.close();
+                        window.showMinimized();
+                    }
+                }
+
+                AppButton {
+                    id: closeQuitButton
+
+                    variant: "primary"
+                    text: qsTr("Pause and quit")
+                    KeyNavigation.backtab: closeMinimizeButton
+                    onClicked: {
+                        closeDownloadsDialog.close();
+                        DownloadsController.pauseAll();
+                        window.confirmedCloseWithDownloads = true;
+                        window.close();
+                    }
                 }
             }
         }
