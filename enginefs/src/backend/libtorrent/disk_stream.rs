@@ -468,6 +468,22 @@ impl LibtorrentDiskFileStream {
         }
     }
 
+    fn poll_seek_to_current(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let Some(file) = self.file.as_mut() else {
+            return Poll::Pending;
+        };
+        poll_file_seek(
+            file,
+            &mut self.file_cursor,
+            &mut self.seek_pending,
+            self.current_pos,
+            cx,
+        )
+    }
+
     fn request_piece_from_libtorrent(&mut self, piece: i32) {
         if self
             .piece_read_retry_at
@@ -649,8 +665,6 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        use tokio::io::AsyncSeek;
-
         if self.playback_permit.is_cancelled() {
             return Poll::Ready(Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
@@ -710,31 +724,10 @@ impl tokio::io::AsyncRead for LibtorrentDiskFileStream {
             }
         }
 
-        if self.file_cursor != self.current_pos {
-            if !self.seek_pending {
-                let target = self.current_pos;
-                let Some(file) = self.file.as_mut() else {
-                    return Poll::Pending;
-                };
-                if let Err(error) = Pin::new(file).start_seek(std::io::SeekFrom::Start(target)) {
-                    return Poll::Ready(Err(error));
-                }
-                self.seek_pending = true;
-            }
-            let Some(file) = self.file.as_mut() else {
-                return Poll::Pending;
-            };
-            match Pin::new(file).poll_complete(cx) {
-                Poll::Ready(Ok(position)) => {
-                    self.file_cursor = position;
-                    self.seek_pending = false;
-                }
-                Poll::Ready(Err(error)) => {
-                    self.seek_pending = false;
-                    return Poll::Ready(Err(error));
-                }
-                Poll::Pending => return Poll::Pending,
-            }
+        match self.poll_seek_to_current(cx) {
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Pending => return Poll::Pending,
         }
 
         let to_read = buf.remaining().min(verified_available).min(256 * 1024);
@@ -833,6 +826,43 @@ impl Drop for LibtorrentDiskFileStream {
     }
 }
 
+fn poll_file_seek(
+    file: &mut tokio::fs::File,
+    file_cursor: &mut u64,
+    seek_pending: &mut bool,
+    target: u64,
+    cx: &mut std::task::Context<'_>,
+) -> Poll<std::io::Result<()>> {
+    use tokio::io::AsyncSeek;
+    while *file_cursor != target {
+        if !*seek_pending {
+            match Pin::new(&mut *file).start_seek(std::io::SeekFrom::Start(target)) {
+                Ok(()) => {
+                    *seek_pending = true;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Other => {
+                    // A prior async read/seek on `tokio::fs::File` is still completing on the
+                    // blocking pool; drain it before issuing the new seek.
+                    *seek_pending = true;
+                }
+                Err(error) => return Poll::Ready(Err(error)),
+            }
+        }
+        match Pin::new(&mut *file).poll_complete(cx) {
+            Poll::Ready(Ok(position)) => {
+                *file_cursor = position;
+                *seek_pending = false;
+            }
+            Poll::Ready(Err(error)) => {
+                *seek_pending = false;
+                return Poll::Ready(Err(error));
+            }
+            Poll::Pending => return Poll::Pending,
+        }
+    }
+    Poll::Ready(Ok(()))
+}
+
 fn blocked_piece_assignments(piece: i32) -> Vec<super::playback::LibtorrentPiecePriority> {
     vec![super::playback::LibtorrentPiecePriority {
         piece,
@@ -907,5 +937,65 @@ mod tests {
         assert_eq!(assignments[0].piece, 42);
         assert_eq!(assignments[0].priority, 7);
         assert_eq!(assignments[0].deadline_ms, Some(0));
+    }
+
+    #[tokio::test]
+    async fn poll_file_seek_drains_pending_read_instead_of_erroring() {
+        use std::io::Write;
+        use std::task::Poll;
+        use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
+
+        let mut tmp = tempfile::NamedTempFile::new().expect("temp file");
+        tmp.write_all(&vec![0x5Au8; 64 * 1024])
+            .expect("write temp file");
+        tmp.flush().expect("flush temp file");
+
+        let mut file = tokio::fs::File::open(tmp.path())
+            .await
+            .expect("open temp file");
+
+        // Trigger a `tokio::fs::File` read that returns Pending so the handle
+        // enters the exact "other file operation is pending" state.
+        let mut raw = vec![0u8; 4096];
+        let mut pending_seen = false;
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        for _ in 0..8 {
+            let mut buf = ReadBuf::new(&mut raw);
+            if matches!(
+                std::pin::Pin::new(&mut file).poll_read(&mut cx, &mut buf),
+                Poll::Pending
+            ) {
+                pending_seen = true;
+                break;
+            }
+        }
+        assert!(
+            pending_seen,
+            "expected at least one tokio::fs::File::poll_read to return Pending"
+        );
+
+        let mut file_cursor = 0u64;
+        let mut seek_pending = false;
+        let target = 32 * 1024u64;
+        let result = std::future::poll_fn(|poll_cx| {
+            super::poll_file_seek(
+                &mut file,
+                &mut file_cursor,
+                &mut seek_pending,
+                target,
+                poll_cx,
+            )
+        })
+        .await;
+
+        assert!(result.is_ok(), "seek should drain pending read: {result:?}");
+        assert_eq!(file_cursor, target);
+        assert!(!seek_pending);
+
+        let mut verify = [0u8; 16];
+        let n = file.read(&mut verify).await.expect("read after seek");
+        assert_eq!(n, 16);
+        assert!(verify.iter().all(|&b| b == 0x5A));
     }
 }
