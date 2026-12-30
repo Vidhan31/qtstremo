@@ -529,6 +529,13 @@ T.ApplicationWindow {
         firstTrapItem: closeCancelButton
         lastTrapItem: closeQuitButton
 
+        background: Rectangle {
+            radius: Theme.radiusLg
+            color: Theme.surface
+            border.color: Theme.borderSubtle
+            border.width: Theme.borderWidth
+        }
+
         contentItem: ColumnLayout {
             spacing: Theme.spaceMd
             Accessible.role: Accessible.Dialog

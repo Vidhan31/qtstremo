@@ -1009,8 +1009,11 @@ Item {
 
                     // Pre-download cache reuse and disk space estimate banner
                     Rectangle {
-                        visible: DetailsController.estimateSelectionId.length > 0
-                                 || DetailsController.estimateError.length > 0
+                        visible: DetailsController.estimateError.length > 0
+                                 || (DetailsController.estimateSelectionId.length > 0
+                                     && (DetailsController.estimateRequiredBytes > 0
+                                         || DetailsController.estimateCachedBytes > 0
+                                         || !DetailsController.estimateHasEnoughSpace))
                         Layout.fillWidth: true
                         implicitHeight: estimateRow.implicitHeight + Theme.spaceSm * 2
                         radius: Theme.radiusMd

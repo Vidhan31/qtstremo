@@ -151,7 +151,7 @@ Item {
             }
 
             AppIconButton {
-                iconName: "episodes"
+                iconName: "refresh"
                 tooltipText: qsTr("Refresh downloads")
                 accessibleName: qsTr("Refresh downloads")
                 onClicked: DownloadsController.refresh()
@@ -304,9 +304,8 @@ Item {
                          && DownloadsController.loaded && !downloadsPageRoot.hasAnyDownloads
                 iconName: "download"
                 title: qsTr("No downloads yet")
-                description: DownloadsController.canAdd ? qsTr(
-                                                              "Open any movie or show and choose Download on a stream to save it for offline viewing.") :
-                                                          qsTr("A Stremio Supporter subscription is required to start new downloads. Existing downloads remain playable here even after a subscription ends.")
+                description: qsTr(
+                                 "Open any movie or show and choose Download on a stream to save it for offline viewing.")
             }
 
             // 5. Grouped title cards
@@ -599,7 +598,10 @@ Item {
                                                                                                 itemRow.entry.progress));
                                                     }
                                                 }
-                                                if (itemRow.reasonText.length > 0) {
+                                                if (itemRow.reasonText.length > 0 && !(itemRow.entry.status
+                                                                                       === "paused"
+                                                                                       && itemRow.entry.queueReason
+                                                                                       === "pausedByUser")) {
                                                     out = qsTr("%1 · %2").arg(out).arg(itemRow.reasonText);
                                                 }
                                                 return out;
@@ -736,7 +738,7 @@ Item {
 
                                     AppIconButton {
                                         visible: !DownloadsController.selectionMode
-                                        iconName: "remove-from-library"
+                                        iconName: "trash"
                                         hoverColor: Theme.danger
                                         tooltipText: qsTr("Delete download")
                                         accessibleName: qsTr("Delete %1").arg(itemRow.displayTitle)
@@ -764,6 +766,13 @@ Item {
         firstFocusItem: removeCancelButton
         firstTrapItem: removeCancelButton
         lastTrapItem: removeConfirmButton
+
+        background: Rectangle {
+            radius: Theme.radiusLg
+            color: Theme.surface
+            border.color: Theme.borderSubtle
+            border.width: Theme.borderWidth
+        }
 
         contentItem: ColumnLayout {
             spacing: Theme.spaceMd

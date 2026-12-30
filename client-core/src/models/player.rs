@@ -1454,7 +1454,6 @@ impl PlayerController {
             return;
         };
         let can_download = !is_local_playback
-            && model.ctx.profile.has_feature::<DesktopEnv>(|f| f.downloads)
             && crate::models::downloads::is_downloadable_stream(&selected.stream)
             && selected.stream_request.is_some()
             && selected.meta_request.is_some();

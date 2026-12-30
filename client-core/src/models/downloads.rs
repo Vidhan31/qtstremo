@@ -12,20 +12,30 @@ use std::{
 };
 
 use core_env::DesktopEnv;
+use futures_util::future;
+use http::Request;
 use stream_server::downloader::{
     DownloadManager, DownloadManagerEvent, DownloadNativeDetails, ImageCacheLookup, QueueReason,
 };
 use stremio_core::{
+    constants::{
+        DOWNLOAD_SUBTITLES_PER_LANGUAGE, SUBTITLES_RESOURCE_NAME, VIDEO_FILENAME_EXTRA_PROP,
+        VIDEO_HASH_EXTRA_PROP, VIDEO_SIZE_EXTRA_PROP,
+    },
     models::player::Selected,
     runtime::{
-        Runtime, RuntimeAction,
+        Env, EnvError, Runtime, RuntimeAction,
         msg::{Action, ActionCtx, ActionDownloads, ActionLoad, ActionStreamingServer},
     },
     types::{
-        addon::ResourceRequest,
-        downloads::{Download, DownloadAssetStatus, DownloadStatus},
+        addon::{AggrRequest, Descriptor, ExtraExt, ResourcePath, ResourceRequest},
+        downloads::{
+            AddDownloadAsset, AddDownloadRequest, Download, DownloadAssetStatus, DownloadOwner,
+            DownloadPackage, DownloadStatus, downloader_url,
+        },
         profile::Profile,
-        resource::{Stream, StreamSource},
+        resource::{MetaItem, Stream, StreamSource, Subtitles},
+        streams::ConvertedStreamSource,
     },
 };
 use url::Url;
@@ -413,15 +423,6 @@ impl DownloadsController {
         let Ok(model) = self.runtime.model() else {
             return;
         };
-        if !model.ctx.profile.has_feature::<DesktopEnv>(|f| f.downloads) {
-            drop(model);
-            self.emit_toast(
-                "Offline downloads require a Stremio Supporter subscription",
-                true,
-                Vec::new(),
-            );
-            return;
-        }
         let (Some(stream_request), Some(meta_request)) = (
             selected.stream_request.clone(),
             selected.meta_request.clone(),
@@ -443,15 +444,31 @@ impl DownloadsController {
             );
             return;
         }
+        // Dispatch directly via the downloader HTTP endpoint instead of
+        // `ActionDownloads::Add`, which upstream `stremio-core` gates on
+        // `profile.has_feature(|f| f.downloads)`.
+        let server_url = model.ctx.profile.settings.streaming_server_url.clone();
+        let context = AddContext::new(&server_url, &self.ipc_key, &model.ctx.profile, meta_request);
+        let stream = selected.stream.clone();
         drop(model);
 
-        self.runtime.dispatch(RuntimeAction {
-            field: Some(AppModelField::Ctx),
-            action: Action::Ctx(ActionCtx::Downloads(ActionDownloads::Add {
-                stream: selected.stream.clone(),
-                stream_request,
-                meta_request,
-            })),
+        let this = self.clone();
+        tokio::spawn(async move {
+            let result = async {
+                let download_url = compute_download_url(&stream, &server_url)
+                    .ok_or_else(|| EnvError::Other("Stream cannot be downloaded".to_owned()))?;
+                let meta_item = fetch_meta_item(&context.meta_request).await?;
+                post_download(&context, &meta_item, download_url, stream, stream_request).await
+            }
+            .await;
+
+            match result {
+                Ok(_) => this.handle_core_download_added(),
+                Err(error) => {
+                    this.handle_core_download_error(DownloadEventErrorKind::Add, &error.message());
+                }
+            }
+            this.refresh();
         });
     }
 
@@ -484,15 +501,6 @@ impl DownloadsController {
         let Ok(model) = self.runtime.model() else {
             return;
         };
-        if !model.ctx.profile.has_feature::<DesktopEnv>(|f| f.downloads) {
-            drop(model);
-            self.emit_toast(
-                "Offline downloads require a Stremio Supporter subscription",
-                true,
-                Vec::new(),
-            );
-            return;
-        }
         if selected.stream.behavior_hints.binge_group.is_none() {
             drop(model);
             self.emit_toast(
@@ -510,16 +518,60 @@ impl DownloadsController {
             self.emit_toast("Season metadata is unavailable", true, Vec::new());
             return;
         };
+        // Dispatch directly via the downloader HTTP endpoint instead of
+        // `ActionDownloads::AddSeason`, which upstream `stremio-core` gates on
+        // `profile.has_feature(|f| f.downloads)`.
+        let server_url = model.ctx.profile.settings.streaming_server_url.clone();
+        let context = AddContext::new(
+            &server_url,
+            &self.ipc_key,
+            &model.ctx.profile,
+            meta_request.clone(),
+        );
+        let library_item = model.ctx.library.items.get(&meta_request.path.id).cloned();
+        let uid = model.ctx.profile.uid();
+        let downloaded = model
+            .ctx
+            .downloads
+            .items
+            .iter()
+            .filter(|download| {
+                download
+                    .owner()
+                    .is_none_or(|owner| Some(&owner.profile_id) == uid.as_ref())
+            })
+            .filter(|download| download.meta_id() == Some(&meta_request.path.id))
+            .filter_map(Download::video_id)
+            .map(ToOwned::to_owned)
+            .collect::<Vec<_>>();
+        let stream = selected.stream;
         drop(model);
 
         self.pending_season_add.store(true, Ordering::Release);
-        self.runtime.dispatch(RuntimeAction {
-            field: Some(AppModelField::Ctx),
-            action: Action::Ctx(ActionCtx::Downloads(ActionDownloads::AddSeason {
-                stream: selected.stream,
+        let this = self.clone();
+        tokio::spawn(async move {
+            let result = fetch_and_post_season(
+                context,
+                server_url,
+                stream,
                 stream_request,
-                meta_request,
-            })),
+                library_item,
+                downloaded,
+            )
+            .await;
+
+            match result {
+                Ok((download_ids, skipped)) => {
+                    this.handle_core_season_added(&download_ids, skipped);
+                }
+                Err(error) => {
+                    this.handle_core_download_error(
+                        DownloadEventErrorKind::SeasonAdd,
+                        &error.message(),
+                    );
+                }
+            }
+            this.refresh();
         });
     }
 
@@ -1330,10 +1382,7 @@ fn project_downloads_sync(
     let authenticated = profile.auth.is_some();
     let server_mismatch =
         profile.settings.streaming_server_url.origin() != embedded_server_url.origin();
-    let can_add = authenticated
-        && !server_mismatch
-        && is_online
-        && profile.has_feature::<DesktopEnv>(|f| f.downloads);
+    let can_add = !server_mismatch && is_online;
     let pref_audio = profile.settings.audio_language.as_deref().unwrap_or("");
     let pref_sub = profile.settings.subtitles_language.as_deref().unwrap_or("");
 
@@ -1539,6 +1588,335 @@ fn project_downloads_sync(
     }
 }
 
+struct AddContext {
+    url: Url,
+    addons: Vec<Descriptor>,
+    owner: Option<DownloadOwner>,
+    languages: Vec<String>,
+    meta_request: ResourceRequest,
+}
+
+impl AddContext {
+    fn new(
+        server_url: &Url,
+        ipc_key: &str,
+        profile: &Profile,
+        meta_request: ResourceRequest,
+    ) -> Self {
+        let mut languages = Vec::new();
+        for lang in [
+            &profile.settings.subtitles_language,
+            &profile.settings.secondary_subtitles_language,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !languages.contains(lang) {
+                languages.push(lang.clone());
+            }
+        }
+        Self {
+            url: downloader_url(server_url, ipc_key, "add", &[]),
+            addons: profile.addons.clone(),
+            owner: profile.auth.as_ref().map(|auth| DownloadOwner {
+                profile_id: auth.user.id.clone(),
+                account_id: auth
+                    .user
+                    .parent_id
+                    .clone()
+                    .unwrap_or_else(|| auth.user.id.clone()),
+            }),
+            languages,
+            meta_request,
+        }
+    }
+}
+
+fn is_http(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
+fn is_same_torrent(a: &Stream, b: &Stream) -> bool {
+    matches!(
+        (&a.source, &b.source),
+        (
+            StreamSource::Torrent { info_hash: a, .. },
+            StreamSource::Torrent { info_hash: b, .. },
+        ) if a == b
+    )
+}
+
+fn compute_download_url(stream: &Stream, server_url: &Url) -> Option<Url> {
+    let converted = stream.convert(Some(server_url)).ok()?;
+    match &converted.source {
+        ConvertedStreamSource::Url { url } if url.scheme() == "magnet" => None,
+        ConvertedStreamSource::Url { url } if url.origin() == server_url.origin() => {
+            let mut url = url.to_owned();
+            url.query_pairs_mut()
+                .append_pair("external", "1")
+                .append_pair("download", "1");
+            Some(url)
+        }
+        ConvertedStreamSource::Url { url } => Some(url.to_owned()),
+        ConvertedStreamSource::Torrent { url, .. } => {
+            let mut torrent_stream_url = url.clone();
+            torrent_stream_url
+                .query_pairs_mut()
+                .clear()
+                .append_pair("external", "1")
+                .append_pair("download", "1");
+            Some(torrent_stream_url)
+        }
+        _ => None,
+    }
+}
+
+async fn fetch_meta_item(meta_request: &ResourceRequest) -> Result<MetaItem, EnvError> {
+    let meta_response =
+        DesktopEnv::addon_transport(&meta_request.base).resource(&meta_request.path);
+    let mut meta_item = MetaItem::try_from(meta_response.await?)
+        .map_err(|_| EnvError::Other("Meta response is not a meta item".to_owned()))?;
+    meta_item
+        .videos
+        .iter_mut()
+        .for_each(|video| video.streams.clear());
+    Ok(meta_item)
+}
+
+async fn fetch_and_post_season(
+    context: AddContext,
+    server_url: Url,
+    stream: Stream,
+    stream_request: ResourceRequest,
+    library_item: Option<stremio_core::types::library::LibraryItem>,
+    downloaded: Vec<String>,
+) -> Result<(Vec<String>, usize), EnvError> {
+    let now = DesktopEnv::now();
+    if !is_downloadable_stream(&stream) {
+        return Err(EnvError::Other(
+            "This source type does not support offline downloads".to_owned(),
+        ));
+    }
+    let picked_url = compute_download_url(&stream, &server_url)
+        .ok_or_else(|| EnvError::Other("Stream cannot be downloaded".to_owned()))?;
+    let meta_item = fetch_meta_item(&context.meta_request).await?;
+    let season = meta_item
+        .videos
+        .iter()
+        .find(|video| video.id == stream_request.path.id)
+        .and_then(|video| video.series_info.as_ref())
+        .map(|series_info| series_info.season)
+        .ok_or_else(|| EnvError::Other("Stream is not an episode".to_owned()))?;
+    let watched = library_item.map(|item| item.state.watched_bitfield(&meta_item.videos));
+    let episodes = meta_item
+        .videos_by_season(season)
+        .into_iter()
+        .filter(|video| video.released.is_none_or(|released| released <= now))
+        .filter(|video| {
+            !watched
+                .as_ref()
+                .is_some_and(|bits| bits.get_video(&video.id))
+        })
+        .filter(|video| !downloaded.contains(&video.id))
+        .collect::<Vec<_>>();
+    let results = future::join_all(episodes.into_iter().map(|video| async {
+        if video.id == stream_request.path.id {
+            return Some(
+                post_download(
+                    &context,
+                    &meta_item,
+                    picked_url.clone(),
+                    stream.clone(),
+                    stream_request.clone(),
+                )
+                .await,
+            );
+        }
+        stream.behavior_hints.binge_group.as_ref()?;
+        let mut episode_request = stream_request.clone();
+        episode_request.path.id.clone_from(&video.id);
+        let response =
+            DesktopEnv::addon_transport(&episode_request.base).resource(&episode_request.path);
+        let streams = Vec::<Stream>::try_from(response.await.ok()?).ok()?;
+        let matches = streams
+            .into_iter()
+            .filter(|episode_stream| episode_stream.is_binge_match(&stream))
+            .collect::<Vec<_>>();
+        let episode_stream = matches
+            .iter()
+            .filter(|episode_stream| is_downloadable_stream(episode_stream))
+            .find(|episode_stream| is_same_torrent(episode_stream, &stream))
+            .or_else(|| {
+                matches
+                    .iter()
+                    .find(|episode_stream| is_downloadable_stream(episode_stream))
+            })?
+            .to_owned();
+        let episode_url = compute_download_url(&episode_stream, &server_url)?;
+        Some(
+            post_download(
+                &context,
+                &meta_item,
+                episode_url,
+                episode_stream,
+                episode_request,
+            )
+            .await,
+        )
+    }))
+    .await;
+    let episodes_count = results.len();
+    let mut download_ids = Vec::new();
+    let mut first_error = None;
+    for item in results.into_iter().flatten() {
+        match item {
+            Ok(download) => download_ids.push(download.id),
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    let skipped = episodes_count - download_ids.len();
+    match first_error {
+        Some(error) if download_ids.is_empty() => Err(error),
+        _ => Ok((download_ids, skipped)),
+    }
+}
+
+async fn collect_subtitle_assets(
+    context: &AddContext,
+    stream: &Stream,
+    stream_request: &ResourceRequest,
+) -> Vec<AddDownloadAsset> {
+    let subtitles_path = ResourcePath {
+        resource: SUBTITLES_RESOURCE_NAME.to_owned(),
+        r#type: stream_request.path.r#type.clone(),
+        id: stream_request.path.id.clone(),
+        extra: vec![]
+            .extend_one(
+                &VIDEO_HASH_EXTRA_PROP,
+                stream.behavior_hints.video_hash.clone(),
+            )
+            .extend_one(
+                &VIDEO_SIZE_EXTRA_PROP,
+                stream
+                    .behavior_hints
+                    .video_size
+                    .map(|size| size.to_string()),
+            )
+            .extend_one(
+                &VIDEO_FILENAME_EXTRA_PROP,
+                stream.behavior_hints.filename.clone(),
+            ),
+    };
+    let subtitles_responses = AggrRequest::AllOfResource(subtitles_path)
+        .plan(&context.addons)
+        .into_iter()
+        .map(|(_, request)| DesktopEnv::addon_transport(&request.base).resource(&request.path))
+        .collect::<Vec<_>>();
+    let addon_subtitles = future::join_all(subtitles_responses)
+        .await
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter_map(|response| Vec::<Subtitles>::try_from(response).ok())
+        .flatten();
+    let subtitles = stream
+        .subtitles
+        .iter()
+        .cloned()
+        .chain(addon_subtitles)
+        .filter(|subtitles| is_http(&subtitles.url))
+        .collect::<Vec<_>>();
+    context
+        .languages
+        .iter()
+        .flat_map(|language| {
+            subtitles
+                .iter()
+                .filter(|subtitles| subtitles.lang.eq_ignore_ascii_case(language))
+                .take(DOWNLOAD_SUBTITLES_PER_LANGUAGE)
+        })
+        .enumerate()
+        .map(|(index, subtitles)| AddDownloadAsset {
+            key: format!("subtitles-{index}"),
+            url: Some(subtitles.url.clone()),
+            content: None,
+            lang: Some(subtitles.lang.clone()),
+            label: subtitles.label.clone(),
+            id: Some(subtitles.id.clone()),
+        })
+        .collect()
+}
+
+async fn post_download(
+    context: &AddContext,
+    meta_item: &MetaItem,
+    download_url: Url,
+    stream: Stream,
+    stream_request: ResourceRequest,
+) -> Result<Download, EnvError> {
+    let video = meta_item
+        .videos
+        .iter()
+        .find(|video| video.id == stream_request.path.id)
+        .cloned();
+    let subtitles_assets = collect_subtitle_assets(context, &stream, &stream_request).await;
+
+    let artwork = [
+        ("poster", meta_item.preview.poster.clone()),
+        ("background", meta_item.preview.background.clone()),
+        ("logo", meta_item.preview.logo.clone()),
+        (
+            "thumbnail",
+            video
+                .as_ref()
+                .and_then(|video| video.thumbnail.as_deref())
+                .and_then(|thumbnail| Url::parse(thumbnail).ok()),
+        ),
+    ];
+    let artwork_assets = artwork.into_iter().filter_map(|(key, url)| {
+        Some(AddDownloadAsset {
+            key: key.to_owned(),
+            url: Some(url.filter(is_http)?),
+            content: None,
+            lang: None,
+            label: None,
+            id: None,
+        })
+    });
+
+    let package = DownloadPackage {
+        meta_request: context.meta_request.clone(),
+        stream_request,
+        stream,
+        meta: meta_item.preview.clone(),
+        video,
+        owner: context.owner.clone(),
+    };
+    let meta_asset = AddDownloadAsset {
+        key: "meta".to_owned(),
+        url: None,
+        content: Some(meta_item.clone()),
+        lang: None,
+        label: None,
+        id: None,
+    };
+    let request = Request::post(context.url.as_str())
+        .header(http::header::CONTENT_TYPE, "application/json")
+        .body(AddDownloadRequest {
+            url: download_url,
+            package,
+            assets: std::iter::once(meta_asset)
+                .chain(artwork_assets)
+                .chain(subtitles_assets)
+                .collect(),
+        })
+        .expect("request builder failed");
+    DesktopEnv::fetch::<_, Download>(request).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1684,5 +2062,221 @@ mod tests {
         assert!(!is_downloadable_stream(&make(StreamSource::YouTube {
             yt_id: "abc".to_owned(),
         })));
+    }
+
+    #[test]
+    fn compute_download_url_handles_http_torrent_and_rejects_unsupported() {
+        let server = Url::parse("http://127.0.0.1:11470").unwrap();
+        let make = |source: StreamSource| Stream {
+            source,
+            name: None,
+            description: None,
+            thumbnail: None,
+            subtitles: Vec::new(),
+            behavior_hints: stremio_core::types::resource::StreamBehaviorHints::default(),
+            badges: Vec::new(),
+        };
+
+        let http_url = Url::parse("https://cdn.example.com/movie.mkv?token=abc").unwrap();
+        assert_eq!(
+            compute_download_url(
+                &make(StreamSource::Url {
+                    url: http_url.clone()
+                }),
+                &server
+            ),
+            Some(http_url)
+        );
+
+        let local_stream = Url::parse("http://127.0.0.1:11470/abc/0").unwrap();
+        assert_eq!(
+            compute_download_url(&make(StreamSource::Url { url: local_stream }), &server),
+            Some(Url::parse("http://127.0.0.1:11470/abc/0?external=1&download=1").unwrap())
+        );
+
+        let magnet =
+            Url::parse("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567").unwrap();
+        assert_eq!(
+            compute_download_url(&make(StreamSource::Url { url: magnet }), &server),
+            None
+        );
+
+        assert_eq!(
+            compute_download_url(
+                &make(StreamSource::YouTube {
+                    yt_id: "dQw4w9WgXcQ".to_owned(),
+                }),
+                &server
+            ),
+            None
+        );
+
+        let torrent = make(StreamSource::Torrent {
+            info_hash: [0xABu8; 20],
+            file_idx: Some(1),
+            announce: Vec::new(),
+            file_must_include: Vec::new(),
+        });
+        let torrent_dl = compute_download_url(&torrent, &server).expect("torrent download url");
+        assert_eq!(torrent_dl.origin(), server.origin());
+        let query: HashMap<_, _> = torrent_dl.query_pairs().into_owned().collect();
+        assert_eq!(query.get("download").map(String::as_str), Some("1"));
+        assert_eq!(query.get("external").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn add_context_deduplicates_languages_and_maps_owner_ids() {
+        use chrono::Utc;
+        use stremio_core::types::addon::ResourcePath;
+        use stremio_core::types::profile::{Auth, AuthKey, GDPRConsent, User, UserId};
+
+        let server = Url::parse("http://127.0.0.1:11470").unwrap();
+        let meta_request = ResourceRequest::new(
+            Url::parse("https://v3-cinemeta.strem.io/manifest.json").unwrap(),
+            ResourcePath::without_extra("meta", "movie", "tt1"),
+        );
+
+        // Signed-out profile: no owner, duplicate language collapses to one entry.
+        let mut guest = Profile::default();
+        guest.settings.subtitles_language = Some("eng".to_owned());
+        guest.settings.secondary_subtitles_language = Some("eng".to_owned());
+        let guest_ctx = AddContext::new(&server, "ipc-1", &guest, meta_request.clone());
+        assert_eq!(guest_ctx.owner, None);
+        assert_eq!(guest_ctx.languages, vec!["eng"]);
+
+        let make_user = |id: &str, parent_id: Option<&str>| User {
+            id: UserId(id.to_owned()),
+            email: "user@example.com".to_owned(),
+            fb_id: None,
+            apple_id: None,
+            avatar: None,
+            last_modified: Utc::now(),
+            date_registered: Utc::now(),
+            trakt: None,
+            premium_expire: None,
+            premium_prefs: None,
+            features: None,
+            parent_id: parent_id.map(|p| UserId(p.to_owned())),
+            gdpr_consent: GDPRConsent {
+                tos: true,
+                privacy: true,
+                marketing: false,
+                from: Some("test".to_owned()),
+            },
+        };
+
+        // Master account: account_id equals profile_id.
+        let mut master = Profile::default();
+        master.auth = Some(Auth {
+            key: AuthKey("k".to_owned()),
+            user: make_user("master-1", None),
+        });
+        master.settings.subtitles_language = Some("eng".to_owned());
+        master.settings.secondary_subtitles_language = Some("spa".to_owned());
+        let master_ctx = AddContext::new(&server, "ipc-1", &master, meta_request.clone());
+        assert_eq!(
+            master_ctx
+                .owner
+                .as_ref()
+                .map(|o| (o.profile_id.0.as_str(), o.account_id.0.as_str())),
+            Some(("master-1", "master-1"))
+        );
+        assert_eq!(master_ctx.languages, vec!["eng", "spa"]);
+
+        // Sub-profile: account_id is parent_id, profile_id is the child user id.
+        let mut child = Profile::default();
+        child.auth = Some(Auth {
+            key: AuthKey("k".to_owned()),
+            user: make_user("child-2", Some("master-1")),
+        });
+        let child_ctx = AddContext::new(&server, "ipc-1", &child, meta_request);
+        assert_eq!(
+            child_ctx
+                .owner
+                .as_ref()
+                .map(|o| (o.profile_id.0.as_str(), o.account_id.0.as_str())),
+            Some(("child-2", "master-1"))
+        );
+    }
+
+    #[test]
+    fn is_same_torrent_matches_by_info_hash_only() {
+        let make = |source: StreamSource| Stream {
+            source,
+            name: None,
+            description: None,
+            thumbnail: None,
+            subtitles: Vec::new(),
+            behavior_hints: stremio_core::types::resource::StreamBehaviorHints::default(),
+            badges: Vec::new(),
+        };
+        let t1 = make(StreamSource::Torrent {
+            info_hash: [0x11u8; 20],
+            file_idx: Some(0),
+            announce: vec!["udp://a.example:6969".to_owned()],
+            file_must_include: Vec::new(),
+        });
+        let t1_other_ep = make(StreamSource::Torrent {
+            info_hash: [0x11u8; 20],
+            file_idx: Some(1),
+            announce: Vec::new(),
+            file_must_include: Vec::new(),
+        });
+        let t2 = make(StreamSource::Torrent {
+            info_hash: [0x22u8; 20],
+            file_idx: Some(0),
+            announce: Vec::new(),
+            file_must_include: Vec::new(),
+        });
+        let http = make(StreamSource::Url {
+            url: Url::parse("https://cdn.example.com/ep1.mkv").unwrap(),
+        });
+
+        assert!(is_same_torrent(&t1, &t1_other_ep));
+        assert!(!is_same_torrent(&t1, &t2));
+        assert!(!is_same_torrent(&t1, &http));
+    }
+
+    #[test]
+    fn project_downloads_sync_gates_on_server_and_connectivity_not_supporter() {
+        let server_url = Url::parse("http://127.0.0.1:11470").unwrap();
+        let remote_url = Url::parse("https://remote.example.com:11470").unwrap();
+        let mut profile = Profile::default();
+        profile.settings.streaming_server_url = server_url.clone();
+        assert!(profile.auth.is_none());
+        assert!(!profile.has_feature::<DesktopEnv>(|f| f.downloads));
+
+        let model = crate::app_model::test_model(
+            profile,
+            stremio_core::types::content_settings::ContentSettingsBucket::new(None),
+        );
+        let online = project_downloads_sync(
+            &model,
+            &HashMap::new(),
+            &stream_server::downloader::DownloadsDiskUsage::default(),
+            &server_url,
+            true,
+        );
+        assert!(online.can_add);
+        assert!(!online.server_mismatch);
+
+        let offline = project_downloads_sync(
+            &model,
+            &HashMap::new(),
+            &stream_server::downloader::DownloadsDiskUsage::default(),
+            &server_url,
+            false,
+        );
+        assert!(!offline.can_add);
+
+        let mismatch = project_downloads_sync(
+            &model,
+            &HashMap::new(),
+            &stream_server::downloader::DownloadsDiskUsage::default(),
+            &remote_url,
+            true,
+        );
+        assert!(!mismatch.can_add);
+        assert!(mismatch.server_mismatch);
     }
 }
