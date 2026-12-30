@@ -12,14 +12,12 @@ SearchController::SearchController(BridgeClient* bridge, QObject* parent)
     : QObject(parent)
     , m_bridge(bridge)
     , m_suggestionsModel(new SearchSuggestionModel(this))
-    , m_resultsModel(new BoardSectionModel(this))
-    , m_onDeviceDownloadsModel(new SearchDownloadListModel(this)) {
+    , m_resultsModel(new BoardSectionModel(this)) {
     if (m_bridge != nullptr) {
         connect(m_bridge, &BridgeClient::searchLocalSynced, this, &SearchController::handleLocalSynced);
         connect(m_bridge, &BridgeClient::searchSubmitted, this, &SearchController::handleSearchSubmitted);
         connect(m_bridge, &BridgeClient::searchResultsSynced, this, &SearchController::handleResultsSynced);
         connect(m_bridge, &BridgeClient::searchHistorySynced, this, &SearchController::handleHistorySynced);
-        connect(m_bridge, &BridgeClient::searchDownloadsSynced, this, &SearchController::handleDownloadsSynced);
         connect(m_bridge, &BridgeClient::profileSwitchedCleanup, this, &SearchController::handleProfileSwitchedCleanup);
         m_bridge->replaySearchState();
     }
@@ -71,10 +69,6 @@ SearchSuggestionModel* SearchController::suggestionsModel() const {
 
 BoardSectionModel* SearchController::resultsModel() const {
     return m_resultsModel;
-}
-
-SearchDownloadListModel* SearchController::onDeviceDownloadsModel() const {
-    return m_onDeviceDownloadsModel;
 }
 
 void SearchController::editQuery(const QString& query) {
@@ -155,14 +149,6 @@ void SearchController::clearSuggestions() {
     }
 }
 
-void SearchController::playDownload(const QString& downloadId) {
-    if (m_bridge.isNull() || downloadId.isEmpty()) {
-        return;
-    }
-    const QByteArray utf8 = downloadId.toUtf8();
-    m_bridge->withActiveSession([&utf8](const auto& session) { session.downloads_play(toRustStr(utf8)); });
-}
-
 void SearchController::handleLocalSynced(const QVector<SearchSuggestionEntry>& suggestions) {
     if (suggestions.isEmpty()) {
         return;
@@ -213,10 +199,6 @@ void SearchController::handleHistorySynced(const QStringList& queries) {
     }
 }
 
-void SearchController::handleDownloadsSynced(const QVector<SearchDownloadEntry>& items) {
-    m_onDeviceDownloadsModel->setItems(items);
-}
-
 void SearchController::handleProfileSwitchedCleanup() {
     ++m_queryGeneration;
     m_query.clear();
@@ -228,7 +210,6 @@ void SearchController::handleProfileSwitchedCleanup() {
     m_recentSearches.clear();
     m_suggestionsModel->clear();
     m_resultsModel->clear();
-    m_onDeviceDownloadsModel->clear();
     emit queryChanged();
     emit submittedQueryChanged();
     emit suggestionsChanged();

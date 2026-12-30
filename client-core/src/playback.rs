@@ -52,11 +52,6 @@ pub struct StreamSelectionView {
     pub score_reasons: Vec<String>,
     pub filtered: bool,
     pub badges: Vec<StreamBadgeView>,
-    pub can_download: bool,
-    pub can_download_season: bool,
-    pub download_id: String,
-    pub download_status: String,
-    pub download_progress: f32,
 }
 
 fn project_badge(badge: &StreamBadge) -> Option<StreamBadgeView> {
@@ -325,12 +320,6 @@ impl PlaybackSelections {
                     score: 0,
                     score_reasons: Vec::new(),
                     filtered: false,
-                    can_download: crate::models::downloads::is_downloadable_stream(stream),
-                    can_download_season: stream.behavior_hints.binge_group.is_some()
-                        && resource.request.path.r#type == "series",
-                    download_id: String::new(),
-                    download_status: String::new(),
-                    download_progress: 0.0,
                 });
                 rank_inputs.push(stream_ranking::RankInput {
                     id,

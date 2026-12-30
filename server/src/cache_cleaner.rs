@@ -161,22 +161,13 @@ async fn clean_cache(state: &Arc<AppState>) -> anyhow::Result<()> {
         state.engine.get_all_statistics().await,
         &mut protected_paths,
     );
-    for copy_path in state.engine.protected_copy_paths() {
-        protected_paths.insert(copy_path);
-    }
     if distinct_download_engine {
         collect_protected_paths(
             &state.download_engine.download_dir,
             state.download_engine.get_all_statistics().await,
             &mut protected_paths,
         );
-        for copy_path in state.download_engine.protected_copy_paths() {
-            protected_paths.insert(copy_path);
-        }
     }
-    // Always protect the persistent offline downloads root even if a user
-    // somehow pointed a cache root at an ancestor directory.
-    protected_paths.insert(state.download_manager.root_dir().to_path_buf());
 
     evict_scanned_files(scanned, &protected_paths, limit).await;
     Ok(())

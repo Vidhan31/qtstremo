@@ -2,7 +2,6 @@
 
 #include "BoardSectionModel.h"
 #include "BridgeTypes.h"
-#include "SearchDownloadListModel.h"
 #include "SearchSuggestionModel.h"
 
 #include <QObject>
@@ -36,7 +35,6 @@ class SearchController : public QObject {
     Q_PROPERTY(bool hasRecentSearches READ hasRecentSearches NOTIFY recentSearchesChanged FINAL)
     Q_PROPERTY(stremio::qt::SearchSuggestionModel* suggestionsModel READ suggestionsModel CONSTANT FINAL)
     Q_PROPERTY(stremio::qt::BoardSectionModel* resultsModel READ resultsModel CONSTANT FINAL)
-    Q_PROPERTY(stremio::qt::SearchDownloadListModel* onDeviceDownloadsModel READ onDeviceDownloadsModel CONSTANT FINAL)
 
 public:
     explicit SearchController(BridgeClient* bridge, QObject* parent = nullptr);
@@ -53,7 +51,6 @@ public:
     bool hasRecentSearches() const;
     SearchSuggestionModel* suggestionsModel() const;
     BoardSectionModel* resultsModel() const;
-    SearchDownloadListModel* onDeviceDownloadsModel() const;
 
     Q_INVOKABLE void editQuery(const QString& query);
     Q_INVOKABLE void submitSearch(const QString& query);
@@ -62,7 +59,6 @@ public:
     Q_INVOKABLE void loadNextPage(int index);
     Q_INVOKABLE void catalogRetry(int index);
     Q_INVOKABLE void clearSuggestions();
-    Q_INVOKABLE void playDownload(const QString& downloadId);
 
 signals:
     void queryChanged();
@@ -76,13 +72,11 @@ private:
     void handleSearchSubmitted(const QString& query);
     void handleResultsSynced(const SearchResultsSyncState& state);
     void handleHistorySynced(const QStringList& queries);
-    void handleDownloadsSynced(const QVector<SearchDownloadEntry>& items);
     void handleProfileSwitchedCleanup();
 
     QPointer<BridgeClient> m_bridge;
     SearchSuggestionModel* m_suggestionsModel = nullptr;
     BoardSectionModel* m_resultsModel = nullptr;
-    SearchDownloadListModel* m_onDeviceDownloadsModel = nullptr;
     QString m_query;
     QString m_submittedQuery;
     int m_catalogCount = 0;

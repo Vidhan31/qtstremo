@@ -41,9 +41,6 @@ pub fn global_state_generation() -> u64 {
 pub mod jni;
 
 /// HTTP error types and Axum response conversion.
-/// Persistent offline download manager and wire types.
-pub mod downloader;
-pub use downloader::TrustedInProcess;
 pub mod error;
 pub use error::{AppError, AppResult};
 
@@ -107,9 +104,6 @@ pub struct ServerConfig {
     pub enable_background_update_checker: bool,
     /// Enable background local media directory scanning.
     pub enable_local_addon_scan: bool,
-    /// Optional IPC key authenticating `/{ipc_key}/downloader/*`.
-    /// When `None`, the downloader HTTP endpoints remain disabled.
-    pub download_ipc_key: Option<String>,
     /// Maximum duration to wait for graceful shutdown.
     pub graceful_shutdown_timeout: Duration,
 }
@@ -142,7 +136,6 @@ impl ServerConfig {
             enable_ssdp_discovery: false,
             enable_background_update_checker: false,
             enable_local_addon_scan: false,
-            download_ipc_key: None,
             graceful_shutdown_timeout: Duration::from_secs(3),
         }
     }
@@ -168,7 +161,6 @@ impl ServerConfig {
             enable_ssdp_discovery: true,
             enable_background_update_checker: true,
             enable_local_addon_scan: true,
-            download_ipc_key: None,
             graceful_shutdown_timeout: Duration::from_secs(3),
         }
     }
@@ -323,21 +315,16 @@ fn dir_name_for_log(path: &std::path::Path) -> String {
     )
 }
 
-/// Path as recorded on the request span. `/proxy/…`, `/tracks/…`, and
-/// `/{ipc_key}/downloader/…` embed secrets (target URLs, tokens, or IPC key)
-/// in the path itself, so they collapse to constants.
-pub(crate) fn span_path(path: &str) -> String {
+/// Path as recorded on the request span. `/proxy/…` paths embed the target
+/// URL and custom headers (including bearer credentials) in the path
+/// itself, so they collapse to a constant.
+fn span_path(path: &str) -> String {
     if path.starts_with("/proxy/") {
         "/proxy/<redacted>".to_owned()
     } else if path.starts_with("/tracks/") {
         // `/tracks/{*url}` embeds the percent-encoded media URL (tokens
         // included) in the path, so it collapses like `/proxy/…`.
         "/tracks/<redacted>".to_owned()
-    } else if let Some(rest) = path.strip_prefix('/')
-        && let Some((_key, tail)) = rest.split_once("/downloader")
-        && (tail.is_empty() || tail.starts_with('/'))
-    {
-        format!("/<ipc-key>/downloader{tail}")
     } else {
         path.to_owned()
     }
@@ -634,11 +621,6 @@ async fn run_inner(
     state.http_addr = public_http_addr;
     state.settings_update_lock = settings_update_lock;
     state.update_install_exit_enabled = cfg.enable_update_exit;
-    state
-        .download_manager
-        .set_ipc_key(cfg.download_ipc_key.clone())
-        .await;
-    state.download_manager.start().await;
 
     if let Ok(mut guard) = GLOBAL_STATE.write() {
         *guard = Some(state.clone());
@@ -680,7 +662,6 @@ async fn run_inner(
         ));
     }
 
-    let download_manager_for_shutdown = Arc::clone(&state.download_manager);
     let app = build_router(state);
 
     tracing::info!("listening on {}", bound_http_addr);
@@ -787,9 +768,6 @@ async fn run_inner(
     };
 
     diagnostics::logging::begin_shutdown();
-    download_manager_for_shutdown
-        .checkpoint_for_shutdown()
-        .await;
     for task in background_tasks {
         task.abort();
     }
@@ -869,7 +847,7 @@ pub fn build_router(state: AppState) -> Router {
         StatusCode::METHOD_NOT_ALLOWED
     }
 
-    let public_routes = Router::new()
+    Router::new()
         .route("/", get(root_redirect))
         .route("/heartbeat", get(routes::system::heartbeat))
         .route("/stats.json", get(routes::system::get_stats))
@@ -896,6 +874,7 @@ pub fn build_router(state: AppState) -> Router {
             "/{infoHash}/create",
             get(routes::engine::create_magnet_get).post(routes::engine::create_magnet),
         )
+        .nest("/{ipc_key}/downloader", routes::downloader::router())
         .route("/{infoHash}/remove", get(routes::engine::remove_engine))
         .route(
             "/{infoHash}/stats.json",
@@ -983,16 +962,6 @@ pub fn build_router(state: AppState) -> Router {
         .route("/thumb.jpg", get(|| async { StatusCode::NOT_FOUND }))
         .nest("/casting", routes::casting::router())
         .route("/favicon.ico", get(|| async { StatusCode::NOT_FOUND }))
-        .layer(CorsLayer::permissive());
-
-    // Mount downloader routes outside the global permissive CORS layer so
-    // browser origins cannot read authenticated local download responses.
-    let downloader_routes =
-        Router::new().nest("/{ipc_key}/downloader", routes::downloader::router());
-
-    Router::new()
-        .merge(downloader_routes)
-        .merge(public_routes)
         .fallback(fallback_handler)
         .method_not_allowed_fallback(method_not_allowed_handler)
         .layer(
@@ -1014,6 +983,7 @@ pub fn build_router(state: AppState) -> Router {
                     tower_http::trace::DefaultOnFailure::new().level(tracing::Level::ERROR),
                 ),
         )
+        .layer(CorsLayer::permissive())
         .with_state(state)
 }
 
@@ -1055,14 +1025,6 @@ mod log_filter_tests {
         assert_eq!(
             span_path("/tracks/https%3A%2F%2Fcdn.example%2Fmovie.mkv%3Ftoken%3Dsekrit"),
             "/tracks/<redacted>"
-        );
-        assert_eq!(
-            span_path("/super-secret-ipc-key/downloader/getAll"),
-            "/<ipc-key>/downloader/getAll"
-        );
-        assert_eq!(
-            span_path("/super-secret-ipc-key/downloader"),
-            "/<ipc-key>/downloader"
         );
     }
 }

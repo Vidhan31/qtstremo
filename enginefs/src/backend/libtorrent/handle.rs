@@ -199,79 +199,6 @@ impl LibtorrentTorrentHandle {
             .await
     }
 
-    async fn file_piece_coverage(
-        &self,
-        file_idx: usize,
-    ) -> Option<crate::backend::FilePieceCoverage> {
-        let session = self.session.read().await;
-        let handle = session.find_torrent(&self.info_hash).ok()?;
-        let piece_length = u64::try_from(handle.piece_length()).ok()?;
-        if piece_length == 0 {
-            return None;
-        }
-        let files = handle.files();
-        let file = files.get(file_idx)?;
-        let file_offset = files
-            .iter()
-            .take(file_idx)
-            .map(|entry| u64::try_from(entry.size.max(0)).unwrap_or(0))
-            .sum::<u64>();
-        let file_size = u64::try_from(file.size.max(0)).unwrap_or(0);
-        let num_pieces = handle.num_pieces();
-        let presence = if num_pieces > 0 {
-            handle.piece_presence(0, num_pieces - 1)
-        } else {
-            Vec::new()
-        };
-        let (cached_bytes, is_complete) = crate::backend::exact_file_cached_bytes(
-            file_offset,
-            file_size,
-            piece_length,
-            &presence,
-        );
-        Some(crate::backend::FilePieceCoverage {
-            cached_bytes,
-            total_bytes: file_size,
-            is_complete,
-            piece_length,
-        })
-    }
-
-    async fn pack_piece_coverage(&self, file_indices: &[usize]) -> Option<(u64, u64)> {
-        let session = self.session.read().await;
-        let handle = session.find_torrent(&self.info_hash).ok()?;
-        let piece_length = u64::try_from(handle.piece_length()).ok()?;
-        if piece_length == 0 {
-            return None;
-        }
-        let files = handle.files();
-        let mut ranges = Vec::with_capacity(file_indices.len());
-        let mut offset = 0u64;
-        let mut all_ranges = Vec::with_capacity(files.len());
-        for entry in &files {
-            let size = u64::try_from(entry.size.max(0)).unwrap_or(0);
-            all_ranges.push((offset, size));
-            offset = offset.saturating_add(size);
-        }
-        for &idx in file_indices {
-            if let Some(&range) = all_ranges.get(idx) {
-                ranges.push(range);
-            }
-        }
-        let num_pieces = handle.num_pieces();
-        let presence = if num_pieces > 0 {
-            handle.piece_presence(0, num_pieces - 1)
-        } else {
-            Vec::new()
-        };
-        Some(crate::backend::exact_pack_piece_bytes(
-            &ranges,
-            piece_length,
-            &presence,
-            Some(offset),
-        ))
-    }
-
     async fn resume_torrent(&self) -> Result<()> {
         tracing::trace!(
             info_hash = %self.info_hash,
@@ -953,20 +880,6 @@ impl TorrentHandleTrait for LibtorrentTorrentHandle {
 
     fn is_file_complete(&self, file_idx: usize) -> impl std::future::Future<Output = bool> + Send {
         self.is_file_complete(file_idx)
-    }
-
-    fn file_piece_coverage(
-        &self,
-        file_idx: usize,
-    ) -> impl std::future::Future<Output = Option<crate::backend::FilePieceCoverage>> + Send {
-        self.file_piece_coverage(file_idx)
-    }
-
-    fn pack_piece_coverage(
-        &self,
-        file_indices: &[usize],
-    ) -> impl std::future::Future<Output = Option<(u64, u64)>> + Send {
-        self.pack_piece_coverage(file_indices)
     }
 
     fn manages_playback_lifecycle(&self) -> bool {

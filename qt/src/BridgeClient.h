@@ -117,7 +117,6 @@ public:
     void replayContentSettingsState() const;
     void replaySettingsState() const;
     void replayBoardCatalogsState() const;
-    void replayDownloadsState() const;
 
 signals:
     void lastPongChanged();
@@ -212,15 +211,6 @@ signals:
     void communityAddonsUnavailable(const QString& message, std::uint64_t revision);
     void communityAdultUnlocked();
 
-    void downloadsSynced(const stremio::qt::DownloadsSyncState& state);
-    void downloadProgressUpdated(const stremio::qt::DownloadProgressPatchEntry& patch);
-    void downloadEstimateUpdated(const stremio::qt::DownloadEstimateEntry& estimate);
-    void downloadToastReceived(const stremio::qt::DownloadToastEntry& toast);
-    void searchDownloadsSynced(const QVector<stremio::qt::SearchDownloadEntry>& items);
-    void playerDownloadStateUpdated(const QString& downloadId, const QString& status, double progress, bool canDownload,
-                                    bool isLocalPlayback);
-    void downloadsActiveCountChanged(int count);
-
 private:
     void handleRustLoading(bool loading);
     void handleRustSessionStarted(bool ok, const QString& error);
@@ -300,14 +290,6 @@ private:
                                          std::uint64_t revision);
     void handleRustCommunityAddonsUnavailable(const QString& message, std::uint64_t revision);
     void handleRustCommunityAdultUnlocked();
-    void handleRustDownloadsSynced(const DownloadsSyncState& state);
-    void handleRustDownloadProgressUpdated(const DownloadProgressPatchEntry& patch);
-    void handleRustDownloadEstimateUpdated(const DownloadEstimateEntry& estimate);
-    void handleRustDownloadToast(const DownloadToastEntry& toast);
-    void handleRustSearchDownloadsSynced(const QVector<SearchDownloadEntry>& items);
-    void handleRustPlayerDownloadStateUpdated(const QString& downloadId, const QString& status, double progress,
-                                              bool canDownload, bool isLocalPlayback);
-    void handleRustDownloadsActiveCountChanged(int count);
     void handleRustImageFetched(std::uint64_t requestId, bool ok, bool encoded, std::uint32_t width,
                                 std::uint32_t height, const QByteArray& data, const QString& error);
 

@@ -1,6 +1,4 @@
-use crate::net::{
-    LookupFuture, PublicOnlyResolver, checked_resolved_addrs, is_non_public_host, system_dns_lookup,
-};
+use crate::net::{checked_resolved_addrs, is_non_public_host};
 use crate::state::AppState;
 use axum::{
     Json,
@@ -10,9 +8,57 @@ use axum::{
 };
 use enginefs::backend::{SubtitleTrack, TorrentHandle};
 use futures_util::StreamExt;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::{Deserialize, Serialize};
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::LazyLock;
 use tokio::io::AsyncReadExt;
+
+type DnsError = Box<dyn std::error::Error + Send + Sync>;
+type LookupFuture = Pin<Box<dyn Future<Output = std::io::Result<Vec<SocketAddr>>> + Send>>;
+
+fn system_dns_lookup(host: &str) -> LookupFuture {
+    let host = host.to_owned();
+    Box::pin(async move { Ok(tokio::net::lookup_host((host.as_str(), 0)).await?.collect()) })
+}
+
+/// Resolver that validates every resolved address before reqwest connects.
+/// Because reqwest uses the returned socket addresses directly, the address
+/// checked here is the address connected to (no second DNS lookup window).
+struct PublicOnlyResolver {
+    lookup: fn(&str) -> LookupFuture,
+}
+
+impl PublicOnlyResolver {
+    fn system() -> Self {
+        Self {
+            lookup: system_dns_lookup,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_lookup(lookup: fn(&str) -> LookupFuture) -> Self {
+        Self { lookup }
+    }
+}
+
+impl Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        let lookup = self.lookup;
+        Box::pin(async move {
+            let addrs = lookup(&host)
+                .await
+                .map_err(|error| -> DnsError { Box::new(error) })?;
+            let addrs = checked_resolved_addrs(&host, addrs)
+                .map_err(|error| -> DnsError { Box::new(std::io::Error::other(error)) })?;
+            let addrs: Addrs = Box::new(addrs.into_iter());
+            Ok(addrs)
+        })
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct RpcResponse<T> {
@@ -692,7 +738,6 @@ fn apply_subtitle_offset(content: &str, offset_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::SocketAddr;
     use std::sync::Arc;
 
     #[test]

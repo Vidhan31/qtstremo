@@ -505,15 +505,10 @@ impl StreamActionController {
         let Ok(model) = self.runtime.model() else {
             return;
         };
-        let mut views = self.playback_selections.rebuild(
+        let views = self.playback_selections.rebuild(
             &model.meta_details,
             &model.ctx.profile.addons,
             &model.ctx.content_settings,
-        );
-        models::downloads::enrich_stream_views_with_downloads(
-            &model,
-            &self.playback_selections,
-            &mut views,
         );
         drop(model);
         event_loop::project_stream_selection_views(&self.ui, views);
@@ -654,13 +649,11 @@ pub struct AppSession {
     pub community_addons: CommunityAddonsController,
     pub details: DetailsController,
     pub player: crate::models::player::PlayerController,
-    pub downloads: crate::models::downloads::DownloadsController,
     pub settings: SettingsController,
     pub settings_bootstrap: SettingsBootstrapView,
     pub profiles: crate::models::profiles_manager::ProfilesManagerController,
     pub streams: StreamActionController,
     pub window: WindowController,
-    downloads_event_task: tokio::task::JoinHandle<()>,
     event_loop_shutdown: tokio::sync::oneshot::Sender<()>,
     event_loop_task: tokio::task::JoinHandle<event_loop::RuntimeEventReceiver>,
     command_task: tokio::task::JoinHandle<()>,
@@ -719,14 +712,12 @@ impl AppSession {
             }
         }
 
-        let ipc_key = uuid::Uuid::new_v4().to_string();
         let server_cfg = stream_server::ServerConfig {
             http_addr: std::net::SocketAddr::from(([127, 0, 0, 1], config.torrent_port)),
             config_dir: Some(paths::get().streaming_server().to_path_buf()),
             cache_dir: Some(paths::get().streaming_server_cache().to_path_buf()),
             print_startup: true,
             init_logging: false,
-            download_ipc_key: Some(ipc_key.clone()),
             ..stream_server::ServerConfig::embedded()
         };
         tracing::info!("launching stream-server engine");
@@ -764,18 +755,9 @@ impl AppSession {
         }
         let server_url = format!("http://{}", server_handle.http_addr());
         let embedded_url = url::Url::parse(&server_url)?;
-        core_env::install_embedded_ipc_key(Some(ipc_key.clone()));
-        let download_manager = stream_server::GLOBAL_STATE
-            .read()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|s| Arc::clone(&s.download_manager)))
-            .ok_or_else(|| anyhow::anyhow!("stream-server download manager unavailable"))?;
-        download_manager
-            .set_image_cache_lookup(Arc::new(crate::models::downloads::ClientImageCacheLookup))
-            .await;
         startup_storage.profile.settings.streaming_server_url = streaming_server_at_startup(
             &startup_storage.profile.settings.streaming_server_url,
-            embedded_url.clone(),
+            embedded_url,
             &startup_storage.server_urls,
         );
         ui.emit(UiEvent::ServerStatus {
@@ -846,7 +828,6 @@ impl AppSession {
             remote_addons,
             addon_details: stremio_core::models::addon_details::AddonDetails::default(),
             streaming_server,
-            downloads: stremio_core::models::downloads::Downloads::default(),
             profiles_manager,
         };
 
@@ -903,27 +884,12 @@ impl AppSession {
         });
 
         let community_addons = CommunityAddonsController::new();
-        let local_playback = crate::models::downloads::LocalPlaybackRegistry::default();
-        let downloads = crate::models::downloads::DownloadsController::new(
+        let player = Arc::new(crate::models::player::PlayerController::new(
             Arc::clone(&runtime),
             navigation.clone(),
             ui.clone(),
-            Arc::clone(&playback_selections),
-            Arc::clone(&download_manager),
-            embedded_url.clone(),
-            ipc_key.clone(),
-            local_playback.clone(),
-        );
-        let downloads_event_task = downloads.start_event_bridge();
-        let player = Arc::new(
-            crate::models::player::PlayerController::new(
-                Arc::clone(&runtime),
-                navigation.clone(),
-                ui.clone(),
-                media_session,
-            )
-            .with_downloads(local_playback, downloads.clone()),
-        );
+            media_session,
+        ));
         let (event_loop_shutdown, event_loop_shutdown_rx) = tokio::sync::oneshot::channel();
         let event_loop_task = event_loop::start_event_loop(
             rx,
@@ -936,17 +902,7 @@ impl AppSession {
             Arc::clone(&discord_rpc),
             community_addons.clone(),
             Arc::clone(&player),
-            Some(downloads.clone()),
         );
-
-        // Target Ctx specifically so we initialize the modern downloads index
-        // without triggering the duplicate legacy StreamingServer.downloads fetch.
-        if downloads.is_using_embedded_server() {
-            runtime.dispatch(RuntimeAction {
-                field: Some(AppModelField::Ctx),
-                action: Action::StreamingServer(ActionStreamingServer::SetIpcKey(ipc_key)),
-            });
-        }
 
         let auth = AuthController::new(Arc::clone(&runtime), ui.clone(), Arc::clone(&ui_state));
         let board = BoardController::new(
@@ -954,8 +910,7 @@ impl AppSession {
             navigation.clone(),
             ui.clone(),
             Arc::clone(&ui_state),
-        )
-        .with_downloads(downloads.clone());
+        );
         let calendar =
             CalendarController::new(Arc::clone(&runtime), navigation.clone(), ui.clone());
         let discover = DiscoverController::new(
@@ -969,8 +924,7 @@ impl AppSession {
             navigation.clone(),
             ui.clone(),
             Arc::clone(&ui_state),
-        )
-        .with_downloads(downloads.clone());
+        );
         let search = SearchController::new(
             Arc::clone(&runtime),
             navigation.clone(),
@@ -1075,13 +1029,11 @@ impl AppSession {
             community_addons,
             details,
             player: (*player).clone(),
-            downloads,
             settings,
             settings_bootstrap,
             profiles: profiles_controller,
             streams: streams_controller,
             window: window_controller,
-            downloads_event_task,
             event_loop_shutdown,
             event_loop_task,
             command_task,
@@ -1113,8 +1065,6 @@ impl AppSession {
             );
         }
         self.player.report_unload();
-        self.downloads_event_task.abort();
-        core_env::install_embedded_ipc_key(None);
         self.command_task.abort();
         // Signal the event loop to stop emitting UI updates and return `rx`
         // rather than aborting it: dropping `rx` while `stremio-core` effects
@@ -1338,9 +1288,6 @@ pub fn sync_tab_from_model(
             {
                 ui.emit(UiEvent::CalendarSynced(view));
             }
-        }
-        Tab::Downloads => {
-            // Downloads refreshes directly via `DownloadsController::refresh` when selected.
         }
         Tab::Settings => {
             let snapshot = runtime.model().ok().map(|model| {

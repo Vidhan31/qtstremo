@@ -59,7 +59,6 @@ pub struct BoardController {
     ui: UiHandle,
     ui_state: Arc<AppUiState>,
     catalog_loader: tokio::sync::mpsc::Sender<usize>,
-    downloads: Option<crate::models::downloads::DownloadsController>,
 }
 
 impl_opaque_debug!(BoardController);
@@ -79,17 +78,7 @@ impl BoardController {
             ui,
             ui_state,
             catalog_loader,
-            downloads: None,
         }
-    }
-
-    #[must_use]
-    pub fn with_downloads(
-        mut self,
-        downloads: crate::models::downloads::DownloadsController,
-    ) -> Self {
-        self.downloads = Some(downloads);
-        self
     }
 
     pub fn catalog_visible(&self, index: i32) {
@@ -196,22 +185,14 @@ impl BoardController {
                     )
                 })
         });
-        if let Some((_media_type, video_id, saved_stream)) = play_info.as_ref() {
-            if let Some(video_id) = video_id.as_deref()
-                && let Some(downloads) = &self.downloads
-                && downloads.try_play_offline_for_video(&id, video_id)
-            {
-                return;
-            }
-            if let Some(saved_stream) = saved_stream.as_ref() {
-                crate::deep_link::open_saved_stream(
-                    &self.ui,
-                    &self.runtime,
-                    &self.navigation,
-                    saved_stream.clone(),
-                );
-                return;
-            }
+        if let Some((_media_type, _video_id, Some(saved_stream))) = play_info.as_ref() {
+            crate::deep_link::open_saved_stream(
+                &self.ui,
+                &self.runtime,
+                &self.navigation,
+                saved_stream.clone(),
+            );
+            return;
         }
         crate::models::details::open_details_route(&self.ui, &self.runtime, &self.navigation, &id);
         if let Some((media_type, video_id, _saved_stream)) = play_info {
@@ -470,26 +451,17 @@ pub fn build_sync(
     // Fetched before fingerprinting: a streams-bucket-only change
     // flips Continue Watching `can_play` without touching any
     // library-item field, and must still re-emit the board.
-    let (saved_stream_keys, offline_keys) = runtime
+    let saved_stream_keys = runtime
         .model()
         .ok()
         .map(|model| {
-            let saved = model
+            model
                 .ctx
                 .streams
                 .items
                 .keys()
                 .cloned()
-                .collect::<std::collections::HashSet<_>>();
-            let uid = model.ctx.profile.uid();
-            let offline = model
-                .ctx
-                .downloads
-                .visible(&uid)
-                .filter(|d| d.status == stremio_core::types::downloads::DownloadStatus::Finished)
-                .filter_map(|d| Some((d.meta_id()?.to_owned(), d.video_id()?.to_owned())))
-                .collect::<std::collections::HashSet<_>>();
-            (saved, offline)
+                .collect::<std::collections::HashSet<_>>()
         })
         .unwrap_or_default();
 
@@ -546,9 +518,6 @@ pub fn build_sync(
                 meta_id: library_item.id.clone(),
                 video_id: video_id.to_owned(),
             })
-        }));
-        fingerprint.bool(effective_video_id.is_some_and(|video_id| {
-            offline_keys.contains(&(library_item.id.clone(), video_id.to_owned()))
         }));
     }
     // Custom titles and hidden state never reach the Core catalog model, so
@@ -609,14 +578,10 @@ pub fn build_sync(
                 progress_value: crate::models::progress_to_f32((prog / 100.0).clamp(0.0, 1.0)),
                 new_videos: i32::try_from(item.notifications.min(99)).unwrap_or(99),
                 can_play: effective_video_id.is_some_and(|video_id| {
-                    offline_keys.contains(&(library_item.id.clone(), video_id.to_owned()))
-                        || saved_stream_keys.contains(&StreamsItemKey {
-                            meta_id: library_item.id.clone(),
-                            video_id: video_id.to_owned(),
-                        })
-                }),
-                is_offline_available: effective_video_id.is_some_and(|video_id| {
-                    offline_keys.contains(&(library_item.id.clone(), video_id.to_owned()))
+                    saved_stream_keys.contains(&StreamsItemKey {
+                        meta_id: library_item.id.clone(),
+                        video_id: video_id.to_owned(),
+                    })
                 }),
             }
         })
@@ -956,7 +921,6 @@ mod tests {
             ),
             addon_details: stremio_core::models::addon_details::AddonDetails::default(),
             streaming_server,
-            downloads: stremio_core::models::downloads::Downloads::default(),
             profiles_manager: stremio_core::models::profiles_manager::ProfilesManager::default(),
         };
         let (runtime, rx) = Runtime::<core_env::DesktopEnv, _>::new(model, vec![], 16);
@@ -1161,7 +1125,6 @@ mod tests {
             ),
             addon_details: stremio_core::models::addon_details::AddonDetails::default(),
             streaming_server,
-            downloads: stremio_core::models::downloads::Downloads::default(),
             profiles_manager: stremio_core::models::profiles_manager::ProfilesManager::default(),
         };
         let (runtime, rx) = Runtime::<core_env::DesktopEnv, _>::new(model, vec![], 16);

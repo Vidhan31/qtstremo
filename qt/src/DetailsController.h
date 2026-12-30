@@ -62,15 +62,6 @@ class DetailsController : public QObject {
     Q_PROPERTY(QString userRatingError READ userRatingError NOTIFY userRatingChanged FINAL)
     Q_PROPERTY(QString playerOpeningTitle READ playerOpeningTitle NOTIFY playerOpeningChanged FINAL)
     Q_PROPERTY(QString playerOpeningStream READ playerOpeningStream NOTIFY playerOpeningChanged FINAL)
-    Q_PROPERTY(QString estimateSelectionId READ estimateSelectionId NOTIFY downloadEstimateChanged FINAL)
-    Q_PROPERTY(double estimateTotalBytes READ estimateTotalBytes NOTIFY downloadEstimateChanged FINAL)
-    Q_PROPERTY(double estimateCachedBytes READ estimateCachedBytes NOTIFY downloadEstimateChanged FINAL)
-    Q_PROPERTY(double estimateRemainingBytes READ estimateRemainingBytes NOTIFY downloadEstimateChanged FINAL)
-    Q_PROPERTY(double estimateRequiredBytes READ estimateRequiredBytes NOTIFY downloadEstimateChanged FINAL)
-    Q_PROPERTY(double estimateAvailableBytes READ estimateAvailableBytes NOTIFY downloadEstimateChanged FINAL)
-    Q_PROPERTY(bool estimateAvailableKnown READ estimateAvailableKnown NOTIFY downloadEstimateChanged FINAL)
-    Q_PROPERTY(bool estimateHasEnoughSpace READ estimateHasEnoughSpace NOTIFY downloadEstimateChanged FINAL)
-    Q_PROPERTY(QString estimateError READ estimateError NOTIFY downloadEstimateChanged FINAL)
     Q_PROPERTY(stremio::qt::EpisodeListModel* episodesModel READ episodesModel CONSTANT FINAL)
     Q_PROPERTY(stremio::qt::StreamListModel* streamsModel READ streamsModel CONSTANT FINAL)
 
@@ -117,15 +108,6 @@ public:
     QString userRatingError() const;
     QString playerOpeningTitle() const;
     QString playerOpeningStream() const;
-    QString estimateSelectionId() const;
-    double estimateTotalBytes() const;
-    double estimateCachedBytes() const;
-    double estimateRemainingBytes() const;
-    double estimateRequiredBytes() const;
-    double estimateAvailableBytes() const;
-    bool estimateAvailableKnown() const;
-    bool estimateHasEnoughSpace() const;
-    QString estimateError() const;
     EpisodeListModel* episodesModel() const;
     StreamListModel* streamsModel() const;
 
@@ -151,10 +133,6 @@ public:
     Q_INVOKABLE void setShowFilteredStreams(bool show);
     Q_INVOKABLE bool copyStreamLink(const QString& streamId);
     Q_INVOKABLE bool copyMagnetLink(const QString& streamId);
-    Q_INVOKABLE void downloadStream(const QString& streamId);
-    Q_INVOKABLE void downloadSeasonForStream(const QString& streamId);
-    Q_INVOKABLE void estimateStreamDownload(const QString& streamId);
-    Q_INVOKABLE void clearDownloadEstimate();
 
 signals:
     void loadingChanged();
@@ -166,7 +144,6 @@ signals:
     void rankingChanged();
     void userRatingChanged();
     void playerOpeningChanged();
-    void downloadEstimateChanged();
 
 private:
     void handleLoadingChanged(bool loading);
@@ -181,7 +158,6 @@ private:
     void handleDetailsUserRatingUpdated(const DetailsUserRatingState& rating);
     void handleLoggedOut();
     void handlePlayerOpening(const PlayerOpeningEntry& data);
-    void handleDownloadEstimateUpdated(const DownloadEstimateEntry& estimate);
     void handleProfileSwitchedCleanup();
     void applyStreamFilter();
 
@@ -209,8 +185,6 @@ private:
     QString m_rankingMode = QStringLiteral("Smart");
     bool m_showFilteredStreams = false;
     PlayerOpeningEntry m_playerOpening;
-    DownloadEstimateEntry m_downloadEstimate;
-    QString m_requestedEstimateSelectionId;
 };
 
 } // namespace stremio::qt

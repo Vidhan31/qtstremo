@@ -306,19 +306,6 @@ pub async fn request_image_bytes_async(url: String) -> Result<Arc<[u8]>, String>
     }
 }
 
-/// Read-only cache lookup returning encoded image bytes already present in
-/// memory or on disk, without ever issuing a network request.
-pub async fn try_get_cached_bytes_only(url: &str) -> Option<Vec<u8>> {
-    if url.is_empty() {
-        return None;
-    }
-    if let Some(bytes) = compressed_image_cache().get(url) {
-        return Some(bytes.as_ref().to_vec());
-    }
-    let bytes = load_bytes_from_disk(url).await?;
-    image_probe_passes(&bytes).then_some(bytes)
-}
-
 /// Leader fetch for [`request_image_bytes_async`]: disk hit first, then a
 /// semaphore-bounded download that is written back to the disk cache.
 async fn fetch_image_bytes(url: &str) -> Result<Arc<[u8]>, String> {

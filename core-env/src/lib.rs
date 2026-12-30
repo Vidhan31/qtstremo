@@ -32,35 +32,6 @@ static TOKIO_HANDLE: RwLock<Option<Handle>> = RwLock::new(None);
 #[cfg(feature = "in-process")]
 static IN_PROCESS_ROUTER: std::sync::RwLock<Option<(u64, axum::Router)>> =
     std::sync::RwLock::new(None);
-static EMBEDDED_IPC_KEY: RwLock<Option<String>> = RwLock::new(None);
-
-/// Registers the active embedded downloader IPC key so [`DesktopEnv::fetch`]
-/// refuses to ever forward it to a non-embedded (remote) server endpoint.
-pub fn install_embedded_ipc_key(key: Option<String>) {
-    let mut slot = EMBEDDED_IPC_KEY
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *slot = key.filter(|k| !k.trim().is_empty());
-}
-
-/// Returns the currently registered embedded downloader IPC key, if any.
-#[must_use]
-pub fn embedded_ipc_key() -> Option<String> {
-    EMBEDDED_IPC_KEY
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-}
-
-fn uri_carries_ipc_key(uri: &http::Uri, key: &str) -> bool {
-    let path = uri.path();
-    let Some(rest) = path.strip_prefix('/') else {
-        return false;
-    };
-    rest.split('/').next() == Some(key)
-        || path.contains(&format!("/{key}/"))
-        || uri.query().is_some_and(|q| q.contains(key))
-}
 type SequentialFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 const SEQUENTIAL_QUEUE_CAPACITY: usize = 64;
 const SEQUENTIAL_WORKER_STACK_BYTES: usize = 512 * 1024;
@@ -441,10 +412,7 @@ impl DesktopEnv {
         } else {
             serde_json::to_vec(&body).map_err(|e| EnvError::Serde(e.to_string()))?
         };
-        let mut axum_req = Request::from_parts(parts, axum::body::Body::from(body_bytes));
-        axum_req
-            .extensions_mut()
-            .insert(stream_server::TrustedInProcess);
+        let axum_req = Request::from_parts(parts, axum::body::Body::from(body_bytes));
 
         let Ok(response) = router.oneshot(axum_req).await;
 
@@ -1757,27 +1725,8 @@ impl Env for DesktopEnv {
         #[cfg(feature = "in-process")]
         {
             let uri = request.uri().clone();
-            let embedded = is_embedded_server_uri(&uri);
-            if let Some(key) = embedded_ipc_key()
-                && uri_carries_ipc_key(&uri, &key)
-                && !embedded
-            {
-                return Box::pin(std::future::ready(Err(EnvError::Fetch(
-                    "refused to send local downloader IPC key to a non-embedded server".to_owned(),
-                ))));
-            }
-            if embedded {
+            if is_embedded_server_uri(&uri) {
                 return Box::pin(Self::fetch_in_process(request));
-            }
-        }
-        #[cfg(not(feature = "in-process"))]
-        {
-            if let Some(key) = embedded_ipc_key()
-                && uri_carries_ipc_key(request.uri(), &key)
-            {
-                return Box::pin(std::future::ready(Err(EnvError::Fetch(
-                    "refused to send local downloader IPC key over external HTTP".to_owned(),
-                ))));
             }
         }
 

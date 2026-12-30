@@ -38,7 +38,6 @@ public:
         SettingsTab = 4,
         CalendarTab = 5,
         SearchTab = 6,
-        DownloadsTab = 7,
     };
     Q_ENUM(TabIndex)
 

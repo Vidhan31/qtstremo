@@ -102,61 +102,6 @@ pub(crate) const DEFAULT_TRACKERS: &[&str] = &[
     "udp://tracker.ixuexi.click:6969/announce",
 ];
 
-/// Activity transition emitted when foreground playback starts or ends on a torrent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlaybackActivityEvent {
-    /// A foreground playback reader started for this torrent info hash.
-    Started {
-        /// Lowercase hex info hash.
-        info_hash: String,
-    },
-    /// The last foreground playback reader ended for this torrent info hash.
-    Idle {
-        /// Lowercase hex info hash.
-        info_hash: String,
-    },
-}
-
-/// Refcounted guard protecting a cached torrent file from eviction or idle engine
-/// removal while an independent copy into permanent storage is running.
-pub struct ActiveCopyGuard {
-    info_hash: String,
-    path: std::path::PathBuf,
-    protected_paths: Arc<parking_lot::RwLock<HashMap<std::path::PathBuf, usize>>>,
-    protected_hashes: Arc<parking_lot::RwLock<HashMap<String, usize>>>,
-}
-
-impl std::fmt::Debug for ActiveCopyGuard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ActiveCopyGuard")
-            .field("info_hash", &self.info_hash)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for ActiveCopyGuard {
-    fn drop(&mut self) {
-        {
-            let mut paths = self.protected_paths.write();
-            if let Some(count) = paths.get_mut(&self.path) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    paths.remove(&self.path);
-                }
-            }
-        }
-        {
-            let mut hashes = self.protected_hashes.write();
-            if let Some(count) = hashes.get_mut(&self.info_hash) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    hashes.remove(&self.info_hash);
-                }
-            }
-        }
-    }
-}
-
 /// Top-level `EngineFS` coordinator managing active torrent engines and stream leases.
 pub struct BackendEngineFS<B: TorrentBackend> {
     /// Underlying torrent backend.
@@ -173,9 +118,6 @@ pub struct BackendEngineFS<B: TorrentBackend> {
     priority_generation: Arc<AtomicU64>,
     /// When false, torrents are paused once their download completes.
     seeding_enabled: Arc<AtomicBool>,
-    protected_copy_paths: Arc<parking_lot::RwLock<HashMap<std::path::PathBuf, usize>>>,
-    protected_copy_hashes: Arc<parking_lot::RwLock<HashMap<String, usize>>>,
-    playback_activity_tx: tokio::sync::broadcast::Sender<PlaybackActivityEvent>,
 }
 
 impl<B: TorrentBackend> std::fmt::Debug for BackendEngineFS<B> {
@@ -362,10 +304,6 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
             None => Arc::new(crate::trackers::TrackerManager::new()),
         };
 
-        let (playback_activity_tx, _) = tokio::sync::broadcast::channel(64);
-        let protected_copy_paths = Arc::new(parking_lot::RwLock::new(HashMap::new()));
-        let protected_copy_hashes = Arc::new(parking_lot::RwLock::new(HashMap::new()));
-
         let efs = Self {
             backend: Arc::new(backend),
             engines: Arc::clone(&engines),
@@ -376,16 +314,12 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
             stream_state: Arc::new(RwLock::new(StreamState::default())),
             priority_generation: Arc::new(AtomicU64::new(0)),
             seeding_enabled: Arc::new(AtomicBool::new(true)),
-            protected_copy_paths: Arc::clone(&protected_copy_paths),
-            protected_copy_hashes: Arc::clone(&protected_copy_hashes),
-            playback_activity_tx,
         };
 
         let engines_clone = engines;
         let backend_clone = Arc::clone(&efs.backend);
         let stream_state_clone = Arc::clone(&efs.stream_state);
         let seeding_flag = Arc::clone(&efs.seeding_enabled);
-        let protected_hashes_clone = protected_copy_hashes;
         tokio::spawn(async move {
             loop {
                 // Run fairly frequently so seeding stops promptly after the
@@ -554,10 +488,7 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
                             (s_count, fs_count, pl_count, f_matches, mf_matches)
                         };
 
-                        let has_copy_guard = protected_hashes_clone.read().contains_key(hash);
-                        let skip_reason = if has_copy_guard {
-                            Some("protected_copy")
-                        } else if engine_active_streams > 0 {
+                        let skip_reason = if engine_active_streams > 0 {
                             Some("engine_active_streams")
                         } else if active_stream_count > 0 {
                             Some("active_streams")
@@ -768,66 +699,6 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
         engines.remove(lowercased_info_hash(info_hash).as_ref());
     }
 
-    /// Protects a cached torrent file path (and its owning engine) from
-    /// eviction or idle cleanup until the returned guard is dropped.
-    #[must_use]
-    pub fn protect_copy_file(&self, info_hash: &str, path: std::path::PathBuf) -> ActiveCopyGuard {
-        let info_hash = lowercased_info_hash(info_hash).into_owned();
-        *self
-            .protected_copy_paths
-            .write()
-            .entry(path.clone())
-            .or_insert(0) += 1;
-        *self
-            .protected_copy_hashes
-            .write()
-            .entry(info_hash.clone())
-            .or_insert(0) += 1;
-        ActiveCopyGuard {
-            info_hash,
-            path,
-            protected_paths: Arc::clone(&self.protected_copy_paths),
-            protected_hashes: Arc::clone(&self.protected_copy_hashes),
-        }
-    }
-
-    /// Snapshot of torrent file paths currently protected for independent copying.
-    pub fn protected_copy_paths(&self) -> Vec<std::path::PathBuf> {
-        self.protected_copy_paths.read().keys().cloned().collect()
-    }
-
-    /// Subscribes to foreground playback start/idle transitions across torrents.
-    pub fn subscribe_playback_activity(
-        &self,
-    ) -> tokio::sync::broadcast::Receiver<PlaybackActivityEvent> {
-        self.playback_activity_tx.subscribe()
-    }
-
-    /// Returns `true` when `info_hash` has any active foreground stream reader
-    /// or unexpired HLS playback lease.
-    pub async fn has_active_playback(&self, info_hash: &str) -> bool {
-        let info_hash = lowercased_info_hash(info_hash);
-        let now = now_secs();
-        let state = self.stream_state.read().await;
-        let has_stream = state
-            .active_streams
-            .get(info_hash.as_ref())
-            .copied()
-            .unwrap_or(0)
-            > 0;
-        let has_file_stream = state
-            .active_file_streams
-            .iter()
-            .any(|((hash, _), count)| hash == info_hash.as_ref() && *count > 0);
-        let has_lease = state
-            .active_playback_leases
-            .iter()
-            .any(|((hash, _), lease)| {
-                hash == info_hash.as_ref() && playback_lease_is_active(lease, now)
-            });
-        has_stream || has_file_stream || has_lease
-    }
-
     /// Blocks torrent admission while the cache cleaner snapshots ownership
     /// and unlinks inactive files. Existing torrents remain available.
     pub async fn lock_cache_eviction(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
@@ -967,23 +838,13 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
         }
 
         // Also update legacy active_streams counter
-        let was_idle = {
+        {
             let mut state = self.stream_state.write().await;
-            let count = state.active_streams.entry(info_hash.clone()).or_insert(0);
-            let idle = *count == 0;
-            *count += 1;
+            *state.active_streams.entry(info_hash.clone()).or_insert(0) += 1;
             *state
                 .active_file_streams
                 .entry((info_hash.clone(), file_idx))
                 .or_insert(0) += 1;
-            idle
-        };
-        if was_idle {
-            let _ = self
-                .playback_activity_tx
-                .send(PlaybackActivityEvent::Started {
-                    info_hash: info_hash.clone(),
-                });
         }
 
         tracing::debug!(
@@ -1394,11 +1255,6 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
         if !native_lifecycle && file_streams_remaining == 0 {
             self.schedule_file_cleanup(info_hash.clone(), file_idx)
                 .await;
-        }
-        if hash_streams_remaining == 0 && file_streams_remaining == 0 {
-            let _ = self.playback_activity_tx.send(PlaybackActivityEvent::Idle {
-                info_hash: info_hash.clone(),
-            });
         }
 
         tracing::debug!(

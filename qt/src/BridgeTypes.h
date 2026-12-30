@@ -85,7 +85,6 @@ struct MediaCardEntry {
     float progressValue = 0.0F;
     int newVideos = 0;
     bool canPlay = false;
-    bool isOfflineAvailable = false;
     // Encoded poster source, precomputed at model ingestion from
     // `posterUrl` (trim + UTF-8 + Base64 in the model setters, so
     // `data()` never re-encodes on delegate fetches). Derived fields
@@ -305,11 +304,6 @@ struct StreamEntry {
     QString scoreSummary;
     bool filtered = false;
     StreamBadgeList badges {};
-    bool canDownload = false;
-    bool canDownloadSeason = false;
-    QString downloadId;
-    QString downloadStatus;
-    float downloadProgress = 0.0F;
     // Thumbnail source + formatted description, precomputed at
     // ingestion (the latter re-runs a dozen QString::replace scans
     // of `description`).
@@ -449,7 +443,6 @@ struct PlayerSubtitleEntry {
     QString lang;
     QString label;
     QString url;
-    bool isLocal = false;
 };
 
 struct PlayerLoadMediaEntry {
@@ -462,7 +455,6 @@ struct PlayerLoadMediaEntry {
     bool isSeries = false;
     QString activeVideoId;
     QVector<PlayerSubtitleEntry> subtitles;
-    bool isLocal = false;
 };
 
 struct PlayerSubtitleStyleEntry {
@@ -616,174 +608,6 @@ struct BoardCatalogsSyncState {
     QVector<BoardCatalogEntry> catalogs;
 };
 
-struct DownloadItemEntry {
-    Q_GADGET
-    QML_VALUE_TYPE(downloadItemEntry)
-    Q_PROPERTY(QString id MEMBER id CONSTANT)
-    Q_PROPERTY(QString metaId MEMBER metaId CONSTANT)
-    Q_PROPERTY(QString videoId MEMBER videoId CONSTANT)
-    Q_PROPERTY(QString mediaType MEMBER mediaType CONSTANT)
-    Q_PROPERTY(QString title MEMBER title CONSTANT)
-    Q_PROPERTY(QString episodeTitle MEMBER episodeTitle CONSTANT)
-    Q_PROPERTY(int season MEMBER season CONSTANT)
-    Q_PROPERTY(int episode MEMBER episode CONSTANT)
-    Q_PROPERTY(QString fileName MEMBER fileName CONSTANT)
-    Q_PROPERTY(QString thumbnailSource MEMBER thumbnailSource CONSTANT)
-    Q_PROPERTY(QString status MEMBER status CONSTANT)
-    Q_PROPERTY(QString queueReason MEMBER queueReason CONSTANT)
-    Q_PROPERTY(double progress MEMBER progress CONSTANT)
-    Q_PROPERTY(double totalBytes MEMBER totalBytes CONSTANT)
-    Q_PROPERTY(double downloadedBytes MEMBER downloadedBytes CONSTANT)
-    Q_PROPERTY(double speedBytesPerSec MEMBER speedBytesPerSec CONSTANT)
-    Q_PROPERTY(QString error MEMBER error CONSTANT)
-    Q_PROPERTY(qint64 createdAtMs MEMBER createdAtMs CONSTANT)
-    Q_PROPERTY(bool watched MEMBER watched CONSTANT)
-    Q_PROPERTY(double playbackProgress MEMBER playbackProgress CONSTANT)
-    Q_PROPERTY(double playbackTimeLeftMs MEMBER playbackTimeLeftMs CONSTANT)
-    Q_PROPERTY(QStringList subtitleLanguages MEMBER subtitleLanguages CONSTANT)
-    Q_PROPERTY(QStringList audioLanguages MEMBER audioLanguages CONSTANT)
-    Q_PROPERTY(bool tracksProbed MEMBER tracksProbed CONSTANT)
-    Q_PROPERTY(bool missingPreferredAudio MEMBER missingPreferredAudio CONSTANT)
-    Q_PROPERTY(bool missingPreferredSubtitle MEMBER missingPreferredSubtitle CONSTANT)
-    Q_PROPERTY(int failedAssetCount MEMBER failedAssetCount CONSTANT)
-    Q_PROPERTY(bool fileAvailable MEMBER fileAvailable CONSTANT)
-    Q_PROPERTY(bool driveAvailable MEMBER driveAvailable CONSTANT)
-    Q_PROPERTY(bool canPlay MEMBER canPlay CONSTANT)
-    Q_PROPERTY(bool isOwnProfile MEMBER isOwnProfile CONSTANT)
-
-public:
-    QString id;
-    QString metaId;
-    QString videoId;
-    QString mediaType;
-    QString title;
-    QString episodeTitle;
-    int season = 0;
-    int episode = 0;
-    QString fileName;
-    QString thumbnailUrl;
-    QString thumbnailSource;
-    QString status;
-    QString queueReason;
-    double progress = 0.0;
-    double totalBytes = 0.0;
-    double downloadedBytes = 0.0;
-    double speedBytesPerSec = 0.0;
-    QString error;
-    qint64 createdAtMs = 0;
-    bool watched = false;
-    double playbackProgress = 0.0;
-    double playbackTimeLeftMs = 0.0;
-    QStringList subtitleLanguages;
-    QStringList audioLanguages;
-    bool tracksProbed = false;
-    bool missingPreferredAudio = false;
-    bool missingPreferredSubtitle = false;
-    int failedAssetCount = 0;
-    bool fileAvailable = false;
-    bool driveAvailable = true;
-    bool canPlay = false;
-    bool isOwnProfile = true;
-
-    bool operator==(const DownloadItemEntry&) const = default;
-};
-
-struct DownloadItemList {
-    Q_GADGET
-    QML_VALUE_TYPE(downloadItemList)
-    Q_PROPERTY(int count READ count CONSTANT)
-
-public:
-    QList<DownloadItemEntry> entries;
-
-    int count() const { return static_cast<int>(entries.size()); }
-    Q_INVOKABLE stremio::qt::DownloadItemEntry itemAt(int index) const { return entries.value(index); }
-    bool operator==(const DownloadItemList&) const = default;
-};
-
-struct DownloadTitleEntry {
-    QString key;
-    QString metaId;
-    QString mediaType;
-    QString title;
-    QString posterUrl;
-    QString posterSource;
-    QString backgroundUrl;
-    QString ownerProfileId;
-    bool isOwnProfile = true;
-    bool isIndividualFiles = false;
-    double totalBytes = 0.0;
-    double downloadedBytes = 0.0;
-    QString aggregateStatus;
-    double aggregateProgress = 0.0;
-    int finishedCount = 0;
-    DownloadItemList items {};
-};
-
-struct DownloadProgressPatchEntry {
-    QString id;
-    QString status;
-    QString queueReason;
-    double progress = 0.0;
-    double downloadedBytes = 0.0;
-    double totalBytes = 0.0;
-    double speedBytesPerSec = 0.0;
-};
-
-struct DownloadsDiskUsageEntry {
-    double mediaBytes = 0.0;
-    double assetBytes = 0.0;
-    double reservedBytes = 0.0;
-    double availableBytes = 0.0;
-    bool availableKnown = false;
-    bool driveAvailable = true;
-    int downloadCount = 0;
-};
-
-struct DownloadEstimateEntry {
-    QString selectionId;
-    double totalBytes = 0.0;
-    double cachedBytes = 0.0;
-    double remainingNetworkBytes = 0.0;
-    double requiredDestinationBytes = 0.0;
-    double availableBytes = 0.0;
-    bool availableKnown = false;
-    bool hasEnoughSpace = true;
-    QString error;
-};
-
-struct DownloadsSyncState {
-    bool loaded = false;
-    bool failed = false;
-    bool authenticated = false;
-    bool canAdd = false;
-    bool serverMismatch = false;
-    bool isOnline = true;
-    int activeCount = 0;
-    double totalSpeedBytesPerSec = 0.0;
-    DownloadsDiskUsageEntry diskUsage;
-    QVector<DownloadTitleEntry> titles;
-};
-
-struct DownloadToastEntry {
-    QString message;
-    bool isError = false;
-    QStringList undoIds;
-    int undoTimeoutMs = 10000;
-};
-
-struct SearchDownloadEntry {
-    QString downloadId;
-    QString metaId;
-    QString mediaType;
-    QString videoId;
-    QString title;
-    QString subtitle;
-    QString posterUrl;
-    QString posterSource;
-    QString status;
-};
-
 } // namespace stremio::qt
 
 // Every struct above travels through BridgeClient signals (directly,
@@ -833,12 +657,3 @@ Q_DECLARE_METATYPE(stremio::qt::ContentSettingsItemEntry)
 Q_DECLARE_METATYPE(stremio::qt::ContentSettingsSyncState)
 Q_DECLARE_METATYPE(stremio::qt::BoardCatalogEntry)
 Q_DECLARE_METATYPE(stremio::qt::BoardCatalogsSyncState)
-Q_DECLARE_METATYPE(stremio::qt::DownloadItemEntry)
-Q_DECLARE_METATYPE(stremio::qt::DownloadItemList)
-Q_DECLARE_METATYPE(stremio::qt::DownloadTitleEntry)
-Q_DECLARE_METATYPE(stremio::qt::DownloadProgressPatchEntry)
-Q_DECLARE_METATYPE(stremio::qt::DownloadsDiskUsageEntry)
-Q_DECLARE_METATYPE(stremio::qt::DownloadEstimateEntry)
-Q_DECLARE_METATYPE(stremio::qt::DownloadsSyncState)
-Q_DECLARE_METATYPE(stremio::qt::DownloadToastEntry)
-Q_DECLARE_METATYPE(stremio::qt::SearchDownloadEntry)

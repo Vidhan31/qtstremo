@@ -56,7 +56,6 @@ mod bridge_impl {
             content_settings::ContentSettingsController,
             details::DetailsController,
             discover::DiscoverController,
-            downloads::DownloadsController,
             library::LibraryController,
             profiles_manager::ProfilesManagerController,
             search::SearchController,
@@ -158,7 +157,6 @@ mod bridge_impl {
             progress_value: f32,
             new_videos: i32,
             can_play: bool,
-            is_offline_available: bool,
         }
 
         /// Catalog shelf / grid section used across Board and Search results.
@@ -411,11 +409,6 @@ mod bridge_impl {
             score_summary: String,
             filtered: bool,
             badges: Vec<StreamBadgeData>,
-            can_download: bool,
-            can_download_season: bool,
-            download_id: String,
-            download_status: String,
-            download_progress: f32,
         }
 
         /// Synced profile + streaming-server settings for the settings page.
@@ -565,7 +558,6 @@ mod bridge_impl {
             lang: String,
             label: String,
             url: String,
-            is_local: bool,
         }
 
         /// Resolved playback target emitted by `client-core`.
@@ -580,7 +572,6 @@ mod bridge_impl {
             is_series: bool,
             active_video_id: String,
             subtitles: Vec<PlayerSubtitleData>,
-            is_local: bool,
         }
 
         /// Subtitle styling, language, and seek preferences projected from settings.
@@ -680,137 +671,6 @@ mod bridge_impl {
         struct AddonsSyncData {
             has_next_page: bool,
             items: Vec<AddonItemData>,
-        }
-
-        /// Single offline download item (movie or episode) projected for Qt.
-        #[derive(Debug, Clone, PartialEq)]
-        struct DownloadItemData {
-            id: String,
-            meta_id: String,
-            video_id: String,
-            media_type: String,
-            title: String,
-            episode_title: String,
-            season: i32,
-            episode: i32,
-            file_name: String,
-            thumbnail_url: String,
-            status: String,
-            queue_reason: String,
-            progress: f32,
-            total_bytes: u64,
-            downloaded_bytes: u64,
-            speed_bytes_per_sec: u64,
-            error: String,
-            created_at_ms: i64,
-            watched: bool,
-            playback_progress: f32,
-            playback_time_left_ms: u64,
-            subtitle_languages: Vec<String>,
-            audio_languages: Vec<String>,
-            tracks_probed: bool,
-            missing_preferred_audio: bool,
-            missing_preferred_subtitle: bool,
-            failed_asset_count: u32,
-            file_available: bool,
-            drive_available: bool,
-            can_play: bool,
-            is_own_profile: bool,
-        }
-
-        /// Grouped offline downloads title (movie, series, or individual files).
-        #[derive(Debug, Clone, PartialEq)]
-        struct DownloadTitleData {
-            key: String,
-            meta_id: String,
-            media_type: String,
-            title: String,
-            poster_url: String,
-            background_url: String,
-            owner_profile_id: String,
-            is_own_profile: bool,
-            is_individual_files: bool,
-            total_bytes: u64,
-            downloaded_bytes: u64,
-            aggregate_status: String,
-            aggregate_progress: f32,
-            finished_count: u32,
-            items: Vec<DownloadItemData>,
-        }
-
-        /// Incremental row update pushed directly from the embedded download manager.
-        #[derive(Debug, Clone, PartialEq)]
-        struct DownloadProgressPatchData {
-            id: String,
-            status: String,
-            queue_reason: String,
-            progress: f32,
-            downloaded_bytes: u64,
-            total_bytes: u64,
-            speed_bytes_per_sec: u64,
-        }
-
-        /// Persistent downloads volume disk usage summary.
-        #[derive(Debug, Clone, PartialEq, Eq)]
-        struct DownloadsDiskUsageData {
-            media_bytes: u64,
-            asset_bytes: u64,
-            reserved_bytes: u64,
-            available_bytes: u64,
-            available_known: bool,
-            drive_available: bool,
-            download_count: u32,
-        }
-
-        /// Pre-download torrent cache reuse and disk space estimate.
-        #[derive(Debug, Clone, PartialEq, Eq)]
-        struct DownloadEstimateData {
-            selection_id: String,
-            total_bytes: u64,
-            cached_bytes: u64,
-            remaining_network_bytes: u64,
-            required_destination_bytes: u64,
-            available_bytes: u64,
-            available_known: bool,
-            has_enough_space: bool,
-            error: String,
-        }
-
-        /// Full Downloads destination projection snapshot.
-        #[derive(Debug, Clone, PartialEq)]
-        struct DownloadsSyncData {
-            loaded: bool,
-            failed: bool,
-            authenticated: bool,
-            can_add: bool,
-            server_mismatch: bool,
-            is_online: bool,
-            active_count: u32,
-            total_speed_bytes_per_sec: u64,
-            disk_usage: DownloadsDiskUsageData,
-            titles: Vec<DownloadTitleData>,
-        }
-
-        /// Download notification toast with optional Undo IDs.
-        #[derive(Debug, Clone, PartialEq, Eq)]
-        struct DownloadToastData {
-            message: String,
-            is_error: bool,
-            undo_ids: Vec<String>,
-            undo_timeout_ms: u32,
-        }
-
-        /// On-device offline search hit backed by visible personal downloads.
-        #[derive(Debug, Clone, PartialEq, Eq)]
-        struct SearchDownloadData {
-            download_id: String,
-            meta_id: String,
-            media_type: String,
-            video_id: String,
-            title: String,
-            subtitle: String,
-            poster_url: String,
-            status: String,
         }
 
         /// One customizable catalog or stream-addon entry for Qt.
@@ -998,21 +858,6 @@ mod bridge_impl {
             );
             fn on_community_addons_unavailable(receiver: usize, message: &str, revision: u64);
             fn on_community_adult_unlocked(receiver: usize);
-
-            fn on_downloads_synced(receiver: usize, data: &DownloadsSyncData);
-            fn on_download_progress_updated(receiver: usize, data: &DownloadProgressPatchData);
-            fn on_download_estimate_updated(receiver: usize, data: &DownloadEstimateData);
-            fn on_download_toast(receiver: usize, data: &DownloadToastData);
-            fn on_search_downloads_synced(receiver: usize, items: &[SearchDownloadData]);
-            fn on_player_download_state_updated(
-                receiver: usize,
-                download_id: &str,
-                status: &str,
-                progress: f32,
-                can_download: bool,
-                is_local_playback: bool,
-            );
-            fn on_downloads_active_count_changed(receiver: usize, count: u32);
 
             fn on_image_fetched(receiver: usize, result: &ImageResultData);
         }
@@ -1423,27 +1268,6 @@ mod bridge_impl {
             ) -> Result<()>;
             fn addons_community_open_directory(&self) -> Result<()>;
 
-            // Offline Downloads
-            fn downloads_refresh(&self) -> Result<()>;
-            fn downloads_add_selection(&self, selection_id: &str) -> Result<()>;
-            fn downloads_add_current_player_stream(&self) -> Result<()>;
-            fn downloads_add_season_for_selection(&self, selection_id: &str) -> Result<()>;
-            fn downloads_estimate_selection(&self, selection_id: &str) -> Result<()>;
-            fn downloads_pause(&self, id: &str) -> Result<()>;
-            fn downloads_resume(&self, id: &str) -> Result<()>;
-            fn downloads_remove(&self, id: &str) -> Result<()>;
-            fn downloads_remove_many(&self, ids: Vec<String>) -> Result<()>;
-            fn downloads_pause_all(&self) -> Result<()>;
-            fn downloads_resume_all(&self) -> Result<()>;
-            fn downloads_retry_missing_assets(&self, id: &str) -> Result<()>;
-            fn downloads_play(&self, download_id: &str) -> Result<()>;
-            fn downloads_switch_to_local_server(&self) -> Result<()>;
-            fn downloads_active_count(&self) -> u32;
-            fn downloads_notify_player_buffering(&self, buffering: bool) -> Result<()>;
-            fn downloads_notify_system_sleep(&self) -> Result<()>;
-            fn downloads_notify_system_wake(&self) -> Result<()>;
-            fn downloads_set_online(&self, online: bool) -> Result<()>;
-
             /// Shuts down `AppSession` and checkpoints the Turso database cleanly.
             fn shutdown_session(handle: Box<SessionHandle>) -> Result<()>;
             /// Flushes and releases process-wide logger guards after Qt shutdown.
@@ -1466,7 +1290,6 @@ mod bridge_impl {
         pub(crate) content_settings: ContentSettingsController,
         pub(crate) community_addons: CommunityAddonsController,
         pub(crate) details: DetailsController,
-        pub(crate) downloads: DownloadsController,
         pub(crate) player: client_core::models::player::PlayerController,
         pub(crate) search: SearchController,
         pub(crate) settings: SettingsController,
@@ -1492,7 +1315,6 @@ mod bridge_impl {
                 content_settings: session.content_settings.clone(),
                 community_addons: session.community_addons.clone(),
                 details: session.details.clone(),
-                downloads: session.downloads.clone(),
                 player: session.player.clone(),
                 search: session.search.clone(),
                 settings: session.settings.clone(),
@@ -1750,12 +1572,6 @@ mod bridge_impl {
                 return Err("session runtime is not running".to_owned());
             };
             let url = url.to_owned();
-            let downloads = self
-                .controllers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .map(|c| c.downloads.clone());
             let image_tasks = Arc::clone(&self.image_tasks);
             let task_image_tasks = Arc::clone(&image_tasks);
             // Cleanup removes the entry only if it still belongs to this
@@ -1770,15 +1586,9 @@ mod bridge_impl {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let handle = runtime.spawn(async move {
-                let result = fetch_image_result(
-                    request_id,
-                    url,
-                    max_width,
-                    max_height,
-                    qt_supports_webp,
-                    downloads,
-                )
-                .await;
+                let result =
+                    fetch_image_result(request_id, url, max_width, max_height, qt_supports_webp)
+                        .await;
                 crate::convert::dispatch_image_fetched(receiver, &result);
                 let mut tasks = task_image_tasks
                     .lock()
@@ -2844,83 +2654,6 @@ mod bridge_impl {
                     .select_item(id.to_owned(), media_type.to_owned(), video_id.to_owned());
             })
         }
-
-        fn downloads_refresh(&self) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.refresh())
-        }
-
-        fn downloads_add_selection(&self, selection_id: &str) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.add_selection(selection_id))
-        }
-
-        fn downloads_add_current_player_stream(&self) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.add_current_player_stream())
-        }
-
-        fn downloads_add_season_for_selection(&self, selection_id: &str) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.add_season_for_selection(selection_id))
-        }
-
-        fn downloads_estimate_selection(&self, selection_id: &str) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.estimate_selection(selection_id.to_owned()))
-        }
-
-        fn downloads_pause(&self, id: &str) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.pause(id.to_owned()))
-        }
-
-        fn downloads_resume(&self, id: &str) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.resume(id.to_owned()))
-        }
-
-        fn downloads_remove(&self, id: &str) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.remove(id.to_owned()))
-        }
-
-        fn downloads_remove_many(&self, ids: Vec<String>) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.remove_many(ids))
-        }
-
-        fn downloads_pause_all(&self) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.pause_all_active())
-        }
-
-        fn downloads_resume_all(&self) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.resume_all_paused())
-        }
-
-        fn downloads_retry_missing_assets(&self, id: &str) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.retry_missing_assets(id.to_owned()))
-        }
-
-        fn downloads_play(&self, download_id: &str) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.play_download(download_id))
-        }
-
-        fn downloads_switch_to_local_server(&self) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.switch_to_local_server())
-        }
-
-        fn downloads_active_count(&self) -> u32 {
-            self.with_controllers(|c| c.downloads.active_transfer_count_blocking())
-                .unwrap_or(0)
-        }
-
-        fn downloads_notify_player_buffering(&self, buffering: bool) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.notify_player_buffering(buffering))
-        }
-
-        fn downloads_notify_system_sleep(&self) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.notify_system_sleep())
-        }
-
-        fn downloads_notify_system_wake(&self) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.notify_system_wake())
-        }
-
-        fn downloads_set_online(&self, online: bool) -> Result<(), String> {
-            self.with_controllers(|c| c.downloads.set_online(online))
-        }
     }
 
     /// Whether Qt's bundled image plugins can decode `bytes` directly.
@@ -2979,7 +2712,6 @@ mod bridge_impl {
         max_width: u32,
         max_height: u32,
         qt_supports_webp: bool,
-        downloads: Option<DownloadsController>,
     ) -> ffi::ImageResultData {
         let failure = |error: String| ffi::ImageResultData {
             request_id,
@@ -2990,26 +2722,9 @@ mod bridge_impl {
             data: Vec::new(),
             error,
         };
-        let is_local_download =
-            client_core::models::downloads::parse_local_download_image_url(&url).is_some();
-        let bytes = if let Some((download_id, asset_key)) =
-            client_core::models::downloads::parse_local_download_image_url(&url)
-        {
-            let Some(downloads) = downloads else {
-                return failure("session is not active".to_owned());
-            };
-            match downloads
-                .read_local_image_bytes(download_id, asset_key)
-                .await
-            {
-                Ok(bytes) => bytes.into(),
-                Err(error) => return failure(error),
-            }
-        } else {
-            match client_core::image_cache::request_image_bytes_async(url.clone()).await {
-                Ok(bytes) => bytes,
-                Err(error) => return failure(error),
-            }
+        let bytes = match client_core::image_cache::request_image_bytes_async(url.clone()).await {
+            Ok(bytes) => bytes,
+            Err(error) => return failure(error),
         };
         if qt_can_decode_bytes(&bytes, qt_supports_webp) {
             return ffi::ImageResultData {
@@ -3040,9 +2755,7 @@ mod bridge_impl {
             Err(error) => {
                 // The decoder rejected bytes the fetch layer admitted to
                 // the shared caches; do not keep serving them.
-                if !is_local_download {
-                    client_core::image_cache::invalidate_cached_image_bytes(&url);
-                }
+                client_core::image_cache::invalidate_cached_image_bytes(&url);
                 failure(error)
             }
         }

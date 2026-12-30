@@ -95,7 +95,6 @@ winres = "0.1"
 chrono.workspace = true
 
 [dev-dependencies]
-tower = { workspace = true, features = ["util"] }
 reqwest = { workspace = true, features = ["blocking", "json"] }
 tokio = { workspace = true, features = ["test-util"] }
 

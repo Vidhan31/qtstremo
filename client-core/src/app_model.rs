@@ -9,7 +9,6 @@ use stremio_core::{
         continue_watching_preview::ContinueWatchingPreview,
         ctx::Ctx,
         data_export::DataExport,
-        downloads::Downloads,
         library_with_filters::{ContinueWatchingFilter, LibraryWithFilters, NotRemovedFilter},
         link::Link,
         local_search::LocalSearch,
@@ -43,7 +42,6 @@ pub struct AppModel {
     pub remote_addons: CatalogWithFilters<Descriptor>,
     pub addon_details: AddonDetails,
     pub streaming_server: StreamingServer,
-    pub downloads: Downloads,
     pub profiles_manager: ProfilesManager,
 }
 
@@ -102,7 +100,6 @@ pub(crate) fn test_model_with_effects(
         remote_addons: CatalogWithFilters::default(),
         addon_details: AddonDetails::default(),
         streaming_server,
-        downloads: Downloads::default(),
         profiles_manager: ProfilesManager::default(),
     };
     (model, effects.into_iter().collect())

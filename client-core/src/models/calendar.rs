@@ -577,7 +577,6 @@ mod tests {
             remote_addons: CatalogWithFilters::default(),
             addon_details: stremio_core::models::addon_details::AddonDetails::default(),
             streaming_server,
-            downloads: stremio_core::models::downloads::Downloads::default(),
             profiles_manager: ProfilesManager::default(),
         };
         let (runtime, _rx) = Runtime::<DesktopEnv, _>::new(model, vec![], 8);

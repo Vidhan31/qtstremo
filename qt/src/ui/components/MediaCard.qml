@@ -25,7 +25,6 @@ T.Button {
     property bool selected: false
     property bool dismissible: false
     property bool libraryActionsEnabled: false
-    required property bool isOfflineAvailable
     property int cardWidthOverride: 0
     property int posterHeightOverride: 0
 
@@ -90,10 +89,6 @@ T.Button {
         if (mediaCardRoot.newVideos > 0) {
             const newEpisodesText = qsTr("%1 new episodes").arg(mediaCardRoot.newVideos);
             text = text.length > 0 ? qsTr("%1. %2").arg(text).arg(newEpisodesText) : newEpisodesText;
-        }
-        if (mediaCardRoot.isOfflineAvailable) {
-            text = text.length > 0 ? qsTr("%1. %2").arg(text).arg(qsTr("Available offline")) : qsTr(
-                                         "Available offline");
         }
         return text;
     }
@@ -194,8 +189,8 @@ T.Button {
                 anchors.top: parent.top
                 anchors.right: parent.right
                 anchors.margins: Theme.spaceSm
-                width: Theme.badgeHeight
-                height: Theme.badgeHeight
+                width: 24
+                height: 24
                 radius: width / 2
                 color: Theme.accent
                 Accessible.ignored: true
@@ -230,26 +225,6 @@ T.Button {
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontMicro
                     font.weight: Font.Bold
-                }
-            }
-
-            // Offline availability badge
-            Rectangle {
-                visible: mediaCardRoot.isOfflineAvailable
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
-                anchors.margins: Theme.spaceSm
-                width: Theme.badgeHeight
-                height: Theme.badgeHeight
-                radius: width / 2
-                color: Theme.successFill
-                Accessible.ignored: true
-
-                AppIcon {
-                    anchors.centerIn: parent
-                    iconName: "download"
-                    iconSize: Theme.iconXs
-                    tintColor: Theme.textOnAccent
                 }
             }
 

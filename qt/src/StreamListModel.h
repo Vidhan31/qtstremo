@@ -27,11 +27,6 @@ public:
         ScoreSummaryRole,
         FilteredRole,
         BadgesRole,
-        CanDownloadRole,
-        CanDownloadSeasonRole,
-        DownloadIdRole,
-        DownloadStatusRole,
-        DownloadProgressRole,
     };
     Q_ENUM(Role)
 

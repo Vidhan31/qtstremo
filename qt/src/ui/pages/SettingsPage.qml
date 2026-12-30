@@ -2652,29 +2652,6 @@ Item {
                                 }
 
                                 SettingsRow {
-                                    title: qsTr("Downloads storage")
-                                    description: {
-                                        const used = DownloadsController.formatBytes(DownloadsController.mediaBytes
-                                                                                     + DownloadsController.assetBytes);
-                                        if (DownloadsController.availableKnown) {
-                                            return qsTr("%1 used across %2 saved items · %3 free").arg(used).arg(
-                                                        DownloadsController.downloadCount).arg(
-                                                        DownloadsController.formatBytes(
-                                                            DownloadsController.availableBytes));
-                                        }
-                                        return qsTr("%1 used across %2 saved items").arg(used).arg(
-                                                    DownloadsController.downloadCount);
-                                    }
-
-                                    AppButton {
-                                        variant: "secondary"
-                                        buttonRadius: Theme.radiusPill
-                                        text: qsTr("Manage")
-                                        onClicked: NavigationState.selectTab(NavigationState.DownloadsTab)
-                                    }
-                                }
-
-                                SettingsRow {
                                     visible: SettingsController.streamingRemoteUrl.length > 0
                                     title: qsTr("Remote access URL")
                                     description: SettingsController.streamingRemoteUrl
